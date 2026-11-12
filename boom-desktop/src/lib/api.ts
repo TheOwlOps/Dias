@@ -12,8 +12,9 @@
  * fallback instead of crashing.
  */
 import type {
-  Bot, BotDraft, BotPackageDetail, BotPackageExport, BotTemplate, ChannelCapabilities, ChannelSegmentSupport, ChannelState, ChannelStatus,
+  Bot, BotDraft, BotMarketplaceInfo, BotPackageDetail, BotPackageExport, BotTemplate, ChannelCapabilities, ChannelSegmentSupport, ChannelState, ChannelStatus,
   ChatReply, ChatRequest, ChatStatus, Health,
+  MarketplaceUpdatePreview, MarketplaceUpdateResult,
   McpApprovalDiff, McpApprovalInfo, McpCatalog, McpCatalogEntry, McpImportPreview, McpServerConfig,
   McpServerStatus, McpServerTool, ReactionSupport, SegmentKind, Session, SupportLevel,
   SshDiagReport, SshHost, SshHostDraft, SshImportReport,
@@ -1164,6 +1165,74 @@ function parseBotPackageExport(v: unknown): BotPackageExport {
  * finding labels), and returns the package text, the pinned
  * bots.json entry, and the stripped-items report.
  */
+function parseBotMarketplace(v: unknown): BotMarketplaceInfo {
+  if (!isRecord(v) || v.installed !== true) return { installed: false };
+  const withdrawal = isRecord(v.withdrawal)
+    ? {
+        reason: reqString(v.withdrawal, "reason"),
+        at: typeof v.withdrawal.at === "number" ? v.withdrawal.at : 0,
+      }
+    : null;
+  return {
+    installed: true,
+    key: typeof v.key === "string" ? v.key : undefined,
+    version: typeof v.version === "string" ? v.version : undefined,
+    author_handle: typeof v.author_handle === "string" ? v.author_handle : undefined,
+    installed_at: typeof v.installed_at === "number" ? v.installed_at : undefined,
+    update_available: typeof v.update_available === "string" ? v.update_available : null,
+    withdrawal,
+  };
+}
+
+export function getBotMarketplace(botId: string): Promise<BotMarketplaceInfo> {
+  return getJson(`/api/bots/${encodeURIComponent(botId)}/marketplace`, parseBotMarketplace);
+}
+
+function parseMarketplaceUpdatePreview(v: unknown): MarketplaceUpdatePreview {
+  if (!isRecord(v)) throw new Error("invalid marketplace update preview");
+  return {
+    key: reqString(v, "key"),
+    from_version: reqString(v, "from_version"),
+    to_version: reqString(v, "to_version"),
+    parts: Array.isArray(v.parts)
+      ? v.parts.filter(isRecord).map((p) => ({
+          part: reqString(p, "part"),
+          status: reqString(p, "status"),
+          publisher_changed: p.publisher_changed === true,
+          user_edited: p.user_edited === true,
+        }))
+      : [],
+  };
+}
+
+export function getMarketplaceUpdate(botId: string): Promise<MarketplaceUpdatePreview> {
+  return getJson(
+    `/api/bots/${encodeURIComponent(botId)}/marketplace-update`,
+    parseMarketplaceUpdatePreview,
+  );
+}
+
+function parseMarketplaceUpdateResult(v: unknown): MarketplaceUpdateResult {
+  if (!isRecord(v)) throw new Error("invalid marketplace update result");
+  return {
+    applied: isStringArray(v.applied) ? v.applied : [],
+    skipped: Array.isArray(v.skipped)
+      ? v.skipped.filter(isRecord).map((s) => ({
+          part: reqString(s, "part"),
+          reason: reqString(s, "reason"),
+        }))
+      : [],
+    flagged: isStringArray(v.flagged) ? v.flagged : [],
+    version: reqString(v, "version"),
+  };
+}
+
+export function applyMarketplaceUpdate(botId: string): Promise<MarketplaceUpdateResult> {
+  return sendJson("POST", "/api/bot-templates/apply-update", parseMarketplaceUpdateResult, {
+    bot_id: botId,
+  });
+}
+
 export function exportBotPackage(
   key: string,
   opts: { handle: string; authorName?: string; slug?: string; version?: string; license?: string; category?: string },

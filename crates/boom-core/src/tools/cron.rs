@@ -684,13 +684,17 @@ pub fn add_triggered_job_at(
     )
 }
 
-/// Create a job that lands DISABLED — the Marketplace install path
-/// (DESIGN §8.3: package routines arrive switched off; the owner
-/// enables them from the Routines panel). Same guardrails as every
-/// other creation path (interval floor, bot must exist); a disabled
-/// job never fires and doesn't count against the active-job cap.
+/// Create a job that lands PAUSED — the Marketplace install path
+/// (DESIGN §8.3/§5.6: package routines arrive switched off; the
+/// owner switches them on from the Routines panel). The panel's
+/// switch is `paused` — a job created with `enabled: false` would
+/// show as auto-disabled with no way back from the UI — so
+/// "arrives off" here means enabled + paused: the scheduler never
+/// fires a paused job, and the owner's existing toggle is the
+/// switch. Same guardrails as every other creation path
+/// (interval floor, bot must exist).
 #[allow(clippy::too_many_arguments)]
-pub fn add_job_disabled_at(
+pub fn add_job_paused_at(
     home: &Path,
     bot_id: &str,
     name: Option<&str>,
@@ -699,7 +703,16 @@ pub fn add_job_disabled_at(
     trigger: Option<CronTrigger>,
     now: i64,
 ) -> Result<CronJob, ToolError> {
-    add_job_inner(home, bot_id, name, prompt, schedule, trigger, None, now, false)
+    let job = add_job_inner(home, bot_id, name, prompt, schedule, trigger, None, now, true)?;
+    let updated = update_job_at(
+        home,
+        &job.id,
+        &CronJobPatch {
+            paused: Some(true),
+            ..Default::default()
+        },
+    )?;
+    Ok(updated.unwrap_or(job))
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -596,6 +596,18 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/bot-templates/export-package",
             post(bot_catalog::export_bot_template_package),
         )
+        .route(
+            "/api/bot-templates/apply-update",
+            post(bot_catalog::apply_bot_marketplace_update),
+        )
+        .route(
+            "/api/bots/{id}/marketplace",
+            get(bot_catalog::get_bot_marketplace),
+        )
+        .route(
+            "/api/bots/{id}/marketplace-update",
+            get(bot_catalog::get_bot_marketplace_update),
+        )
         // Message feedback (like/dislike per message id)
         .route(
             "/api/messages/{message_id}/feedback",

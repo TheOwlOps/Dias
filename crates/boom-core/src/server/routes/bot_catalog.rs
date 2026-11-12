@@ -1385,37 +1385,7 @@ fn install_parts(
     // (§8.3 step 5). install_staged lands them disabled.
     let source_label = format!("marketplace:{key}@{}", pkg.version);
     for skill in &pkg.skills {
-        let bundle = crate::tools::bot_skills::SkillBundle {
-            folder_name: Some(skill.name.clone()),
-            files: vec![crate::tools::bot_skills::BundleFile {
-                path: "SKILL.md".to_string(),
-                content: skill.skill_md.as_bytes().to_vec(),
-            }],
-            skipped: vec![],
-        };
-        let outcome = crate::tools::bot_skills::stage_preview(
-            &bot.id,
-            vec![bundle],
-            &source_label,
-            &crate::security::secret_shield::shield(),
-        );
-        if !outcome.rejected.is_empty() {
-            let labels: Vec<String> = outcome
-                .rejected
-                .iter()
-                .flat_map(|r| r.findings.iter().map(|f| f.label.clone()))
-                .collect();
-            return Err(format!(
-                "skill '{}' refused at install: {}",
-                skill.name,
-                labels.join("; ")
-            ));
-        }
-        let preview_id = outcome
-            .preview_id
-            .ok_or_else(|| format!("skill '{}' produced no staged preview", skill.name))?;
-        crate::tools::bot_skills::install_staged(&bot.id, &preview_id, &skill.name)
-            .map_err(|e| format!("install skill '{}': {e}", skill.name))?;
+        install_one_skill(&bot.id, skill, &source_label)?;
         let installed_text = std::fs::read_to_string(
             crate::tools::bot_skills::bot_skills_root(&bot.id)
                 .join(&skill.name)
@@ -1431,37 +1401,13 @@ fn install_parts(
         );
     }
 
-    // Routines: created disabled (§5.6). Event-triggered ones
-    // additionally land in Observe, the conservative accept mode.
+    // Routines: created switched off (§5.6) — enabled + paused,
+    // the state the Routines panel's switch controls (see
+    // cron::add_job_paused_at). Event-triggered ones additionally
+    // land in Observe, the conservative accept mode.
     let now_ms = now_secs() * 1000;
     for routine in &pkg.routines {
-        let trigger = routine.trigger.as_ref().map(|t| {
-            crate::tools::cron::CronTrigger::ChannelMessage {
-                channel: t.channel.clone(),
-                chat_id: None,
-                sender: None,
-                keyword: None,
-                allow_bot_messages: false,
-            }
-        });
-        let job = crate::tools::cron::add_job_disabled_at(
-            &home,
-            &bot.id,
-            Some(&routine.name),
-            &routine.prompt,
-            routine.schedule.clone(),
-            trigger,
-            now_ms,
-        )
-        .map_err(|e| format!("create routine '{}': {e}", routine.name))?;
-        if job.trigger.is_some() {
-            crate::tools::cron::set_accept_mode_at(
-                &home,
-                &job.id,
-                crate::tools::cron::AcceptMode::Observe,
-            )
-            .map_err(|e| format!("set routine '{}' observe mode: {e}", routine.name))?;
-        }
+        let job = create_package_routine(&home, &bot.id, routine, now_ms)?;
         parts.insert(
             format!("routine:{}", routine.name),
             PartStamp {
@@ -1936,12 +1882,622 @@ pub async fn export_bot_template_package(
 }
 
 // ---------------------------------------------------------------------------
-// Withdrawal sweep (§10) — filled in by W5; W2 ships the call site
-// so every refresh path is wired from the start.
+// Withdrawal sweep (§10)
 // ---------------------------------------------------------------------------
 
-pub fn apply_withdrawal_sweep(_storage: Option<&dyn crate::server::state::Storage>) {
-    // Implemented with the provenance store in W5.
+/// Apply the catalog's `bots` blocklist to installed machines.
+/// Runs on every catalog refresh — the moment the app learns of
+/// a withdrawal. Per install record whose (key, version) is
+/// covered: the package's bundled skills are switched OFF and
+/// its routines PAUSED; the bot and its instructions are never
+/// touched. The application is stamped with the blocklist
+/// entry's event hash, so it happens ONCE per withdrawal event:
+/// if the owner re-enables a skill it stays on, until a NEW
+/// entry (different hash) for the same key appears.
+pub fn apply_withdrawal_sweep(storage: Option<&dyn crate::server::state::Storage>) {
+    let (_entries, blocklist) = cached_entries();
+    if blocklist.is_empty() {
+        return;
+    }
+    let _guard = installs_lock();
+    let mut file = load_installs();
+    let mut changed = false;
+    if let Some(storage) = storage {
+        let before = file.installs.len();
+        file.installs
+            .retain(|r| storage.get_bot(&r.bot_id).is_some());
+        changed = file.installs.len() != before;
+    }
+    let home = boom_home_dir();
+    for record in &mut file.installs {
+        for entry in &blocklist {
+            if !entry.covers(&record.key, &record.version) {
+                continue;
+            }
+            let hash = entry.event_hash();
+            if record
+                .withdrawal_applied
+                .as_ref()
+                .map(|a| a.hash.as_str())
+                == Some(hash.as_str())
+            {
+                continue; // this event already applied — owner's re-enables stand
+            }
+            let skill_names: Vec<String> = record
+                .parts
+                .keys()
+                .filter_map(|p| p.strip_prefix("skill:").map(str::to_string))
+                .collect();
+            for name in &skill_names {
+                let _ = crate::tools::bot_skills::set_custom_skill_enabled(
+                    &record.bot_id, name, false,
+                );
+            }
+            let routine_names: Vec<String> = record
+                .parts
+                .keys()
+                .filter_map(|p| p.strip_prefix("routine:").map(str::to_string))
+                .collect();
+            if !routine_names.is_empty() {
+                let jobs = crate::tools::cron::list_jobs_at(&home, Some(&record.bot_id));
+                for job in &jobs {
+                    if job.name.as_ref().is_some_and(|n| routine_names.contains(n)) {
+                        let _ = crate::tools::cron::update_job_at(
+                            &home,
+                            &job.id,
+                            &crate::tools::cron::CronJobPatch {
+                                paused: Some(true),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+            }
+            record.withdrawal_applied = Some(WithdrawalApplied {
+                hash,
+                reason: entry.reason.clone(),
+                at: now_secs(),
+            });
+            changed = true;
+        }
+    }
+    if changed {
+        if let Err(e) = save_installs(&file) {
+            eprintln!("[boom-core] withdrawal sweep save failed: {e}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Updates (§9)
+// ---------------------------------------------------------------------------
+
+/// The newer index entry for an install record, when the catalog
+/// now carries a strictly greater version.
+pub fn pending_update_entry(record: &InstallRecord) -> Option<BotIndexEntry> {
+    let entry = cached_entry(&record.key)?;
+    let new = parse_semver(&entry.version)?;
+    let old = parse_semver(&record.version)?;
+    (new > old).then_some(entry)
+}
+
+/// Release-side part hashes of a package — the `r` values an
+/// update would move to.
+fn release_part_hashes(pkg: &BotPackage) -> std::collections::BTreeMap<String, String> {
+    let mut parts = std::collections::BTreeMap::new();
+    parts.insert("instructions".to_string(), hash_text(&pkg.instructions));
+    parts.insert(
+        "display".to_string(),
+        display_part_hash(&pkg.name, &pkg.description, &pkg.avatar_variant, &pkg.avatar_color),
+    );
+    parts.insert(
+        "denied_tools".to_string(),
+        denied_part_hash(&pkg.denied_tools),
+    );
+    for skill in &pkg.skills {
+        parts.insert(format!("skill:{}", skill.name), hash_text(&skill.skill_md));
+    }
+    for routine in &pkg.routines {
+        parts.insert(
+            format!("routine:{}", routine.name),
+            package_routine_hash(routine),
+        );
+    }
+    parts
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PartDecision {
+    /// Publisher changed it, user didn't → take the new release.
+    Apply,
+    /// Nothing to do (publisher didn't change it).
+    Unchanged,
+    /// Publisher changed it but the user edited it → keep local.
+    KeptUserEdit,
+    /// Only in the new release.
+    New,
+    /// Only in the install record (removed upstream).
+    Removed,
+}
+
+fn decide_part(
+    stamp: Option<&PartStamp>,
+    release_hash: Option<&String>,
+    current: Option<&String>,
+) -> PartDecision {
+    match (stamp, release_hash) {
+        (None, Some(_)) => PartDecision::New,
+        (Some(_), None) => PartDecision::Removed,
+        (Some(stamp), Some(new_r)) => {
+            if *new_r == stamp.r {
+                PartDecision::Unchanged
+            } else if current.map(String::as_str) == Some(stamp.w.as_str()) {
+                PartDecision::Apply
+            } else {
+                PartDecision::KeptUserEdit
+            }
+        }
+        (None, None) => PartDecision::Unchanged,
+    }
+}
+
+/// Whether a routine job is currently switched ON by its owner
+/// (the panel's switch: enabled and not paused).
+fn routine_is_on(job: &crate::tools::cron::CronJob) -> bool {
+    job.enabled && !job.paused
+}
+
+fn skill_is_enabled(bot_id: &str, name: &str) -> bool {
+    crate::tools::bot_skills::list_custom_skills(bot_id)
+        .iter()
+        .find(|s| s.name == name)
+        .map(|s| s.enabled)
+        .unwrap_or(false)
+}
+
+/// The per-part preview behind the update dialog (§9): computed
+/// from the verified new package, the provenance stamps, and the
+/// live local hashes — no state changes.
+pub async fn marketplace_update_preview(
+    storage: &dyn crate::server::state::Storage,
+    bot_id: &str,
+) -> Result<Value, String> {
+    let record = install_record_for_bot(bot_id)
+        .ok_or_else(|| "this bot was not installed from the marketplace".to_string())?;
+    let entry = pending_update_entry(&record)
+        .ok_or_else(|| "no update is available for this bot".to_string())?;
+    let pkg = get_package(&entry).await?;
+    let release = release_part_hashes(&pkg);
+    let home = boom_home_dir();
+    let mut parts: Vec<Value> = Vec::new();
+    let mut all: std::collections::BTreeSet<String> = Default::default();
+    all.extend(release.keys().cloned());
+    all.extend(record.parts.keys().cloned());
+    for part in all {
+        let stamp = record.parts.get(&part);
+        let new_r = release.get(&part);
+        let current = current_part_hash(storage, &home, bot_id, &part);
+        let decision = decide_part(stamp, new_r, current.as_ref());
+        let status = match decision {
+            PartDecision::Apply => "apply",
+            PartDecision::Unchanged => "unchanged",
+            PartDecision::KeptUserEdit => "kept_user_edit",
+            PartDecision::New => "new",
+            PartDecision::Removed => "removed",
+        };
+        parts.push(json!({
+            "part": part,
+            "status": status,
+            "publisher_changed": stamp.is_some() && new_r.is_some() && new_r != stamp.map(|s| &s.r),
+            "user_edited": stamp.is_some() && current.as_ref() != stamp.map(|s| &s.w),
+        }));
+    }
+    Ok(json!({
+        "key": record.key,
+        "from_version": record.version,
+        "to_version": entry.version,
+        "parts": parts,
+    }))
+}
+
+/// Apply an update (§9): the new package is fetched, verified,
+/// and rescanned first (a Block finding refuses the whole
+/// update); then each part follows the table — publisher-changed
+/// AND user-untouched parts move, edited parts are kept and
+/// reported, switch states are never changed by an update, new
+/// skills arrive disabled, and parts removed upstream are
+/// disabled + flagged when the owner had them on, removed when
+/// they never did.
+pub async fn apply_marketplace_update(
+    storage: &dyn crate::server::state::Storage,
+    bot_id: &str,
+) -> Result<Value, String> {
+    let mut record = install_record_for_bot(bot_id)
+        .ok_or_else(|| "this bot was not installed from the marketplace".to_string())?;
+    let entry = pending_update_entry(&record)
+        .ok_or_else(|| "no update is available for this bot".to_string())?;
+    let raw = get_package_raw(&entry).await?;
+    let pkg = parse_bot_package(&raw)?;
+    let (handle, slug) = split_listing_key(&entry.key)
+        .ok_or_else(|| format!("bad listing key {}", entry.key))?;
+    if pkg.key != slug || pkg.author.handle != handle || pkg.version != entry.version {
+        return Err("package identity does not match its index entry".to_string());
+    }
+    let findings = scan_package(&pkg, &raw);
+    let blocks: Vec<String> = findings
+        .iter()
+        .filter(|f| f.severity == crate::tools::bot_skills::FindingSeverity::Block)
+        .map(|f| f.label.clone())
+        .collect();
+    if !blocks.is_empty() {
+        return Err(format!(
+            "update refused by the safety scan: {}",
+            blocks.join("; ")
+        ));
+    }
+    if storage.get_bot(bot_id).is_none() {
+        return Err("the installed bot no longer exists".to_string());
+    }
+
+    let home = boom_home_dir();
+    let release = release_part_hashes(&pkg);
+    let mut applied: Vec<String> = Vec::new();
+    let mut skipped: Vec<Value> = Vec::new();
+    let mut flagged: Vec<String> = Vec::new();
+
+    // -- Scalar parts (instructions / display / denied_tools) --
+    for part in ["instructions", "display", "denied_tools"] {
+        let stamp = record.parts.get(part).cloned();
+        let new_r = release.get(part);
+        let current = current_part_hash(storage, &home, bot_id, part);
+        match decide_part(stamp.as_ref(), new_r, current.as_ref()) {
+            PartDecision::Apply => {
+                let patch = match part {
+                    "instructions" => json!({ "system_prompt": pkg.instructions }),
+                    "display" => json!({
+                        "name": pkg.name,
+                        "description": pkg.description,
+                        "avatar_variant": pkg.avatar_variant,
+                        "avatar_color": pkg.avatar_color,
+                    }),
+                    _ => json!({ "denied_tools": pkg.denied_tools }),
+                };
+                let patch_map = patch
+                    .as_object()
+                    .cloned()
+                    .ok_or_else(|| "internal: patch is not an object".to_string())?;
+                storage
+                    .update_bot(bot_id, &patch_map)
+                    .map_err(|e| format!("update bot part {part}: {e:?}"))?;
+                record.parts.insert(
+                    part.to_string(),
+                    PartStamp {
+                        r: new_r.cloned().unwrap_or_default(),
+                        w: new_r.cloned().unwrap_or_default(),
+                    },
+                );
+                applied.push(part.to_string());
+            }
+            PartDecision::KeptUserEdit => {
+                skipped.push(json!({ "part": part, "reason": "edited locally" }));
+            }
+            _ => {}
+        }
+    }
+
+    // -- Skills --
+    let source_label = format!("marketplace:{}@{}", record.key, pkg.version);
+    for skill in &pkg.skills {
+        let part = format!("skill:{}", skill.name);
+        let stamp = record.parts.get(&part).cloned();
+        let new_r = release.get(&part);
+        let current = current_part_hash(storage, &home, bot_id, &part);
+        match decide_part(stamp.as_ref(), new_r, current.as_ref()) {
+            PartDecision::New => {
+                install_one_skill(bot_id, skill, &source_label)?;
+                record.parts.insert(
+                    part.clone(),
+                    PartStamp {
+                        r: hash_text(&skill.skill_md),
+                        w: hash_text(&skill.skill_md),
+                    },
+                );
+                applied.push(part);
+            }
+            PartDecision::Apply => {
+                let was_enabled = skill_is_enabled(bot_id, &skill.name);
+                let _ = crate::tools::bot_skills::remove_custom_skill(bot_id, &skill.name);
+                install_one_skill(bot_id, skill, &source_label)?;
+                if was_enabled {
+                    crate::tools::bot_skills::set_custom_skill_enabled(bot_id, &skill.name, true)
+                        .map_err(|e| format!("restore skill '{}' state: {e}", skill.name))?;
+                }
+                record.parts.insert(
+                    part.clone(),
+                    PartStamp {
+                        r: hash_text(&skill.skill_md),
+                        w: hash_text(&skill.skill_md),
+                    },
+                );
+                applied.push(part);
+            }
+            PartDecision::KeptUserEdit => {
+                skipped.push(json!({ "part": part, "reason": "edited locally" }));
+            }
+            _ => {}
+        }
+    }
+    // Skills removed upstream.
+    let removed_skills: Vec<String> = record
+        .parts
+        .keys()
+        .filter(|p| {
+            p.starts_with("skill:")
+                && !pkg.skills.iter().any(|s| format!("skill:{}", s.name) == **p)
+        })
+        .cloned()
+        .collect();
+    for part in removed_skills {
+        let name = part.trim_start_matches("skill:").to_string();
+        let exists = crate::tools::bot_skills::list_custom_skills(bot_id)
+            .iter()
+            .any(|s| s.name == name);
+        if exists && skill_is_enabled(bot_id, &name) {
+            // Had it on: switch off + flag, never delete (§9).
+            crate::tools::bot_skills::set_custom_skill_enabled(bot_id, &name, false)
+                .map_err(|e| format!("disable removed skill '{name}': {e}"))?;
+            flagged.push(part.clone());
+        } else if exists {
+            let _ = crate::tools::bot_skills::remove_custom_skill(bot_id, &name);
+            applied.push(part.clone());
+        }
+        record.parts.remove(&part);
+    }
+
+    // -- Routines --
+    let now_ms = now_secs() * 1000;
+    for routine in &pkg.routines {
+        let part = format!("routine:{}", routine.name);
+        let stamp = record.parts.get(&part).cloned();
+        let new_r = release.get(&part);
+        let current = current_part_hash(storage, &home, bot_id, &part);
+        match decide_part(stamp.as_ref(), new_r, current.as_ref()) {
+            PartDecision::New => {
+                let job = create_package_routine(&home, bot_id, routine, now_ms)?;
+                record.parts.insert(
+                    part.clone(),
+                    PartStamp {
+                        r: package_routine_hash(routine),
+                        w: job_routine_hash(&job),
+                    },
+                );
+                applied.push(part);
+            }
+            PartDecision::Apply => {
+                let old = crate::tools::cron::list_jobs_at(&home, Some(bot_id))
+                    .into_iter()
+                    .find(|j| j.name.as_deref() == Some(routine.name.as_str()));
+                let (was_on, old_mode) = match &old {
+                    Some(j) => (routine_is_on(j), j.accept_mode),
+                    None => (false, crate::tools::cron::AcceptMode::Auto),
+                };
+                if let Some(j) = &old {
+                    let _ = crate::tools::cron::remove_job_at(&home, &j.id);
+                }
+                let job = create_package_routine(&home, bot_id, routine, now_ms)?;
+                if job.trigger.is_some() {
+                    let _ = crate::tools::cron::set_accept_mode_at(&home, &job.id, old_mode);
+                }
+                if was_on {
+                    let _ = crate::tools::cron::update_job_at(
+                        &home,
+                        &job.id,
+                        &crate::tools::cron::CronJobPatch {
+                            paused: Some(false),
+                            ..Default::default()
+                        },
+                    );
+                }
+                let current_job = crate::tools::cron::list_jobs_at(&home, Some(bot_id))
+                    .into_iter()
+                    .find(|j| j.id == job.id)
+                    .unwrap_or(job);
+                record.parts.insert(
+                    part.clone(),
+                    PartStamp {
+                        r: package_routine_hash(routine),
+                        w: job_routine_hash(&current_job),
+                    },
+                );
+                applied.push(part);
+            }
+            PartDecision::KeptUserEdit => {
+                skipped.push(json!({ "part": part, "reason": "edited locally" }));
+            }
+            _ => {}
+        }
+    }
+    // Routines removed upstream (mirror of the skill rule).
+    let removed_routines: Vec<String> = record
+        .parts
+        .keys()
+        .filter(|p| {
+            p.starts_with("routine:")
+                && !pkg.routines.iter().any(|r| format!("routine:{}", r.name) == **p)
+        })
+        .cloned()
+        .collect();
+    for part in removed_routines {
+        let name = part.trim_start_matches("routine:").to_string();
+        let job = crate::tools::cron::list_jobs_at(&home, Some(bot_id))
+            .into_iter()
+            .find(|j| j.name.as_deref() == Some(name.as_str()));
+        if let Some(job) = job {
+            if routine_is_on(&job) {
+                crate::tools::cron::update_job_at(
+                    &home,
+                    &job.id,
+                    &crate::tools::cron::CronJobPatch {
+                        paused: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| format!("pause removed routine '{name}': {e}"))?;
+                flagged.push(part.clone());
+            } else {
+                let _ = crate::tools::cron::remove_job_at(&home, &job.id);
+                applied.push(part.clone());
+            }
+        }
+        record.parts.remove(&part);
+    }
+
+    record.version = entry.version.clone();
+    record.package_sha256 = entry.sha256.clone();
+    record.last_update_check = Some(now_secs());
+    upsert_install_record(record);
+    Ok(json!({
+        "applied": applied,
+        "skipped": skipped,
+        "flagged": flagged,
+        "version": entry.version,
+    }))
+}
+
+/// Install one bundled skill through the staged pipeline (lands
+/// disabled, provenance-stamped) — shared by install and update.
+fn install_one_skill(bot_id: &str, skill: &BundledSkill, source_label: &str) -> Result<(), String> {
+    let bundle = crate::tools::bot_skills::SkillBundle {
+        folder_name: Some(skill.name.clone()),
+        files: vec![crate::tools::bot_skills::BundleFile {
+            path: "SKILL.md".to_string(),
+            content: skill.skill_md.as_bytes().to_vec(),
+        }],
+        skipped: vec![],
+    };
+    let outcome = crate::tools::bot_skills::stage_preview(
+        bot_id,
+        vec![bundle],
+        source_label,
+        &crate::security::secret_shield::shield(),
+    );
+    if !outcome.rejected.is_empty() {
+        let labels: Vec<String> = outcome
+            .rejected
+            .iter()
+            .flat_map(|r| r.findings.iter().map(|f| f.label.clone()))
+            .collect();
+        return Err(format!(
+            "skill '{}' refused: {}",
+            skill.name,
+            labels.join("; ")
+        ));
+    }
+    let preview_id = outcome
+        .preview_id
+        .ok_or_else(|| format!("skill '{}' produced no staged preview", skill.name))?;
+    crate::tools::bot_skills::install_staged(bot_id, &preview_id, &skill.name)
+        .map_err(|e| format!("install skill '{}': {e}", skill.name))?;
+    Ok(())
+}
+
+/// Create one package routine (switched off; Observe for event
+/// triggers) — shared by install and update.
+fn create_package_routine(
+    home: &std::path::Path,
+    bot_id: &str,
+    routine: &PackageRoutine,
+    now_ms: i64,
+) -> Result<crate::tools::cron::CronJob, String> {
+    let trigger = routine.trigger.as_ref().map(|t| {
+        crate::tools::cron::CronTrigger::ChannelMessage {
+            channel: t.channel.clone(),
+            chat_id: None,
+            sender: None,
+            keyword: None,
+            allow_bot_messages: false,
+        }
+    });
+    let job = crate::tools::cron::add_job_paused_at(
+        home,
+        bot_id,
+        Some(&routine.name),
+        &routine.prompt,
+        routine.schedule.clone(),
+        trigger,
+        now_ms,
+    )
+    .map_err(|e| format!("create routine '{}': {e}", routine.name))?;
+    if job.trigger.is_some() {
+        crate::tools::cron::set_accept_mode_at(
+            home,
+            &job.id,
+            crate::tools::cron::AcceptMode::Observe,
+        )
+        .map_err(|e| format!("set routine '{}' observe mode: {e}", routine.name))?;
+    }
+    Ok(job)
+}
+
+// ---------------------------------------------------------------------------
+// Bot-panel marketplace info + update handlers (§9)
+// ---------------------------------------------------------------------------
+
+/// `GET /api/bots/{id}/marketplace` — provenance + pending update
+/// + withdrawal state for one bot, for its panel.
+pub async fn get_bot_marketplace(
+    State(_state): State<AppState>,
+    axum::extract::Path(bot_id): axum::extract::Path<String>,
+) -> Result<AxumJson<Value>, ApiError> {
+    let Some(mut record) = install_record_for_bot(&bot_id) else {
+        return Ok(AxumJson(json!({ "installed": false })));
+    };
+    record.last_update_check = Some(now_secs());
+    upsert_install_record(record.clone());
+    let update = pending_update_entry(&record);
+    Ok(AxumJson(json!({
+        "installed": true,
+        "key": record.key,
+        "version": record.version,
+        "author_handle": record.author_handle,
+        "installed_at": record.installed_at,
+        "update_available": update.map(|e| e.version),
+        "withdrawal": record.withdrawal_applied.map(|w| json!({
+            "reason": w.reason,
+            "at": w.at,
+        })),
+    })))
+}
+
+/// `GET /api/bots/{id}/marketplace-update` — the per-part preview
+/// for the update confirmation dialog.
+pub async fn get_bot_marketplace_update(
+    State(state): State<AppState>,
+    axum::extract::Path(bot_id): axum::extract::Path<String>,
+) -> Result<AxumJson<Value>, ApiError> {
+    let preview = marketplace_update_preview(state.storage.as_ref(), &bot_id)
+        .await
+        .map_err(ApiError::bad_request)?;
+    Ok(AxumJson(preview))
+}
+
+/// `POST /api/bot-templates/apply-update` `{bot_id}` — apply a
+/// pending marketplace update under the §9 per-part rule.
+pub async fn apply_bot_marketplace_update(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<AxumJson<Value>, ApiError> {
+    let bot_id = body
+        .get("bot_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::bad_request("bot_id is required"))?
+        .to_string();
+    let result = apply_marketplace_update(state.storage.as_ref(), &bot_id)
+        .await
+        .map_err(ApiError::bad_request)?;
+    Ok(AxumJson(result))
 }
 
 #[cfg(test)]
@@ -2382,13 +2938,15 @@ mod tests {
         assert!(!skills[0].enabled, "bundled skill must arrive disabled");
         assert_eq!(skills[0].source, "marketplace:gh-tester/fullbot@1.0.0");
 
-        // Routines: present, disabled; the triggered one observes.
+        // Routines: present and switched off the way the Routines
+        // panel switches things (enabled + paused); the triggered
+        // one observes.
         let home = boom_home_dir();
         let jobs = crate::tools::cron::list_jobs_at(&home, Some(&bot.id));
         assert_eq!(jobs.len(), 2);
         for job in &jobs {
-            assert!(!job.enabled, "routine '{}' must arrive disabled", job.name.as_deref().unwrap_or(""));
-            assert!(!job.paused);
+            assert!(job.enabled, "routine '{}' must be enabled (panel-switchable)", job.name.as_deref().unwrap_or(""));
+            assert!(job.paused, "routine '{}' must arrive paused", job.name.as_deref().unwrap_or(""));
         }
         let triggered = jobs
             .iter()
@@ -2654,6 +3212,229 @@ mod tests {
         );
         // And no export was recorded for the poisoned template.
         assert!(!load_cache().exports.contains_key("user-poisoned-1"));
+    }
+
+    // -- Updates + withdrawal (W5) ------------------------------------
+
+    /// Refresh the cache from a one-package fixture catalog with
+    /// a caller-supplied blocklist payload.
+    async fn refresh_fixture(pkg: &BotPackage, handle: &str, blocklist_json: &str) {
+        let pkg_raw = serde_json::to_string_pretty(pkg).unwrap();
+        let sha = sha256_hex(pkg_raw.as_bytes());
+        let routes = std::sync::Arc::new(std::sync::Mutex::new(HashMap::from([
+            ("/bots.json".to_string(), index_for(handle, pkg, &sha)),
+            ("/blocklist.json".to_string(), blocklist_json.to_string()),
+            (format!("/packages/{handle}/{}.json", pkg.key), pkg_raw),
+        ])));
+        let port = fixture_server(routes);
+        std::env::set_var(
+            "BOOM_CATALOG_BASE_URL",
+            format!("http://127.0.0.1:{port}"),
+        );
+        let report = refresh_bot_catalog().await;
+        assert!(report.ok, "refresh errors: {:?}", report.errors);
+    }
+
+    const EMPTY_BLOCKLIST: &str =
+        "{\"version\": 1, \"packages\": [], \"url_patterns\": [], \"bots\": []}";
+
+    fn fullbot_package_v2() -> BotPackage {
+        let mut pkg = fullbot_package();
+        pkg.version = "2.0.0".to_string();
+        pkg.instructions = "You are FullBot, version two.".to_string();
+        pkg.denied_tools = vec!["shell_run".to_string(), "file_write".to_string()];
+        pkg.skills = vec![
+            BundledSkill {
+                name: "price-watch".to_string(),
+                skill_md: "---\nname: price-watch\ndescription: Watches prices and notes changes.\n---\nCheck the NEW price page carefully.\n".to_string(),
+            },
+            BundledSkill {
+                name: "deal-alert".to_string(),
+                skill_md: "---\nname: deal-alert\ndescription: Alerts on deals.\n---\nAlert when a deal appears.\n".to_string(),
+            },
+        ];
+        pkg.routines = vec![PackageRoutine {
+            name: "Daily check".to_string(),
+            prompt: "Check prices NOW, thoroughly.".to_string(),
+            schedule: Some(CronSchedule::DailyAt { time: "09:00".to_string() }),
+            trigger: None,
+        }];
+        pkg
+    }
+
+    #[tokio::test]
+    async fn update_applies_per_part_rule() {
+        let _home = CatalogTestHome::set("http://127.0.0.1:9").await;
+        refresh_fixture(&fullbot_package(), "tester", EMPTY_BLOCKLIST).await;
+        let storage = file_storage();
+        let outcome = install_community_package(&storage, "gh-tester/fullbot")
+            .await
+            .unwrap();
+        let bot_id = outcome.bot.id.clone();
+        let home = boom_home_dir();
+
+        // The owner makes the bot theirs: edits the instructions,
+        // switches the skill ON, switches Daily check ON.
+        storage
+            .update_bot(
+                &bot_id,
+                &serde_json::json!({ "system_prompt": "My own words now." })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap();
+        crate::tools::bot_skills::set_custom_skill_enabled(&bot_id, "price-watch", true).unwrap();
+        let daily = crate::tools::cron::list_jobs_at(&home, Some(&bot_id))
+            .into_iter()
+            .find(|j| j.name.as_deref() == Some("Daily check"))
+            .unwrap();
+        crate::tools::cron::update_job_at(
+            &home,
+            &daily.id,
+            &crate::tools::cron::CronJobPatch {
+                paused: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // v2 lands in the catalog.
+        refresh_fixture(&fullbot_package_v2(), "tester", EMPTY_BLOCKLIST).await;
+        let preview = marketplace_update_preview(&storage, &bot_id).await.unwrap();
+        let status_of = |part: &str| {
+            preview["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["part"] == part)
+                .unwrap_or_else(|| panic!("no preview row for {part}"))["status"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(status_of("instructions"), "kept_user_edit");
+        assert_eq!(status_of("denied_tools"), "apply");
+        assert_eq!(status_of("skill:price-watch"), "apply");
+        assert_eq!(status_of("skill:deal-alert"), "new");
+        assert_eq!(status_of("routine:Daily check"), "apply");
+        assert_eq!(status_of("routine:Chat watch"), "removed");
+
+        let result = apply_marketplace_update(&storage, &bot_id).await.unwrap();
+        // The edited instructions are kept, and reported as skipped.
+        let bot = storage.get_bot(&bot_id).unwrap();
+        assert_eq!(bot.system_prompt, "My own words now.");
+        assert!(
+            result["skipped"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["part"] == "instructions"),
+            "skipped must name instructions: {result}"
+        );
+        // denied_tools moved in both directions' visibility: applied.
+        assert_eq!(bot.denied_tools, vec!["shell_run".to_string(), "file_write".to_string()]);
+        // The untouched skill updated AND kept its on state.
+        let skill_text = std::fs::read_to_string(
+            crate::tools::bot_skills::bot_skills_root(&bot_id)
+                .join("price-watch")
+                .join("SKILL.md"),
+        )
+        .unwrap();
+        assert!(skill_text.contains("NEW price page"));
+        assert!(skill_is_enabled(&bot_id, "price-watch"));
+        // The new skill arrived disabled.
+        assert!(!skill_is_enabled(&bot_id, "deal-alert"));
+        let skills = crate::tools::bot_skills::list_custom_skills(&bot_id);
+        assert!(skills.iter().any(|s| s.name == "deal-alert" && !s.enabled));
+        // Daily check: new prompt, still ON. Chat watch: removed
+        // upstream and never switched on → job removed.
+        let jobs = crate::tools::cron::list_jobs_at(&home, Some(&bot_id));
+        let daily = jobs
+            .iter()
+            .find(|j| j.name.as_deref() == Some("Daily check"))
+            .unwrap();
+        assert_eq!(daily.prompt, "Check prices NOW, thoroughly.");
+        assert!(routine_is_on(daily), "an update never changes switch states");
+        assert!(
+            !jobs.iter().any(|j| j.name.as_deref() == Some("Chat watch")),
+            "never-enabled removed routine must be removed"
+        );
+        // The record advanced; the kept part's stamps did not.
+        let record = install_record_for_bot(&bot_id).unwrap();
+        assert_eq!(record.version, "2.0.0");
+        assert_eq!(
+            record.parts["instructions"].r,
+            hash_text("You are FullBot."),
+            "kept part keeps its old release stamp"
+        );
+        assert_eq!(
+            record.parts["denied_tools"].r,
+            record.parts["denied_tools"].w,
+            "applied part advances both stamps"
+        );
+        assert!(!record.parts.contains_key("routine:Chat watch"));
+    }
+
+    #[tokio::test]
+    async fn withdrawal_defangs_once_per_event() {
+        let _home = CatalogTestHome::set("http://127.0.0.1:9").await;
+        refresh_fixture(&fullbot_package(), "tester", EMPTY_BLOCKLIST).await;
+        let storage = file_storage();
+        let outcome = install_community_package(&storage, "gh-tester/fullbot")
+            .await
+            .unwrap();
+        let bot_id = outcome.bot.id.clone();
+        let home = boom_home_dir();
+        // Owner switches things on.
+        crate::tools::bot_skills::set_custom_skill_enabled(&bot_id, "price-watch", true).unwrap();
+        let daily = crate::tools::cron::list_jobs_at(&home, Some(&bot_id))
+            .into_iter()
+            .find(|j| j.name.as_deref() == Some("Daily check"))
+            .unwrap();
+        crate::tools::cron::update_job_at(
+            &home,
+            &daily.id,
+            &crate::tools::cron::CronJobPatch {
+                paused: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // The catalog withdraws the listing; the refresh learns it.
+        let blocklist1 = "{\"version\": 1, \"packages\": [], \"url_patterns\": [], \"bots\": [{\"key\": \"gh-tester/fullbot\", \"reason\": \"Publisher asked to remove this listing.\"}]}";
+        refresh_fixture(&fullbot_package(), "tester", blocklist1).await;
+        assert!(!skill_is_enabled(&bot_id, "price-watch"), "skill must be switched off");
+        let daily = crate::tools::cron::list_jobs_at(&home, Some(&bot_id))
+            .into_iter()
+            .find(|j| j.name.as_deref() == Some("Daily check"))
+            .unwrap();
+        assert!(daily.paused, "routine must be paused");
+        let bot = storage.get_bot(&bot_id).unwrap();
+        assert_eq!(bot.system_prompt, "You are FullBot.", "the bot and its instructions are never touched");
+        let record = install_record_for_bot(&bot_id).unwrap();
+        let applied = record.withdrawal_applied.clone().unwrap();
+        assert_eq!(applied.reason, "Publisher asked to remove this listing.");
+        // The listing vanished from the merged views.
+        assert!(community_views(&HashMap::new()).is_empty());
+
+        // The owner re-enables the skill; a re-sweep of the SAME
+        // entry must not defang again.
+        crate::tools::bot_skills::set_custom_skill_enabled(&bot_id, "price-watch", true).unwrap();
+        apply_withdrawal_sweep(Some(&storage));
+        assert!(skill_is_enabled(&bot_id, "price-watch"), "same event must not re-apply");
+
+        // A NEW entry (different reason → different event hash)
+        // applies again.
+        let blocklist2 = "{\"version\": 1, \"packages\": [], \"url_patterns\": [], \"bots\": [{\"key\": \"gh-tester/fullbot\", \"reason\": \"Second withdrawal: impersonation reported.\"}]}";
+        refresh_fixture(&fullbot_package(), "tester", blocklist2).await;
+        assert!(!skill_is_enabled(&bot_id, "price-watch"), "a new event must re-apply");
+        let record = install_record_for_bot(&bot_id).unwrap();
+        assert_eq!(
+            record.withdrawal_applied.unwrap().reason,
+            "Second withdrawal: impersonation reported."
+        );
     }
 
     #[tokio::test]

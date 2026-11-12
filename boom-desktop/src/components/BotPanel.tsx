@@ -36,6 +36,7 @@ import type { AllowedSender } from "../lib/types";
 import { useLanguage } from "../lib/language";
 import { formatSmartTime, formatFullTime } from "../lib/formatTime";
 import { formatReadableUrl, tierLocaleKey } from "../lib/browserDisplay";
+import BotMarketplaceCard from "./BotMarketplaceCard";
 import ShareTemplateDialog from "./ShareTemplateDialog";
 import { BrowserViewPanel, type BrowserViewMode } from "./BrowserViewPanel";
 import { BotAvatar } from "./BotAvatar";
@@ -2869,6 +2870,10 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
 
             {/* Subagent design W3: delegated background work, next to Routines. */}
             <BotSubagents botId={bot.id} />
+
+            {/* Marketplace Đường A W5: provenance / withdrawal /
+                update card — renders only for catalog installs. */}
+            <BotMarketplaceCard botId={bot.id} />
 
             {editing && (
               <>

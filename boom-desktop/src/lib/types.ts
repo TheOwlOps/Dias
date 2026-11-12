@@ -170,6 +170,39 @@ export interface BotTemplate {
 }
 
 /** The stripped-items report of a community export (§6 step 5). */
+/** Per-bot marketplace state (W5): provenance, pending update,
+ * withdrawal notice — GET /api/bots/{id}/marketplace. */
+export interface BotMarketplaceInfo {
+  installed: boolean;
+  key?: string;
+  version?: string;
+  author_handle?: string;
+  installed_at?: number;
+  update_available?: string | null;
+  withdrawal?: { reason: string; at: number } | null;
+}
+
+export interface MarketplaceUpdatePart {
+  part: string;
+  status: string; // apply | unchanged | kept_user_edit | new | removed
+  publisher_changed: boolean;
+  user_edited: boolean;
+}
+
+export interface MarketplaceUpdatePreview {
+  key: string;
+  from_version: string;
+  to_version: string;
+  parts: MarketplaceUpdatePart[];
+}
+
+export interface MarketplaceUpdateResult {
+  applied: string[];
+  skipped: Array<{ part: string; reason: string }>;
+  flagged: string[];
+  version: string;
+}
+
 export interface BotPackageExportReport {
   skills_included: number;
   routines_included: number;
