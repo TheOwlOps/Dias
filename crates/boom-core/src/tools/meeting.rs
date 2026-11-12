@@ -1,0 +1,1430 @@
+//! `meeting_join` / `meeting_status` / `meeting_leave` — the bot
+//! attends a web meeting (Google Meet first-class; Zoom / Teams web
+//! clients best-effort) in its OWN real browser profile and takes
+//! notes from what appears on screen.
+//!
+//! How it works:
+//! * `meeting_join` opens the meeting URL in the calling bot's
+//!   browser, walks the platform's pre-join flow deterministically
+//!   (continue without mic/camera when the browser blocks them, keep
+//!   mic + camera OFF, fill the guest name as "Boom Bot" when the
+//!   platform demands one, click Join / Ask to join), then — the
+//!   moment the bot is actually inside — posts a visible disclosure
+//!   message into the meeting chat and tries to switch captions on.
+//! * A background watch task then polls a browser snapshot every
+//!   [`POLL_SECS`] and harvests the NEW on-screen lines (live captions
+//!   and chat share the snapshot text; see [`harvest_new_lines`]) into
+//!   the session's note lines until the meeting ends, the watch has
+//!   failed repeatedly, or [`MAX_WATCH_SECS`] elapses.
+//! * `meeting_leave` stops the watch, clicks Leave when still inside,
+//!   and compiles the notes file (transcript/chat lines in order,
+//!   questions seen, method + consent disclosure) into the bot's
+//!   workspace. Summarising those notes into a summary + action items
+//!   is the model's job in its reply — the `meeting-join-notes` skill
+//!   carries that procedure; this module only gathers honest evidence.
+//!
+//! Guardrails (by design, do not relax):
+//! * The bot joins ONLY the exact link in this call — the owner hands
+//!   it over for that occasion. Nothing here reads a calendar or
+//!   auto-joins anything.
+//! * The bot never records audio or video and never unmutes itself:
+//!   it reads captions + chat text only, and the first chat message it
+//!   sends is the consent disclosure ([`CONSENT_MESSAGE`]).
+//! * Browser action permissions apply exactly as for the browser
+//!   tools: `visit` gates the open, `submit` gates the disclosure
+//!   post (it is a form submit like any other).
+//! * A platform that walls the bot (sign-in required, host admission
+//!   never granted, changed web UI) yields an honest status, never a
+//!   fabricated attendance record.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::task::AbortHandle;
+
+use super::browser::{check_permission, manager, resolve_bot_id};
+use super::{req_str, schema_of, Tool, ToolError};
+use crate::server::state::boom_home_dir;
+
+/// Seconds between watch polls of the meeting tab.
+const POLL_SECS: u64 = 20;
+/// Hard cap on one watched meeting: 4 hours.
+const MAX_WATCH_SECS: i64 = 4 * 60 * 60;
+/// Consecutive snapshot failures before the watch gives up and marks
+/// the session interrupted (the tab/browser is gone or unreachable).
+const MAX_WATCH_FAILURES: u32 = 5;
+/// Guest display name used when a platform requires a name before
+/// joining and the bot's signed-in account does not provide one. The
+/// name itself discloses that this participant is a bot.
+pub const GUEST_NAME: &str = "Boom Bot (note-taker)";
+/// The disclosure posted into the meeting chat as the bot's first
+/// message once it is inside. Wording is deliberately precise: the
+/// bot reads captions + chat, records no audio/video, and any
+/// participant can have it removed via the owner.
+pub const CONSENT_MESSAGE: &str = "Hi everyone — I'm Boom Bot, an AI note-taker joining at my owner's request. \
+I read the live captions and this chat to take notes; I do not record audio or video, and my microphone and camera stay off. \
+If you'd like me to leave, just say so here or ask my owner.";
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Platform + join-state classification (pure, fixture-tested)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MeetingPlatform {
+    Meet,
+    Zoom,
+    Teams,
+}
+
+impl MeetingPlatform {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MeetingPlatform::Meet => "meet",
+            MeetingPlatform::Zoom => "zoom",
+            MeetingPlatform::Teams => "teams",
+        }
+    }
+}
+
+/// The platform serving a meeting URL, from its host. Only the three
+/// web clients this slice knows how to walk are accepted.
+pub fn platform_for_url(url: &str) -> Option<MeetingPlatform> {
+    let after_scheme = url.split("://").nth(1).unwrap_or(url);
+    let host = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split('@')
+        .last()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match host.as_str() {
+        "meet.google.com" => Some(MeetingPlatform::Meet),
+        "zoom.us" => Some(MeetingPlatform::Zoom),
+        "teams.microsoft.com" | "teams.live.com" => Some(MeetingPlatform::Teams),
+        h if h.ends_with(".zoom.us") => Some(MeetingPlatform::Zoom),
+        _ => None,
+    }
+}
+
+/// Where the bot's browser currently sits in the join flow, read off a
+/// snapshot. Classification order matters: terminal and in-meeting
+/// signals win over lobby text that may still be on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinState {
+    /// Lobby / pre-join screen (name field, mic/cam toggles, Join).
+    PreJoin,
+    /// Asked to join; the host has not let the bot in yet.
+    WaitingAdmission,
+    /// Inside the call (a Leave/End-call control is present).
+    InMeeting,
+    /// The meeting is over or the bot was removed / left.
+    Ended,
+    /// A sign-in wall: the bot's profile is not signed in.
+    SignInRequired,
+    /// The browser blocked mic/camera and offers the
+    /// continue-without-them path.
+    BlockedDevices,
+    /// None of the known shapes matched.
+    Unknown,
+}
+
+fn snapshot_text(snapshot: &Value) -> String {
+    snapshot
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn snapshot_url(snapshot: &Value) -> String {
+    snapshot
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Visible label of one snapshot element, whichever field the sidecar
+/// populated (label / text / placeholder / aria-label variants).
+fn element_label(el: &Value) -> String {
+    for key in ["label", "text", "name", "placeholder", "aria_label", "ariaLabel"] {
+        if let Some(s) = el.get(key).and_then(Value::as_str) {
+            if !s.trim().is_empty() {
+                return s.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn element_labels(snapshot: &Value) -> Vec<String> {
+    snapshot
+        .get("elements")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().map(element_label).collect())
+        .unwrap_or_default()
+}
+
+/// First element ref whose label contains any needle (case-insensitive).
+pub fn find_ref(snapshot: &Value, needles: &[&str]) -> Option<String> {
+    let elements = snapshot.get("elements").and_then(Value::as_array)?;
+    for el in elements {
+        let label = element_label(el).to_ascii_lowercase();
+        if label.is_empty() {
+            continue;
+        }
+        if needles.iter().any(|n| label.contains(n)) {
+            if let Some(r) = el.get("ref").and_then(Value::as_str) {
+                return Some(r.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn classify_snapshot(platform: MeetingPlatform, snapshot: &Value) -> JoinState {
+    let text = snapshot_text(snapshot).to_ascii_lowercase();
+    let url = snapshot_url(snapshot).to_ascii_lowercase();
+    let labels: Vec<String> = element_labels(snapshot)
+        .iter()
+        .map(|l| l.to_ascii_lowercase())
+        .collect();
+    let has_label = |needles: &[&str]| {
+        labels
+            .iter()
+            .any(|l| needles.iter().any(|n| l.contains(n)))
+    };
+    let text_has = |needles: &[&str]| needles.iter().any(|n| text.contains(n));
+
+    // Sign-in wall first among equals: a signed-out Meet visit lands
+    // on accounts.google.com before any lobby text exists.
+    if url.contains("accounts.google.com") || url.contains("/signin") {
+        return JoinState::SignInRequired;
+    }
+    if text_has(&[
+        "you left the meeting",
+        "you've left the meeting",
+        "you have left the meeting",
+        "return to home screen",
+        "the meeting has ended",
+        "this meeting has been ended",
+        "meeting has ended",
+    ]) {
+        return JoinState::Ended;
+    }
+    if has_label(&["leave call", "end call", "leave meeting", "leave the meeting"]) {
+        return JoinState::InMeeting;
+    }
+    if text_has(&[
+        "when someone lets you in",
+        "waiting to be let in",
+        "waiting for the host",
+        "please wait, the meeting host will let you in",
+        "the host will let you in soon",
+        "waiting room",
+    ]) {
+        return JoinState::WaitingAdmission;
+    }
+    if text_has(&[
+        "continue without microphone and camera",
+        "camera is blocked",
+        "microphone is blocked",
+        "can't use your microphone or camera",
+    ]) {
+        return JoinState::BlockedDevices;
+    }
+    if matches!(platform, MeetingPlatform::Meet)
+        && text_has(&["sign in to join", "to join, sign in", "sign in with your google account"])
+    {
+        return JoinState::SignInRequired;
+    }
+    if has_label(&["join now", "ask to join", "join meeting", "join call"])
+        || text_has(&["ready to join", "what's your name", "enter your name"])
+    {
+        return JoinState::PreJoin;
+    }
+    JoinState::Unknown
+}
+
+/// Refs to click so mic + camera end up OFF on a pre-join screen. A
+/// toggle labelled "Turn off microphone/camera" is currently ON (the
+/// label names the action it performs); "Turn on …" means already
+/// off and is left alone.
+pub fn mute_click_refs(snapshot: &Value) -> Vec<String> {
+    let mut refs = Vec::new();
+    if let Some(elements) = snapshot.get("elements").and_then(Value::as_array) {
+        for el in elements {
+            let label = element_label(el).to_ascii_lowercase();
+            if label.contains("turn off microphone") || label.contains("turn off camera") {
+                if let Some(r) = el.get("ref").and_then(Value::as_str) {
+                    refs.push(r.to_string());
+                }
+            }
+        }
+    }
+    refs
+}
+
+/// The guest-name field on a pre-join screen, when it is present and
+/// empty (a signed-in account pre-fills it and it must not be
+/// overwritten).
+pub fn empty_name_field_ref(snapshot: &Value) -> Option<String> {
+    let elements = snapshot.get("elements").and_then(Value::as_array)?;
+    for el in elements {
+        let label = element_label(el).to_ascii_lowercase();
+        if !(label.contains("your name") || label.contains("enter your name")) {
+            continue;
+        }
+        let value = el.get("value").and_then(Value::as_str).unwrap_or("");
+        if value.trim().is_empty() {
+            if let Some(r) = el.get("ref").and_then(Value::as_str) {
+                return Some(r.to_string());
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// On-screen line harvesting (pure, fixture-tested)
+// ---------------------------------------------------------------------------
+
+/// UI chrome phrases that appear/disappear between snapshots as the
+/// meeting UI shifts; they are controls and toasts, never spoken or
+/// chatted content, so the harvest drops them.
+const CHROME_PHRASES: &[&str] = &[
+    "turn on captions",
+    "turn off captions",
+    "raise hand",
+    "lower hand",
+    "send a message",
+    "chat with everyone",
+    "leave call",
+    "end call",
+    "join now",
+    "ask to join",
+    "more options",
+    "present now",
+    "add others",
+    "meeting details",
+    "host controls",
+    "call options",
+    "your microphone is off",
+    "your microphone is on",
+    "microphone off",
+    "camera off",
+    "is presenting",
+    "screen sharing",
+    "activities",
+    "participants",
+    "security",
+    "settings",
+    "feedback",
+    "help",
+];
+
+fn normalize_line(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_chrome_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    if line.chars().count() < 2 || line.chars().count() > 400 {
+        return true;
+    }
+    if !line.chars().any(|c| c.is_alphabetic()) {
+        return true; // pure timestamps, counts, icon glyphs
+    }
+    CHROME_PHRASES.iter().any(|p| lower == *p || lower.starts_with(&format!("{p} ")))
+}
+
+/// Lines visible in `next` that were not visible in `prev`, minus UI
+/// chrome — during a meeting these are overwhelmingly new caption
+/// fragments and chat messages. Order is preserved; exact repeats
+/// within the batch collapse.
+pub fn harvest_new_lines(prev: &str, next: &str) -> Vec<String> {
+    let prev_set: HashSet<String> = prev.lines().map(normalize_line).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for raw in next.lines() {
+        let line = normalize_line(raw);
+        if line.is_empty() || prev_set.contains(&line) || !seen.insert(line.clone()) {
+            continue;
+        }
+        if is_chrome_line(&line) {
+            continue;
+        }
+        out.push(line);
+    }
+    out
+}
+
+/// Candidate questions among harvested lines: anything ending in (or
+/// containing) a question mark. Deliberately simple — the model
+/// judges relevance when the owner asks what was raised.
+pub fn questions_from_lines(lines: &[String]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|l| l.contains('?') || l.contains('؟'))
+        .cloned()
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Session store (persisted index + in-memory watch handles)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStatus {
+    Joining,
+    Waiting,
+    Watching,
+    Ended,
+    Left,
+    Interrupted,
+    Failed,
+}
+
+impl SessionStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SessionStatus::Joining => "joining",
+            SessionStatus::Waiting => "waiting",
+            SessionStatus::Watching => "watching",
+            SessionStatus::Ended => "ended",
+            SessionStatus::Left => "left",
+            SessionStatus::Interrupted => "interrupted",
+            SessionStatus::Failed => "failed",
+        }
+    }
+    /// The session is still in (or entering) a meeting.
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self,
+            SessionStatus::Joining | SessionStatus::Waiting | SessionStatus::Watching
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteLine {
+    /// Seconds since the session started when the line was harvested.
+    pub at_secs: i64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeetingSession {
+    pub id: String,
+    pub bot_id: String,
+    pub platform: MeetingPlatform,
+    pub url: String,
+    pub title: String,
+    pub status: SessionStatus,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub consent_posted: bool,
+    /// `None` until a captions control was found either way.
+    pub captions_on: Option<bool>,
+    pub lines: Vec<NoteLine>,
+    pub questions: Vec<String>,
+    pub notes_path: String,
+    pub fail_reason: Option<String>,
+    /// Last snapshot text the harvest diffed against (kept in memory
+    /// only across a restart it resets, which merely re-harvests the
+    /// visible tail once).
+    #[serde(skip)]
+    pub last_text: String,
+}
+
+impl MeetingSession {
+    pub fn payload(&self) -> Value {
+        let now = now_secs();
+        let elapsed = (self.ended_at.unwrap_or(now) - self.started_at).max(0);
+        json!({
+            "session_id": self.id,
+            "bot_id": self.bot_id,
+            "platform": self.platform.as_str(),
+            "url": self.url,
+            "title": self.title,
+            "status": self.status.as_str(),
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+            "elapsed_secs": elapsed,
+            "consent_posted": self.consent_posted,
+            "captions_on": self.captions_on,
+            "note_lines": self.lines.len(),
+            "questions": self.questions,
+            "notes_path": self.notes_path,
+            "fail_reason": self.fail_reason,
+        })
+    }
+}
+
+fn store() -> &'static Mutex<HashMap<String, MeetingSession>> {
+    static STORE: OnceLock<Mutex<HashMap<String, MeetingSession>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(load_index(&boom_home_dir())))
+}
+
+fn handles() -> &'static Mutex<HashMap<String, AbortHandle>> {
+    static HANDLES: OnceLock<Mutex<HashMap<String, AbortHandle>>> = OnceLock::new();
+    HANDLES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn index_path(home: &std::path::Path) -> PathBuf {
+    home.join("meetings.json")
+}
+
+fn load_index(home: &std::path::Path) -> HashMap<String, MeetingSession> {
+    let Ok(raw) = std::fs::read_to_string(index_path(home)) else {
+        return HashMap::new();
+    };
+    let Ok(list) = serde_json::from_str::<Vec<MeetingSession>>(&raw) else {
+        return HashMap::new();
+    };
+    list.into_iter().map(|s| (s.id.clone(), s)).collect()
+}
+
+fn persist_at(home: &std::path::Path) {
+    let snapshot: Vec<MeetingSession> = match store().lock() {
+        Ok(guard) => guard.values().cloned().collect(),
+        Err(_) => return,
+    };
+    if let Ok(body) = serde_json::to_string_pretty(&snapshot) {
+        let tmp = home.join("meetings.json.tmp");
+        if std::fs::write(&tmp, body).is_ok() {
+            let _ = std::fs::rename(&tmp, index_path(home));
+        }
+    }
+}
+
+fn persist() {
+    persist_at(&boom_home_dir());
+}
+
+fn with_session<R>(id: &str, f: impl FnOnce(&mut MeetingSession) -> R) -> Option<R> {
+    let mut guard = store().lock().ok()?;
+    let session = guard.get_mut(id)?;
+    Some(f(session))
+}
+
+fn get_session(id: &str) -> Option<MeetingSession> {
+    store().lock().ok()?.get(id).cloned()
+}
+
+/// Boot reconciliation: a watch task never survives a restart, so any
+/// session the index still calls active is honestly interrupted —
+/// its harvested notes stay on record, nothing pretends to still be
+/// in the meeting. Called from server startup next to the subagent
+/// store warm-up.
+pub fn reconcile_on_boot() {
+    let changed = {
+        let mut guard = match store().lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        let mut changed = false;
+        for session in guard.values_mut() {
+            if session.status.is_active() {
+                session.status = SessionStatus::Interrupted;
+                session.ended_at = Some(now_secs());
+                session.fail_reason = Some(
+                    "the Boom server restarted while the meeting watch was running; \
+                     notes harvested up to the restart were kept"
+                        .to_string(),
+                );
+                changed = true;
+            }
+        }
+        changed
+    };
+    if changed {
+        persist();
+    }
+}
+
+/// All sessions, newest first — read by the unified Tasks view.
+pub fn list_sessions() -> Vec<MeetingSession> {
+    let mut all: Vec<MeetingSession> = match store().lock() {
+        Ok(guard) => guard.values().cloned().collect(),
+        Err(_) => Vec::new(),
+    };
+    all.sort_by_key(|s| -s.started_at);
+    all
+}
+
+fn notes_path_for(bot_id: &str, session_id: &str) -> PathBuf {
+    super::fs::machine_workspace(bot_id)
+        .join("meetings")
+        .join(format!("{session_id}.md"))
+}
+
+/// Compile the session's notes document — the durable artifact the
+/// summary turn (and the owner) reads.
+pub fn compile_notes(session: &MeetingSession) -> String {
+    let fmt_clock = |secs: i64| {
+        let secs = secs.max(0);
+        format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+    };
+    let started = session.started_at;
+    let ended = session.ended_at.unwrap_or(started);
+    let mut out = String::new();
+    out.push_str(&format!(
+        "# Meeting notes — {}\n\n",
+        if session.title.trim().is_empty() {
+            session.url.as_str()
+        } else {
+            session.title.as_str()
+        }
+    ));
+    out.push_str(&format!("- Platform: {}\n", session.platform.as_str()));
+    out.push_str(&format!("- URL: {}\n", session.url));
+    out.push_str(&format!("- Bot: {}\n", session.bot_id));
+    out.push_str(&format!("- Started (unix): {started}\n"));
+    out.push_str(&format!("- Ended (unix): {ended}\n"));
+    out.push_str(&format!("- Duration: {}\n", fmt_clock(ended - started)));
+    out.push_str(&format!(
+        "- Consent disclosure posted in meeting chat: {}\n",
+        if session.consent_posted { "yes" } else { "NO" }
+    ));
+    out.push_str(&format!(
+        "- Captions: {}\n",
+        match session.captions_on {
+            Some(true) => "on",
+            Some(false) => "off (no captions control found)",
+            None => "unknown",
+        }
+    ));
+    out.push_str(
+        "\n> Method: these notes are the new on-screen lines harvested from the meeting's \
+         live captions and chat every 20 seconds. The bot recorded no audio or video. \
+         Caption text can lag, merge, or drop — treat wording as close paraphrase unless \
+         the same text also appears in chat.\n\n",
+    );
+    out.push_str("## Captions & chat lines, in the order they appeared\n\n");
+    if session.lines.is_empty() {
+        out.push_str("_(no lines were harvested — captions may have been off, or the meeting was silent/short)_\n");
+    } else {
+        for line in &session.lines {
+            out.push_str(&format!("[{}] {}\n", fmt_clock(line.at_secs), line.text));
+        }
+    }
+    out.push_str("\n## Questions seen in the harvested lines\n\n");
+    if session.questions.is_empty() {
+        out.push_str("_(none)_\n");
+    } else {
+        for q in &session.questions {
+            out.push_str(&format!("- {q}\n"));
+        }
+    }
+    out
+}
+
+fn write_notes_file(session: &MeetingSession) {
+    let path = PathBuf::from(&session.notes_path);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&path, compile_notes(session));
+}
+
+// ---------------------------------------------------------------------------
+// Browser-driving machinery (join flow, in-meeting setup, watch loop)
+// ---------------------------------------------------------------------------
+
+async fn snap(bot_id: &str) -> Result<Value, ToolError> {
+    manager().call("snapshot", json!({ "bot_id": bot_id })).await
+}
+
+/// Click a ref; the sidecar answers with a fresh snapshot, which we
+/// hand back so callers can chain without an extra snapshot call.
+async fn click(bot_id: &str, reference: &str) -> Result<Value, ToolError> {
+    manager()
+        .call("click", json!({ "ref": reference, "bot_id": bot_id }))
+        .await
+}
+
+async fn fill(bot_id: &str, reference: &str, text: &str, submit: bool) -> Result<Value, ToolError> {
+    manager()
+        .call(
+            "type",
+            json!({ "ref": reference, "text": text, "submit": submit, "bot_id": bot_id }),
+        )
+        .await
+}
+
+fn set_status(id: &str, status: SessionStatus) {
+    with_session(id, |s| s.status = status);
+    persist();
+}
+
+fn fail_session(id: &str, reason: String) {
+    with_session(id, |s| {
+        s.status = SessionStatus::Failed;
+        s.ended_at = Some(now_secs());
+        s.fail_reason = Some(reason);
+    });
+    persist();
+}
+
+/// Captions on (best effort) + the consent disclosure into the
+/// meeting chat (exactly once per session). Runs when the bot first
+/// finds itself inside the meeting — from the join flow, or from the
+/// watch when admission was granted after `meeting_join` returned.
+/// Returns the freshest snapshot seen.
+async fn in_meeting_setup(bot_id: &str, session_id: &str, snapshot: &Value) -> Value {
+    let mut current = snapshot.clone();
+
+    // Captions: an explicit "turn on" control, or already on.
+    let already = get_session(session_id).map(|s| s.captions_on).unwrap_or(None);
+    if already.is_none() {
+        if let Some(r) = find_ref(&current, &["turn off captions"]) {
+            let _ = r; // a "turn off" control exists → captions are on
+            with_session(session_id, |s| s.captions_on = Some(true));
+        } else if let Some(r) = find_ref(&current, &["turn on captions"]) {
+            if let Ok(next) = click(bot_id, &r).await {
+                current = next;
+            }
+            with_session(session_id, |s| s.captions_on = Some(true));
+        }
+    }
+
+    // Consent disclosure — the bot's first chat message, always.
+    let posted = get_session(session_id).map(|s| s.consent_posted).unwrap_or(false);
+    if !posted {
+        // Open the chat panel if it is not open yet: prefer the
+        // element labelled exactly "chat"; fall back to any chat
+        // entry point.
+        let input_present = find_ref(&current, &["send a message"]).is_some();
+        if !input_present {
+            let chat_ref = find_ref(&current, &["chat with everyone"])
+                .or_else(|| find_ref(&current, &["chat"]));
+            if let Some(r) = chat_ref {
+                if let Ok(next) = click(bot_id, &r).await {
+                    current = next;
+                }
+            }
+        }
+        if let Some(input_ref) = find_ref(&current, &["send a message"]) {
+            // Posting the disclosure is a form submit; the browser
+            // `submit` permission gates it like any other submit.
+            if check_permission("submit").is_ok() {
+                if let Ok(next) = fill(bot_id, &input_ref, CONSENT_MESSAGE, true).await {
+                    current = next;
+                    with_session(session_id, |s| s.consent_posted = true);
+                    persist();
+                }
+            }
+        }
+    }
+    current
+}
+
+/// The deterministic join walk. Drives the session record to
+/// Watching / Waiting (with the watch spawned) or Failed, and
+/// returns the final session.
+async fn run_join(bot_id: &str, session_id: &str, platform: MeetingPlatform) -> Option<MeetingSession> {
+    if let Err(e) = check_permission("visit") {
+        fail_session(session_id, format!("browser 'visit' permission denied: {e}"));
+        return get_session(session_id);
+    }
+    let url = get_session(session_id)?.url.clone();
+    let mut current = match manager().call("open", json!({ "url": url, "bot_id": bot_id })).await {
+        Ok(s) => s,
+        Err(e) => {
+            fail_session(session_id, format!("could not open the meeting page: {e}"));
+            return get_session(session_id);
+        }
+    };
+
+    for _attempt in 0..14 {
+        if let Some(title) = current.get("title").and_then(Value::as_str) {
+            if !title.trim().is_empty() {
+                with_session(session_id, |s| {
+                    if s.title.is_empty() {
+                        s.title = title.trim().to_string();
+                    }
+                });
+            }
+        }
+        match classify_snapshot(platform, &current) {
+            JoinState::InMeeting => {
+                let latest = in_meeting_setup(bot_id, session_id, &current).await;
+                with_session(session_id, |s| {
+                    s.status = SessionStatus::Watching;
+                    s.last_text = snapshot_text(&latest);
+                });
+                persist();
+                spawn_watch(session_id);
+                return get_session(session_id);
+            }
+            JoinState::WaitingAdmission => {
+                with_session(session_id, |s| {
+                    s.status = SessionStatus::Waiting;
+                    s.last_text = snapshot_text(&current);
+                });
+                persist();
+                spawn_watch(session_id);
+                return get_session(session_id);
+            }
+            JoinState::Ended => {
+                fail_session(session_id, "the meeting has already ended".to_string());
+                return get_session(session_id);
+            }
+            JoinState::SignInRequired => {
+                fail_session(
+                    session_id,
+                    "sign-in required: the bot's browser profile is not signed in to this \
+                     platform. The owner can sign the bot in from its Browser view, then \
+                     share the link again."
+                        .to_string(),
+                );
+                return get_session(session_id);
+            }
+            JoinState::BlockedDevices => {
+                // The browser cannot grant mic/camera (headless): take
+                // the platform's own continue-without-them path. The
+                // bot never enables either device.
+                match find_ref(&current, &["continue without"]) {
+                    Some(r) => {
+                        if let Ok(next) = click(bot_id, &r).await {
+                            current = next;
+                            continue;
+                        }
+                    }
+                    None => {
+                        fail_session(
+                            session_id,
+                            "the browser blocked microphone/camera and the page offered no \
+                             'continue without' path"
+                                .to_string(),
+                        );
+                        return get_session(session_id);
+                    }
+                }
+            }
+            JoinState::PreJoin => {
+                for r in mute_click_refs(&current) {
+                    if let Ok(next) = click(bot_id, &r).await {
+                        current = next;
+                    }
+                }
+                if let Some(name_ref) = empty_name_field_ref(&current) {
+                    if let Ok(next) = fill(bot_id, &name_ref, GUEST_NAME, false).await {
+                        current = next;
+                    }
+                }
+                let join_ref = find_ref(&current, &["join now"])
+                    .or_else(|| find_ref(&current, &["ask to join"]))
+                    .or_else(|| find_ref(&current, &["join meeting"]));
+                match join_ref {
+                    Some(r) => {
+                        if let Ok(next) = click(bot_id, &r).await {
+                            current = next;
+                        }
+                    }
+                    None => {
+                        // Lobby still rendering; wait and re-read.
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        if let Ok(next) = snap(bot_id).await {
+                            current = next;
+                        }
+                    }
+                }
+            }
+            JoinState::Unknown => {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                if let Ok(next) = snap(bot_id).await {
+                    current = next;
+                }
+            }
+        }
+    }
+    fail_session(
+        session_id,
+        "could not complete the join flow automatically (the page never reached a known \
+         in-meeting state). The bot's browser is left open on the meeting page so the owner \
+         can inspect it in the Browser view."
+            .to_string(),
+    );
+    get_session(session_id)
+}
+
+fn spawn_watch(session_id: &str) {
+    {
+        let guard = match handles().lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if guard.contains_key(session_id) {
+            return;
+        }
+    }
+    let id = session_id.to_string();
+    let handle = tokio::spawn(async move { watch_loop(&id).await }).abort_handle();
+    if let Ok(mut guard) = handles().lock() {
+        guard.entry(session_id.to_string()).or_insert(handle);
+    }
+}
+
+async fn watch_loop(session_id: &str) {
+    let mut failures: u32 = 0;
+    loop {
+        tokio::time::sleep(Duration::from_secs(POLL_SECS)).await;
+        let Some(session) = get_session(session_id) else {
+            return;
+        };
+        if !session.status.is_active() {
+            return;
+        }
+        if now_secs() - session.started_at > MAX_WATCH_SECS {
+            with_session(session_id, |s| {
+                s.status = SessionStatus::Ended;
+                s.ended_at = Some(now_secs());
+                s.fail_reason = Some(format!(
+                    "watch stopped at the {}-hour cap",
+                    MAX_WATCH_SECS / 3600
+                ));
+            });
+            if let Some(s) = get_session(session_id) {
+                write_notes_file(&s);
+            }
+            persist();
+            return;
+        }
+        let bot_id = session.bot_id.clone();
+        let platform = session.platform;
+        match snap(&bot_id).await {
+            Err(_) => {
+                failures += 1;
+                if failures >= MAX_WATCH_FAILURES {
+                    with_session(session_id, |s| {
+                        s.status = SessionStatus::Interrupted;
+                        s.ended_at = Some(now_secs());
+                        s.fail_reason = Some(
+                            "the meeting tab stopped answering snapshots (browser closed \
+                             or sidecar unreachable); notes harvested so far were kept"
+                                .to_string(),
+                        );
+                    });
+                    if let Some(s) = get_session(session_id) {
+                        write_notes_file(&s);
+                    }
+                    persist();
+                    return;
+                }
+            }
+            Ok(current) => {
+                failures = 0;
+                match classify_snapshot(platform, &current) {
+                    JoinState::Ended => {
+                        with_session(session_id, |s| {
+                            s.status = SessionStatus::Ended;
+                            s.ended_at = Some(now_secs());
+                        });
+                        if let Some(s) = get_session(session_id) {
+                            write_notes_file(&s);
+                        }
+                        persist();
+                        return;
+                    }
+                    JoinState::InMeeting => {
+                        if !session.consent_posted {
+                            in_meeting_setup(&bot_id, session_id, &current).await;
+                        }
+                        let text = snapshot_text(&current);
+                        let prev = get_session(session_id)
+                            .map(|s| s.last_text)
+                            .unwrap_or_default();
+                        let fresh = harvest_new_lines(&prev, &text);
+                        if !fresh.is_empty() {
+                            let at = now_secs();
+                            with_session(session_id, |s| {
+                                s.status = SessionStatus::Watching;
+                                let base = s.started_at;
+                                for line in &fresh {
+                                    s.lines.push(NoteLine {
+                                        at_secs: at - base,
+                                        text: line.clone(),
+                                    });
+                                }
+                                for q in questions_from_lines(&fresh) {
+                                    if !s.questions.contains(&q) && s.questions.len() < 100 {
+                                        s.questions.push(q);
+                                    }
+                                }
+                            });
+                        }
+                        with_session(session_id, |s| s.last_text = text);
+                        persist();
+                    }
+                    JoinState::WaitingAdmission => {
+                        set_status(session_id, SessionStatus::Waiting);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tools
+// ---------------------------------------------------------------------------
+
+fn resolve_session_for(args: &Value) -> Result<MeetingSession, ToolError> {
+    if let Some(id) = args.get("session_id").and_then(Value::as_str) {
+        if !id.trim().is_empty() {
+            return get_session(id.trim()).ok_or_else(|| {
+                ToolError::NotFound(format!("no meeting session '{id}'"))
+            });
+        }
+    }
+    let bot_id = resolve_bot_id(args)?;
+    let mine: Vec<MeetingSession> = list_sessions()
+        .into_iter()
+        .filter(|s| s.bot_id == bot_id)
+        .collect();
+    // list_sessions is newest-first; prefer an active session.
+    if let Some(active) = mine.iter().find(|s| s.status.is_active()) {
+        return Ok(active.clone());
+    }
+    mine.into_iter().next().ok_or_else(|| {
+        ToolError::NotFound(format!(
+            "no meeting session found for bot '{bot_id}' — meeting_join first"
+        ))
+    })
+}
+
+pub struct MeetingJoin;
+
+#[async_trait]
+impl Tool for MeetingJoin {
+    fn name(&self) -> &str {
+        "meeting_join"
+    }
+    fn description(&self) -> &str {
+        "Join a Google Meet / Zoom / Teams web meeting in THIS bot's own browser and start \
+         taking notes from its live captions + chat. Use ONLY with a meeting link the owner \
+         just gave you for this occasion — never invent or reuse an old link, and never join \
+         from a calendar on your own. The bot enters muted with camera off, identifies itself \
+         ('Boom Bot (note-taker)' when a guest name is needed), and its first chat message is a \
+         disclosure that it is an AI note-taker reading captions/chat (no audio/video recording). \
+         A background watch keeps harvesting notes after this call returns; use meeting_status \
+         to check progress/questions and meeting_leave at the end. If the result status is \
+         'failed', the bot did NOT attend — relay the fail_reason to the owner honestly."
+    }
+    fn schema(&self) -> Value {
+        schema_of(
+            &[
+                (
+                    "url",
+                    "string",
+                    "The meeting link the owner gave you (meet.google.com, zoom.us, teams.microsoft.com / teams.live.com)",
+                ),
+                (
+                    "bot_id",
+                    "string",
+                    "Optional bot whose browser joins; defaults to the current turn's bot",
+                ),
+            ],
+            &["url"],
+        )
+    }
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let url = req_str(&args, "url")?.trim().to_string();
+        let platform = platform_for_url(&url).ok_or_else(|| {
+            ToolError::InvalidArgs(format!(
+                "'{url}' is not a Google Meet, Zoom or Teams meeting link — \
+                 meeting_join only walks those three web clients"
+            ))
+        })?;
+        let bot_id = resolve_bot_id(&args)?;
+
+        // Idempotent: an active session for the same bot + link is
+        // the same occasion, not a second join.
+        if let Some(existing) = list_sessions()
+            .into_iter()
+            .find(|s| s.bot_id == bot_id && s.url == url && s.status.is_active())
+        {
+            return Ok(existing.payload());
+        }
+
+        let started = now_secs();
+        let id = format!(
+            "meet_{}_{}",
+            started,
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        );
+        let notes_path = notes_path_for(&bot_id, &id);
+        let session = MeetingSession {
+            id: id.clone(),
+            bot_id: bot_id.clone(),
+            platform,
+            url,
+            title: String::new(),
+            status: SessionStatus::Joining,
+            started_at: started,
+            ended_at: None,
+            consent_posted: false,
+            captions_on: None,
+            lines: Vec::new(),
+            questions: Vec::new(),
+            notes_path: notes_path.to_string_lossy().into_owned(),
+            fail_reason: None,
+            last_text: String::new(),
+        };
+        if let Ok(mut guard) = store().lock() {
+            guard.insert(id.clone(), session);
+        }
+        persist();
+
+        match run_join(&bot_id, &id, platform).await {
+            Some(final_session) => Ok(final_session.payload()),
+            None => Err(ToolError::Other(
+                "meeting session disappeared during join".to_string(),
+            )),
+        }
+    }
+}
+
+pub struct MeetingStatus;
+
+#[async_trait]
+impl Tool for MeetingStatus {
+    fn name(&self) -> &str {
+        "meeting_status"
+    }
+    fn description(&self) -> &str {
+        "Check a meeting this bot joined with meeting_join: status (joining / waiting for \
+         the host to admit / watching / ended / left / interrupted / failed), elapsed time, \
+         whether the consent disclosure was posted, how many caption/chat lines have been \
+         harvested, and the questions seen in chat so far. With no session_id, reports this \
+         bot's most relevant session."
+    }
+    fn schema(&self) -> Value {
+        schema_of(
+            &[
+                ("session_id", "string", "Optional session id from meeting_join"),
+                ("bot_id", "string", "Optional bot; defaults to the current turn's bot"),
+            ],
+            &[],
+        )
+    }
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        Ok(resolve_session_for(&args)?.payload())
+    }
+}
+
+pub struct MeetingLeave;
+
+#[async_trait]
+impl Tool for MeetingLeave {
+    fn name(&self) -> &str {
+        "meeting_leave"
+    }
+    fn description(&self) -> &str {
+        "Leave the meeting (stops the note watch, clicks Leave when still inside) and compile \
+         the notes file. The result carries the notes path plus an excerpt: use it — together \
+         with the full file when it is long — to post the meeting summary and action items \
+         (owner + due date only when the notes actually name them) into this conversation. \
+         If the watch already ended the session, this just compiles the final notes."
+    }
+    fn schema(&self) -> Value {
+        schema_of(
+            &[
+                ("session_id", "string", "Optional session id from meeting_join"),
+                ("bot_id", "string", "Optional bot; defaults to the current turn's bot"),
+            ],
+            &[],
+        )
+    }
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let session = resolve_session_for(&args)?;
+        let id = session.id.clone();
+
+        if let Ok(mut guard) = handles().lock() {
+            if let Some(handle) = guard.remove(&id) {
+                handle.abort();
+            }
+        }
+
+        if session.status.is_active() {
+            // Best-effort real leave: only when we are actually in.
+            if let Ok(current) = snap(&session.bot_id).await {
+                if matches!(
+                    classify_snapshot(session.platform, &current),
+                    JoinState::InMeeting
+                ) {
+                    if let Some(r) = find_ref(&current, &["leave call", "end call", "leave meeting"]) {
+                        let _ = click(&session.bot_id, &r).await;
+                    }
+                }
+            }
+            with_session(&id, |s| {
+                if s.status.is_active() {
+                    s.status = SessionStatus::Left;
+                }
+                s.ended_at = Some(now_secs());
+            });
+        }
+
+        let final_session = get_session(&id).unwrap_or(session);
+        write_notes_file(&final_session);
+        persist();
+
+        let notes = compile_notes(&final_session);
+        let excerpt: String = notes.chars().take(6000).collect();
+        let mut payload = final_session.payload();
+        payload["notes_excerpt"] = json!(excerpt);
+        payload["notes_truncated"] = json!(notes.chars().count() > 6000);
+        Ok(payload)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests — fixture-level: classifier, harvester, notes compiler,
+// persistence. No sidecar, no network (the live join itself is
+// environment-gated and reported as such).
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snap_json(url: &str, text: &str, elements: Vec<Value>) -> Value {
+        json!({ "title": "Meet", "url": url, "text": text, "elements": elements })
+    }
+
+    fn el(r: &str, label: &str) -> Value {
+        json!({ "ref": r, "label": label })
+    }
+
+    #[test]
+    fn platform_detection_covers_the_three_web_clients() {
+        assert_eq!(
+            platform_for_url("https://meet.google.com/abc-defg-hij"),
+            Some(MeetingPlatform::Meet)
+        );
+        assert_eq!(
+            platform_for_url("https://us02web.zoom.us/j/123456"),
+            Some(MeetingPlatform::Zoom)
+        );
+        assert_eq!(
+            platform_for_url("https://zoom.us/j/123456"),
+            Some(MeetingPlatform::Zoom)
+        );
+        assert_eq!(
+            platform_for_url("https://teams.microsoft.com/l/meetup-join/19%3ameeting"),
+            Some(MeetingPlatform::Teams)
+        );
+        assert_eq!(
+            platform_for_url("https://teams.live.com/meet/abc"),
+            Some(MeetingPlatform::Teams)
+        );
+        assert_eq!(platform_for_url("https://example.com/meet"), None);
+        assert_eq!(platform_for_url("https://meet.google.com.evil.example/x"), None);
+    }
+
+    #[test]
+    fn classify_meet_prejoin_waiting_in_meeting_ended() {
+        let prejoin = snap_json(
+            "https://meet.google.com/abc-defg-hij",
+            "Ready to join?\nWhat's your name?",
+            vec![el("e1", "Turn off microphone"), el("e2", "Join now")],
+        );
+        assert_eq!(
+            classify_snapshot(MeetingPlatform::Meet, &prejoin),
+            JoinState::PreJoin
+        );
+
+        let waiting = snap_json(
+            "https://meet.google.com/abc-defg-hij",
+            "Asking to join\nYou'll join the meeting when someone lets you in",
+            vec![],
+        );
+        assert_eq!(
+            classify_snapshot(MeetingPlatform::Meet, &waiting),
+            JoinState::WaitingAdmission
+        );
+
+        let inside = snap_json(
+            "https://meet.google.com/abc-defg-hij",
+            "Team standup",
+            vec![el("e9", "Leave call"), el("e10", "Chat")],
+        );
+        assert_eq!(
+            classify_snapshot(MeetingPlatform::Meet, &inside),
+            JoinState::InMeeting
+        );
+
+        let ended = snap_json(
+            "https://meet.google.com/",
+            "You left the meeting\nReturn to home screen",
+            vec![],
+        );
+        assert_eq!(
+            classify_snapshot(MeetingPlatform::Meet, &ended),
+            JoinState::Ended
+        );
+    }
+
+    #[test]
+    fn classify_signin_blocked_and_zoom_waiting() {
+        let signin = snap_json(
+            "https://accounts.google.com/v3/signin/identifier",
+            "Sign in to continue",
+            vec![],
+        );
+        assert_eq!(
+            classify_snapshot(MeetingPlatform::Meet, &signin),
+            JoinState::SignInRequired
+        );
+
+        let blocked = snap_json(
+            "https://meet.google.com/abc-defg-hij",
+            "Camera is blocked\nContinue without microphone and camera",
+            vec![el("e1", "Continue without microphone and camera")],
+        );
+        assert_eq!(
+            classify_snapshot(MeetingPlatform::Meet, &blocked),
+            JoinState::BlockedDevices
+        );
+
+        let zoom_waiting = snap_json(
+            "https://us02web.zoom.us/j/123",
+            "Please wait, the meeting host will let you in soon",
+            vec![],
+        );
+        assert_eq!(
+            classify_snapshot(MeetingPlatform::Zoom, &zoom_waiting),
+            JoinState::WaitingAdmission
+        );
+    }
+
+    #[test]
+    fn mute_refs_only_click_on_toggles_that_are_on() {
+        let s = snap_json(
+            "https://meet.google.com/x",
+            "",
+            vec![
+                el("e1", "Turn off microphone"),
+                el("e2", "Turn on camera"),
+                el("e3", "Turn off camera"),
+                el("e4", "Join now"),
+            ],
+        );
+        assert_eq!(mute_click_refs(&s), vec!["e1".to_string(), "e3".to_string()]);
+    }
+
+    #[test]
+    fn harvest_takes_only_new_content_lines() {
+        let prev = "Team standup\nTurn on captions\n10:02";
+        let next = "Team standup\nTurn on captions\n10:02\nLan: we ship the fix on Friday\nCan we move the deadline?\nRaise hand";
+        let fresh = harvest_new_lines(prev, next);
+        assert_eq!(
+            fresh,
+            vec![
+                "Lan: we ship the fix on Friday".to_string(),
+                "Can we move the deadline?".to_string()
+            ]
+        );
+        // Nothing new → nothing harvested.
+        assert!(harvest_new_lines(next, next).is_empty());
+        // Questions are picked out of the harvest.
+        assert_eq!(
+            questions_from_lines(&fresh),
+            vec!["Can we move the deadline?".to_string()]
+        );
+    }
+
+    fn demo_session() -> MeetingSession {
+        MeetingSession {
+            id: "meet_test".to_string(),
+            bot_id: "bot_a".to_string(),
+            platform: MeetingPlatform::Meet,
+            url: "https://meet.google.com/abc-defg-hij".to_string(),
+            title: "Team standup".to_string(),
+            status: SessionStatus::Left,
+            started_at: 1_700_000_000,
+            ended_at: Some(1_700_000_000 + 1800),
+            consent_posted: true,
+            captions_on: Some(true),
+            lines: vec![
+                NoteLine { at_secs: 65, text: "Lan: we ship the fix on Friday".to_string() },
+                NoteLine { at_secs: 120, text: "Can we move the deadline?".to_string() },
+            ],
+            questions: vec!["Can we move the deadline?".to_string()],
+            notes_path: "/tmp/meet_test.md".to_string(),
+            fail_reason: None,
+            last_text: String::new(),
+        }
+    }
+
+    #[test]
+    fn compile_notes_carries_evidence_and_disclosure() {
+        let notes = compile_notes(&demo_session());
+        assert!(notes.contains("Team standup"));
+        assert!(notes.contains("Consent disclosure posted in meeting chat: yes"));
+        assert!(notes.contains("[00:01:05] Lan: we ship the fix on Friday"));
+        assert!(notes.contains("## Questions seen"));
+        assert!(notes.contains("recorded no audio or video"));
+        assert!(notes.contains("Duration: 00:30:00"));
+    }
+
+    #[test]
+    fn index_roundtrips_through_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "boom-meeting-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // load of a missing index is an empty map, not an error.
+        assert!(load_index(&dir).is_empty());
+        let mut map = HashMap::new();
+        map.insert("meet_test".to_string(), demo_session());
+        let body = serde_json::to_string_pretty(
+            &map.values().cloned().collect::<Vec<_>>(),
+        )
+        .unwrap();
+        std::fs::write(index_path(&dir), body).unwrap();
+        let loaded = load_index(&dir);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded["meet_test"].lines.len(), 2);
+        assert_eq!(loaded["meet_test"].status, SessionStatus::Left);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn consent_message_is_precise_about_method() {
+        // The disclosure must not overclaim: captions + chat only,
+        // no audio/video recording, mic/camera off.
+        assert!(CONSENT_MESSAGE.contains("captions"));
+        assert!(CONSENT_MESSAGE.contains("do not record audio or video"));
+        assert!(GUEST_NAME.to_lowercase().contains("bot"));
+    }
+}

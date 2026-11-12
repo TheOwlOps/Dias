@@ -38,6 +38,8 @@ pub mod goals;
 pub mod hidden_instructions;
 pub mod image;
 pub mod knowledge;
+pub mod meeting;
+pub mod teach;
 pub mod memory;
 pub mod plan;
 pub mod research;
@@ -249,6 +251,9 @@ impl ToolRegistry {
         // (search/publish/rate). Staged skills always need user approval.
         reg.register("skills", skills::ListSkills);
         reg.register("skills", skills::LearnFromConversation);
+        // Teach-by-demonstration: draft a skill grounded in the
+        // session's recorded turn digests (evidence, not recall).
+        reg.register("skills", teach::SkillTeachFromSession);
         reg.register("skills", skills::ViewSkill);
         reg.register("skills", skills::InstallSkill);
         reg.register("skills", skills::InstallSkillPack);
@@ -277,6 +282,11 @@ impl ToolRegistry {
         reg.register("browser", browser::BrowserStatus);
         reg.register("browser", browser::BrowserRequestHelp);
         reg.register("browser", browser::BrowserFillSavedLogin);
+        // Meetings: join a Meet/Zoom/Teams web meeting in the bot's
+        // own browser, harvest caption/chat notes, leave + compile.
+        reg.register("browser", meeting::MeetingJoin);
+        reg.register("browser", meeting::MeetingStatus);
+        reg.register("browser", meeting::MeetingLeave);
         // Channel operations (Telegram, Discord, Messenger, Slack)
         channels::register_all(&mut reg);
         // Tool discovery LAST: `search_tools` searches a snapshot of

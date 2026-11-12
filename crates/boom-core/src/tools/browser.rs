@@ -971,7 +971,7 @@ pub(crate) fn current_bot_id() -> String {
 /// turn context exists (programmatic callers such as the
 /// `web_fetch` fallback and server routes), the legacy chain is
 /// unchanged: explicit argument, then the shared `"default"`.
-fn resolve_bot_id(args: &Value) -> Result<String, ToolError> {
+pub(crate) fn resolve_bot_id(args: &Value) -> Result<String, ToolError> {
     let from_arg = opt_str(args, "bot_id", "").trim();
     if let Some(ctx_id) = context_bot_id() {
         if !from_arg.is_empty() && from_arg != ctx_id {
@@ -1404,7 +1404,7 @@ pub fn permissions_path() -> PathBuf {
 /// The file is re-read on every call, so edits apply immediately;
 /// a file that is not valid JSON denies gated actions (with the
 /// reason named) rather than silently allowing everything.
-fn check_permission(action: &str) -> Result<(), ToolError> {
+pub(crate) fn check_permission(action: &str) -> Result<(), ToolError> {
     let path = permissions_path();
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
