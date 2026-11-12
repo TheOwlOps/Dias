@@ -9,7 +9,7 @@
 //! consecutive_failures, disabled_reason?, history}] }` (times are
 //! epoch seconds). A job may instead carry a `trigger`
 //! ([`CronTrigger`]) and NO schedule (`next_run_at` 0): it fires on
-//! channel messages / webhook calls, handled in
+//! channel messages / webhook calls / new matching mail, handled in
 //! `crate::server::routine_triggers`. API/tool surfaces must render
 //! jobs through [`job_view`] so a webhook trigger's stored
 //! `secret_hash` never leaves the file.
@@ -121,9 +121,9 @@ pub struct CronOutcome {
     /// target or the turn produced no reply to deliver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<String>,
-    /// What fired this run: `"schedule"`, `"channel_message:<channel>"`
-    /// or `"webhook"` (event-triggered routines). Absent on outcomes
-    /// recorded before triggers existed.
+    /// What fired this run: `"schedule"`, `"channel_message:<channel>"`,
+    /// `"webhook"` or `"email"` (event-triggered routines). Absent on
+    /// outcomes recorded before triggers existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_source: Option<String>,
     /// The durable ticket that drove this run (IDEA 1,
@@ -181,6 +181,31 @@ pub enum CronTrigger {
         token: String,
         #[serde(default)]
         secret_hash: String,
+    },
+    /// Fire when NEW mail matching every set filter arrives in the
+    /// owner's connected Gmail mailbox. The scheduler polls the
+    /// mailbox on its tick (`server::routine_triggers::
+    /// poll_email_triggers`) behind a per-job watermark, so each
+    /// message fires at most once and the backlog present when the
+    /// job first polls never fires. All filters are optional; an
+    /// unset filter accepts everything.
+    Email {
+        /// Only fire when the connected mailbox IS this account
+        /// (the Gmail address, compared case-insensitively).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+        /// Case-insensitive substring of the `From` header (matches
+        /// a bare address, a domain, or a display name).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_contains: Option<String>,
+        /// Case-insensitive substring of the `Subject` header.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject_contains: Option<String>,
+        /// Mail sent FROM the mailbox's own address (e.g. by the
+        /// bot itself via `gmail_send`) is excluded unless this is
+        /// true (self-trigger guard, same rule as channel triggers).
+        #[serde(default)]
+        allow_bot_messages: bool,
     },
 }
 
@@ -513,10 +538,11 @@ pub fn parse_schedule(v: &Value) -> Result<CronSchedule, ToolError> {
 }
 
 /// Validate a `trigger` object (REST body / tool args) for the
-/// `channel_message` kind. The `webhook` kind is rejected here on
-/// purpose: webhook routines are created only through the desktop
-/// REST route, which generates the token + secret server-side — the
-/// secret must never travel through a tool call / model context.
+/// `channel_message` and `email` kinds. The `webhook` kind is
+/// rejected here on purpose: webhook routines are created only
+/// through the desktop REST route, which generates the token +
+/// secret server-side — the secret must never travel through a
+/// tool call / model context.
 ///
 /// IDEA 2 invariant H: an `accept_mode` key in this object is
 /// deliberately NOT read — admission modes are owner-set through
@@ -553,12 +579,30 @@ pub fn parse_trigger(v: &Value) -> Result<CronTrigger, ToolError> {
                     .unwrap_or(false),
             })
         }
+        Some("email") => {
+            let opt = |key: &str| {
+                obj.get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+            Ok(CronTrigger::Email {
+                account: opt("account"),
+                from_contains: opt("from_contains"),
+                subject_contains: opt("subject_contains"),
+                allow_bot_messages: obj
+                    .get("allow_bot_messages")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        }
         Some("webhook") => Err(ToolError::InvalidArgs(
             "webhook triggers are created from the desktop Routines panel only              (the server generates the webhook secret there, so it never passes              through a tool call)"
                 .into(),
         )),
         _ => Err(ToolError::InvalidArgs(
-            "trigger.kind must be 'channel_message' or 'webhook'".into(),
+            "trigger.kind must be 'channel_message', 'email' or 'webhook'".into(),
         )),
     }
 }
@@ -1081,7 +1125,11 @@ impl Tool for CronAdd {
          \"channel\":\"telegram\",\"chat_id\":?,\"sender\":?,\"keyword\":?,\"allow_bot_messages\":false}) \
          INSTEAD of `schedule` to create an event-triggered \
          job that fires when a matching channel message arrives (rate-limited: min 60 s \
-         between fires, max 20/hour). Webhook triggers cannot be created here — desktop only. \
+         between fires, max 20/hour). Or pass {\"kind\":\"email\",\"account\":?,\"from_contains\":?,\
+         \"subject_contains\":?,\"allow_bot_messages\":false} to fire when NEW mail matching \
+         the filters arrives in the owner's connected Gmail mailbox (same rate limits; \
+         mail from the mailbox's own address is excluded unless allow_bot_messages). \
+         Webhook triggers cannot be created here — desktop only. \
          Use for reminders, periodic checks and digests a bot should do \
          on its own. The bot must already exist. Missed runs collapse: if the server was \
          off, the job fires once, not once per miss. A job that fails 5 runs in a row \
@@ -1131,14 +1179,17 @@ impl Tool for CronAdd {
                 },
                 "trigger": {
                     "type": "object",
-                    "description": "Event trigger INSTEAD of schedule (channel_message kind only; webhook triggers are desktop-only)",
+                    "description": "Event trigger INSTEAD of schedule (channel_message or email kind; webhook triggers are desktop-only)",
                     "properties": {
-                        "kind": { "type": "string", "enum": ["channel_message", "webhook"] },
+                        "kind": { "type": "string", "enum": ["channel_message", "email", "webhook"] },
                         "channel": { "type": "string", "description": "Channel id, e.g. 'telegram' (required for channel_message)" },
                         "chat_id": { "type": "string", "description": "Only fire for this chat (optional)" },
                         "sender": { "type": "string", "description": "Only fire for this sender (optional)" },
                         "keyword": { "type": "string", "description": "Only fire when the message text contains this (case-insensitive, optional)" },
-                        "allow_bot_messages": { "type": "boolean", "description": "Also fire on bot-originated messages (default false)" }
+                        "account": { "type": "string", "description": "Email kind: only fire when the connected Gmail mailbox is this account (optional)" },
+                        "from_contains": { "type": "string", "description": "Email kind: only fire when the From header contains this (case-insensitive, optional)" },
+                        "subject_contains": { "type": "string", "description": "Email kind: only fire when the Subject contains this (case-insensitive, optional)" },
+                        "allow_bot_messages": { "type": "boolean", "description": "Also fire on bot-originated messages / self-sent mail (default false)" }
                     },
                     "required": ["kind"]
                 }
@@ -1283,7 +1334,7 @@ impl Tool for RoutineDraftTool {
          creating a live job with cron_add. Arguments mirror cron_add: a \
          `prompt` plus either a `schedule` ({\"kind\":\"every_minutes\"|\"daily_at\"|\
          \"weekly_at\", …}, same rules — minimum 5-minute interval) or a \
-         `trigger` of kind `channel_message` only. Webhook triggers cannot be \
+         `trigger` of kind `channel_message` or `email`. Webhook triggers cannot be \
          drafted: their secret is generated when the owner saves the routine. \
          Optional `name` and `deliver_to` (\"<channel>:<chat_id>\") carry over \
          to the saved routine. At most 10 drafts per bot; drafts never expire."
@@ -1335,14 +1386,17 @@ impl Tool for RoutineDraftTool {
                 },
                 "trigger": {
                     "type": "object",
-                    "description": "Event trigger INSTEAD of schedule (channel_message kind only; webhook triggers are generated when the owner saves)",
+                    "description": "Event trigger INSTEAD of schedule (channel_message or email kind; webhook triggers are generated when the owner saves)",
                     "properties": {
-                        "kind": { "type": "string", "enum": ["channel_message"] },
+                        "kind": { "type": "string", "enum": ["channel_message", "email"] },
                         "channel": { "type": "string", "description": "Channel id, e.g. 'telegram' (required for channel_message)" },
                         "chat_id": { "type": "string", "description": "Only fire for this chat (optional)" },
                         "sender": { "type": "string", "description": "Only fire for this sender (optional)" },
                         "keyword": { "type": "string", "description": "Only fire when the message text contains this (case-insensitive, optional)" },
-                        "allow_bot_messages": { "type": "boolean", "description": "Also fire on bot-originated messages (default false)" }
+                        "account": { "type": "string", "description": "Email kind: only fire when the connected Gmail mailbox is this account (optional)" },
+                        "from_contains": { "type": "string", "description": "Email kind: only fire when the From header contains this (case-insensitive, optional)" },
+                        "subject_contains": { "type": "string", "description": "Email kind: only fire when the Subject contains this (case-insensitive, optional)" },
+                        "allow_bot_messages": { "type": "boolean", "description": "Also fire on bot-originated messages / self-sent mail (default false)" }
                     },
                     "required": ["kind"]
                 }

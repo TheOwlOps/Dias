@@ -1,6 +1,7 @@
 //! Authorization at intake (IDEA 2): ONE shared admission evaluator
 //! for every proactive / externally-triggered source of bot work —
-//! routine channel-message triggers, routine webhooks, and direct
+//! routine channel-message triggers, routine webhooks, routine
+//! email triggers, and direct
 //! channel messages to a bound bot. Design:
 //! `~/workspace/boom-ts-bridges/intake-auth/DESIGN.md`.
 //!
@@ -116,6 +117,7 @@ impl SenderKind {
 pub enum AdmissionSource {
     RoutineChannel,
     RoutineWebhook,
+    RoutineEmail,
     ChannelMessage,
 }
 
@@ -124,6 +126,7 @@ impl AdmissionSource {
         match self {
             AdmissionSource::RoutineChannel => "routine_channel",
             AdmissionSource::RoutineWebhook => "routine_webhook",
+            AdmissionSource::RoutineEmail => "routine_email",
             AdmissionSource::ChannelMessage => "channel_message",
         }
     }
@@ -189,7 +192,13 @@ pub fn evaluate(input: &AdmissionInput) -> Verdict {
     // pre-existing explicit per-routine opt-in on channel triggers,
     // composed with the accept mode.
     if input.sender_kind == SenderKind::Bot {
-        if input.source == AdmissionSource::RoutineChannel && input.allow_bot_messages {
+        // Email triggers share the channel rule: self-sent mail
+        // (from the mailbox's own address) is bot-originated, and
+        // the same explicit per-routine opt-in is the only way in.
+        if (input.source == AdmissionSource::RoutineChannel
+            || input.source == AdmissionSource::RoutineEmail)
+            && input.allow_bot_messages
+        {
             return match input.accept_mode {
                 AcceptMode::Auto => verdict(Decision::Admit, "bot_message_opt_in"),
                 AcceptMode::Observe => verdict(Decision::Observe, "bot_opt_in_observe"),

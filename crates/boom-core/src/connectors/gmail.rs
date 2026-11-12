@@ -316,6 +316,61 @@ impl GmailConnector {
         Ok(json)
     }
 
+    /// The connected mailbox's own email address (`users/me/profile`).
+    /// Used by the email routine trigger for its account filter and
+    /// its self-sent (bot-originated) detection.
+    pub async fn account_email(&self) -> Result<String, ToolError> {
+        let profile = self
+            .api_get(&format!("{GMAIL_API}/users/me/profile?fields=emailAddress"))
+            .await?;
+        profile
+            .get("emailAddress")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| ToolError::Http("gmail profile: missing emailAddress".into()))
+    }
+
+    /// Metadata of the newest `max` inbox messages, newest first:
+    /// id, From / Subject headers, Gmail `internalDate` (epoch ms)
+    /// and snippet. This is the email routine trigger's poll read —
+    /// one list call plus one metadata call per message.
+    pub async fn list_recent_meta(&self, max: u32) -> Result<Vec<RecentMail>, ToolError> {
+        let max = max.clamp(1, 100);
+        let list_url = format!(
+            "{GMAIL_API}/users/me/messages?maxResults={max}&fields=messages(id)"
+        );
+        let list = self.api_get(&list_url).await?;
+        let ids: Vec<String> = list
+            .get("messages")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let url = format!(
+                "{GMAIL_API}/users/me/messages/{}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&fields=id,internalDate,snippet,payload/headers",
+                urlencode(&id),
+            );
+            let m = self.api_get(&url).await?;
+            out.push(parse_recent_mail(&m));
+        }
+        Ok(out)
+    }
+
+    /// Full body text of one message (same parse as `gmail_read`).
+    /// The email routine trigger includes it in the fired prompt.
+    pub async fn read_message_text(&self, id: &str) -> Result<String, ToolError> {
+        let url = format!("{GMAIL_API}/users/me/messages/{}?format=full", urlencode(&id));
+        let msg = self.api_get(&url).await?;
+        let view = parse_message_full(&msg)
+            .map_err(|e| ToolError::Http(format!("bad message payload: {e}")))?;
+        Ok(view.body_text)
+    }
+
     /// POST a Gmail API URL, retrying once with a forced refresh on 401.
     async fn api_post(&self, url: &str, payload: &Value) -> Result<Value, ToolError> {
         let token = self.access_token().await?;
@@ -502,6 +557,47 @@ impl Connector for GmailConnector {
 // ---------------------------------------------------------------------------
 // Message parsing (pure, unit-testable)
 // ---------------------------------------------------------------------------
+
+/// One message's trigger-poll metadata (see
+/// [`GmailConnector::list_recent_meta`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentMail {
+    pub id: String,
+    pub from: String,
+    pub subject: String,
+    /// Gmail `internalDate`: epoch MILLISECONDS the server received
+    /// the message. The email trigger's watermark unit.
+    pub internal_ms: i64,
+    pub snippet: String,
+}
+
+/// Parse one `format=metadata` message resource into a
+/// [`RecentMail`]. A missing/unparseable `internalDate` degrades to
+/// 0 (such a message sorts oldest and can only fire against a
+/// watermark of 0 — never against a real baseline).
+pub(crate) fn parse_recent_mail(msg: &Value) -> RecentMail {
+    let headers = msg.get("payload").map(header_map).unwrap_or_default();
+    let get = |k: &str| headers.get(k).cloned().unwrap_or_default();
+    RecentMail {
+        id: msg
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        from: get("from"),
+        subject: get("subject"),
+        internal_ms: msg
+            .get("internalDate")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0),
+        snippet: msg
+            .get("snippet")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    }
+}
 
 /// Headers of a message payload as a lowercase-name → value map.
 pub(crate) fn header_map(payload: &Value) -> std::collections::HashMap<String, String> {
@@ -1071,6 +1167,31 @@ mod tests {
         let dbg = format!("{tok:?}");
         assert!(!dbg.contains("ya29.secret-access-token-xyz"), "Debug leaks! {dbg}");
         assert!(!dbg.contains("secret-refresh"), "Debug leaks! {dbg}");
+    }
+
+    #[test]
+    fn parse_recent_mail_reads_headers_and_internal_date() {
+        let msg = serde_json::json!({
+            "id": "18c4def456",
+            "internalDate": "1792000000123",
+            "snippet": "see attached",
+            "payload": {
+                "headers": [
+                    {"name": "From", "value": "Bob <bob@example.com>"},
+                    {"name": "Subject", "value": "Invoice 42"}
+                ]
+            }
+        });
+        let mail = parse_recent_mail(&msg);
+        assert_eq!(mail.id, "18c4def456");
+        assert_eq!(mail.from, "Bob <bob@example.com>");
+        assert_eq!(mail.subject, "Invoice 42");
+        assert_eq!(mail.internal_ms, 1792000000123);
+        assert_eq!(mail.snippet, "see attached");
+        // Missing internalDate degrades to 0, never panics.
+        let bare = parse_recent_mail(&serde_json::json!({"id": "x"}));
+        assert_eq!(bare.internal_ms, 0);
+        assert_eq!(bare.from, "");
     }
 
     #[test]

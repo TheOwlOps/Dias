@@ -263,3 +263,66 @@ fn parse_allowed_senders_validates_and_dedupes() {
     assert!(parse_allowed_senders(&serde_json::json!([{"channel": "telegram"}])).is_err());
     assert!(parse_allowed_senders(&serde_json::json!("nope")).is_err());
 }
+
+#[test]
+fn email_source_follows_the_channel_rules() {
+    // Human sender + Auto → admitted, like channel triggers.
+    let mut i = input(
+        AdmissionSource::RoutineEmail,
+        SenderKind::Human,
+        AcceptMode::Auto,
+        EMPTY,
+        EMPTY,
+    );
+    i.channel = "email";
+    assert_eq!(evaluate(&i).decision, Decision::Admit);
+    // Observe mode records instead of firing.
+    let mut i = input(
+        AdmissionSource::RoutineEmail,
+        SenderKind::Human,
+        AcceptMode::Observe,
+        EMPTY,
+        EMPTY,
+    );
+    i.channel = "email";
+    assert_eq!(
+        (evaluate(&i).decision, evaluate(&i).reason),
+        (Decision::Observe, "mode_observe")
+    );
+    // Self-sent (bot-kind) mail is dropped WITHOUT the opt-in…
+    let mut i = input(
+        AdmissionSource::RoutineEmail,
+        SenderKind::Bot,
+        AcceptMode::Auto,
+        EMPTY,
+        EMPTY,
+    );
+    i.channel = "email";
+    assert_eq!(
+        (evaluate(&i).decision, evaluate(&i).reason),
+        (Decision::Ignore, "bot_sender")
+    );
+    // …and admitted WITH the per-routine opt-in, same as channel.
+    i.allow_bot_messages = true;
+    assert_eq!(
+        (evaluate(&i).decision, evaluate(&i).reason),
+        (Decision::Admit, "bot_message_opt_in")
+    );
+    // An email-channel allowlist gates senders like any channel.
+    let list = entries(&[("email", "boss@example.com")]);
+    let mut i = input(
+        AdmissionSource::RoutineEmail,
+        SenderKind::Human,
+        AcceptMode::Auto,
+        &list,
+        EMPTY,
+    );
+    i.channel = "email";
+    i.sender = Some("boss@example.com");
+    assert_eq!(evaluate(&i).decision, Decision::Admit);
+    i.sender = Some("mallory@example.com");
+    assert_eq!(
+        (evaluate(&i).decision, evaluate(&i).reason),
+        (Decision::Ignore, "not_on_allowlist")
+    );
+}

@@ -1009,6 +1009,74 @@ fn parse_trigger_validates_channel_kind_and_rejects_webhook() {
     assert!(parse_trigger(&serde_json::json!({"kind": "nope"})).is_err());
 }
 
+#[test]
+fn parse_trigger_email_kind_trims_and_defaults() {
+    let t = parse_trigger(&serde_json::json!({
+        "kind": "email",
+        "account": " me@gmail.com ",
+        "from_contains": " @github.com ",
+        "subject_contains": "  ",
+        "allow_bot_messages": true,
+    }))
+    .unwrap();
+    assert_eq!(
+        t,
+        CronTrigger::Email {
+            account: Some("me@gmail.com".to_string()),
+            from_contains: Some("@github.com".to_string()),
+            // Blank filters normalize to unset, exactly like the
+            // channel kind's optional filters.
+            subject_contains: None,
+            allow_bot_messages: true,
+        }
+    );
+    // Bare email trigger: every filter optional.
+    let t = parse_trigger(&serde_json::json!({"kind": "email"})).unwrap();
+    assert_eq!(
+        t,
+        CronTrigger::Email {
+            account: None,
+            from_contains: None,
+            subject_contains: None,
+            allow_bot_messages: false,
+        }
+    );
+}
+
+#[test]
+fn email_triggered_job_roundtrips_and_view_keeps_filters() {
+    let home = tmp_home("email-trigger");
+    seed_bot(&home, "bot_mail");
+    let job = add_triggered_job_at(
+        &home,
+        "bot_mail",
+        Some("Mail watch"),
+        "triage it",
+        CronTrigger::Email {
+            account: Some("me@gmail.com".to_string()),
+            from_contains: Some("@github.com".to_string()),
+            subject_contains: None,
+            allow_bot_messages: false,
+        },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    // The stored file carries the email kind + filters verbatim.
+    let raw = std::fs::read_to_string(home.join("crons.json")).unwrap();
+    assert!(raw.contains("\"kind\": \"email\""), "file: {raw}");
+    assert!(raw.contains("\"from_contains\": \"@github.com\""), "file: {raw}");
+    let loaded = list_jobs_at(&home, Some("bot_mail"));
+    assert_eq!(loaded, vec![job.clone()]);
+    // The API view shows the trigger + rate limits (nothing secret
+    // exists on an email trigger to strip).
+    let view = job_view(&job);
+    assert_eq!(view["trigger"]["kind"], "email");
+    assert_eq!(view["trigger"]["account"], "me@gmail.com");
+    assert_eq!(view["rate_limit"]["max_per_hour"], 20);
+    std::fs::remove_dir_all(&home).ok();
+}
+
 // -- Wave 3: pause flag -------------------------------------------------------
 
 #[test]

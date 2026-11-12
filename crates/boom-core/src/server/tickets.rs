@@ -164,6 +164,14 @@ pub fn routine_webhook_ticket_id(job_id: &str, delivery_key: &str) -> String {
     ticket_id(&format!("rhook|{job_id}|{delivery_key}"))
 }
 
+/// Deterministic id for an email-triggered routine fire: one
+/// ticket per (job, Gmail message id) — a re-polled message (e.g.
+/// after a crash before the watermark persisted) intakes the same
+/// ticket and never double-fires.
+pub fn routine_email_ticket_id(job_id: &str, message_id: &str) -> String {
+    ticket_id(&format!("remail|{job_id}|{message_id}"))
+}
+
 /// Id for an owner test-run fire (Wave 3). The `unique_key` is
 /// random per click, so a test-run ticket NEVER dedupes against a
 /// real fire (or another test-run).
@@ -178,6 +186,7 @@ pub enum TicketKind {
     RoutineSchedule,
     RoutineChannel,
     RoutineWebhook,
+    RoutineEmail,
     /// Owner-initiated test-run of a routine (Wave 3): same fire
     /// path and outcome recording as a real fire, keyed by a
     /// per-click unique key so it never dedupes.
@@ -443,6 +452,28 @@ impl NewTicket {
             sender: None,
             job_id: Some(job_id.to_string()),
             trigger_source: Some("webhook".to_string()),
+            msg: None,
+            prompt: Some(prompt),
+        }
+    }
+
+    pub fn routine_email(
+        bot_id: &str,
+        job_id: &str,
+        message_id: &str,
+        sender: Option<String>,
+        prompt: String,
+    ) -> Self {
+        Self {
+            id: routine_email_ticket_id(job_id, message_id),
+            kind: TicketKind::RoutineEmail,
+            bot_id: bot_id.to_string(),
+            session_id: format!("cron_{job_id}"),
+            channel: Some("email".to_string()),
+            chat_id: None,
+            sender,
+            job_id: Some(job_id.to_string()),
+            trigger_source: Some("email".to_string()),
             msg: None,
             prompt: Some(prompt),
         }
@@ -1398,6 +1429,7 @@ async fn redrive(state: &super::state::AppState, ticket: Ticket) {
         TicketKind::RoutineSchedule
         | TicketKind::RoutineChannel
         | TicketKind::RoutineWebhook
+        | TicketKind::RoutineEmail
         | TicketKind::RoutineTest => {
             // Send-retry for a routine whose turn already produced
             // the reply but whose delivery failed.

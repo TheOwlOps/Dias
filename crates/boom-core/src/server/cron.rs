@@ -76,6 +76,13 @@ async fn tick(state: &AppState) {
             fire(&state, &job).await;
         });
     }
+    // Email-triggered routines poll on the same tick (spawned: the
+    // mailbox round-trips must not delay schedule claims; the poll
+    // itself refuses to overlap a still-running previous poll).
+    let state = state.clone();
+    tokio::spawn(async move {
+        super::routine_triggers::poll_email_triggers(&state).await;
+    });
 }
 
 /// Run one claimed (scheduled) job: the shared fire path with the
@@ -592,6 +599,7 @@ pub(crate) fn sweep_unrecorded_outcomes(state: &AppState) {
             super::tickets::TicketKind::RoutineSchedule
                 | super::tickets::TicketKind::RoutineChannel
                 | super::tickets::TicketKind::RoutineWebhook
+                | super::tickets::TicketKind::RoutineEmail
                 | super::tickets::TicketKind::RoutineTest
         ) {
             continue;

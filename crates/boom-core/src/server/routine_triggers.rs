@@ -1,7 +1,7 @@
 //! Event-triggered routines: the firing side of `CronTrigger` jobs
 //! (see `crate::tools::cron` for the data model).
 //!
-//! Two trigger sources:
+//! Three trigger sources:
 //!
 //! * **Channel messages** — [`on_channel_message`] is called from the
 //!   ONE channel ingress funnel (`channel_runner::handle_message`:
@@ -13,19 +13,28 @@
 //! * **Webhooks** — [`webhook_receive`] serves
 //!   `POST /api/routines/webhook/{token}` (auth-exempt at the API
 //!   token layer; the per-job secret is the credential).
+//! * **Email** — [`poll_email_triggers`] runs on the cron
+//!   scheduler's tick: it polls the owner's connected Gmail mailbox
+//!   and fires jobs whose filters match NEW mail, behind a per-job
+//!   watermark so each message fires at most once.
 //!
-//! Both sources pass the per-job rate guard first: at most one fire
+//! All sources pass the per-job rate guard first: at most one fire
 //! per [`TRIGGER_MIN_INTERVAL_SECS`] and at most
 //! [`TRIGGER_MAX_PER_HOUR`] fires per rolling hour. Excess fires are
-//! DROPPED (never queued) and logged. The guard is in-memory only —
-//! it resets on restart, which is acceptable for v1 (the limits are
-//! anti-spam guardrails, not billing counters).
+//! DROPPED (never queued) and logged. The guard's windows AND the
+//! email watermarks persist in `$BOOM_HOME/routine_trigger_state.json`
+//! (see [`TriggerStateStore`]), so a server restart no longer resets
+//! the burst counters or replays already-seen mail; loading the file
+//! reconciles it (stale window entries pruned, state for deleted
+//! jobs dropped).
 //!
 //! [`TRIGGER_MIN_INTERVAL_SECS`]: crate::tools::cron::TRIGGER_MIN_INTERVAL_SECS
 //! [`TRIGGER_MAX_PER_HOUR`]: crate::tools::cron::TRIGGER_MAX_PER_HOUR
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::{
     body::Body,
@@ -34,12 +43,15 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::state::{boom_home_dir, now_epoch, AppState, InboundMessage};
+use crate::connectors::gmail::{GmailConnector, RecentMail};
+use crate::connectors::Connector as _;
 use crate::tools::cron::{
-    self as cron_tools, CronTrigger, TRIGGER_MAX_PER_HOUR, TRIGGER_MIN_INTERVAL_SECS,
+    self as cron_tools, CronJob, CronTrigger, TRIGGER_MAX_PER_HOUR, TRIGGER_MIN_INTERVAL_SECS,
 };
 
 /// Webhook request bodies are capped at 64 KiB; larger → 413.
@@ -47,21 +59,189 @@ pub const WEBHOOK_MAX_BODY_BYTES: usize = 64 * 1024;
 const HOUR_SECS: i64 = 3600;
 
 // ---------------------------------------------------------------------------
+// Persisted trigger state (rate windows + email watermarks)
+// ---------------------------------------------------------------------------
+
+/// Per-job email watermark: the newest Gmail `internalDate` (epoch
+/// ms) the job has EXAMINED, plus the ids of the examined messages
+/// AT that exact millisecond (Gmail timestamps collide often enough
+/// that the ms alone cannot dedupe). A message is fresh iff its ms
+/// is newer, or equal with an unseen id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailWatermark {
+    pub last_internal_ms: i64,
+    #[serde(default)]
+    pub seen_ids: Vec<String>,
+}
+
+/// The on-disk shape of `routine_trigger_state.json`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct TriggerStateFile {
+    /// job_id → fire timestamps (epoch seconds, oldest first) —
+    /// the rate guard's rolling windows.
+    #[serde(default)]
+    rate_windows: HashMap<String, Vec<i64>>,
+    /// job_id → email watermark.
+    #[serde(default)]
+    email_watermarks: HashMap<String, EmailWatermark>,
+}
+
+/// Store for the trigger runtime state that must survive restarts:
+/// the rate guard's burst windows and the email watermarks. One
+/// file, one lock, atomic saves (tmp + rename, the `crons.json`
+/// discipline); a torn file is quarantined aside and state starts
+/// empty rather than crashing the trigger paths.
+pub struct TriggerStateStore {
+    path: PathBuf,
+    inner: Mutex<TriggerStateFile>,
+}
+
+impl TriggerStateStore {
+    /// Load (or start empty) and reconcile by TIME: rate entries at
+    /// or beyond the rolling hour are pruned, emptied windows drop.
+    fn load(path: PathBuf, now: i64) -> Arc<Self> {
+        let mut file = match std::fs::read_to_string(&path) {
+            Ok(raw) => match serde_json::from_str::<TriggerStateFile>(&raw) {
+                Ok(f) => f,
+                Err(_) => {
+                    super::state::quarantine_corrupt_file(&path, "routine_trigger_state");
+                    TriggerStateFile::default()
+                }
+            },
+            Err(_) => TriggerStateFile::default(),
+        };
+        file.rate_windows.retain(|_, window| {
+            window.retain(|&ts| now - ts < HOUR_SECS);
+            !window.is_empty()
+        });
+        Arc::new(Self {
+            path,
+            inner: Mutex::new(file),
+        })
+    }
+
+    /// Boot reconciliation against the live job set (the same
+    /// pattern other job state uses at startup): state keyed by a
+    /// job that no longer exists is dropped, so a job deleted while
+    /// the server was down leaves nothing behind. Skipped when the
+    /// job set reads empty — an unreadable `crons.json` must never
+    /// wipe live state.
+    fn reconcile_jobs(&self, job_ids: &HashSet<String>) {
+        if job_ids.is_empty() {
+            return;
+        }
+        let mut file = self.lock();
+        let before = file.rate_windows.len() + file.email_watermarks.len();
+        file.rate_windows.retain(|id, _| job_ids.contains(id));
+        file.email_watermarks.retain(|id, _| job_ids.contains(id));
+        if file.rate_windows.len() + file.email_watermarks.len() != before {
+            let _ = self.save(&file);
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, TriggerStateFile> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn save(&self, file: &TriggerStateFile) -> std::io::Result<()> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let body = serde_json::to_string_pretty(file)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let file_name = self
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "routine_trigger_state.json".to_string());
+        let tmp = self.path.with_file_name(format!("{file_name}.tmp"));
+        std::fs::write(&tmp, body)?;
+        std::fs::rename(&tmp, &self.path)?;
+        Ok(())
+    }
+
+    /// Snapshot of the persisted windows in the guard's shape.
+    fn rate_windows(&self) -> HashMap<String, VecDeque<i64>> {
+        self.lock()
+            .rate_windows
+            .iter()
+            .map(|(k, v)| (k.clone(), v.iter().copied().collect()))
+            .collect()
+    }
+
+    /// Mirror the guard's windows into the store + file. Called on
+    /// every guard mutation; a save failure is swallowed (the
+    /// in-memory window still guards this process — persistence is
+    /// the restart guarantee, not the fire decision).
+    fn replace_rate_windows(&self, windows: &HashMap<String, VecDeque<i64>>) {
+        let mut file = self.lock();
+        file.rate_windows = windows
+            .iter()
+            .map(|(k, v)| (k.clone(), v.iter().copied().collect()))
+            .collect();
+        let _ = self.save(&file);
+    }
+
+    fn email_watermark(&self, job_id: &str) -> Option<EmailWatermark> {
+        self.lock().email_watermarks.get(job_id).cloned()
+    }
+
+    fn set_email_watermark(&self, job_id: &str, watermark: EmailWatermark) {
+        let mut file = self.lock();
+        file.email_watermarks.insert(job_id.to_string(), watermark);
+        let _ = self.save(&file);
+    }
+}
+
+/// The process-wide store, loaded + reconciled on first use.
+fn trigger_state_store() -> Arc<TriggerStateStore> {
+    static STORE: OnceLock<Arc<TriggerStateStore>> = OnceLock::new();
+    STORE
+        .get_or_init(|| {
+            let store = TriggerStateStore::load(
+                boom_home_dir().join("routine_trigger_state.json"),
+                now_epoch(),
+            );
+            let job_ids: HashSet<String> = cron_tools::list_jobs_at(&boom_home_dir(), None)
+                .into_iter()
+                .map(|j| j.id)
+                .collect();
+            store.reconcile_jobs(&job_ids);
+            store
+        })
+        .clone()
+}
+
+// ---------------------------------------------------------------------------
 // Rate guard
 // ---------------------------------------------------------------------------
 
-/// In-memory per-job fire-window guard: min interval between fires
-/// AND a rolling-hour cap. `try_record` returns false when the fire
-/// must be dropped; a dropped fire is NOT recorded (it must not push
-/// the window forward and starve later legitimate fires).
+/// Per-job fire-window guard: min interval between fires AND a
+/// rolling-hour cap. `try_record` returns false when the fire must
+/// be dropped; a dropped fire is NOT recorded (it must not push the
+/// window forward and starve later legitimate fires). The global
+/// instance is backed by the [`TriggerStateStore`]: windows load
+/// from disk at first use and every mutation is mirrored back, so
+/// the burst counters survive a server restart.
 #[derive(Default)]
 pub struct RateGuard {
     windows: Mutex<HashMap<String, VecDeque<i64>>>,
+    store: Option<Arc<TriggerStateStore>>,
 }
 
 impl RateGuard {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn with_store(store: Arc<TriggerStateStore>) -> Self {
+        let windows = store.rate_windows();
+        Self {
+            windows: Mutex::new(windows),
+            store: Some(store),
+        }
     }
 
     pub fn try_record(&self, job_id: &str, now: i64) -> bool {
@@ -86,6 +266,9 @@ impl RateGuard {
             return false;
         }
         window.push_back(now);
+        if let Some(store) = &self.store {
+            store.replace_rate_windows(&map);
+        }
         true
     }
 
@@ -96,7 +279,11 @@ impl RateGuard {
             .windows
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        map.remove(job_id);
+        if map.remove(job_id).is_some() {
+            if let Some(store) = &self.store {
+                store.replace_rate_windows(&map);
+            }
+        }
     }
 }
 
@@ -108,7 +295,7 @@ pub fn forget_rate_state(job_id: &str) {
 
 fn global_guard() -> &'static RateGuard {
     static GUARD: OnceLock<RateGuard> = OnceLock::new();
-    GUARD.get_or_init(RateGuard::new)
+    GUARD.get_or_init(|| RateGuard::with_store(trigger_state_store()))
 }
 
 // ---------------------------------------------------------------------------
@@ -262,7 +449,9 @@ pub fn on_channel_message(
                     allow_bot_messages,
                     ..
                 } => (sender.as_deref(), *allow_bot_messages),
-                CronTrigger::Webhook { .. } => unreachable!("matcher only matches channel"),
+                CronTrigger::Webhook { .. } | CronTrigger::Email { .. } => {
+                    unreachable!("matcher only matches channel")
+                }
             };
             // The channel-binding list guards the binding's own bot
             // only (DESIGN §2).
@@ -567,6 +756,322 @@ pub async fn webhook_receive(
         super::cron::fire_event(&state_clone, &job, prompt, "webhook".to_string(), ticket).await;
     });
     (StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Email trigger
+// ---------------------------------------------------------------------------
+
+/// Messages fetched per poll. The scheduler ticks every 30 s, so a
+/// batch of 50 covers any realistic arrival rate; a flood beyond
+/// the batch in one interval is examined on the next ticks only if
+/// it is still inside the fetched window — the watermark never
+/// jumps past a message that was not fetched.
+const EMAIL_POLL_BATCH: u32 = 50;
+
+/// The bare address of a `From` header, lowercased: the part inside
+/// `<…>` when present, else the first token. This is the identity
+/// admission and the self-sent check compare against the mailbox
+/// account address.
+pub fn bare_address(from_header: &str) -> String {
+    let h = from_header.trim();
+    let inner = match (h.find('<'), h.rfind('>')) {
+        (Some(a), Some(b)) if b > a => &h[a + 1..b],
+        _ => h
+            .split(|c: char| c.is_whitespace() || c == '(')
+            .next()
+            .unwrap_or(""),
+    };
+    inner.trim().trim_matches('"').to_ascii_lowercase()
+}
+
+/// Pure filter match of one email trigger against a message's
+/// metadata: every set filter must pass (`from_contains` /
+/// `subject_contains` are case-insensitive substrings). The
+/// `account` filter is NOT checked here — it compares against the
+/// connected mailbox, which the poll supplies separately. The
+/// bot-origin rule is also not here: admission decides it, exactly
+/// like channel triggers. Non-email triggers never match.
+pub fn email_trigger_matches(trigger: &CronTrigger, mail: &RecentMail) -> bool {
+    let CronTrigger::Email {
+        from_contains,
+        subject_contains,
+        ..
+    } = trigger
+    else {
+        return false;
+    };
+    if let Some(want) = from_contains {
+        if !mail.from.to_lowercase().contains(&want.to_lowercase()) {
+            return false;
+        }
+    }
+    if let Some(want) = subject_contains {
+        if !mail.subject.to_lowercase().contains(&want.to_lowercase()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Is `mail` fresh for a job with this watermark (not yet examined)?
+pub fn email_message_is_fresh(watermark: &EmailWatermark, mail: &RecentMail) -> bool {
+    mail.internal_ms > watermark.last_internal_ms
+        || (mail.internal_ms == watermark.last_internal_ms
+            && !watermark.seen_ids.iter().any(|id| id == &mail.id))
+}
+
+/// Advance a watermark past one examined message.
+pub fn advance_email_watermark(watermark: &mut EmailWatermark, mail: &RecentMail) {
+    if mail.internal_ms > watermark.last_internal_ms {
+        watermark.last_internal_ms = mail.internal_ms;
+        watermark.seen_ids.clear();
+        watermark.seen_ids.push(mail.id.clone());
+    } else if mail.internal_ms == watermark.last_internal_ms
+        && !watermark.seen_ids.iter().any(|id| id == &mail.id)
+    {
+        watermark.seen_ids.push(mail.id.clone());
+    }
+}
+
+/// The first-poll baseline: the watermark a job starts from, so
+/// the inbox backlog present when the job first polls NEVER fires
+/// (the email analogue of channel triggers only seeing live
+/// messages). Anchored at the newest fetched message, or at `now`
+/// when the mailbox page is empty.
+pub fn baseline_email_watermark(msgs: &[RecentMail], now_ms: i64) -> EmailWatermark {
+    let Some(newest) = msgs.iter().map(|m| m.internal_ms).max() else {
+        return EmailWatermark {
+            last_internal_ms: now_ms,
+            seen_ids: Vec::new(),
+        };
+    };
+    EmailWatermark {
+        last_internal_ms: newest,
+        seen_ids: msgs
+            .iter()
+            .filter(|m| m.internal_ms == newest)
+            .map(|m| m.id.clone())
+            .collect(),
+    }
+}
+
+static EMAIL_POLL_RUNNING: AtomicBool = AtomicBool::new(false);
+static EMAIL_WAITING_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// One email-trigger poll, run on the cron scheduler's tick (see
+/// `server::cron`). Fetches the recent inbox page ONCE and examines
+/// it for every email-triggered job. Each matching message passes
+/// the same admission → rate-guard → fire pipeline as channel
+/// triggers; the per-job watermark advances past every examined
+/// message and persists immediately, so a message fires at most
+/// once even across restarts (and a crash mid-poll replays into the
+/// deterministic ticket id, which dedupes the fire itself).
+pub async fn poll_email_triggers(state: &AppState) {
+    if EMAIL_POLL_RUNNING.swap(true, Ordering::SeqCst) {
+        return; // a slow mailbox must not stack polls
+    }
+    poll_email_triggers_inner(state).await;
+    EMAIL_POLL_RUNNING.store(false, Ordering::SeqCst);
+}
+
+async fn poll_email_triggers_inner(state: &AppState) {
+    let jobs: Vec<CronJob> = cron_tools::list_jobs_at(&boom_home_dir(), None)
+        .into_iter()
+        .filter(|j| {
+            j.enabled
+                && !j.paused
+                && matches!(j.trigger, Some(CronTrigger::Email { .. }))
+        })
+        .collect();
+    if jobs.is_empty() {
+        return;
+    }
+    let conn = GmailConnector::new();
+    if !conn.is_connected() {
+        // Transition-only log: a disconnected Gmail would otherwise
+        // spam every 30 s tick for as long as an email routine
+        // exists.
+        if !EMAIL_WAITING_LOGGED.swap(true, Ordering::SeqCst) {
+            state.api_log(
+                "routine trigger: email routines are waiting — gmail is not connected"
+                    .to_string(),
+            );
+        }
+        return;
+    }
+    EMAIL_WAITING_LOGGED.store(false, Ordering::SeqCst);
+    let account = match conn.account_email().await {
+        Ok(a) => a,
+        Err(e) => {
+            state.api_log(format!("routine trigger: email poll failed: {e}"));
+            return;
+        }
+    };
+    let mut msgs = match conn.list_recent_meta(EMAIL_POLL_BATCH).await {
+        Ok(m) => m,
+        Err(e) => {
+            state.api_log(format!("routine trigger: email poll failed: {e}"));
+            return;
+        }
+    };
+    msgs.sort_by(|a, b| (a.internal_ms, &a.id).cmp(&(b.internal_ms, &b.id)));
+    let now_ms = now_epoch() * 1000;
+    let store = trigger_state_store();
+    for job in &jobs {
+        let Some(trigger @ CronTrigger::Email { .. }) = &job.trigger else {
+            continue;
+        };
+        // Account gate: the trigger names a mailbox; the connected
+        // one is a different account → this job simply never fires
+        // (and never baselines against the wrong inbox).
+        if let CronTrigger::Email {
+            account: Some(want),
+            ..
+        } = trigger
+        {
+            if !want.trim().eq_ignore_ascii_case(account.trim()) {
+                continue;
+            }
+        }
+        let Some(bot) = state.storage.get_bot(&job.bot_id) else {
+            continue;
+        };
+        let Some(mut watermark) = store.email_watermark(&job.id) else {
+            let baseline = baseline_email_watermark(&msgs, now_ms);
+            store.set_email_watermark(&job.id, baseline);
+            state.api_log(format!(
+                "routine trigger: job {} email watermark baselined \
+                 (pre-existing inbox does not fire)",
+                job.id
+            ));
+            continue;
+        };
+        for mail in &msgs {
+            if !email_message_is_fresh(&watermark, mail) {
+                continue;
+            }
+            if email_trigger_matches(trigger, mail) {
+                fire_email_match(state, &conn, job, trigger, &bot, &account, mail).await;
+            }
+            advance_email_watermark(&mut watermark, mail);
+            store.set_email_watermark(&job.id, watermark.clone());
+        }
+    }
+}
+
+/// Admission → rate guard → fire for ONE matching message. The
+/// watermark advances past the message regardless of the outcome
+/// here (observed / ignored / rate-dropped messages are consumed,
+/// never queued — the channel sources' semantics).
+#[allow(clippy::too_many_arguments)]
+async fn fire_email_match(
+    state: &AppState,
+    conn: &GmailConnector,
+    job: &CronJob,
+    trigger: &CronTrigger,
+    bot: &crate::server::state::Bot,
+    account: &str,
+    mail: &RecentMail,
+) {
+    let CronTrigger::Email {
+        allow_bot_messages,
+        ..
+    } = trigger
+    else {
+        return;
+    };
+    let sender_addr = bare_address(&mail.from);
+    // Self-sent mail — From the mailbox's own address, which is
+    // what the bot's own `gmail_send` produces — is bot-originated,
+    // exactly like a channel self-echo.
+    let self_sent = !sender_addr.is_empty()
+        && sender_addr == account.trim().to_ascii_lowercase();
+    {
+        use super::admission::{
+            evaluate, make_record, record_decision, AdmissionInput, AdmissionSource, Decision,
+            SenderKind,
+        };
+        let sender_kind = if self_sent {
+            SenderKind::Bot
+        } else if sender_addr.is_empty() {
+            SenderKind::Unknown
+        } else {
+            SenderKind::Human
+        };
+        let v = evaluate(&AdmissionInput {
+            source: AdmissionSource::RoutineEmail,
+            channel: "email",
+            sender: Some(sender_addr.as_str()),
+            sender_kind,
+            accept_mode: job.accept_mode,
+            bot_allowlist: &bot.sender_allowlist,
+            channel_allowlist: &[],
+            // The trigger's filters are substring filters, already
+            // applied by the matcher — admission's exact-sender
+            // re-check does not apply to them.
+            exact_sender_filter: None,
+            allow_bot_messages: *allow_bot_messages,
+        });
+        record_decision(&make_record(
+            AdmissionSource::RoutineEmail,
+            &job.bot_id,
+            "email",
+            None,
+            Some(sender_addr.as_str()),
+            sender_kind,
+            &v,
+            Some(&job.id),
+            super::tickets::routine_email_ticket_id(&job.id, &mail.id),
+        ));
+        if v.decision != Decision::Admit {
+            state.api_log(format!(
+                "routine trigger: job {} {} by admission ({})",
+                job.id,
+                v.decision.as_str(),
+                v.reason
+            ));
+            return;
+        }
+    }
+    if !global_guard().try_record(&job.id, now_epoch()) {
+        state.api_log(format!(
+            "routine trigger: job {} email fire dropped — rate limit \
+             (min {TRIGGER_MIN_INTERVAL_SECS}s between fires, \
+             max {TRIGGER_MAX_PER_HOUR}/hour)",
+            job.id
+        ));
+        return;
+    }
+    state.api_log(format!(
+        "routine trigger: job {} fired by email from {}",
+        job.id, mail.from
+    ));
+    // The fired prompt carries the full body when it can be read;
+    // a body failure degrades to the snippet, never to a lost fire.
+    let body = conn
+        .read_message_text(&mail.id)
+        .await
+        .unwrap_or_else(|_| mail.snippet.clone());
+    let prompt = format!(
+        "{}\n\n[Triggered by an email from {} — subject: {}]\n{}",
+        job.prompt,
+        mail.from,
+        mail.subject,
+        truncate_chars(&body, 2000),
+    );
+    let ticket = super::tickets::NewTicket::routine_email(
+        &job.bot_id,
+        &job.id,
+        &mail.id,
+        Some(sender_addr),
+        prompt.clone(),
+    );
+    let state = state.clone();
+    let job = job.clone();
+    tokio::spawn(async move {
+        super::cron::fire_event(&state, &job, prompt, "email".to_string(), ticket).await;
+    });
 }
 
 #[cfg(test)]

@@ -1156,3 +1156,237 @@ async fn cron_add_tool_cannot_smuggle_admission_config() {
     let v: Value = serde_json::from_slice(&body).unwrap();
     assert!(v["decisions"].is_array());
 }
+
+// -- email trigger ------------------------------------------------------------
+
+fn mail(id: &str, internal_ms: i64, from: &str, subject: &str) -> RecentMail {
+    RecentMail {
+        id: id.to_string(),
+        from: from.to_string(),
+        subject: subject.to_string(),
+        internal_ms,
+        snippet: String::new(),
+    }
+}
+
+fn email_trigger(
+    from: Option<&str>,
+    subject: Option<&str>,
+    allow_bot: bool,
+) -> CronTrigger {
+    CronTrigger::Email {
+        account: None,
+        from_contains: from.map(str::to_string),
+        subject_contains: subject.map(str::to_string),
+        allow_bot_messages: allow_bot,
+    }
+}
+
+#[test]
+fn email_matcher_filters_are_case_insensitive_substrings() {
+    let t = email_trigger(Some("@GitHub.com"), Some("Invoice"), false);
+    assert!(email_trigger_matches(
+        &t,
+        &mail("m1", 100, "GitHub <noreply@github.com>", "Your invoice #42")
+    ));
+    // From matches, subject does not → no match (every set filter must pass).
+    assert!(!email_trigger_matches(
+        &t,
+        &mail("m2", 100, "noreply@github.com", "Build passed")
+    ));
+    // Subject matches, from does not → no match.
+    assert!(!email_trigger_matches(
+        &t,
+        &mail("m3", 100, "billing@stripe.com", "Invoice attached")
+    ));
+    // Unset filters accept everything.
+    let open = email_trigger(None, None, false);
+    assert!(email_trigger_matches(&open, &mail("m4", 100, "a@b.c", "anything")));
+    // Non-email triggers never match mail.
+    assert!(!email_trigger_matches(
+        &chan_trigger(None, None, None, false),
+        &mail("m5", 100, "a@b.c", "x")
+    ));
+    // Email triggers never match channel messages either.
+    assert!(!trigger_matches(&t, "telegram", "1", Some("a"), "hi", false));
+}
+
+#[test]
+fn bare_address_extracts_the_sender_identity() {
+    assert_eq!(bare_address("Bob <Bob@Example.com>"), "bob@example.com");
+    assert_eq!(bare_address("alice@example.com"), "alice@example.com");
+    assert_eq!(bare_address("alice@example.com (Alice)"), "alice@example.com");
+    assert_eq!(bare_address("  <me@gmail.com> "), "me@gmail.com");
+    assert_eq!(bare_address(""), "");
+}
+
+#[test]
+fn email_watermark_fires_once_per_matching_message() {
+    // Poll 1: the job baselines on the existing inbox — the
+    // backlog (even the matching message in it) NEVER fires.
+    let backlog = vec![
+        mail("old1", 1_000, "noreply@github.com", "Invoice old"),
+        mail("old2", 2_000, "team@other.com", "hello"),
+    ];
+    let mut wm = baseline_email_watermark(&backlog, 5_000);
+    assert_eq!(wm.last_internal_ms, 2_000);
+    assert_eq!(wm.seen_ids, vec!["old2".to_string()]);
+    for m in &backlog {
+        assert!(!email_message_is_fresh(&wm, m), "backlog must not be fresh: {}", m.id);
+    }
+
+    // Poll 2: two new messages arrive — one matches the filter,
+    // one does not. Both are fresh; only the matching one fires.
+    let trigger = email_trigger(Some("@github.com"), None, false);
+    let fresh_page = vec![
+        mail("old2", 2_000, "team@other.com", "hello"),
+        mail("new1", 3_000, "boss@other.com", "unrelated"),
+        mail("new2", 4_000, "noreply@github.com", "Invoice new"),
+    ];
+    let mut fired: Vec<String> = Vec::new();
+    for m in &fresh_page {
+        if email_message_is_fresh(&wm, m) {
+            if email_trigger_matches(&trigger, m) {
+                fired.push(m.id.clone());
+            }
+            advance_email_watermark(&mut wm, m);
+        }
+    }
+    assert_eq!(fired, vec!["new2".to_string()]);
+    assert_eq!(wm.last_internal_ms, 4_000);
+
+    // Poll 3 (same page again — e.g. after a restart with the
+    // persisted watermark): nothing is fresh, nothing re-fires.
+    for m in &fresh_page {
+        assert!(!email_message_is_fresh(&wm, m), "re-poll must see nothing fresh: {}", m.id);
+    }
+    // A MATCHING message older than the watermark (it arrived
+    // while the server was down and slid out of the fetched page's
+    // head) is not fresh either — the watermark never goes back.
+    assert!(!email_message_is_fresh(
+        &wm,
+        &mail("late", 3_500, "noreply@github.com", "Invoice late")
+    ));
+    // Same-millisecond collision: a NEW id at the watermark ms IS
+    // fresh (ids, not just the ms, dedupe the boundary).
+    let collision = mail("new3", 4_000, "noreply@github.com", "Invoice 3");
+    assert!(email_message_is_fresh(&wm, &collision));
+    advance_email_watermark(&mut wm, &collision);
+    assert!(!email_message_is_fresh(&wm, &collision));
+}
+
+#[test]
+fn trigger_state_survives_reload_burst_counters_and_watermark() {
+    let home = tmp_home("persist");
+    let path = home.join("routine_trigger_state.json");
+    let t0 = 1_700_000_000;
+
+    // First "process": a fire is recorded through a store-backed
+    // guard, and an email watermark is set.
+    let store = TriggerStateStore::load(path.clone(), t0);
+    let guard = RateGuard::with_store(store.clone());
+    assert!(guard.try_record("job_p", t0));
+    store.set_email_watermark(
+        "job_p",
+        EmailWatermark {
+            last_internal_ms: 424_242,
+            seen_ids: vec!["m1".to_string()],
+        },
+    );
+    drop(guard);
+    drop(store);
+
+    // "Restart": a fresh store + guard over the same file see the
+    // burst window AND the watermark exactly as they were left.
+    let store2 = TriggerStateStore::load(path.clone(), t0);
+    let guard2 = RateGuard::with_store(store2.clone());
+    assert!(
+        !guard2.try_record("job_p", t0 + 30),
+        "min-interval must still apply after restart"
+    );
+    assert!(guard2.try_record("job_p", t0 + 61));
+    assert_eq!(
+        store2.email_watermark("job_p"),
+        Some(EmailWatermark {
+            last_internal_ms: 424_242,
+            seen_ids: vec!["m1".to_string()],
+        }),
+        "watermark must survive the reload"
+    );
+
+    // Forgetting a deleted job persists too.
+    guard2.forget("job_p");
+    let store3 = TriggerStateStore::load(path.clone(), t0);
+    assert!(store3.rate_windows().get("job_p").is_none());
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn trigger_state_reconcile_drops_deleted_jobs_only_when_jobs_known() {
+    let home = tmp_home("reconcile");
+    let path = home.join("routine_trigger_state.json");
+    let t0 = 1_700_000_000;
+    let store = TriggerStateStore::load(path.clone(), t0);
+    let guard = RateGuard::with_store(store.clone());
+    assert!(guard.try_record("job_alive", t0));
+    assert!(guard.try_record("job_gone", t0));
+    store.set_email_watermark(
+        "job_gone",
+        EmailWatermark {
+            last_internal_ms: 1,
+            seen_ids: vec![],
+        },
+    );
+    // Boot with only job_alive in crons.json: job_gone's state goes.
+    store.reconcile_jobs(&HashSet::from(["job_alive".to_string()]));
+    assert!(store.rate_windows().contains_key("job_alive"));
+    assert!(!store.rate_windows().contains_key("job_gone"));
+    assert!(store.email_watermark("job_gone").is_none());
+    // An empty (unreadable) job set must NOT wipe anything.
+    store.reconcile_jobs(&HashSet::new());
+    assert!(store.rate_windows().contains_key("job_alive"));
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn rest_create_email_triggered_routine() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tmp_home("rest-email");
+    seed_bot(&home, "bot_mail_rest");
+    let _home = set_home(&home);
+    let origin: &[(&str, &str)] = &[
+        ("origin", "tauri://localhost"),
+        ("content-type", "application/json"),
+        ("authorization", "Bearer <redacted>"),
+    ];
+    let (status, body) = call(
+        test_router(),
+        "POST",
+        "/api/bots/bot_mail_rest/crons",
+        origin,
+        r#"{"name":"Mail watch","prompt":"triage it","trigger":{"kind":"email","account":"me@gmail.com","from_contains":"@github.com","subject_contains":"invoice"}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["cron"]["trigger"]["kind"], "email");
+    assert_eq!(v["cron"]["trigger"]["account"], "me@gmail.com");
+    assert_eq!(v["cron"]["trigger"]["from_contains"], "@github.com");
+    assert_eq!(v["cron"]["trigger"]["subject_contains"], "invoice");
+    assert_eq!(v["cron"]["trigger"]["allow_bot_messages"], false);
+    assert!(v["cron"].get("schedule").is_none(), "no schedule key: {v}");
+    assert_eq!(v["cron"]["rate_limit"]["max_per_hour"], 20);
+    // And it lists back identically.
+    let (status, body) = call(
+        test_router(),
+        "GET",
+        "/api/bots/bot_mail_rest/crons",
+        origin,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["crons"][0]["trigger"]["kind"], "email");
+}
