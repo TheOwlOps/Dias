@@ -84,6 +84,12 @@ pub fn last_turn_digest(session_id: &str) -> Option<TurnDigest> {
     last_turn_digest_at(&digests_dir(), session_id)
 }
 
+/// All digests recorded for a session, oldest first — the evidence
+/// base for teach-by-demonstration (`tools::teach`).
+pub fn turn_digests(session_id: &str) -> Vec<TurnDigest> {
+    load_turn_digests_at(&digests_dir(), session_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
