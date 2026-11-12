@@ -3,11 +3,16 @@
 //! dictate and read replies aloud without duplicating the tools'
 //! provider gating or their OpenAI-compatible audio calls.
 //!
-//! * `GET  /api/speech/status` → `{available, provider, reason}` —
-//!   the UI's honest gate: voice buttons disable themselves with
-//!   this reason instead of faking a recording.
-//! * `POST /api/speech/transcribe` `{audio_b64, mime, language?}` →
-//!   the tool's `{text, model, provider}` verbatim. The browser
+//! * `GET  /api/speech/status` → `{available, provider, reason,
+//!   stt: {available, engine, reason}}` — the UI's honest gate:
+//!   voice buttons disable themselves with this reason instead of
+//!   faking a recording. The top-level fields describe the
+//!   provider route (unchanged); `stt` describes transcription
+//!   specifically, whose first tier is the keyless local
+//!   whisper.cpp engine.
+//! * `POST /api/speech/transcribe` `{audio_b64, mime, language?,
+//!   engine?}` → the tool's `{text, engine, language, model,
+//!   provider}` verbatim. The browser
 //!   records webm/opus in memory while the tool API takes a file
 //!   path, so the decoded bytes land in a scratch file under
 //!   `$BOOM_HOME/audio/` that is removed right after the call.
@@ -65,13 +70,20 @@ fn opt_field<'a>(body: &'a Value, name: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-/// `GET /api/speech/status` → `{available, provider, reason}`.
+/// `GET /api/speech/status` → `{available, provider, reason,
+/// stt: {available, engine, reason}}`.
 pub async fn status(State(_state): State<AppState>) -> Json<Value> {
     let (available, provider, reason) = speech::speech_availability();
+    let (stt_available, stt_engine, stt_reason) = speech::transcribe_availability();
     Json(json!({
         "available": available,
         "provider": provider,
         "reason": reason,
+        "stt": {
+            "available": stt_available,
+            "engine": stt_engine,
+            "reason": stt_reason,
+        },
     }))
 }
 
@@ -122,6 +134,9 @@ pub async fn transcribe(
     let mut args = json!({ "path": path.to_string_lossy() });
     if let Some(lang) = opt_field(&body, "language") {
         args["language"] = json!(lang);
+    }
+    if let Some(engine) = opt_field(&body, "engine") {
+        args["engine"] = json!(engine);
     }
     let result = speech::SpeechTranscribe.execute(args).await;
     let _ = std::fs::remove_file(&path);
@@ -235,6 +250,35 @@ mod tests {
         assert!(v["provider"].is_null());
         let reason = v["reason"].as_str().expect("a reason is given");
         assert!(reason.contains("providers.json"), "reason: {reason}");
+    }
+
+    #[tokio::test]
+    async fn status_includes_stt_block_with_engine_and_reason() {
+        let _home = temp_home();
+        let (status, body) = call(test_router(), "GET", "/api/speech/status", "").await;
+        assert_eq!(status, StatusCode::OK, "body: {body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        // No whisper install and no provider on this machine image
+        // → the stt block reports unavailable with an honest
+        // combined reason.
+        let stt = &v["stt"];
+        assert_eq!(stt["available"], false, "body: {body}");
+        assert!(stt["engine"].is_null(), "body: {body}");
+        let reason = stt["reason"].as_str().expect("an stt reason is given");
+        assert!(reason.contains("providers.json"), "stt reason: {reason}");
+        assert!(reason.contains("whisper"), "stt reason names the local tier: {reason}");
+    }
+
+    #[tokio::test]
+    async fn transcribe_forwards_engine_and_rejects_a_bogus_one() {
+        let _home = temp_home();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(b"fake-webm-bytes");
+        let body = format!(
+            r#"{{"audio_b64": "{b64}", "mime": "audio/webm", "engine": "bogus"}}"#
+        );
+        let (status, resp) = call(test_router(), "POST", "/api/speech/transcribe", &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body: {resp}");
+        assert!(resp.contains("unknown engine"), "body: {resp}");
     }
 
     #[tokio::test]
