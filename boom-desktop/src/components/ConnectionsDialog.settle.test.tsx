@@ -132,7 +132,7 @@ const text = () => container.textContent ?? "";
 describe("Marketplace install settle wiring", () => {
   it("the installed row converges to the settled state on its own after install", async () => {
     await act(async () => {
-      root.render(<Marketplace onClose={() => {}} onBotAdded={() => {}} />);
+      root.render(<Marketplace onClose={() => {}} onBotAdded={() => {}} onOpenConnections={() => {}} />);
     });
     await act(async () => {});
     // MCP now lives as a segment of the Connections tab:
