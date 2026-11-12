@@ -2046,6 +2046,67 @@ export function approveStagedSkill(name: string): Promise<void> {
   }, {});
 }
 
+/** One skill waiting in the staging area (GET /api/skills/staging). */
+export interface StagedSkillInfo {
+  name: string;
+  source: string;
+  staged_at: number;
+  scan_verdict: string;
+  scan_findings: string[];
+}
+
+function parseStagedSkills(v: unknown): StagedSkillInfo[] {
+  if (!isRecord(v) || !Array.isArray(v.skills)) throw new Error('malformed response: /api/skills/staging');
+  return v.skills.filter(isRecord).map((s) => ({
+    name: reqString(s.name, 'staging.name'),
+    source: typeof s.source === 'string' ? s.source : '',
+    staged_at: typeof s.staged_at === 'number' ? s.staged_at : 0,
+    scan_verdict: typeof s.scan_verdict === 'string' ? s.scan_verdict : '',
+    scan_findings: Array.isArray(s.scan_findings) ? s.scan_findings.filter((f): f is string => typeof f === 'string') : [],
+  }));
+}
+
+/** GET /api/skills/staging — every staged skill awaiting the owner's review (the Learnings queue). */
+export function getStagedSkills(): Promise<StagedSkillInfo[]> {
+  return getJson('/api/skills/staging', parseStagedSkills);
+}
+
+/** Reject one staged skill (deletes the staged files): POST /api/skills/staging/{name}/reject. */
+export function rejectStagedSkill(name: string): Promise<void> {
+  return sendJson('POST', `/api/skills/staging/${encodeURIComponent(name)}/reject`, (v) => {
+    if (!isRecord(v)) throw new Error('malformed response: skills staging reject');
+  }, {});
+}
+
+/** One row of the unified Tasks view (GET /api/tasks). */
+export interface TaskEntry {
+  kind: 'subagent' | 'mcp_task' | 'routine' | 'shell' | 'meeting' | string;
+  id: string;
+  title: string;
+  bot_id: string | null;
+  status: string;
+  started_at: number;
+  updated_at: number;
+}
+
+function parseTasks(v: unknown): TaskEntry[] {
+  if (!isRecord(v) || !Array.isArray(v.tasks)) throw new Error('malformed response: /api/tasks');
+  return v.tasks.filter(isRecord).map((t) => ({
+    kind: typeof t.kind === 'string' ? t.kind : 'unknown',
+    id: reqString(t.id, 'tasks.id'),
+    title: typeof t.title === 'string' ? t.title : '',
+    bot_id: typeof t.bot_id === 'string' ? t.bot_id : null,
+    status: typeof t.status === 'string' ? t.status : '',
+    started_at: typeof t.started_at === 'number' ? t.started_at : 0,
+    updated_at: typeof t.updated_at === 'number' ? t.updated_at : 0,
+  }));
+}
+
+/** GET /api/tasks — subagent jobs, MCP tasks, routines, shell jobs and meeting watches in one list. */
+export function getTasks(): Promise<TaskEntry[]> {
+  return getJson('/api/tasks', parseTasks);
+}
+
 function parseMcpServerTools(v: unknown): McpServerTool[] {
   if (!isRecord(v) || !Array.isArray(v.tools)) throw new Error('malformed response: mcp server tools');
   return v.tools.filter(isRecord).map((t) => ({

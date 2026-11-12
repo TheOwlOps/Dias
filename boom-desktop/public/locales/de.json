@@ -1161,6 +1161,29 @@
     "rejectedOk": "Skill abgelehnt.",
     "version": "Version"
   },
+  "learnings": {
+    "title": "Zu prüfende Lerninhalte",
+    "empty": "Nichts wartet auf Prüfung. Fähigkeiten, die ein Bot aus Gesprächen, Sitzungen oder Installationen bereitstellt, erscheinen hier, bevor sie verwendet werden können.",
+    "sourceConversation": "Aus einem Gespräch gelernt",
+    "sourceTeach": "Aus einer Sitzung gelehrt",
+    "sourceInstall": "Aus einer Installation bereitgestellt",
+    "scanClean": "Scan sauber",
+    "approve": "Genehmigen",
+    "reject": "Ablehnen",
+    "routineDraft": "Routinen-Entwurf",
+    "reviewInRoutines": "Im Routinen-Panel dieses Bots prüfen und speichern."
+  },
+  "tasks": {
+    "title": "Aufgaben",
+    "empty": "Noch keine Hintergrundarbeit. Subagent-Jobs, MCP-Aufgaben, Routinen, Shell-Jobs und Besprechungen erscheinen hier.",
+    "kindSubagent": "Subagent",
+    "kindMcpTask": "MCP-Aufgabe",
+    "kindRoutine": "Routine",
+    "kindShell": "Shell-Job",
+    "kindMeeting": "Besprechung",
+    "refresh": "Aktualisieren",
+    "readOnlyNote": "Nur-Lese-Ansicht. Zum Stoppen oder Ändern die jeweils zuständige Oberfläche nutzen — den Chat für Subagents, das Routinen-Panel des Bots für Routinen."
+  },
   "activity": {
     "sectionLabel": "Bot-Aktivität",
     "title": "Aktivität",

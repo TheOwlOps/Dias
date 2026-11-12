@@ -1161,6 +1161,29 @@
     "rejectedOk": "Đã từ chối skill.",
     "version": "Phiên bản"
   },
+  "learnings": {
+    "title": "Điều bot đã học — chờ duyệt",
+    "empty": "Không có gì đang chờ duyệt. Skill bot tự đóng gói — từ hội thoại, phiên làm việc hoặc cài đặt — sẽ hiện ở đây trước khi được dùng.",
+    "sourceConversation": "Học từ một cuộc hội thoại",
+    "sourceTeach": "Dạy từ một phiên làm việc",
+    "sourceInstall": "Đóng gói từ một lần cài đặt",
+    "scanClean": "Quét sạch",
+    "approve": "Duyệt",
+    "reject": "Từ chối",
+    "routineDraft": "Bản nháp routine",
+    "reviewInRoutines": "Duyệt và lưu trong panel Routines của bot đó."
+  },
+  "tasks": {
+    "title": "Tác vụ",
+    "empty": "Chưa có việc nền nào. Job subagent, MCP task, routine, shell job và cuộc họp sẽ hiện ở đây.",
+    "kindSubagent": "Subagent",
+    "kindMcpTask": "MCP task",
+    "kindRoutine": "Routine",
+    "kindShell": "Shell job",
+    "kindMeeting": "Cuộc họp",
+    "refresh": "Làm mới",
+    "readOnlyNote": "Chỉ xem. Muốn dừng hay đổi gì, dùng đúng bề mặt sở hữu việc đó — chat cho subagent, panel Routines của bot cho routine."
+  },
   "activity": {
     "sectionLabel": "Hoạt động của bot",
     "title": "Hoạt động",

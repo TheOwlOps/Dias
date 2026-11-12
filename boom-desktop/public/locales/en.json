@@ -1161,6 +1161,29 @@
     "rejectedOk": "Skill rejected.",
     "version": "Version"
   },
+  "learnings": {
+    "title": "Learnings to review",
+    "empty": "Nothing is waiting for review. Skills a bot stages — from conversations, sessions, or installs — will appear here before they can be used.",
+    "sourceConversation": "Learned from a conversation",
+    "sourceTeach": "Taught from a session",
+    "sourceInstall": "Staged from an install",
+    "scanClean": "Scan clean",
+    "approve": "Approve",
+    "reject": "Reject",
+    "routineDraft": "Routine draft",
+    "reviewInRoutines": "Review and save it in that bot's Routines panel."
+  },
+  "tasks": {
+    "title": "Tasks",
+    "empty": "No background work yet. Subagent jobs, MCP tasks, routines, shell jobs and meetings will appear here.",
+    "kindSubagent": "Subagent",
+    "kindMcpTask": "MCP task",
+    "kindRoutine": "Routine",
+    "kindShell": "Shell job",
+    "kindMeeting": "Meeting",
+    "refresh": "Refresh",
+    "readOnlyNote": "Read-only view. To stop or change something, use the surface that owns it — the chat for subagents, the bot's Routines panel for routines."
+  },
   "activity": {
     "sectionLabel": "Bot activity",
     "title": "Activity",

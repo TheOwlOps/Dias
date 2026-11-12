@@ -1,5 +1,5 @@
 import { memo, useCallback, useMemo, useState, useRef, useEffect } from "react";
-import { PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, ShieldAlert, Store, Bot as BotIcon, Users, X, Pencil, Crown } from "lucide-react";
+import { ListChecks, PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, ShieldAlert, Store, Bot as BotIcon, Users, X, Pencil, Crown } from "lucide-react";
 import { isOrphanBotId } from "../lib/approvalPlacement";
 import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, deleteBot, getSidebarOrder, setSidebarOrder, getApprovals, getNeedsHumanTickets } from "../lib/api";
@@ -109,6 +109,8 @@ export interface SidebarProps {
   onOpenMarketplace?: () => void;
   /** Opens the Connections dialog (owned by App). Optional for other call sites. */
   onOpenConnections?: (focus?: ConnectionsFocus | null) => void;
+  /** Opens the unified Tasks panel (owned by App). Optional for other call sites. */
+  onOpenTasks?: () => void;
   /** Whether the Connections dialog is currently open (App-owned);
    *  the footer strip refetches when it closes. */
   connectionsOpen?: boolean;
@@ -628,6 +630,7 @@ export default function Sidebar({
   onOpenSettings,
   onOpenMarketplace,
   onOpenConnections,
+  onOpenTasks,
   connectionsOpen,
   onBotsChanged,
   workingBotIds,
@@ -1055,6 +1058,11 @@ export default function Sidebar({
             )}
           </button>
         )}
+        {onOpenTasks && (
+          <button className="icon-btn" onClick={() => onOpenTasks()} title={t("tasks.title")} aria-label={t("tasks.title")}>
+            <ListChecks size={18} />
+          </button>
+        )}
         {onOpenMarketplace && (
           // Wrapped in an arrow on purpose: passing the handler
           // directly would hand it the click MouseEvent as its first
@@ -1244,6 +1252,12 @@ export default function Sidebar({
             <Plug size={18} aria-hidden="true" />
             <span>{t("connections.title")}</span>
             <ConnectionsStrip status={connectionStatus} />
+          </button>
+        )}
+        {onOpenTasks && (
+          <button type="button" className="settings-btn" onClick={() => onOpenTasks()} aria-label={t("tasks.title")}>
+            <ListChecks size={18} aria-hidden="true" />
+            <span>{t("tasks.title")}</span>
           </button>
         )}
         {onOpenMarketplace && (

@@ -1161,6 +1161,29 @@
     "rejectedOk": "スキルを却下しました。",
     "version": "バージョン"
   },
+  "learnings": {
+    "title": "レビュー待ちの学習",
+    "empty": "レビュー待ちはありません。ボットが会話・セッション・インストールからステージしたスキルは、使用前にここに表示されます。",
+    "sourceConversation": "会話から学習",
+    "sourceTeach": "セッションから教授",
+    "sourceInstall": "インストールからステージ",
+    "scanClean": "スキャン合格",
+    "approve": "承認",
+    "reject": "却下",
+    "routineDraft": "ルーチンの下書き",
+    "reviewInRoutines": "そのボットのルーチンパネルで確認して保存してください。"
+  },
+  "tasks": {
+    "title": "タスク",
+    "empty": "バックグラウンド作業はまだありません。サブエージェント、MCP タスク、ルーチン、シェルジョブ、会議がここに表示されます。",
+    "kindSubagent": "サブエージェント",
+    "kindMcpTask": "MCP タスク",
+    "kindRoutine": "ルーチン",
+    "kindShell": "シェルジョブ",
+    "kindMeeting": "会議",
+    "refresh": "更新",
+    "readOnlyNote": "読み取り専用です。停止や変更は、それを管理する画面で行ってください（サブエージェントはチャット、ルーチンはボットのルーチンパネル）。"
+  },
   "activity": {
     "sectionLabel": "ボットのアクティビティ",
     "title": "アクティビティ",

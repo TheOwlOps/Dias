@@ -21,6 +21,7 @@ import {
   getSkillMarketplace,
   stageMarketplaceSkill,
 } from "../lib/api";
+import { LearningsQueue } from "./LearningsQueue";
 import type { SkillMarketEntry } from "../lib/api";
 
 /** Per-entry state of a marketplace skill install (existing pipeline:
@@ -179,15 +180,22 @@ export function SkillsSection() {
     );
   };
 
-  if (skillEntries === null) {
-    return <p className="py-8 text-sm text-[var(--muted)]">{t("mcp.catalog.loading")}</p>;
-  }
-  if (skillEntries.length === 0) {
-    return <p className="py-8 text-sm text-[var(--muted)]">{t("skills.noResults")}</p>;
-  }
+  const catalog =
+    skillEntries === null ? (
+      <p className="py-8 text-sm text-[var(--muted)]">{t("mcp.catalog.loading")}</p>
+    ) : skillEntries.length === 0 ? (
+      <p className="py-8 text-sm text-[var(--muted)]">{t("skills.noResults")}</p>
+    ) : (
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {skillEntries.map((entry) => skillCard(entry))}
+      </div>
+    );
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      {skillEntries.map((entry) => skillCard(entry))}
+    <div className="flex flex-col gap-5">
+      {/* The Review-learnings queue sits above the catalog: it is
+          the pending-decision surface, the catalog is discovery. */}
+      <LearningsQueue />
+      {catalog}
     </div>
   );
 }

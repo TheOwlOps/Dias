@@ -1161,6 +1161,29 @@
     "rejectedOk": "Compétence rejetée.",
     "version": "Version"
   },
+  "learnings": {
+    "title": "Apprentissages à examiner",
+    "empty": "Rien n'attend d'examen. Les compétences qu'un bot prépare — depuis des conversations, des sessions ou des installations — apparaîtront ici avant de pouvoir être utilisées.",
+    "sourceConversation": "Appris d'une conversation",
+    "sourceTeach": "Enseigné depuis une session",
+    "sourceInstall": "Préparé depuis une installation",
+    "scanClean": "Analyse propre",
+    "approve": "Approuver",
+    "reject": "Rejeter",
+    "routineDraft": "Brouillon de routine",
+    "reviewInRoutines": "Examinez-le et enregistrez-le dans le panneau Routines de ce bot."
+  },
+  "tasks": {
+    "title": "Tâches",
+    "empty": "Aucun travail en arrière-plan pour le moment. Les tâches de sous-agent, tâches MCP, routines, tâches shell et réunions apparaîtront ici.",
+    "kindSubagent": "Sous-agent",
+    "kindMcpTask": "Tâche MCP",
+    "kindRoutine": "Routine",
+    "kindShell": "Tâche shell",
+    "kindMeeting": "Réunion",
+    "refresh": "Actualiser",
+    "readOnlyNote": "Vue en lecture seule. Pour arrêter ou modifier quelque chose, utilisez la surface qui le gère — le chat pour les sous-agents, le panneau Routines du bot pour les routines."
+  },
   "activity": {
     "sectionLabel": "Activité du bot",
     "title": "Activité",

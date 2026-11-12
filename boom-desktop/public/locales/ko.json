@@ -1161,6 +1161,29 @@
     "rejectedOk": "스킬이 거부되었습니다.",
     "version": "버전"
   },
+  "learnings": {
+    "title": "검토 대기 중인 학습",
+    "empty": "검토 대기 중인 항목이 없습니다. 봇이 대화, 세션 또는 설치에서 스테이징한 스킬은 사용 전에 여기에 표시됩니다.",
+    "sourceConversation": "대화에서 학습",
+    "sourceTeach": "세션에서 교육",
+    "sourceInstall": "설치에서 스테이징",
+    "scanClean": "검사 통과",
+    "approve": "승인",
+    "reject": "거부",
+    "routineDraft": "루틴 초안",
+    "reviewInRoutines": "해당 봇의 루틴 패널에서 검토하고 저장하세요."
+  },
+  "tasks": {
+    "title": "작업",
+    "empty": "아직 백그라운드 작업이 없습니다. 서브에이전트 작업, MCP 작업, 루틴, 셸 작업, 회의가 여기에 표시됩니다.",
+    "kindSubagent": "서브에이전트",
+    "kindMcpTask": "MCP 작업",
+    "kindRoutine": "루틴",
+    "kindShell": "셸 작업",
+    "kindMeeting": "회의",
+    "refresh": "새로고침",
+    "readOnlyNote": "읽기 전용 보기입니다. 중지하거나 변경하려면 해당 소유 화면을 사용하세요 — 서브에이전트는 채팅, 루틴은 봇의 루틴 패널입니다."
+  },
   "activity": {
     "sectionLabel": "봇 활동",
     "title": "활동",

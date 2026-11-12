@@ -1161,6 +1161,29 @@
     "rejectedOk": "Habilidad rechazada.",
     "version": "Versión"
   },
+  "learnings": {
+    "title": "Aprendizajes por revisar",
+    "empty": "No hay nada esperando revisión. Las habilidades que un bot prepare — desde conversaciones, sesiones o instalaciones — aparecerán aquí antes de poder usarse.",
+    "sourceConversation": "Aprendido de una conversación",
+    "sourceTeach": "Enseñado desde una sesión",
+    "sourceInstall": "Preparado desde una instalación",
+    "scanClean": "Análisis limpio",
+    "approve": "Aprobar",
+    "reject": "Rechazar",
+    "routineDraft": "Borrador de rutina",
+    "reviewInRoutines": "Revísalo y guárdalo en el panel de Rutinas de ese bot."
+  },
+  "tasks": {
+    "title": "Tareas",
+    "empty": "Aún no hay trabajo en segundo plano. Los trabajos de subagente, tareas MCP, rutinas, trabajos de shell y reuniones aparecerán aquí.",
+    "kindSubagent": "Subagente",
+    "kindMcpTask": "Tarea MCP",
+    "kindRoutine": "Rutina",
+    "kindShell": "Trabajo de shell",
+    "kindMeeting": "Reunión",
+    "refresh": "Actualizar",
+    "readOnlyNote": "Vista de solo lectura. Para detener o cambiar algo, usa la superficie que lo gestiona: el chat para subagentes, el panel de Rutinas del bot para rutinas."
+  },
   "activity": {
     "sectionLabel": "Actividad de los bots",
     "title": "Actividad",

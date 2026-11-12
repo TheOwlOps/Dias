@@ -1161,6 +1161,29 @@
     "rejectedOk": "已拒绝技能。",
     "version": "版本"
   },
+  "learnings": {
+    "title": "待审核的学习成果",
+    "empty": "目前没有待审核的内容。机器人从对话、会话或安装中暂存的技能会先出现在这里，批准后才能使用。",
+    "sourceConversation": "从对话中学习",
+    "sourceTeach": "从会话中教授",
+    "sourceInstall": "从安装暂存",
+    "scanClean": "扫描通过",
+    "approve": "批准",
+    "reject": "拒绝",
+    "routineDraft": "例程草稿",
+    "reviewInRoutines": "请在该机器人的例程面板中审核并保存。"
+  },
+  "tasks": {
+    "title": "任务",
+    "empty": "暂无后台工作。子代理任务、MCP 任务、例程、Shell 任务和会议将显示在这里。",
+    "kindSubagent": "子代理",
+    "kindMcpTask": "MCP 任务",
+    "kindRoutine": "例程",
+    "kindShell": "Shell 任务",
+    "kindMeeting": "会议",
+    "refresh": "刷新",
+    "readOnlyNote": "只读视图。如需停止或更改，请使用对应的管理界面——子代理在聊天中，例程在机器人的例程面板中。"
+  },
   "activity": {
     "sectionLabel": "机器人活动",
     "title": "活动",

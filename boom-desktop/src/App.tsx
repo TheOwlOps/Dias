@@ -8,6 +8,7 @@ import { NewGroupModal } from "./components/BotGroupManager";
 import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
 import { Marketplace } from "./components/Marketplace";
 import { ConnectionsDialog, type ConnectionsFocus } from "./components/ConnectionsDialog";
+import { TasksPanel } from "./components/TasksPanel";
 import {
   type BotGroup,
   type GroupPreview,
@@ -147,6 +148,7 @@ function AppContent() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [marketplaceOpen, setMarketplaceOpen] = useState(false);
   const [connectionsOpen, setConnectionsOpen] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(false);
   /** Section the Connections dialog should land on; set per opening
    *  by handleOpenConnections (palette / deeplink). Plain opens —
    *  including the sidebar pill — pass null ("All"). */
@@ -507,6 +509,9 @@ function AppContent() {
     },
     [],
   );
+  const handleOpenTasks = useCallback(() => {
+    setTasksOpen(true);
+  }, []);
   // Theme setter wired exactly like SettingsPage: persist to
   // localStorage `boom.theme` (JSON), apply the root class/dataset,
   // and broadcast `boom:settings-changed`.
@@ -657,6 +662,7 @@ function AppContent() {
     onOpenSettings: handleOpenSettings,
     onOpenMarketplace: handleOpenMarketplace,
     onOpenConnections: handleOpenConnections,
+    onOpenTasks: handleOpenTasks,
     connectionsOpen,
     workingBotIds,
   };
@@ -789,6 +795,9 @@ function AppContent() {
           onClose={() => setConnectionsOpen(false)}
           initialFocus={connectionsFocus}
         />
+      )}
+      {tasksOpen && (
+        <TasksPanel onClose={() => setTasksOpen(false)} bots={bots} />
       )}
       <SettingsModal
         open={settingsOpen}
