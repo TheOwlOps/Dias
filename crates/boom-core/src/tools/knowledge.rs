@@ -256,6 +256,13 @@ pub(crate) fn docx_to_text(bytes: &[u8]) -> Result<String, ToolError> {
 /// must not inflate without bound in memory.
 const MAX_PDF_PAGE_CONTENT_BYTES: usize = 32 * 1024 * 1024;
 
+/// One PDF extraction pass: the joined page text plus the
+/// document's page count (callers like `web_scrape` surface both).
+pub(crate) struct PdfExtraction {
+    pub text: String,
+    pub pages: usize,
+}
+
 /// Extract plain text from a PDF's bytes via the pure-Rust `lopdf`
 /// parser, page by page; pages are joined with a blank line so the
 /// chunker sees a paragraph break at each page boundary.
@@ -267,6 +274,12 @@ const MAX_PDF_PAGE_CONTENT_BYTES: usize = 32 * 1024 * 1024;
 /// Extraction follows content-stream order, so multi-column layouts
 /// can interleave, and fonts with exotic encodings may lose glyphs.
 pub(crate) fn pdf_to_text(bytes: &[u8]) -> Result<String, ToolError> {
+    Ok(pdf_extract(bytes)?.text)
+}
+
+/// [`pdf_to_text`] with the page count kept — the shared extraction
+/// core, so every PDF reader in Boom runs the same single parser.
+pub(crate) fn pdf_extract(bytes: &[u8]) -> Result<PdfExtraction, ToolError> {
     let doc = lopdf::Document::load_mem(bytes).map_err(|e| {
         let msg = e.to_string();
         let lower = msg.to_lowercase();
@@ -349,7 +362,10 @@ pub(crate) fn pdf_to_text(bytes: &[u8]) -> Result<String, ToolError> {
                 .to_string(),
         ));
     }
-    Ok(page_texts.join("\n\n"))
+    Ok(PdfExtraction {
+        text: page_texts.join("\n\n"),
+        pages: pages.len(),
+    })
 }
 
 /// One lexical token of a PDF content stream or CMap. String

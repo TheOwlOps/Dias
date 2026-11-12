@@ -177,6 +177,18 @@ pub(crate) struct Fetched {
     pub truncated: bool,
 }
 
+/// Outcome of one fetched URL with the raw body bytes kept (the
+/// binary counterpart of [`Fetched`]: same redirect/SSRF/shield
+/// discipline, same cap semantics — `bytes` holds at most the
+/// caller's cap and `truncated` reports the body was longer).
+pub(crate) struct FetchedBytes {
+    pub final_url: String,
+    pub status: u16,
+    pub headers: HashMap<String, String>,
+    pub bytes: Vec<u8>,
+    pub truncated: bool,
+}
+
 /// Fetch a URL with manual, SSRF-checked redirect following.
 ///
 /// `body` is sent as-is (caller sets Content-Type via `headers`).
@@ -202,6 +214,27 @@ pub(crate) async fn fetch_url_with_cap(
     timeout_s: u64,
     max_body: usize,
 ) -> Result<Fetched, ToolError> {
+    let fb = fetch_url_bytes(method, url, headers, body, timeout_s, max_body).await?;
+    Ok(Fetched {
+        final_url: fb.final_url,
+        status: fb.status,
+        headers: fb.headers,
+        body: String::from_utf8_lossy(&fb.bytes).into_owned(),
+        truncated: fb.truncated,
+    })
+}
+
+/// [`fetch_url_with_cap`] for binary payloads (PDFs and the like):
+/// identical guards and redirect discipline, but the body comes
+/// back as bytes instead of a lossy string.
+pub(crate) async fn fetch_url_bytes(
+    method: &str,
+    url: &str,
+    headers: &HashMap<String, String>,
+    body: Option<Vec<u8>>,
+    timeout_s: u64,
+    max_body: usize,
+) -> Result<FetchedBytes, ToolError> {
     // Shield first: a known secret in the URL/headers/body blocks
     // the call before any network activity (and before the SSRF
     // check, so the error names the real reason).
@@ -218,7 +251,7 @@ async fn fetch_inner(
     headers: &HashMap<String, String>,
     mut body: Option<Vec<u8>>,
     max_body: usize,
-) -> Result<Fetched, ToolError> {
+) -> Result<FetchedBytes, ToolError> {
     let mut current = url.to_string();
 
     for _ in 0..=MAX_REDIRECTS {
@@ -291,14 +324,13 @@ async fn fetch_inner(
             .await
             .map_err(|e| ToolError::Http(format!("failed reading body: {e}")))?;
         let truncated = bytes.len() > max_body;
-        let body_text =
-            String::from_utf8_lossy(&bytes[..bytes.len().min(max_body)]).into_owned();
+        let kept = bytes[..bytes.len().min(max_body)].to_vec();
 
-        return Ok(Fetched {
+        return Ok(FetchedBytes {
             final_url: current,
             status: status.as_u16(),
             headers: out_headers,
-            body: body_text,
+            bytes: kept,
             truncated,
         });
     }

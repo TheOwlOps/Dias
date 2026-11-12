@@ -289,3 +289,123 @@ async fn scrape_live_samples() {
     )
     .expect("write summary");
 }
+
+// ---------------------------------------------------------------------------
+// PDF path (Scrape v2): detection + bytes → result shaping
+// ---------------------------------------------------------------------------
+
+/// Build a tiny valid PDF in memory with lopdf: one page per entry
+/// of `pages`, each holding its lines as Tj text in Courier.
+fn sample_pdf_bytes(pages: &[&[&str]]) -> Vec<u8> {
+    use lopdf::content::{Content, Operation};
+    use lopdf::{dictionary, Document, Object, Stream};
+
+    let mut doc = Document::with_version("1.4");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Courier",
+    });
+    let resources_id = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font_id },
+    });
+    let mut kids = Vec::new();
+    for lines in pages {
+        let mut ops = vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 14.into()]),
+            Operation::new("Td", vec![40.into(), 800.into()]),
+        ];
+        for (i, line) in lines.iter().enumerate() {
+            if i > 0 {
+                ops.push(Operation::new("Td", vec![0.into(), (-20).into()]));
+            }
+            ops.push(Operation::new("Tj", vec![Object::string_literal(*line)]));
+        }
+        ops.push(Operation::new("ET", vec![]));
+        let content = Content { operations: ops };
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+        });
+        kids.push(page_id.into());
+    }
+    let pages_dict = dictionary! {
+        "Type" => "Pages",
+        "Kids" => kids,
+        "Count" => pages.len() as i64,
+        "Resources" => resources_id,
+        "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+    };
+    doc.objects.insert(pages_id, Object::Dictionary(pages_dict));
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    let mut buf = Vec::new();
+    doc.save_to(&mut buf).unwrap();
+    buf
+}
+
+#[test]
+fn pdf_url_detection() {
+    assert!(url_path_looks_pdf("https://x.example/paper.pdf"));
+    assert!(url_path_looks_pdf("https://x.example/PAPER.PDF"));
+    assert!(url_path_looks_pdf("https://x.example/a.pdf?dl=1#page=2"));
+    assert!(!url_path_looks_pdf("https://x.example/a.pdfx"));
+    assert!(!url_path_looks_pdf("https://x.example/pdf"));
+    assert!(!url_path_looks_pdf("https://x.example/a.html?next=b.pdf"));
+}
+
+#[test]
+fn pdf_result_carries_text_and_metadata() {
+    let bytes = sample_pdf_bytes(&[
+        &["Annual report page one", "Revenue grew steadily"],
+        &["Second page of the report"],
+    ]);
+    let formats = vec!["markdown".to_string(), "text".to_string()];
+    let v = pdf_bytes_result(&bytes, "https://x.example/report.pdf", 200, &formats, 30_000).unwrap();
+    assert_eq!(v["via"], "pdf");
+    assert_eq!(v["status"], 200);
+    assert_eq!(v["pages"], 2);
+    assert_eq!(v["pdf_bytes"], bytes.len());
+    assert_eq!(v["truncated"], false);
+    let md = v["markdown"].as_str().unwrap();
+    assert!(md.contains("Annual report page one"), "md: {md}");
+    assert!(md.contains("Second page of the report"), "md: {md}");
+    assert_eq!(v["text"], v["markdown"]);
+}
+
+#[test]
+fn pdf_result_truncation_is_reported() {
+    let bytes = sample_pdf_bytes(&[&["A fairly long line of PDF text for truncation"]]);
+    let formats = vec!["markdown".to_string()];
+    let v = pdf_bytes_result(&bytes, "https://x.example/r.pdf", 200, &formats, 10).unwrap();
+    assert_eq!(v["truncated"], true);
+    assert_eq!(v["markdown"].as_str().unwrap().chars().count(), 10);
+    assert!(v["text_chars"].as_u64().unwrap() > 10);
+}
+
+#[test]
+fn pdf_result_rejects_non_pdf_bytes() {
+    let formats = vec!["markdown".to_string()];
+    let err = pdf_bytes_result(b"this is not a pdf at all", "https://x.example/r.pdf", 200, &formats, 30_000)
+        .unwrap_err();
+    assert!(err.to_string().contains("PDF"), "err: {err}");
+}
+
+#[test]
+fn pdf_result_no_text_layer_is_an_honest_error() {
+    // A page with a content stream but no text-showing operations:
+    // the scanned-PDF case. Must error saying there is no text
+    // layer — never return an empty "successful" page.
+    let bytes = sample_pdf_bytes(&[&[]]);
+    let formats = vec!["markdown".to_string()];
+    let err = pdf_bytes_result(&bytes, "https://x.example/scan.pdf", 200, &formats, 30_000)
+        .unwrap_err();
+    assert!(err.to_string().contains("no extractable text"), "err: {err}");
+}
