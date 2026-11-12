@@ -12,11 +12,54 @@
 import { useEffect, useState } from "react";
 import { API_BASE, apiAuthHeaders } from "./api";
 
+export interface SpeechSttStatus {
+  available: boolean;
+  /** STT engine serving transcription ("whisper" | "provider"), when known. */
+  engine: string | null;
+  /** Why transcription is unavailable (server wording), when it is. */
+  reason: string | null;
+}
+
 export interface SpeechStatus {
   available: boolean;
   provider: string | null;
   /** Why speech is unavailable (server wording), when it is. */
   reason: string | null;
+  /**
+   * Speech-to-text availability, reported separately by newer
+   * servers: the top-level `available` gates SPEAK (TTS / provider),
+   * while transcription may be served by a local engine even when
+   * no speech provider is configured. Null on older servers (or
+   * when the status fetch failed) — callers then fall back to the
+   * top-level gate, the pre-STT-split behaviour.
+   */
+  stt: SpeechSttStatus | null;
+}
+
+/** Parse the optional `stt` sub-object of a status payload safely. */
+export function parseSttStatus(raw: unknown): SpeechSttStatus | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const stt = raw as Record<string, unknown>;
+  return {
+    available: stt.available === true,
+    engine: typeof stt.engine === "string" ? stt.engine : null,
+    reason: typeof stt.reason === "string" ? stt.reason : null,
+  };
+}
+
+/**
+ * Whether transcription is known to be unavailable. Prefers the
+ * dedicated `stt` gate when the server reports one; older servers
+ * (no `stt`) fall back to the top-level `available` flag. A null
+ * status (first fetch still running) is NOT unavailable — the
+ * buttons stay optimistic until the server answers, as before.
+ */
+export function isTranscriptionUnavailable(
+  status: SpeechStatus | null,
+): boolean {
+  if (!status) return false;
+  if (status.stt) return !status.stt.available;
+  return !status.available;
 }
 
 let cachedStatus: SpeechStatus | null = null;
@@ -37,11 +80,17 @@ export function fetchSpeechStatus(force = false): Promise<SpeechStatus> {
           available: body.available === true,
           provider: typeof body.provider === "string" ? body.provider : null,
           reason: typeof body.reason === "string" ? body.reason : null,
+          stt: parseSttStatus((body as Record<string, unknown>).stt),
         };
       } catch {
         // Backend unreachable: report unavailable with no reason —
         // the button's tooltip falls back to the Settings pointer.
-        cachedStatus = { available: false, provider: null, reason: null };
+        cachedStatus = {
+          available: false,
+          provider: null,
+          reason: null,
+          stt: null,
+        };
       } finally {
         inflight = null;
       }
@@ -80,14 +129,25 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+/** One transcription result: the text plus what produced it. */
+export interface TranscriptResult {
+  text: string;
+  /** Detected/used language (BCP-47-ish), null when unreported. */
+  language: string | null;
+  /** Engine that transcribed ("whisper" | "provider"), null when unreported. */
+  engine: string | null;
+}
+
 /**
- * Transcribe one recorded clip; resolves with the transcript text.
- * Throws with the server's own error message on failure.
+ * Transcribe one recorded clip; resolves with the transcript text
+ * plus the engine/language the server reports (older servers omit
+ * both — they parse as null). Throws with the server's own error
+ * message on failure.
  */
-export async function transcribeAudio(
+export async function transcribeClip(
   blob: Blob,
   language?: string,
-): Promise<string> {
+): Promise<TranscriptResult> {
   const audio_b64 = await blobToBase64(blob);
   const r = await fetch(`${API_BASE}/api/speech/transcribe`, {
     method: "POST",
@@ -101,6 +161,8 @@ export async function transcribeAudio(
   const body = (await r.json().catch(() => ({}))) as {
     text?: unknown;
     error?: unknown;
+    language?: unknown;
+    engine?: unknown;
   };
   if (!r.ok || typeof body.text !== "string") {
     throw new Error(
@@ -109,7 +171,23 @@ export async function transcribeAudio(
         : `transcription failed (${r.status})`,
     );
   }
-  return body.text;
+  return {
+    text: body.text,
+    language: typeof body.language === "string" ? body.language : null,
+    engine: typeof body.engine === "string" ? body.engine : null,
+  };
+}
+
+/**
+ * Transcribe one recorded clip; resolves with the transcript text.
+ * Thin wrapper over {@link transcribeClip} kept for the dictation
+ * path, which only needs the words.
+ */
+export async function transcribeAudio(
+  blob: Blob,
+  language?: string,
+): Promise<string> {
+  return (await transcribeClip(blob, language)).text;
 }
 
 /**

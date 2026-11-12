@@ -67,7 +67,13 @@ describe("whisper locale guard", () => {
     // delegation whisper pair and the BotPanel jobs section);
     // +10 in the Connections wave (the connections.* namespace —
     // dialog title/subtitle, summary parts, chips, sidebar strip).
-    expect(sets[0].length).toBe(1644);
+    // +67 drifted in after the Connections mark (marketplace waves)
+    // without a guard update — the pre-memo total was 1711;
+    // +7 in the voice-memo wave (composer.voiceMemo,
+    // composer.voiceMemoNoTranscript, composer.voiceMemoSttUnavailable,
+    // composer.voiceMemoStaged, chat.voiceMemoPlay,
+    // chat.voiceMemoPause, chat.voiceMemoSpeed).
+    expect(sets[0].length).toBe(1718);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

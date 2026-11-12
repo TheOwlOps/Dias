@@ -9,7 +9,13 @@ import {
 import { buildComposerCommands } from "../lib/commands";
 import { useLanguage } from "../lib/language";
 import ProviderLogo from "./ProviderLogo";
-import { speakText, transcribeAudio, useSpeechStatus } from "../lib/speech";
+import {
+  isTranscriptionUnavailable,
+  speakText,
+  transcribeAudio,
+  transcribeClip,
+  useSpeechStatus,
+} from "../lib/speech";
 
 type Effort = "low" | "medium" | "high";
 
@@ -290,26 +296,53 @@ export function ComposerMenuWithPill() {
  * and Whisper-style endpoints cap at 25 MB anyway. */
 const MAX_RECORD_MS = 120_000;
 
+type RecorderPhase = "idle" | "recording" | "transcribing";
+
+/** File extension for a recorded clip's mime type (memo file names). */
+export function extensionForAudioMime(mime: string): string {
+  if (mime.includes("ogg")) return "ogg";
+  if (mime.includes("mp4") || mime.includes("m4a")) return "m4a";
+  if (mime.includes("mpeg") || mime.includes("mp3")) return "mp3";
+  if (mime.includes("wav")) return "wav";
+  return "webm";
+}
+
+/** Wrap a recorded clip as the File a voice memo travels as. */
+export function voiceMemoFile(blob: Blob, now = Date.now()): File {
+  const mime = blob.type || "audio/webm";
+  return new File([blob], `voice-memo-${now}.${extensionForAudioMime(mime)}`, {
+    type: mime,
+  });
+}
+
+/** m:ss clock for the recording elapsed readout. */
+export function formatRecordingElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
 /**
- * Voice button — click-to-toggle dictation wired to the core's
- * speech tools (`POST /api/speech/transcribe`). The transcript is
- * dispatched as a `boom:voice-transcript` window event (the same
- * channel the "+" menu's file picker uses for images); ChatView
- * appends it to the draft — editable, never auto-sent.
- *
- * Honest gating: when `/api/speech/status` says no speech-capable
- * provider is active, the button renders dimmed and clicking only
- * explains why (Settings → Providers) instead of recording.
+ * Shared click-to-toggle recording for the composer voice buttons
+ * (dictation + voice memo): MediaRecorder (opus webm preferred),
+ * auto-stop at MAX_RECORD_MS, mic cleanup on unmount, and the
+ * recorded Blob handed to the caller's `finish` in the
+ * "transcribing" phase — a `finish` throw surfaces as the hint.
  */
-export function ComposerVoiceButton() {
-  const { t, locale } = useLanguage();
-  const status = useSpeechStatus();
-  const [phase, setPhase] = useState<"idle" | "recording" | "transcribing">("idle");
+function useAudioRecorder(finish: (blob: Blob) => Promise<void>) {
+  const { t } = useLanguage();
+  const [phase, setPhase] = useState<RecorderPhase>("idle");
   const [hint, setHint] = useState<string | null>(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const stopTimerRef = useRef<number | null>(null);
+  const elapsedTimerRef = useRef<number | null>(null);
+  const startedAtRef = useRef(0);
+  // The recorder callbacks outlive a render; always call the latest
+  // finish (it closes over the current locale / speech status).
+  const finishRef = useRef(finish);
+  finishRef.current = finish;
 
   useEffect(() => {
     if (!hint) return;
@@ -322,10 +355,21 @@ export function ComposerVoiceButton() {
     streamRef.current = null;
   };
 
+  const clearTimers = () => {
+    if (stopTimerRef.current !== null) {
+      window.clearTimeout(stopTimerRef.current);
+      stopTimerRef.current = null;
+    }
+    if (elapsedTimerRef.current !== null) {
+      window.clearInterval(elapsedTimerRef.current);
+      elapsedTimerRef.current = null;
+    }
+  };
+
   // Release the mic if the composer unmounts mid-recording.
   useEffect(
     () => () => {
-      if (stopTimerRef.current !== null) window.clearTimeout(stopTimerRef.current);
+      clearTimers();
       try {
         if (recorderRef.current?.state === "recording") recorderRef.current.stop();
       } catch {
@@ -338,10 +382,7 @@ export function ComposerVoiceButton() {
 
   const finishRecording = async (mimeType: string) => {
     stopStream();
-    if (stopTimerRef.current !== null) {
-      window.clearTimeout(stopTimerRef.current);
-      stopTimerRef.current = null;
-    }
+    clearTimers();
     const blob = new Blob(chunksRef.current, { type: mimeType || "audio/webm" });
     chunksRef.current = [];
     if (blob.size === 0) {
@@ -350,12 +391,7 @@ export function ComposerVoiceButton() {
     }
     setPhase("transcribing");
     try {
-      const text = (await transcribeAudio(blob, locale)).trim();
-      if (text) {
-        window.dispatchEvent(
-          new CustomEvent("boom:voice-transcript", { detail: { text } }),
-        );
-      }
+      await finishRef.current(blob);
     } catch (err) {
       setHint(err instanceof Error ? err.message : String(err));
     } finally {
@@ -396,19 +432,18 @@ export function ComposerVoiceButton() {
     recorderRef.current = rec;
     rec.start();
     setPhase("recording");
+    startedAtRef.current = Date.now();
+    setElapsedMs(0);
+    elapsedTimerRef.current = window.setInterval(() => {
+      setElapsedMs(Date.now() - startedAtRef.current);
+    }, 250);
     stopTimerRef.current = window.setTimeout(() => {
       if (recorderRef.current?.state === "recording") recorderRef.current.stop();
     }, MAX_RECORD_MS);
   };
 
-  const unavailable = status !== null && !status.available;
-
-  const onClick = () => {
+  const toggle = () => {
     if (phase === "transcribing") return;
-    if (unavailable) {
-      setHint((h) => (h ? null : t("composer.voiceUnavailable")));
-      return;
-    }
     if (phase === "recording") {
       recorderRef.current?.stop();
       return;
@@ -416,10 +451,50 @@ export function ComposerVoiceButton() {
     void startRecording();
   };
 
+  return { phase, hint, setHint, elapsedMs, toggle };
+}
+
+/**
+ * Voice button — click-to-toggle dictation wired to the core's
+ * speech tools (`POST /api/speech/transcribe`). The transcript is
+ * dispatched as a `boom:voice-transcript` window event (the same
+ * channel the "+" menu's file picker uses for images); ChatView
+ * appends it to the draft — editable, never auto-sent.
+ *
+ * Honest gating: transcription availability comes from the status
+ * payload's dedicated `stt` gate when the server reports one
+ * (local STT can be up while the speak/provider gate is down);
+ * older servers fall back to the top-level gate. When unavailable
+ * the button renders dimmed and clicking only explains why instead
+ * of recording.
+ */
+export function ComposerVoiceButton() {
+  const { t, locale } = useLanguage();
+  const status = useSpeechStatus();
+  const rec = useAudioRecorder(async (blob) => {
+    const text = (await transcribeAudio(blob, locale)).trim();
+    if (text) {
+      window.dispatchEvent(
+        new CustomEvent("boom:voice-transcript", { detail: { text } }),
+      );
+    }
+  });
+
+  const unavailable = isTranscriptionUnavailable(status);
+
+  const onClick = () => {
+    if (rec.phase === "transcribing") return;
+    if (unavailable && rec.phase === "idle") {
+      rec.setHint((h) => (h ? null : t("composer.voiceUnavailable")));
+      return;
+    }
+    rec.toggle();
+  };
+
   const label =
-    phase === "recording"
+    rec.phase === "recording"
       ? t("composer.voiceStop")
-      : phase === "transcribing"
+      : rec.phase === "transcribing"
         ? t("composer.voiceTranscribing")
         : unavailable
           ? t("composer.voiceUnavailable")
@@ -429,16 +504,16 @@ export function ComposerVoiceButton() {
     <div className="relative flex shrink-0 items-center">
       <button
         type="button"
-        className={`gc-voice-btn${phase === "recording" ? " gc-voice-rec" : ""}${unavailable ? " gc-voice-off" : ""}`}
+        className={`gc-voice-btn${rec.phase === "recording" ? " gc-voice-rec" : ""}${unavailable ? " gc-voice-off" : ""}`}
         onClick={onClick}
         aria-label={label}
-        aria-pressed={phase === "recording"}
+        aria-pressed={rec.phase === "recording"}
         aria-disabled={unavailable}
         title={label}
       >
-        {phase === "transcribing" ? (
+        {rec.phase === "transcribing" ? (
           <Loader2 size={16} aria-hidden="true" className="animate-spin" />
-        ) : phase === "recording" ? (
+        ) : rec.phase === "recording" ? (
           <Square size={14} aria-hidden="true" />
         ) : unavailable ? (
           <VolumeX size={16} aria-hidden="true" />
@@ -446,7 +521,90 @@ export function ComposerVoiceButton() {
           <Mic size={16} aria-hidden="true" />
         )}
       </button>
-      {hint && <div className="gc-voice-hint">{hint}</div>}
+      {rec.hint && <div className="gc-voice-hint">{rec.hint}</div>}
+    </div>
+  );
+}
+
+/**
+ * Voice-memo button — the second mic, next to dictation: click to
+ * record, click again to stop, and the clip is SENT as a voice memo
+ * message (GrokBot-style dictation-as-memo), not pasted into the
+ * draft. On stop it transcribes when STT is available and dispatches
+ * `boom:voice-memo` with `{ file, transcript, transcriptError }`;
+ * ChatView owns the rest (attachment pipeline + send). When STT is
+ * unavailable or transcription fails, `transcript` is null and
+ * `transcriptError` carries the short reason — the memo still sends
+ * as audio with an honest no-transcript note as its text.
+ *
+ * The button is deliberately NOT gated on STT availability (a memo
+ * is audio first; only its transcript needs STT). It renders with a
+ * dot badge so it never reads as the dictation mic.
+ */
+export function ComposerVoiceMemoButton() {
+  const { t, locale } = useLanguage();
+  const status = useSpeechStatus();
+  const rec = useAudioRecorder(async (blob) => {
+    const file = voiceMemoFile(blob);
+    let transcript: string | null = null;
+    let transcriptError: string | null = null;
+    if (isTranscriptionUnavailable(status)) {
+      transcriptError = t("composer.voiceMemoSttUnavailable");
+    } else {
+      try {
+        const result = await transcribeClip(blob, locale);
+        const text = result.text.trim();
+        if (text) {
+          transcript = text;
+        } else {
+          transcriptError = t("composer.voiceMemoSttUnavailable");
+        }
+      } catch (err) {
+        transcriptError = err instanceof Error ? err.message : String(err);
+      }
+    }
+    window.dispatchEvent(
+      new CustomEvent("boom:voice-memo", {
+        detail: { file, transcript, transcriptError },
+      }),
+    );
+  });
+
+  const label =
+    rec.phase === "recording"
+      ? t("composer.voiceStop")
+      : rec.phase === "transcribing"
+        ? t("composer.voiceTranscribing")
+        : t("composer.voiceMemo");
+
+  return (
+    <div className="relative flex shrink-0 items-center">
+      <button
+        type="button"
+        data-voice-memo-btn
+        className={`gc-voice-btn gc-memo-btn${rec.phase === "recording" ? " gc-voice-rec" : ""}`}
+        onClick={rec.toggle}
+        aria-label={label}
+        aria-pressed={rec.phase === "recording"}
+        title={label}
+      >
+        {rec.phase === "transcribing" ? (
+          <Loader2 size={16} aria-hidden="true" className="animate-spin" />
+        ) : rec.phase === "recording" ? (
+          <Square size={14} aria-hidden="true" />
+        ) : (
+          <>
+            <Mic size={16} aria-hidden="true" />
+            <span className="gc-memo-dot" aria-hidden="true" />
+          </>
+        )}
+      </button>
+      {rec.phase === "recording" && (
+        <span className="gc-voice-elapsed" aria-hidden="true">
+          {formatRecordingElapsed(rec.elapsedMs)}
+        </span>
+      )}
+      {rec.hint && <div className="gc-voice-hint">{rec.hint}</div>}
     </div>
   );
 }

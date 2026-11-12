@@ -535,6 +535,18 @@ export interface ChannelStatus {
   allowed_senders?: AllowedSender[];
 }
 
+/**
+ * One non-image file carried by a chat message (client-only): a
+ * voice memo's recorded clip. Rendered inline by MessageParts
+ * (audio becomes a player); history reloads do not carry it — the
+ * backend has no generic message-attachment model yet.
+ */
+export interface MessageAttachment {
+  name: string;
+  mime: string;
+  dataUrl: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -553,6 +565,8 @@ export interface ChatMessage {
   plan?: PlanStep[];
   /** Data URLs of images shown with this message. */
   images?: string[];
+  /** Non-image attachments shown with this message (voice memos). */
+  attachments?: MessageAttachment[];
   /**
    * Client-only (P2.3): the turn that produced this reply ended
    * early — "stopped" by the user or "error" mid-stream — so the

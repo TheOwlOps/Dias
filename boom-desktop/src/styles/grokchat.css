@@ -782,6 +782,69 @@
 
 .gc-voice-btn:hover { color: var(--text); background: var(--fill-hover); }
 
+/* Voice-memo mic: a dot badge tells it apart from the dictation mic. */
+.gc-voice-btn.gc-memo-btn { position: relative; }
+.gc-memo-dot {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-recording);
+  pointer-events: none;
+}
+
+/* Elapsed clock shown beside the memo mic while it records. */
+.gc-voice-elapsed {
+  margin-left: 2px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--status-recording);
+}
+
+/* Voice-memo player (inline, in the message bubble). */
+.gc-voice-player {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 220px;
+  max-width: 340px;
+  padding: 6px 4px;
+}
+.gc-voice-player-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+}
+.gc-voice-player-progress { flex: 1; min-width: 60px; accent-color: var(--text); }
+.gc-voice-player-time {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.gc-voice-player-speed {
+  border: 1px solid var(--border);
+  background: transparent;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.gc-voice-player-speed:hover { color: var(--text); }
+
 /* No speech-capable provider: dimmed, explains itself on click. */
 .gc-voice-btn.gc-voice-off { opacity: 0.45; }
 

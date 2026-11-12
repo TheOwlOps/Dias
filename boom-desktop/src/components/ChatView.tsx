@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SendHorizonal, RotateCcw, Copy, Check, ChevronDown, ChevronLeft, ChevronRight, KeyRound, Monitor, Pencil, X, Square } from "lucide-react";
+import { SendHorizonal, RotateCcw, Copy, Check, ChevronDown, ChevronLeft, ChevronRight, KeyRound, Mic, Monitor, Pencil, X, Square } from "lucide-react";
 import { listBots, listBotTemplates, postChat, setActiveBot, isProviderNotConfiguredError, isAgentBusyError, isApiHttpError, isBackendUnreachableError, getTurnStatus, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus, cancelTurn, apiAuthHeaders } from "../lib/api";
 import { humanizeTurnError } from "../lib/turnErrors";
 import { TurnRevalidator, reconcilePolledMessages } from "../lib/turnRevalidation";
@@ -58,7 +58,8 @@ import { isPersistedDmMessageId } from "../lib/feedback";
 import { notifyTaskComplete } from "../lib/notifications";
 import { useLanguage } from "../lib/language";
 import { useDraft } from "../lib/drafts";
-import { ComposerMenuWithPill, ComposerVoiceButton, HeaderModelPill, MessageSpeakButton } from "./ComposerMenu";
+import { ComposerMenuWithPill, ComposerVoiceButton, ComposerVoiceMemoButton, HeaderModelPill, MessageSpeakButton } from "./ComposerMenu";
+import { isAudioAttachment } from "./VoiceMemoPlayer";
 import { Skeleton } from "./Skeleton";
 import "../styles/effects.css";
 import "../styles/teamchat.css"; // tc-header only; messages use grokchat.css
@@ -87,6 +88,10 @@ import { uid, animatedSegmentIndex, closePartialMarkdown, splitRevealedSegments 
 // revealed segment (grokchat.css .gc-streaming).
 const MAX_INPUT_PX = 200; // composer auto-resize cap
 const COPY_FEEDBACK_MS = 1500;
+/** Voice-memo intake cap: Whisper-style transcription caps at 25 MB
+ * and a 2-minute opus clip is far below it — larger files are not
+ * auto-sent (they stage in the composer instead, see below). */
+const MAX_VOICE_MEMO_BYTES = 25 * 1024 * 1024;
 
 /**
  * Skeleton bubble widths for the history-loading state: alternating
@@ -897,16 +902,43 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   }, [typingId, messages, revealedSegCount]);
 
   const send = useCallback(
-    async (promptText?: string) => {
+    async (
+      promptText?: string,
+      overrideAttachments?: {
+        id: string;
+        name: string;
+        mime: string;
+        dataUrl: string;
+      }[],
+    ) => {
       const prompt = (promptText ?? input).trim();
-      if ((!prompt && attachments.length === 0) || sending || remoteBusyRef.current) {
+      // Attachments travelling with this message: an explicit
+      // override (a voice memo sends its clip directly, without
+      // staging it in the composer first) wins; a promptText send
+      // (regenerate / onboarding pick) carries none, as before;
+      // otherwise the composer's staged attachments go, through
+      // this same one pipeline.
+      const sentAttachments =
+        overrideAttachments ?? (promptText ? [] : attachments);
+      if (
+        (!prompt && sentAttachments.length === 0) ||
+        sending ||
+        remoteBusyRef.current
+      ) {
         // Bug A8: this send will not run — an armed regenerate version
         // chain must die with it, or it leaks into the next unrelated
         // turn and stamps it with a phantom version pager.
         pendingVersionsRef.current = null;
         return;
       }
-      const sentImages = promptText ? [] : attachments;
+      const sentImages = sentAttachments.filter((a) =>
+        a.mime.startsWith("image/"),
+      );
+      const sentFiles = sentAttachments.filter(
+        (a) => !a.mime.startsWith("image/"),
+      );
+      const usedStagedAttachments =
+        overrideAttachments === undefined && !promptText;
       setError(null);
 
       // Slash commands (/help, /new, /clear, /compact, /resume, ...) are
@@ -1019,12 +1051,20 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         text: prompt,
         ts: Date.now(),
         images: sentImages.length > 0 ? sentImages.map((a) => a.dataUrl) : undefined,
+        attachments:
+          sentFiles.length > 0
+            ? sentFiles.map((a) => ({
+                name: a.name,
+                mime: a.mime,
+                dataUrl: a.dataUrl,
+              }))
+            : undefined,
       };
       setMessages((prev) => [...prev, userMsg]);
       // Sending force-pins (P2.1): the user's own message always
       // lands in view, and the reply follows from there.
       forcePinOnSend();
-      if (sentImages.length > 0) setAttachments([]);
+      if (usedStagedAttachments && sentAttachments.length > 0) setAttachments([]);
       setSentPulse(true);
       window.setTimeout(() => setSentPulse(false), 320);
       clearDraft();
@@ -1451,8 +1491,76 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         }
       }
     },
-    [input, sending, sessionId, sessionIdForBot, activeBot, activeBotId, autoresize, clearDraft, t, dispatchPlan, forcePinOnSend]
+    [input, sending, attachments, sessionId, sessionIdForBot, activeBot, activeBotId, autoresize, clearDraft, t, dispatchPlan, forcePinOnSend]
   );
+
+  // Mirrors of the latest send / translator / sending flag for the
+  // voice-memo listener (registered once, like the transcript one).
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const tRef = useRef(t);
+  tRef.current = t;
+  const sendingRef = useRef(sending);
+  sendingRef.current = sending;
+
+  // The memo mic dispatches a recorded clip here: it goes through
+  // the SAME attachment pipeline as picked images (FileReader →
+  // data-URL attachment → send), its text is the transcript — or,
+  // when there is none, the honest localized no-transcript note —
+  // and it sends immediately (a memo is a message, not a draft).
+  // When the pipeline cannot take it (not audio / over the size
+  // cap) or a turn is already running, the clip instead stages as a
+  // composer attachment with the text in the draft, plus a hint, so
+  // the user can send it manually — the memo is never dropped.
+  useEffect(() => {
+    const onVoiceMemo = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{
+          file?: File;
+          transcript?: string | null;
+          transcriptError?: string | null;
+        }>
+      ).detail;
+      const file = detail?.file;
+      if (!file) return;
+      const tr = tRef.current;
+      const transcript = detail.transcript?.trim()
+        ? detail.transcript.trim()
+        : null;
+      const reason =
+        detail.transcriptError?.trim() ||
+        tr("composer.voiceMemoSttUnavailable");
+      const memoText =
+        transcript ??
+        tr("composer.voiceMemoNoTranscript", { reason });
+      const reader = new FileReader();
+      reader.onload = () => {
+        const att = {
+          id: uid(),
+          name: file.name,
+          mime: file.type || "audio/webm",
+          dataUrl: String(reader.result),
+        };
+        const acceptable =
+          isAudioAttachment(att) && file.size <= MAX_VOICE_MEMO_BYTES;
+        if (acceptable && !sendingRef.current && !remoteBusyRef.current) {
+          void sendRef.current(memoText, [att]);
+          return;
+        }
+        setAttachments((prev) =>
+          prev.length >= 4 ? prev : [...prev, att],
+        );
+        const cur = inputRefText.current;
+        const sep = cur && !/\s$/.test(cur) ? " " : "";
+        setInput(cur + sep + memoText);
+        setError(tr("composer.voiceMemoStaged"));
+      };
+      reader.readAsDataURL(file);
+    };
+    window.addEventListener("boom:voice-memo", onVoiceMemo);
+    return () => window.removeEventListener("boom:voice-memo", onVoiceMemo);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const retryLast = useCallback(() => {
     const lastUser = [...messages].reverse().find((m) => m.role === "user");
@@ -2146,7 +2254,11 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             <div className="gc-attachments">
               {attachments.map((a) => (
                 <span key={a.id} className="gc-attachment">
-                  <img src={a.dataUrl} alt="" className="gc-attachment-thumb" />
+                  {a.mime.startsWith("audio/") ? (
+                    <Mic size={14} aria-hidden="true" className="gc-attachment-thumb" />
+                  ) : (
+                    <img src={a.dataUrl} alt="" className="gc-attachment-thumb" />
+                  )}
                   <span className="gc-attachment-name">{a.name}</span>
                   <button
                     type="button"
@@ -2184,6 +2296,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             />
             </div>
             <ComposerVoiceButton />
+            <ComposerVoiceMemoButton />
             {busy ? (
               <button
                 type="button"

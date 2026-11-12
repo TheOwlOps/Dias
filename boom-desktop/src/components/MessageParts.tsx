@@ -16,6 +16,7 @@ import { Check, Copy, Download, RotateCcw, XCircle } from 'lucide-react';
 import type { ChatMessage } from '../lib/types';
 import { useLanguage } from '../lib/language';
 import { PageLinkCards } from './PageCard';
+import { isAudioAttachment, VoiceMemoPlayer } from './VoiceMemoPlayer';
 
 const MONO = "'JetBrains Mono', monospace";
 const BODY = "'Work Sans', sans-serif";
@@ -235,10 +236,23 @@ export const MessageBubble = memo(function MessageBubble({
   streaming?: boolean;
 }) {
   const isUser = message.role === 'user';
+  // Voice memos: audio attachments render as inline players above
+  // the text; the message text (the transcript, or the honest
+  // no-transcript note) renders as ordinary message text below them.
+  const audioAttachments = (message.attachments ?? []).filter(
+    isAudioAttachment,
+  );
+  const players = audioAttachments.map((att, i) => (
+    <VoiceMemoPlayer key={`${att.name}-${i}`} attachment={att} />
+  ));
   return isUser ? (
-    <div className="tc-user-text gc-user-text">{message.text}</div>
+    <>
+      {players}
+      <div className="tc-user-text gc-user-text">{message.text}</div>
+    </>
   ) : (
     <>
+      {players}
       <div className="tc-md gc-md">
         {/* mdComponents is static and cannot see `streaming`; CodeBlock
             reads it from this context to hide copy/download mid-stream. */}
