@@ -64,6 +64,7 @@ const EXPORT = {
     provider_model_stripped: true,
     ssh_hosts_stripped: 0,
     webhook_routines_skipped: ["Hook"],
+    email_routines_skipped: ["Mail watch"],
     routine_delivery_dropped: 1,
     source_bot_missing: false,
   },
@@ -157,6 +158,7 @@ describe("ShareTemplateDialog community step (Đường A W4)", () => {
     // skippedWebhooks — present here as the raw key because the
     // test context's `t` returns keys unsubstituted.)
     expect(out).toContain("marketplace.share.skippedWebhooks");
+    expect(out).toContain("marketplace.share.skippedEmails");
     expect(out).toContain("marketplace.share.copyPackage");
     expect(out).toContain("marketplace.share.openEditor");
     expect(out).toContain("marketplace.share.copyEntry");

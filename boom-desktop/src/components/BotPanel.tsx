@@ -115,7 +115,14 @@ export type RoutineTrigger =
       keyword?: string;
       allow_bot_messages: boolean;
     }
-  | { kind: "webhook"; token: string };
+  | { kind: "webhook"; token: string }
+  | {
+      kind: "email";
+      account?: string;
+      from_contains?: string;
+      subject_contains?: string;
+      allow_bot_messages: boolean;
+    };
 
 export interface RoutineRateLimit {
   min_interval_secs: number;
@@ -166,7 +173,7 @@ export interface RoutineHistoryEntry {
   reply_excerpt?: string;
   error?: string;
   delivery?: string;
-  /** "schedule" | "channel_message:<channel>" | "webhook" | "test". */
+  /** "schedule" | "channel_message:<channel>" | "webhook" | "email" | "test". */
   trigger_source?: string;
   ticket_id?: string;
 }
@@ -237,6 +244,7 @@ export function routineHistorySourceLabel(
   if (!src) return null;
   if (src === "schedule") return t("botPanel.routine.sourceSchedule");
   if (src === "webhook") return t("botPanel.routine.sourceWebhook");
+  if (src === "email") return t("botPanel.routine.sourceEmail");
   if (src === "test") return t("botPanel.routine.sourceTest");
   if (src.startsWith("channel_message:")) {
     return t("botPanel.routine.sourceChannel", {
@@ -253,7 +261,7 @@ type RoutineSchedule =
   | { kind: "every_minutes"; minutes: number }
   | { kind: "weekly_at"; weekdays: number[]; time: string };
 
-export type RoutineTriggerKind = "schedule" | "channel" | "webhook";
+export type RoutineTriggerKind = "schedule" | "channel" | "webhook" | "email";
 
 /** Admission accept mode for triggered routines (IDEA 2). */
 export type AcceptMode = "auto" | "observe" | "off";
@@ -272,6 +280,10 @@ export interface RoutineCreateInput {
   chatId: string;
   sender: string;
   keyword: string;
+  /** Email trigger filters (kind=email); blank = filter unset. */
+  emailAccount: string;
+  emailFrom: string;
+  emailSubject: string;
   allowBotMessages: boolean;
   /** Admission accept mode (IDEA 2); only sent when not the "auto" default. */
   acceptMode?: AcceptMode;
@@ -281,6 +293,7 @@ export interface RoutineCreateInput {
  *  kind — the core mints the token + secret and returns them once. */
 export type RoutineCreateTrigger =
   | Extract<RoutineTrigger, { kind: "channel_message" }>
+  | Extract<RoutineTrigger, { kind: "email" }>
   | { kind: "webhook" };
 
 /** Build the POST /api/bots/{id}/crons body. Schedule jobs send
@@ -311,6 +324,15 @@ export function buildRoutineCreateBody(input: RoutineCreateInput): {
     if (input.chatId.trim()) trigger.chat_id = input.chatId.trim();
     if (input.sender.trim()) trigger.sender = input.sender.trim();
     if (input.keyword.trim()) trigger.keyword = input.keyword.trim();
+    body.trigger = trigger;
+  } else if (input.triggerKind === "email") {
+    const trigger: Extract<RoutineTrigger, { kind: "email" }> = {
+      kind: "email",
+      allow_bot_messages: input.allowBotMessages,
+    };
+    if (input.emailAccount.trim()) trigger.account = input.emailAccount.trim();
+    if (input.emailFrom.trim()) trigger.from_contains = input.emailFrom.trim();
+    if (input.emailSubject.trim()) trigger.subject_contains = input.emailSubject.trim();
     body.trigger = trigger;
   } else if (input.triggerKind === "webhook") {
     // The core mints the token (and secret) — the client sends only
@@ -356,6 +378,9 @@ export interface RoutineDraftFormState {
   chatId: string;
   sender: string;
   keyword: string;
+  emailAccount: string;
+  emailFrom: string;
+  emailSubject: string;
   allowBotMessages: boolean;
   acceptMode: AcceptMode;
   unmapped: boolean;
@@ -380,6 +405,9 @@ export function routineDraftToForm(draft: RoutineDraft): RoutineDraftFormState {
     chatId: "",
     sender: "",
     keyword: "",
+    emailAccount: "",
+    emailFrom: "",
+    emailSubject: "",
     allowBotMessages: false,
     acceptMode: "auto",
     unmapped: false,
@@ -427,6 +455,13 @@ export function routineDraftToForm(draft: RoutineDraft): RoutineDraftFormState {
       // Saving mints a fresh token/secret — the draft's token (when
       // it carries one) does not survive, so say so in the banner.
       if ((trigger as { token?: string }).token) out.unmapped = true;
+    } else if (trigger.kind === "email") {
+      const em = trigger as Extract<RoutineTrigger, { kind: "email" }>;
+      out.triggerKind = "email";
+      out.emailAccount = em.account ?? "";
+      out.emailFrom = em.from_contains ?? "";
+      out.emailSubject = em.subject_contains ?? "";
+      out.allowBotMessages = em.allow_bot_messages === true;
     } else {
       out.unmapped = true;
     }
@@ -443,6 +478,13 @@ export function routineTriggerSummary(job: CronJobView, t: TranslateFn): string 
   const trigger = job.trigger;
   if (!trigger) return null;
   if (trigger.kind === "webhook") return t("botPanel.routine.badgeWebhook");
+  if (trigger.kind === "email") {
+    const parts = [t("botPanel.routine.badgeEmail")];
+    if (trigger.account) parts.push(t("botPanel.routine.badgeEmailAccount", { account: trigger.account }));
+    if (trigger.from_contains) parts.push(t("botPanel.routine.badgeEmailFrom", { value: trigger.from_contains }));
+    if (trigger.subject_contains) parts.push(t("botPanel.routine.badgeEmailSubject", { value: trigger.subject_contains }));
+    return parts.join(" · ");
+  }
   const parts = [t("botPanel.routine.badgeChannel", { channel: trigger.channel })];
   if (trigger.chat_id) parts.push(t("botPanel.routine.badgeChat", { id: trigger.chat_id }));
   if (trigger.sender) parts.push(t("botPanel.routine.badgeSender", { sender: trigger.sender }));
@@ -930,6 +972,9 @@ export function BotRoutines({
   const [chatId, setChatId] = useState("");
   const [sender, setSender] = useState("");
   const [keyword, setKeyword] = useState("");
+  const [emailAccount, setEmailAccount] = useState("");
+  const [emailFrom, setEmailFrom] = useState("");
+  const [emailSubject, setEmailSubject] = useState("");
   const [allowBotMessages, setAllowBotMessages] = useState(false);
   const [acceptMode, setAcceptMode] = useState<AcceptMode>("auto");
   /** One-time webhook reveal from the CREATE response (URL + plaintext
@@ -1049,6 +1094,9 @@ export function BotRoutines({
     setChatId("");
     setSender("");
     setKeyword("");
+    setEmailAccount("");
+    setEmailFrom("");
+    setEmailSubject("");
     setAllowBotMessages(false);
     setAcceptMode("auto");
     setFormError(null);
@@ -1077,6 +1125,9 @@ export function BotRoutines({
       setChatId(form.chatId);
       setSender(form.sender);
       setKeyword(form.keyword);
+      setEmailAccount(form.emailAccount);
+      setEmailFrom(form.emailFrom);
+      setEmailSubject(form.emailSubject);
       setAllowBotMessages(form.allowBotMessages);
       setAcceptMode(form.acceptMode);
       setLoadedDraft(draft);
@@ -1132,7 +1183,7 @@ export function BotRoutines({
     prompt.trim().length > 0 &&
     (triggerKind === "channel"
       ? channelValue.trim().length > 0
-      : triggerKind === "webhook"
+      : triggerKind === "webhook" || triggerKind === "email"
         ? true
         : preset === "every"
           ? Number.isFinite(minutesNum) && minutesNum >= 5
@@ -1156,6 +1207,9 @@ export function BotRoutines({
       chatId,
       sender,
       keyword,
+      emailAccount,
+      emailFrom,
+      emailSubject,
       allowBotMessages,
       acceptMode,
     });
@@ -1209,6 +1263,9 @@ export function BotRoutines({
       setChatId("");
       setSender("");
       setKeyword("");
+      setEmailAccount("");
+      setEmailFrom("");
+      setEmailSubject("");
       setAllowBotMessages(false);
       setAcceptMode("auto");
       setFormOpen(false);
@@ -1754,6 +1811,7 @@ export function BotRoutines({
                   ["schedule", "botPanel.routine.triggerSchedule"],
                   ["channel", "botPanel.routine.triggerChannel"],
                   ["webhook", "botPanel.routine.triggerWebhook"],
+                  ["email", "botPanel.routine.triggerEmail"],
                 ] as Array<[RoutineTriggerKind, string]>
               ).map(([kind, key]) => (
                 <button
@@ -1841,6 +1899,51 @@ export function BotRoutines({
 
           {triggerKind === "webhook" && (
             <p className="botpanel-note">{t("botPanel.routine.webhookExplainer")}</p>
+          )}
+
+          {triggerKind === "email" && (
+            <>
+              <p className="botpanel-note">{t("botPanel.routine.emailExplainer")}</p>
+              <label className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.emailAccountLabel")}</span>
+                <input
+                  className="botpanel-routine-input"
+                  value={emailAccount}
+                  onChange={(e) => setEmailAccount(e.target.value)}
+                  placeholder={t("botPanel.routine.emailAccountPlaceholder")}
+                  disabled={busy}
+                />
+              </label>
+              <label className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.emailFromLabel")}</span>
+                <input
+                  className="botpanel-routine-input"
+                  value={emailFrom}
+                  onChange={(e) => setEmailFrom(e.target.value)}
+                  placeholder={t("botPanel.routine.emailFromPlaceholder")}
+                  disabled={busy}
+                />
+              </label>
+              <label className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.emailSubjectLabel")}</span>
+                <input
+                  className="botpanel-routine-input"
+                  value={emailSubject}
+                  onChange={(e) => setEmailSubject(e.target.value)}
+                  placeholder={t("botPanel.routine.emailSubjectPlaceholder")}
+                  disabled={busy}
+                />
+              </label>
+              <label className="botpanel-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={allowBotMessages}
+                  onChange={(e) => setAllowBotMessages(e.target.checked)}
+                  disabled={busy}
+                />
+                <span>{t("botPanel.routine.allowBotMessages")}</span>
+              </label>
+            </>
           )}
 
           {triggerKind !== "schedule" && (

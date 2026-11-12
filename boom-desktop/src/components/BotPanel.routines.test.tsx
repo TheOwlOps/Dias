@@ -109,6 +109,9 @@ const baseInput = (over: Partial<RoutineCreateInput>): RoutineCreateInput => ({
   chatId: "",
   sender: "",
   keyword: "",
+  emailAccount: "",
+  emailFrom: "",
+  emailSubject: "",
   allowBotMessages: false,
   ...over,
 });
@@ -180,6 +183,35 @@ describe("buildRoutineCreateBody", () => {
     ).not.toHaveProperty("accept_mode");
   });
 
+  it("RT-08: email body carries only the set filters and no schedule key", () => {
+    const body = buildRoutineCreateBody(
+      baseInput({
+        triggerKind: "email",
+        emailAccount: " me@gmail.com ",
+        emailFrom: "@github.com",
+        emailSubject: "invoice",
+        allowBotMessages: true,
+      }),
+    );
+    expect(body.trigger).toEqual({
+      kind: "email",
+      account: "me@gmail.com",
+      from_contains: "@github.com",
+      subject_contains: "invoice",
+      allow_bot_messages: true,
+    });
+    expect(body).not.toHaveProperty("schedule");
+    // All filters blank → only the kind + the bot-message flag.
+    expect(buildRoutineCreateBody(baseInput({ triggerKind: "email" })).trigger).toEqual({
+      kind: "email",
+      allow_bot_messages: false,
+    });
+    // Accept mode composes for email like the other triggered kinds.
+    expect(
+      buildRoutineCreateBody(baseInput({ triggerKind: "email", acceptMode: "observe" })),
+    ).toMatchObject({ accept_mode: "observe" });
+  });
+
   it("RT-04: schedule body is exactly the pre-feature shape", () => {
     expect(buildRoutineCreateBody(baseInput({}))).toEqual({
       prompt: "Do the thing",
@@ -214,6 +246,31 @@ describe("trigger view helpers", () => {
     expect(routineTriggerSummary(SCHEDULE_JOB, enT)).toBeNull();
     expect(routineWebhookUrl(CHANNEL_JOB)).toBeNull();
     expect(routineWebhookUrl(SCHEDULE_JOB)).toBeNull();
+  });
+
+  it("RT-09: email summary lists the set filters; history source labels email runs", () => {
+    const job: CronJobView = {
+      ...CHANNEL_JOB,
+      trigger: {
+        kind: "email",
+        account: "me@gmail.com",
+        from_contains: "@github.com",
+        subject_contains: "invoice",
+        allow_bot_messages: false,
+      },
+    };
+    expect(routineTriggerSummary(job, enT)).toBe(
+      'Email · account me@gmail.com · from contains "@github.com" · subject contains "invoice"',
+    );
+    const bare: CronJobView = {
+      ...CHANNEL_JOB,
+      trigger: { kind: "email", allow_bot_messages: false },
+    };
+    expect(routineTriggerSummary(bare, enT)).toBe("Email");
+    expect(routineRateLimitText(job, enT)).toBe("max 20/hour · min 60s between runs");
+    expect(routineHistorySourceLabel({ at: 1, status: "ok", trigger_source: "email" }, enT)).toBe(
+      "Email",
+    );
   });
 
   it("RT-07: rate-limit text comes from the view's rate_limit", () => {
@@ -622,6 +679,22 @@ describe("routineHistorySourceLabel + routineDraftToForm (Wave 3)", () => {
       routineDraftToForm({ ...base, trigger: { kind: "webhook" } }).unmapped,
     ).toBe(false);
     expect(routineDraftToForm({ ...base, deliver_to: "telegram:-1" }).unmapped).toBe(true);
+  });
+
+  it("W3-D3: email draft trigger maps onto the email form fields", () => {
+    const base: RoutineDraft = { id: "d", bot_id: "bot-1", prompt: "P" };
+    const form = routineDraftToForm({
+      ...base,
+      trigger: {
+        kind: "email", account: "me@gmail.com", from_contains: "@github.com",
+        subject_contains: "invoice", allow_bot_messages: true,
+      },
+    });
+    expect(form).toMatchObject({
+      triggerKind: "email", emailAccount: "me@gmail.com",
+      emailFrom: "@github.com", emailSubject: "invoice",
+      allowBotMessages: true, unmapped: false,
+    });
   });
 });
 

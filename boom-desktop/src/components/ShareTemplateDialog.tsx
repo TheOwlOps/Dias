@@ -421,6 +421,14 @@ export default function ShareTemplateDialog({
                           )}
                         </li>
                       )}
+                      {exportResult.report.email_routines_skipped.length > 0 && (
+                        <li>
+                          {t("marketplace.share.skippedEmails").replace(
+                            "{names}",
+                            exportResult.report.email_routines_skipped.join(", "),
+                          )}
+                        </li>
+                      )}
                       {exportResult.report.routine_delivery_dropped > 0 && (
                         <li>
                           {t("marketplace.share.droppedDelivery").replace(
