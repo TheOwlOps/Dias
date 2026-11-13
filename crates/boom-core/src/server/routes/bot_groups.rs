@@ -1661,6 +1661,78 @@ impl GroupDmExecutor {
             }
         }
     }
+
+    /// Spawn a prepared DM's recipient turn as a DETACHED task and
+    /// hand back a receiver for its outcome.
+    ///
+    /// The task owns the DM row's resolution end to end: inside,
+    /// `run_prepared_dm` resolves Replied/Failed; if the turn exceeds
+    /// `leash`, the task resolves Timeout itself (BITE 4: that branch
+    /// is a completion path of its own, so it also records the
+    /// coordination segment). Detaching is load-bearing for the SYNC
+    /// path: `tools/dm.rs` enforces DM_TIMEOUT_SECS by DROPPING the
+    /// send future, which used to abort the recipient's turn
+    /// mid-flight and strand the persisted row at `pending` forever —
+    /// observed live with group DMs whose recipient had already done
+    /// the work (the row never reached a terminal status and no sweep
+    /// reconciles it). A spawned task is never dropped by the
+    /// caller's timeout, so every persisted DM resolves.
+    fn spawn_prepared_dm(
+        &self,
+        prepared: PreparedDm,
+        leash: std::time::Duration,
+    ) -> tokio::sync::oneshot::Receiver<Result<String, String>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let state = self.state.clone();
+        let worker = GroupDmExecutor { state: state.clone() };
+        let dm_id = prepared.dm_id.clone();
+        // BITE 4: the timeout branch below is a completion path of
+        // its own (the dropped turn never reaches run_prepared_dm's
+        // resolve), so it needs the coordination coordinates too.
+        let coord_group_id = prepared.dm_group_id.clone();
+        let coord_from = prepared.from_bot_name.clone();
+        let coord_to = prepared.to_bot_name.clone();
+        tokio::spawn(async move {
+            // A spawned task does not inherit task-locals: re-scope
+            // the bot-factory context for the recipient's turn — the
+            // recipient must run under its OWN scope, not the sender's
+            // (identity-sensitive tools resolve per-bot, A2-W3-01).
+            let group_id = prepared.dm_group_id.clone();
+            let bot_id = prepared.to_bot.id.clone();
+            let bot_name = prepared.to_bot_name.clone();
+            let run = worker.run_prepared_dm(prepared);
+            let outcome = tokio::time::timeout(
+                leash,
+                super::bots::with_bot_factory_scope(&state, group_id, &bot_id, &bot_name, run),
+            )
+            .await;
+            let outcome = match outcome {
+                Ok(result) => result,
+                Err(_) => {
+                    let _ = state.storage.resolve_bot_dm(
+                        &dm_id,
+                        Some("async DM timed out"),
+                        DmStatus::Timeout,
+                    );
+                    record_dm_coordination(
+                        &state,
+                        coord_group_id.as_deref(),
+                        &dm_id,
+                        &coord_from,
+                        &coord_to,
+                        &DmStatus::Timeout,
+                        None,
+                    );
+                    Err("async DM timed out".to_string())
+                }
+            };
+            // A dropped receiver (the async path, or a sync caller
+            // whose own timeout already fired) is fine — the resolve
+            // above is the point; the reply itself is a bonus.
+            let _ = tx.send(outcome);
+        });
+        rx
+    }
 }
 
 #[async_trait::async_trait]
@@ -1673,16 +1745,19 @@ impl DmExecutor for GroupDmExecutor {
         context: &str,
     ) -> Result<String, String> {
         let prepared = self.prepare_dm(ctx, to_bot_name, task, context).await?;
-        // Mirror send_dm_async: the recipient's turn must run under
-        // the RECIPIENT's bot-factory scope, not the sender's scope
-        // inherited from with_dm_scope — otherwise identity-sensitive
-        // tools (memory, goals, browser, per-bot fs) resolve to the
-        // sender during the recipient's turn (A2-W3-01).
-        let group_id = prepared.dm_group_id.clone();
-        let bot_id = prepared.to_bot.id.clone();
-        let bot_name = prepared.to_bot_name.clone();
-        let run = self.run_prepared_dm(prepared);
-        super::bots::with_bot_factory_scope(&self.state, group_id, &bot_id, &bot_name, run).await
+        // The recipient's turn runs DETACHED (see spawn_prepared_dm):
+        // the sync caller in tools/dm.rs drops its wait at
+        // DM_TIMEOUT_SECS, and an inline future dropped mid-turn would
+        // orphan the persisted row at `pending` forever. Awaiting the
+        // outcome channel preserves the sync contract — the reply
+        // still returns to the sender — while the row's resolution no
+        // longer depends on the caller still waiting.
+        let rx = self.spawn_prepared_dm(
+            prepared,
+            std::time::Duration::from_secs(DM_ASYNC_TIMEOUT_SECS),
+        );
+        rx.await
+            .unwrap_or_else(|_| Err("DM worker ended without an outcome".to_string()))
     }
 
     async fn send_dm_async(
@@ -1697,44 +1772,10 @@ impl DmExecutor for GroupDmExecutor {
         // the request, and can reply later — visible in the DM thread).
         let prepared = self.prepare_dm(ctx, to_bot_name, task, context).await?;
         let dm_id = prepared.dm_id.clone();
-        let state = self.state.clone();
-        let worker = GroupDmExecutor { state: state.clone() };
-        let worker_dm_id = dm_id.clone();
-        // BITE 4: the timeout branch below is a completion path of
-        // its own (the dropped turn never reaches run_prepared_dm's
-        // resolve), so it needs the coordination coordinates too.
-        let coord_group_id = prepared.dm_group_id.clone();
-        let coord_from = prepared.from_bot_name.clone();
-        let coord_to = prepared.to_bot_name.clone();
-        tokio::spawn(async move {
-            let dm_id = worker_dm_id;
-            // A spawned task does not inherit task-locals: re-scope the
-            // bot-factory context for the recipient's turn as well.
-            let group_id = prepared.dm_group_id.clone();
-            let bot_id = prepared.to_bot.id.clone();
-            let bot_name = prepared.to_bot_name.clone();
-            let run = worker.run_prepared_dm(prepared);
-            let timed = tokio::time::timeout(
-                std::time::Duration::from_secs(DM_ASYNC_TIMEOUT_SECS),
-                super::bots::with_bot_factory_scope(&state, group_id, &bot_id, &bot_name, run),
-            );
-            if timed.await.is_err() {
-                let _ = state.storage.resolve_bot_dm(
-                    &dm_id,
-                    Some("async DM timed out"),
-                    DmStatus::Timeout,
-                );
-                record_dm_coordination(
-                    &state,
-                    coord_group_id.as_deref(),
-                    &dm_id,
-                    &coord_from,
-                    &coord_to,
-                    &DmStatus::Timeout,
-                    None,
-                );
-            }
-        });
+        let _rx = self.spawn_prepared_dm(
+            prepared,
+            std::time::Duration::from_secs(DM_ASYNC_TIMEOUT_SECS),
+        );
         Ok(dm_id)
     }
 }

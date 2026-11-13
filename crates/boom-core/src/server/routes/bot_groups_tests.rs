@@ -4550,6 +4550,122 @@ async fn cold_dm_opens_delivers_and_reply_round_trips() {
     assert!(replied, "async cold DM reply lands in the thread");
 }
 
+/// Test double: answers every turn with the canned echo, but only
+/// after `delay` — lets a test outlive the sync DM caller timeout.
+struct DelayedEchoHarness {
+    delay: std::time::Duration,
+}
+
+impl Harness for DelayedEchoHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        let reply = format!(
+            "echo from turn: {}",
+            req.prompt.chars().take(24).collect::<String>()
+        );
+        let delay = self.delay;
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            Ok(TurnResult {
+                reply,
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+/// Regression (live-observed): the sync DM caller in tools/dm.rs
+/// enforces its timeout by DROPPING the send future. When the
+/// recipient's turn ran inline in that future, the drop aborted the
+/// turn mid-flight and the persisted DM row stayed `pending` forever
+/// (no terminal status, no sweep). The recipient turn now runs in a
+/// detached worker, so a caller drop must not strand the row: it
+/// still resolves to `replied` with the recipient's answer.
+#[tokio::test]
+async fn sync_dm_caller_timeout_drop_still_resolves_replied() {
+    use crate::groups::dm::DmOrigin;
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+
+    let (state, b1, _b2) = state_two_bots_no_group(Arc::new(DelayedEchoHarness {
+        delay: std::time::Duration::from_millis(400),
+    }));
+
+    // Mirror production: an outer timeout drops the whole tool
+    // future after 50ms while the recipient needs 400ms to answer.
+    let dropped = with_cold_dm_scope(&state, &b1, "One", DmOrigin::Direct, async {
+        tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            DmBot.execute(json!({
+                "to_bot_name": "Two",
+                "task": "Write a haiku about deployment pipelines, three lines",
+                "context": "For the release notes",
+            })),
+        )
+        .await
+    })
+    .await;
+    assert!(dropped.is_err(), "caller must lose patience and drop");
+
+    let mut reply = None;
+    for _ in 0..150 {
+        let dms = state.storage.list_global_dms();
+        if dms.len() == 1 && dms[0].status.as_str() == "replied" {
+            reply = dms[0].reply.clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let reply = reply.expect("DM must resolve to replied after a caller drop");
+    assert!(
+        reply.contains("echo from turn"),
+        "recipient reply persisted: {reply}"
+    );
+}
+
+/// The detached worker's own leash is the second completion path:
+/// a recipient that never answers resolves the row to `timeout`
+/// (with the outcome reported on the channel), never `pending`.
+#[tokio::test]
+async fn detached_dm_worker_leash_resolves_timeout() {
+    use crate::groups::dm::{DmOrigin, DM_CONTEXT};
+
+    let (state, b1, _b2) = state_two_bots_no_group(Arc::new(DelayedEchoHarness {
+        delay: std::time::Duration::from_secs(60),
+    }));
+    let executor = GroupDmExecutor {
+        state: state.clone(),
+    };
+    let (dm_id, rx) = with_cold_dm_scope(&state, &b1, "One", DmOrigin::Direct, async {
+        let ctx = DM_CONTEXT
+            .try_with(|c| c.clone())
+            .expect("DM_CONTEXT set inside cold scope");
+        let prepared = executor
+            .prepare_dm(
+                &ctx,
+                "Two",
+                "Write a haiku about deployment pipelines, three lines",
+                "",
+            )
+            .await
+            .expect("prepare_dm");
+        let id = prepared.dm_id.clone();
+        let rx = executor.spawn_prepared_dm(prepared, std::time::Duration::from_millis(200));
+        (id, rx)
+    })
+    .await;
+    let outcome = rx.await.expect("worker reports an outcome");
+    assert!(outcome.is_err(), "leash expiry is an error: {outcome:?}");
+    let dms = state.storage.list_global_dms();
+    assert_eq!(dms.len(), 1);
+    assert_eq!(dms[0].id, dm_id);
+    assert_eq!(dms[0].status.as_str(), "timeout");
+}
+
 #[tokio::test]
 async fn cold_dm_daily_caps_stop_a_volley() {
     use crate::groups::dm::{DmOrigin, COLD_DM_DAILY_LIMIT_PER_BOT, COLD_DM_DAILY_LIMIT_PER_PAIR};
