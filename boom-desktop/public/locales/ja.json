@@ -524,6 +524,7 @@
     "setChiefFailed": "チーフの設定に失敗しました",
     "setChiefAria": "{name} をチーフに設定",
     "toggleMembersPanel": "メンバーパネルを切り替え",
+    "exportTranscript": "記録をエクスポート",
     "typingDefault": "メンバーが返信中",
     "typingMany": "が返信中",
     "typingOne": "が返信中",
@@ -549,20 +550,10 @@
     "workingCount": "{count} 人が作業中",
     "ready": "準備完了",
     "create": {
-      "stepMembers": "メンバー",
-      "stepName": "グループ名",
-      "stepChief": "チーフ",
-      "stepReview": "確認",
       "clearSelection": "選択をクリア",
       "noBotMatches": "検索に一致するボットがありません。"
     },
     "onboard": {
-      "step1Title": "チームにタスクを渡そう",
-      "step1Desc": "下に入力するかサンプルをタップ — グループ全員に見えます。",
-      "step2Title": "チーフが調整します",
-      "step2Desc": "チーフが仕事を分解し、適切なボットに割り振ります。",
-      "step3Title": "連携を見守ろう",
-      "step3Desc": "ボット同士が仕事を引き継ぎ、ここに報告します。",
       "samplesNote": "チームの動きを見るには、まずこれらを試してください:",
       "needBots": "グループには最低2体のボットが必要です — 現在 {count}/2。",
       "needsOneMoreTitle": "あと1体必要です",

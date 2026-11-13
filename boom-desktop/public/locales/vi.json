@@ -524,6 +524,7 @@
     "setChiefFailed": "Đặt trưởng nhóm thất bại",
     "setChiefAria": "Đặt {name} làm trưởng nhóm",
     "toggleMembersPanel": "Bật/tắt bảng thành viên",
+    "exportTranscript": "Xuất bản ghi cuộc trò chuyện",
     "typingDefault": "Các thành viên đang trả lời",
     "typingMany": "đang trả lời",
     "typingOne": "đang trả lời",
@@ -549,20 +550,10 @@
     "workingCount": "{count} đang làm việc",
     "ready": "Sẵn sàng",
     "create": {
-      "stepMembers": "Thành viên",
-      "stepName": "Tên nhóm",
-      "stepChief": "Trưởng nhóm",
-      "stepReview": "Xem lại",
       "clearSelection": "Xoá lựa chọn",
       "noBotMatches": "Không có bot nào khớp tìm kiếm."
     },
     "onboard": {
-      "step1Title": "Giao việc cho cả đội",
-      "step1Desc": "Gõ ở dưới hoặc chạm một mẫu — cả nhóm đều thấy.",
-      "step2Title": "Trưởng nhóm điều phối",
-      "step2Desc": "Trưởng nhóm chia nhỏ công việc và phân cho đúng bot chuyên trách.",
-      "step3Title": "Xem đội phối hợp",
-      "step3Desc": "Các bot chuyển việc cho nhau và báo cáo lại ngay tại đây.",
       "samplesNote": "Thử một mẫu để xem đội làm việc:",
       "needBots": "Cần ít nhất 2 bot để lập nhóm — hiện có {count}/2.",
       "needsOneMoreTitle": "Cần thêm một bot nữa",

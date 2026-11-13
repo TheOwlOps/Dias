@@ -524,6 +524,7 @@
     "setChiefFailed": "Échec de la définition du chef",
     "setChiefAria": "Définir {name} comme chef",
     "toggleMembersPanel": "Afficher/masquer le panneau des membres",
+    "exportTranscript": "Exporter la transcription",
     "typingDefault": "Les membres répondent",
     "typingMany": "répondent",
     "typingOne": "répond",
@@ -549,20 +550,10 @@
     "workingCount": "{count} en train de travailler",
     "ready": "Prêt",
     "create": {
-      "stepMembers": "Membres",
-      "stepName": "Nom du groupe",
-      "stepChief": "Chef",
-      "stepReview": "Vérifier",
       "clearSelection": "Effacer la sélection",
       "noBotMatches": "Aucun bot ne correspond à votre recherche."
     },
     "onboard": {
-      "step1Title": "Confiez une tâche à l'équipe",
-      "step1Desc": "Écrivez ci-dessous ou touchez un exemple — tout le groupe le verra.",
-      "step2Title": "Le chef coordonne",
-      "step2Desc": "Le chef découpe le travail et le délègue aux bons bots.",
-      "step3Title": "Regardez-les collaborer",
-      "step3Desc": "Les bots se transmettent le travail et rendent compte ici.",
       "samplesNote": "Essayez l'un de ces exemples :",
       "needBots": "Il faut au moins 2 bots pour un groupe — {count}/2 pour le moment.",
       "needsOneMoreTitle": "Encore un bot nécessaire",

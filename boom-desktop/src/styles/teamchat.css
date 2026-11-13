@@ -591,6 +591,15 @@
   font-weight: 600;
 }
 
+/* W2 (Maus UI census): the members toggle takes MausBot's compact
+   "Manage members: N bots" pill geometry (28px tall) and carries the
+   member count in its label. */
+.group-members-pill {
+  height: 28px;
+  padding: 0 10px;
+  gap: 5px;
+}
+
 .group-header-icon-button {
   width: 36px;
   height: 36px;

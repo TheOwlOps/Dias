@@ -14,6 +14,7 @@ import {
   AtSign,
   ChevronDown,
   Crown,
+  Download,
   ImagePlus,
   ArrowLeft,
   MessageSquareReply,
@@ -426,6 +427,31 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
       /* storage unavailable — restore is best-effort */
     }
   }, []);
+
+  // W2 (Maus UI census): header Export — download the loaded group
+  // transcript as Markdown (the blob pattern from ShareTemplateDialog).
+  // DM-handoff marker rows are skipped: their text is a card marker,
+  // not conversation content.
+  const exportTranscript = useCallback(() => {
+    const rows = messages.filter((m) => m.bot_id !== "__dm__" && !m.dm_id);
+    if (rows.length === 0) return;
+    const lines = [
+      `# ${group?.name ?? "Group"}`,
+      "",
+      ...rows.map((m) => {
+        const who = m.bot_id === "" ? t("group.you") : m.bot_name;
+        const when = formatFullTime(m.created_at);
+        return `## ${who}${when ? ` — ${when}` : ""}\n\n${m.text}\n`;
+      }),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(group?.name ?? "group").replace(/[^\p{L}\p{N}-]+/gu, "-")}-transcript.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [messages, group, t]);
 
   const handleScroll = useCallback(() => {
     chatOnScroll();
@@ -1359,14 +1385,26 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
           </button>
           <button data-tauri-drag-region="false"
             type="button"
+            onClick={exportTranscript}
+            disabled={messages.length === 0}
+            aria-label={t("group.exportTranscript")}
+            title={t("group.exportTranscript")}
+            className="group-header-icon-button"
+          >
+            <Download size={16} aria-hidden="true" />
+          </button>
+          <button data-tauri-drag-region="false"
+            type="button"
             ref={membersToggleRef}
             onClick={() => setMembersOpen((v) => !v)}
             aria-expanded={membersOpen}
             aria-label={t("group.toggleMembersPanel")}
-            className={`group-header-button${membersOpen ? " is-active" : ""}`}
+            className={`group-header-button group-members-pill${membersOpen ? " is-active" : ""}`}
           >
-            <PanelRight size={16} aria-hidden="true" />
+            <PanelRight size={14} aria-hidden="true" />
             <span>{t("group.members")}</span>
+            <span aria-hidden="true">·</span>
+            <span>{members.length}</span>
           </button>
           <button data-tauri-drag-region="false"
             type="button"
@@ -1439,11 +1477,6 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
               requestAnimationFrame(() => inputRef.current?.focus());
             }}
             samples={[t("group.onboard.sample1"), t("group.onboard.sample2"), t("group.onboard.sample3")]}
-            steps={[
-              { title: t("group.onboard.step1Title"), desc: t("group.onboard.step1Desc") },
-              { title: t("group.onboard.step2Title"), desc: t("group.onboard.step2Desc") },
-              { title: t("group.onboard.step3Title"), desc: t("group.onboard.step3Desc") },
-            ]}
             samplesNote={t("group.onboard.samplesNote")}
           />
         )}

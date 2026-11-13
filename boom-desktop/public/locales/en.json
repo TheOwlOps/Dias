@@ -524,6 +524,7 @@
     "setChiefFailed": "Failed to set chief",
     "setChiefAria": "Set {name} as chief",
     "toggleMembersPanel": "Toggle members panel",
+    "exportTranscript": "Export transcript",
     "typingDefault": "Members are replying",
     "typingMany": "are replying",
     "typingOne": "is replying",
@@ -549,20 +550,10 @@
     "workingCount": "{count} working now",
     "ready": "Ready",
     "create": {
-      "stepMembers": "Members",
-      "stepName": "Group name",
-      "stepChief": "Chief",
-      "stepReview": "Review",
       "clearSelection": "Clear selection",
       "noBotMatches": "No bots match your search."
     },
     "onboard": {
-      "step1Title": "Give the team a task",
-      "step1Desc": "Type below or tap a sample — the whole group sees it.",
-      "step2Title": "The chief coordinates",
-      "step2Desc": "Your chief breaks the work down and delegates to the right bots.",
-      "step3Title": "Watch them collaborate",
-      "step3Desc": "Bots hand work to each other and report back here.",
       "samplesNote": "Try one of these to see the team in action:",
       "needBots": "You need at least 2 bots to start a group — {count}/2 so far.",
       "needsOneMoreTitle": "One more bot needed",

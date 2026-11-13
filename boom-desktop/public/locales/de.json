@@ -524,6 +524,7 @@
     "setChiefFailed": "Chief konnte nicht festgelegt werden",
     "setChiefAria": "{name} als Chief festlegen",
     "toggleMembersPanel": "Mitgliederbereich umschalten",
+    "exportTranscript": "Transkript exportieren",
     "typingDefault": "Mitglieder antworten",
     "typingMany": "antworten",
     "typingOne": "antwortet",
@@ -549,20 +550,10 @@
     "workingCount": "{count} arbeiten gerade",
     "ready": "Bereit",
     "create": {
-      "stepMembers": "Mitglieder",
-      "stepName": "Gruppenname",
-      "stepChief": "Leitung",
-      "stepReview": "Überprüfen",
       "clearSelection": "Auswahl löschen",
       "noBotMatches": "Keine Bots entsprechen deiner Suche."
     },
     "onboard": {
-      "step1Title": "Gib dem Team eine Aufgabe",
-      "step1Desc": "Tippe unten oder tippe auf ein Beispiel — die ganze Gruppe sieht es.",
-      "step2Title": "Die Leitung koordiniert",
-      "step2Desc": "Die Leitung zerlegt die Arbeit und delegiert an die richtigen Bots.",
-      "step3Title": "Zusammenarbeit live erleben",
-      "step3Desc": "Bots übergeben sich Arbeit und berichten hier zurück.",
       "samplesNote": "Probiere eines davon aus:",
       "needBots": "Du brauchst mindestens 2 Bots für eine Gruppe — bisher {count}/2.",
       "needsOneMoreTitle": "Noch ein Bot nötig",

@@ -208,24 +208,8 @@ describe("GroupOnboardingEmpty empty-chat", () => {
     expect(out).not.toContain("S1");
   });
 
-  it("GO-16: steps render as an ordered list with titles and descriptions", () => {
-    const out = html({
-      variant: "empty-chat",
-      botCount: 2,
-      steps: [
-        { title: "Step A", desc: "Do A" },
-        { title: "Step B", desc: "Do B" },
-      ],
-    });
-    expect(out).toContain("<ol");
-    expect(out).toContain("Step A");
-    expect(out).toContain("Do A");
-    expect(out).toContain("Step B");
-    expect(out).toContain("Do B");
-  });
-
-  it("GO-17: an empty steps list renders no ordered list", () => {
-    const out = html({ variant: "empty-chat", botCount: 2, steps: [] });
+  it("GO-16: empty-chat renders no explainer steps list (W2 — steps surface removed)", () => {
+    const out = html({ variant: "empty-chat", botCount: 2 });
     expect(out).not.toContain("<ol");
   });
 });

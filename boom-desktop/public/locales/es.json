@@ -524,6 +524,7 @@
     "setChiefFailed": "No se pudo asignar el jefe",
     "setChiefAria": "Asignar a {name} como jefe",
     "toggleMembersPanel": "Mostrar u ocultar el panel de miembros",
+    "exportTranscript": "Exportar transcripción",
     "typingDefault": "Los miembros están respondiendo",
     "typingMany": "están respondiendo",
     "typingOne": "está respondiendo",
@@ -549,20 +550,10 @@
     "workingCount": "{count} trabajando ahora",
     "ready": "Listo",
     "create": {
-      "stepMembers": "Miembros",
-      "stepName": "Nombre del grupo",
-      "stepChief": "Líder",
-      "stepReview": "Revisar",
       "clearSelection": "Borrar selección",
       "noBotMatches": "Ningún bot coincide con tu búsqueda."
     },
     "onboard": {
-      "step1Title": "Asigna una tarea al equipo",
-      "step1Desc": "Escribe abajo o toca un ejemplo: todo el grupo lo verá.",
-      "step2Title": "El líder coordina",
-      "step2Desc": "El líder divide el trabajo y lo delega a los bots adecuados.",
-      "step3Title": "Mira cómo colaboran",
-      "step3Desc": "Los bots se pasan el trabajo y reportan aquí.",
       "samplesNote": "Prueba uno de estos ejemplos:",
       "needBots": "Necesitas al menos 2 bots para un grupo: {count}/2 por ahora.",
       "needsOneMoreTitle": "Falta un bot más",

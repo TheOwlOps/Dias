@@ -7,7 +7,7 @@
  *
  * I18N CONSTRAINT: the dedicated `group.onboard.*` keys do not exist yet
  * and this component must not hardcode new UI copy or leak raw keys, so
- * every new string (steps, sample prompts, the samples note, the
+ * every new string (sample prompts, the samples note, the
  * need-more-bots note) arrives via props from the caller, which owns the
  * wording today and will own the future `group.onboard.*` keys. The only
  * strings translated inside this component use keys verified present in
@@ -20,8 +20,12 @@
  * Sample prompts are UI suggestions only: tapping a chip calls
  * onSamplePrompt(text) so the CALLER can fill its composer. Nothing is
  * ever auto-sent and no fake data is created here.
+ *
+ * W2 (Maus UI census): the static explainer-steps list was removed —
+ * the empty state keeps the welcome line, the member stack and the
+ * sample chips, nothing else.
  */
-import { AtSign, CheckCircle2, Crown, ListChecks, Send } from "lucide-react";
+import { Crown } from "lucide-react";
 import type { BotRef } from "../lib/botGroups";
 import { useLanguage } from "../lib/language";
 import { BoomiEmptyState } from "./BoomiEmptyState";
@@ -33,11 +37,6 @@ export type GroupOnboardingVariant =
   | "needs-one-more"
   | "empty-chat"
   | "no-members";
-
-export interface GroupOnboardingStep {
-  title: string;
-  desc: string;
-}
 
 export interface GroupOnboardingEmptyProps {
   variant: GroupOnboardingVariant;
@@ -56,8 +55,6 @@ export interface GroupOnboardingEmptyProps {
   onSamplePrompt?: (text: string) => void;
   /** Caller-owned sample prompt strings (empty-chat chips). */
   samples?: string[];
-  /** Caller-owned onboarding steps; the grid renders only with data. */
-  steps?: GroupOnboardingStep[];
   /** Caller-owned note shown above the sample chips. */
   samplesNote?: string;
   /**
@@ -67,9 +64,6 @@ export interface GroupOnboardingEmptyProps {
    */
   needBotsNote?: string;
 }
-
-/** Step icons by position (monochrome Lucide, cycles if more steps). */
-const STEP_ICONS = [Send, Crown, CheckCircle2, ListChecks, AtSign];
 
 export function GroupOnboardingEmpty({
   variant,
@@ -82,7 +76,6 @@ export function GroupOnboardingEmpty({
   onAddBot,
   onSamplePrompt,
   samples,
-  steps,
   samplesNote,
   needBotsNote,
 }: GroupOnboardingEmptyProps) {
@@ -163,7 +156,6 @@ export function GroupOnboardingEmpty({
       ? members.find((m) => m.id === chiefBotId)
       : undefined;
   const showMembers = Boolean(members && members.length > 0);
-  const showSteps = Boolean(steps && steps.length > 0);
   const showSamples =
     variant === "empty-chat" &&
     Boolean(onSamplePrompt) &&
@@ -179,7 +171,7 @@ export function GroupOnboardingEmpty({
       ? needBotsNote.replace(/\{count\}/g, String(botCount))
       : `${needBotsNote} ${botCount}/2`
     : undefined;
-  const hasChildren = showMembers || showSteps || showSamples || showProgress;
+  const hasChildren = showMembers || showSamples || showProgress;
 
   return (
     <BoomiEmptyState
@@ -212,32 +204,6 @@ export function GroupOnboardingEmpty({
                 </p>
               )}
             </div>
-          )}
-
-          {showSteps && steps && (
-            <ol className="flex w-full flex-col gap-2">
-              {steps.map((step, i) => {
-                const Icon = STEP_ICONS[i % STEP_ICONS.length];
-                return (
-                  <li
-                    key={`${step.title}-${i}`}
-                    className="flex items-start gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2.5 text-left"
-                  >
-                    <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-[var(--border)] text-[var(--muted)]">
-                      <Icon size={13} aria-hidden="true" />
-                    </span>
-                    <span>
-                      <span className="block text-sm font-medium text-[var(--text)]">
-                        {step.title}
-                      </span>
-                      <span className="block text-xs leading-relaxed text-[var(--muted)]">
-                        {step.desc}
-                      </span>
-                    </span>
-                  </li>
-                );
-              })}
-            </ol>
           )}
 
           {showSamples && samples && onSamplePrompt && (

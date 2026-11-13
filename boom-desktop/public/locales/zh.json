@@ -524,6 +524,7 @@
     "setChiefFailed": "设置负责人失败",
     "setChiefAria": "设 {name} 为负责人",
     "toggleMembersPanel": "切换成员面板",
+    "exportTranscript": "导出聊天记录",
     "typingDefault": "成员正在回复",
     "typingMany": "正在回复",
     "typingOne": "正在回复",
@@ -549,20 +550,10 @@
     "workingCount": "{count} 名正在工作",
     "ready": "就绪",
     "create": {
-      "stepMembers": "成员",
-      "stepName": "群组名称",
-      "stepChief": "负责人",
-      "stepReview": "确认",
       "clearSelection": "清除选择",
       "noBotMatches": "没有符合搜索的机器人。"
     },
     "onboard": {
-      "step1Title": "给团队派个任务",
-      "step1Desc": "在下方输入或点一个示例——全组都能看到。",
-      "step2Title": "负责人来协调",
-      "step2Desc": "负责人会拆分工作并分派给合适的机器人。",
-      "step3Title": "看它们协作",
-      "step3Desc": "机器人之间互相交接工作，并在这里汇报。",
       "samplesNote": "试试这些示例，看看团队如何工作：",
       "needBots": "建群至少需要 2 个机器人——目前 {count}/2。",
       "needsOneMoreTitle": "还差一个机器人",

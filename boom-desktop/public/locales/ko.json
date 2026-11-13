@@ -524,6 +524,7 @@
     "setChiefFailed": "치프 설정에 실패했습니다",
     "setChiefAria": "{name} 님을 치프로 설정",
     "toggleMembersPanel": "멤버 패널 토글",
+    "exportTranscript": "기록 내보내기",
     "typingDefault": "멤버들이 답장 중",
     "typingMany": "님이 답장 중",
     "typingOne": "님이 답장 중",
@@ -549,20 +550,10 @@
     "workingCount": "{count}명 작업 중",
     "ready": "준비됨",
     "create": {
-      "stepMembers": "멤버",
-      "stepName": "그룹 이름",
-      "stepChief": "리더",
-      "stepReview": "검토",
       "clearSelection": "선택 지우기",
       "noBotMatches": "검색과 일치하는 봇이 없습니다."
     },
     "onboard": {
-      "step1Title": "팀에게 일을 맡겨 보세요",
-      "step1Desc": "아래에 입력하거나 샘플을 누르세요 — 그룹 전체가 봅니다.",
-      "step2Title": "리더가 조율합니다",
-      "step2Desc": "리더가 일을 나누어 맞는 봇에게 맡깁니다.",
-      "step3Title": "협업을 지켜보세요",
-      "step3Desc": "봇들이 서로 일을 넘기고 여기에 보고합니다.",
       "samplesNote": "팀이 일하는 모습을 보려면 하나 골라 보세요:",
       "needBots": "그룹에는 봇이 최소 2개 필요합니다 — 현재 {count}/2.",
       "needsOneMoreTitle": "봇이 하나 더 필요합니다",
