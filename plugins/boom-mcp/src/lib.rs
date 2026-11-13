@@ -19,6 +19,7 @@ pub mod client;
 pub mod import;
 pub mod modern;
 pub mod node_runtime;
+pub mod uv_runtime;
 pub mod plugin_registry;
 pub mod protocol;
 

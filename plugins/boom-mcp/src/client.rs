@@ -76,6 +76,7 @@ use crate::modern::{
     ERR_UNSUPPORTED_PROTOCOL_VERSION, MODERN_PROTOCOL_VERSION,
 };
 use crate::node_runtime;
+use crate::uv_runtime;
 use crate::McpError;
 
 /// How long to wait for `initialize` / `tools/list`. This bounds a
@@ -2624,6 +2625,7 @@ pub struct McpManager {
     last_error: RwLock<HashMap<String, String>>,
     refresh_lock: Mutex<()>,
     node_install: RwLock<node_runtime::NodeInstallState>,
+    uv_install: RwLock<uv_runtime::UvInstallState>,
     /// Era verdicts of past successful connections, keyed by
     /// server name: (era, advertised capabilities). A reconnect
     /// with a cached verdict skips the discover probe; if that
@@ -2819,6 +2821,7 @@ impl McpManager {
             last_error: RwLock::new(HashMap::new()),
             refresh_lock: Mutex::new(()),
             node_install: RwLock::new(node_runtime::NodeInstallState::default()),
+            uv_install: RwLock::new(uv_runtime::UvInstallState::default()),
             era_cache: RwLock::new(HashMap::new()),
             approvals: RwLock::new(approvals),
             last_seen: RwLock::new(HashMap::new()),
@@ -4054,6 +4057,37 @@ impl McpManager {
             if result.is_ok() {
                 // New runtime available — refresh MCP tools in case a
                 // server was waiting on node.
+                let bg = Arc::clone(&this);
+                tokio::spawn(async move {
+                    let _ = bg.refresh().await;
+                });
+            }
+        });
+        true
+    }
+
+    /// Provision the portable uv runtime. Called by the server at
+    /// startup: PyPI-based (uvx) MCP servers work out of the box,
+    /// with no installer UI and no user action. Returns `false` when
+    /// an install is already running. Mirrors [`Self::install_node`].
+    pub async fn install_uv(self: &Arc<Self>) -> bool {
+        {
+            let mut st = self.uv_install.write().await;
+            if st.installing {
+                return false;
+            }
+            if uv_runtime::uvx_exe_path().is_some() {
+                return true; // already installed
+            }
+            st.installing = true;
+        }
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            let result = uv_runtime::install_uv_runtime(|_| {}).await;
+            this.uv_install.write().await.installing = false;
+            if result.is_ok() {
+                // New runtime available — refresh MCP tools in case a
+                // server was waiting on uv.
                 let bg = Arc::clone(&this);
                 tokio::spawn(async move {
                     let _ = bg.refresh().await;

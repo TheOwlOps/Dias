@@ -149,6 +149,13 @@ pub fn resolve_mcp_command(command: &str) -> Result<ResolvedNodeCommand, McpErro
         ));
     }
 
+    // Python-based servers run through `uvx`/`uv`, which get the
+    // same treatment from the uv runtime: provisioned copy first,
+    // then PATH, else a friendly error (never a bare spawn ENOENT).
+    if crate::uv_runtime::is_uv_command(stem) {
+        return crate::uv_runtime::resolve_uv_command(stem);
+    }
+
     Ok(ResolvedNodeCommand {
         exe: PathBuf::from(stem),
         prefix_args: Vec::new(),
@@ -156,7 +163,7 @@ pub fn resolve_mcp_command(command: &str) -> Result<ResolvedNodeCommand, McpErro
     })
 }
 
-fn command_on_path(cmd: &str) -> bool {
+pub(crate) fn command_on_path(cmd: &str) -> bool {
     std::env::var_os("PATH").map_or(false, |paths| {
         std::env::split_paths(&paths).any(|dir| {
             let p = dir.join(cmd);
@@ -396,8 +403,11 @@ mod tests {
 
     #[test]
     fn resolve_passthrough_for_other_commands() {
-        let r = resolve_mcp_command("uvx").unwrap();
-        assert_eq!(r.exe, PathBuf::from("uvx"));
+        // `uvx` is NOT a passthrough any more — it resolves through
+        // the uv runtime (covered by uv_runtime's own tests). A
+        // neutral command still passes through untouched.
+        let r = resolve_mcp_command("python3").unwrap();
+        assert_eq!(r.exe, PathBuf::from("python3"));
         assert!(r.prefix_args.is_empty());
         let r = resolve_mcp_command("/usr/local/bin/my-server").unwrap();
         assert_eq!(r.exe, PathBuf::from("/usr/local/bin/my-server"));

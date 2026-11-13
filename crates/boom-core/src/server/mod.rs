@@ -992,6 +992,10 @@ pub async fn serve_on_port(port: u16, state: AppState) {
         tokio::spawn(async move {
             mcp.install_node().await;
         });
+        let mcp = state.mcp.clone();
+        tokio::spawn(async move {
+            mcp.install_uv().await;
+        });
     }
     // Channel auto-reply runner — same real-serve-path gating. The
     // handle is dropped on purpose: the loop is detached and lives
@@ -1114,6 +1118,10 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
         let mcp = state.mcp.clone();
         tokio::spawn(async move {
             mcp.install_node().await;
+        });
+        let mcp = state.mcp.clone();
+        tokio::spawn(async move {
+            mcp.install_uv().await;
         });
     }
     // Channel auto-reply runner — same gating. Detached like the cron
