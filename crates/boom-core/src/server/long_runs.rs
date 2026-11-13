@@ -1,0 +1,388 @@
+//! P2 — work-until-done: a long-budget turn mode for ONE
+//! user-assigned task.
+//!
+//! A normal bot turn is capped (a handful of model steps, an
+//! 8-minute watchdog). Some tasks — reorganize this folder,
+//! research and write the report, migrate the notes — need a bot
+//! to keep working for an hour or more. A long run gives ONE task
+//! a 60–120 minute budget: the turn runs through the ordinary bot
+//! dispatch (same per-bot lock, same broker, same plan/goal
+//! context), but with a per-turn budget override installed (more
+//! steps, a watchdog total cap equal to the budget — see
+//! `wiring::TurnBudgetOverride`), so the loop's existing
+//! compaction carries it across context limits.
+//!
+//! A long run is a real turn on a real session (the bot's DM by
+//! default), so its PlanCard and history are exactly where the
+//! owner already looks; its journal entry here feeds the Tasks
+//! feed and the end-of-run report. Stop rides the existing
+//! cancellation path (the same signal the desktop Stop button
+//! sends); the budget deadline uses that same signal, so a
+//! budget-ended run stops politely at a step boundary instead of
+//! being dropped mid-tool-call.
+//!
+//! A payment park PAUSES the run in place: the broker's wait
+//! freezes the watchdog, so the run holds until the owner decides
+//! (or the park's own timeout denies that one call and the run
+//! continues) — the run is never killed by a payment.
+//!
+//! Honest scope: like the Goal Runner, a long run lives only
+//! while Boom runs; a restart reconciles it to `interrupted`.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use super::routes::bots::{run_bot_message_turn_full, BotTurnError};
+use super::state::{boom_home_dir, bot_turn_key, now_epoch, AppState, Bot};
+use crate::tools::plan::SessionPlan;
+
+/// The supported budget band, minutes (the brief's 60–120).
+pub const MIN_BUDGET_MINS: u32 = 60;
+pub const MAX_BUDGET_MINS: u32 = 120;
+pub const DEFAULT_BUDGET_MINS: u32 = 90;
+/// Journal cap: oldest finished runs are pruned past this.
+const MAX_RUNS_KEPT: usize = 100;
+const REPORT_CHARS: usize = 4_000;
+
+/// Clamp a requested budget into the supported band.
+pub fn clamp_budget_mins(mins: u32) -> u32 {
+    mins.clamp(MIN_BUDGET_MINS, MAX_BUDGET_MINS)
+}
+
+/// The per-turn overrides a long run installs: roughly three
+/// model steps a minute, and a watchdog total cap equal to the
+/// budget (the no-progress window keeps its default — a run that
+/// makes no progress for 150s is stuck, not "working longer").
+pub fn budget_override(budget_mins: u32) -> crate::wiring::TurnBudgetOverride {
+    crate::wiring::TurnBudgetOverride {
+        max_turns: Some((budget_mins as usize * 3).max(30)),
+        watchdog_total_secs: Some(budget_mins as u64 * 60),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LongRun {
+    pub id: String,
+    pub bot_id: String,
+    pub session_id: String,
+    pub task: String,
+    pub budget_mins: u32,
+    /// running | done | failed | stopped | budget_exhausted |
+    /// interrupted
+    pub status: String,
+    pub started_at: i64,
+    #[serde(default)]
+    pub ended_at: Option<i64>,
+    #[serde(default)]
+    pub report: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LongRunStore {
+    #[serde(default)]
+    pub runs: Vec<LongRun>,
+}
+
+impl LongRunStore {
+    pub fn running_for_bot(&self, bot_id: &str) -> Option<&LongRun> {
+        self.runs
+            .iter()
+            .find(|r| r.bot_id == bot_id && r.status == "running")
+    }
+
+    fn prune(&mut self) {
+        if self.runs.len() > MAX_RUNS_KEPT {
+            let excess = self.runs.len() - MAX_RUNS_KEPT;
+            self.runs.drain(..excess);
+        }
+    }
+}
+
+fn store_path_at(home: &Path) -> PathBuf {
+    home.join("long_runs.json")
+}
+
+pub fn load_store_at(home: &Path) -> LongRunStore {
+    std::fs::read_to_string(store_path_at(home))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_store_at(home: &Path, store: &LongRunStore) -> Result<(), String> {
+    let body = serde_json::to_string_pretty(store)
+        .map_err(|e| format!("long run store encode: {e}"))?;
+    std::fs::write(store_path_at(home), body)
+        .map_err(|e| format!("long run store write: {e}"))
+}
+
+pub fn load_store() -> LongRunStore {
+    load_store_at(&boom_home_dir())
+}
+
+pub fn save_store(store: &LongRunStore) -> Result<(), String> {
+    save_store_at(&boom_home_dir(), store)
+}
+
+/// Boot reconciliation (same pattern as the subagent job store
+/// and the Goal Runner): a run the previous process left
+/// `running` becomes `interrupted`, with a report saying so.
+pub fn reconcile_at(home: &Path) -> bool {
+    let mut store = load_store_at(home);
+    let now = now_epoch();
+    let mut changed = false;
+    for run in store.runs.iter_mut() {
+        if run.status == "running" {
+            run.status = "interrupted".to_string();
+            run.ended_at = Some(now);
+            run.report = Some(
+                "Boom restarted while this run was in progress; the run did not resume."
+                    .to_string(),
+            );
+            changed = true;
+        }
+    }
+    if changed {
+        if let Err(e) = save_store_at(home, &store) {
+            eprintln!("[boom-core] long run reconcile save failed: {e}");
+        }
+    }
+    changed
+}
+
+pub fn reconcile_long_runs() {
+    reconcile_at(&boom_home_dir());
+}
+
+/// All journaled runs, newest first (Tasks feed read).
+pub fn list_runs() -> Vec<LongRun> {
+    let mut runs = load_store().runs;
+    runs.reverse();
+    runs
+}
+
+/// One bot's runs, newest first (Goal panel read).
+pub fn list_runs_for_bot(bot_id: &str) -> Vec<LongRun> {
+    list_runs()
+        .into_iter()
+        .filter(|r| r.bot_id == bot_id)
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Execution
+// ---------------------------------------------------------------------------
+
+static RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn new_run_id(now: i64) -> String {
+    let n = RUN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("lrun_{now}_{}_{n}", std::process::id())
+}
+
+/// The opening prompt: the owner's task, framed as a
+/// work-until-done assignment (plan first, keep the plan current,
+/// evidence discipline, payment rule).
+pub fn long_run_prompt(task: &str, budget_mins: u32) -> String {
+    format!(
+        "{task}\n\n\
+         This is a work-until-done assignment: you have up to {budget_mins} minutes \
+         for it. Start by publishing a plan with update_plan, then work the steps \
+         in order, keeping the plan current as you go (mark steps done as they \
+         finish; note blockers on the step instead of silently skipping). If a \
+         step needs a payment, request the payment approval and wait for the \
+         owner — never work around it. Finish with a summary of what was \
+         accomplished and what remains, if anything."
+    )
+}
+
+/// Start a long run for one bot. The caller (the route) has
+/// already validated the bot, the task text, and that the bot is
+/// free; this records the run and spawns its detached executor.
+pub fn start_long_run(
+    state: &AppState,
+    bot: &Bot,
+    task: &str,
+    budget_mins: u32,
+    session_id: &str,
+) -> LongRun {
+    let budget_mins = clamp_budget_mins(budget_mins);
+    let run = LongRun {
+        id: new_run_id(now_epoch()),
+        bot_id: bot.id.clone(),
+        session_id: session_id.to_string(),
+        task: task.to_string(),
+        budget_mins,
+        status: "running".to_string(),
+        started_at: now_epoch(),
+        ended_at: None,
+        report: None,
+    };
+    let home = boom_home_dir();
+    let mut store = load_store_at(&home);
+    store.runs.push(run.clone());
+    store.prune();
+    if let Err(e) = save_store_at(&home, &store) {
+        eprintln!("[boom-core] long run start save failed: {e}");
+    }
+
+    let state = state.clone();
+    let bot = bot.clone();
+    let run_id = run.id.clone();
+    let session = session_id.to_string();
+    let prompt = long_run_prompt(task, budget_mins);
+    tokio::spawn(async move {
+        // Budget deadline: when it fires, cancel through the SAME
+        // signal the owner's Stop uses, so the turn ends politely
+        // at a step boundary and can report itself.
+        let budget_hit = Arc::new(AtomicBool::new(false));
+        let timer = {
+            let budget_hit = budget_hit.clone();
+            let cancel_key = bot_turn_key(&bot.id);
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(
+                    budget_mins as u64 * 60,
+                ))
+                .await;
+                budget_hit.store(true, Ordering::SeqCst);
+                crate::harness::cancel::request_cancel(&cancel_key);
+                crate::harness::cancel::request_cancel_pending(&cancel_key);
+            })
+        };
+        let outcome = crate::wiring::with_turn_budget(
+            budget_override(budget_mins),
+            run_bot_message_turn_full(
+                &state,
+                &bot,
+                &prompt,
+                "Work until done",
+                &session,
+                None,
+                Vec::new(),
+            ),
+        )
+        .await;
+        timer.abort();
+        // Settle the plan like a chat turn end, then read it back
+        // for the report.
+        crate::tools::plan::settle_plan(&session);
+        let plan = crate::tools::plan::load_plan(&session);
+        finish_run(&run_id, outcome, budget_hit.load(Ordering::SeqCst), plan.as_ref());
+    });
+    run
+}
+
+/// Stop a running long run through the existing cancellation
+/// path. Returns false when the run is unknown or finished.
+pub fn stop_run(run_id: &str) -> bool {
+    let store = load_store();
+    let Some(run) = store
+        .runs
+        .iter()
+        .find(|r| r.id == run_id && r.status == "running")
+    else {
+        return false;
+    };
+    let key = bot_turn_key(&run.bot_id);
+    crate::harness::cancel::request_cancel(&key)
+        || crate::harness::cancel::request_cancel_pending(&key)
+}
+
+/// The end-of-run report, generated from the SETTLED plan (the
+/// same record the PlanCard renders) plus the turn's own outcome —
+/// no extra model call, nothing invented.
+pub fn build_report(
+    run: &LongRun,
+    status: &str,
+    final_message: Option<&str>,
+    plan: Option<&SessionPlan>,
+) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "Work-until-done run — {status} (budget {} minutes).\nTask: {}\n",
+        run.budget_mins, run.task
+    ));
+    match plan {
+        Some(plan) if !plan.steps.is_empty() => {
+            let done = plan.steps.iter().filter(|s| s.status == "done").count();
+            out.push_str(&format!(
+                "Plan: {done}/{} steps done.\n",
+                plan.steps.len()
+            ));
+            for (i, step) in plan.steps.iter().enumerate() {
+                let mark = match step.status.as_str() {
+                    "done" => "done",
+                    "failed" => "FAILED",
+                    "blocked" => "blocked",
+                    "in_progress" => "in progress",
+                    _ => "not started",
+                };
+                out.push_str(&format!("{}. [{mark}] {}", i + 1, step.text));
+                if let Some(error) = &step.error {
+                    if !error.trim().is_empty() {
+                        out.push_str(&format!(" — {error}"));
+                    }
+                }
+                out.push('\n');
+            }
+        }
+        _ => out.push_str("Plan: no plan was published for this run.\n"),
+    }
+    if let Some(msg) = final_message {
+        let msg = msg.trim();
+        if !msg.is_empty() {
+            out.push_str(&format!(
+                "The bot's closing message:\n{}",
+                msg.chars().take(1_500).collect::<String>()
+            ));
+        }
+    }
+    out.chars().take(REPORT_CHARS).collect()
+}
+
+fn finish_run(
+    run_id: &str,
+    outcome: Result<super::routes::bots::BotTurnOutcome, BotTurnError>,
+    budget_hit: bool,
+    plan: Option<&SessionPlan>,
+) {
+    let home = boom_home_dir();
+    let mut store = load_store_at(&home);
+    let Some(run) = store.runs.iter_mut().find(|r| r.id == run_id) else {
+        return;
+    };
+    run.ended_at = Some(now_epoch());
+    let (status, final_message) = match &outcome {
+        Ok(out) => {
+            if out.failure.as_deref() == Some("cancelled") {
+                if budget_hit {
+                    ("budget_exhausted", Some(out.reply.as_str()))
+                } else {
+                    ("stopped", Some(out.reply.as_str()))
+                }
+            } else if out.watchdog_cut.is_some() || out.failure.is_some() {
+                ("failed", Some(out.reply.as_str()))
+            } else {
+                ("done", Some(out.reply.as_str()))
+            }
+        }
+        Err(BotTurnError::Busy) => ("failed", Some("The bot already had a turn running.")),
+        Err(BotTurnError::NotConfigured) => {
+            ("failed", Some("No LLM provider is configured."))
+        }
+        Err(BotTurnError::Failed(msg)) => ("failed", Some(msg.as_str())),
+        Err(BotTurnError::FailedWithLlm { msg, .. }) => ("failed", Some(msg.as_str())),
+    };
+    run.status = status.to_string();
+    run.report = Some(build_report(run, status, final_message, plan));
+    if let Err(e) = save_store_at(&home, &store) {
+        eprintln!("[boom-core] long run finish save failed: {e}");
+    }
+}
+
+#[cfg(test)]
+#[path = "long_runs_tests.rs"]
+mod tests;

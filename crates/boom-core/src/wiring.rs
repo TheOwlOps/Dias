@@ -749,6 +749,36 @@ pub struct ActiveClient {
     pub effort: Option<providers::EffortLevel>,
 }
 
+/// Per-turn budget override (P2, work-until-done): a task-local a
+/// long-run executor installs around ONE turn so the ReAct loop
+/// runs with a bigger step budget and a watchdog total cap equal
+/// to the run's budget instead of the defaults. No scope installed
+/// → the turn is configured exactly as before (this mechanism is
+/// invisible to every ordinary turn).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TurnBudgetOverride {
+    /// Replaces the effort-derived `max_turns` when set.
+    pub max_turns: Option<usize>,
+    /// Replaces the watchdog's total cap (seconds) when set; the
+    /// no-progress window keeps its default.
+    pub watchdog_total_secs: Option<u64>,
+}
+
+tokio::task_local! {
+    /// The current turn's budget override, when its executor
+    /// installed one (see [`with_turn_budget`]).
+    pub static TURN_BUDGET: TurnBudgetOverride;
+}
+
+/// Run `fut` with a per-turn budget override installed for every
+/// turn started inside it.
+pub async fn with_turn_budget<F: std::future::Future>(
+    budget: TurnBudgetOverride,
+    fut: F,
+) -> F::Output {
+    TURN_BUDGET.scope(budget, fut).await
+}
+
 pub struct WiredHarness {
     make_client: Arc<
         dyn Fn() -> Result<ActiveClient, providers::ProviderError> + Send + Sync,
@@ -1048,12 +1078,27 @@ impl WiredHarness {
             RegistryToolExecutor::new(self.registry.clone()).with_blocked(blocked),
         );
 
+        // P2: a long-run executor may have installed a per-turn
+        // budget override around this turn; absent one, the
+        // configuration is exactly the historical default.
+        let turn_budget = TURN_BUDGET.try_with(|b| *b).unwrap_or_default();
         let config = HarnessConfig {
-            max_turns: effective_max_turns(self.max_turns, active.effort),
+            max_turns: turn_budget
+                .max_turns
+                .unwrap_or_else(|| effective_max_turns(self.max_turns, active.effort)),
             session_id: req.session_id.clone(),
             system_prompt: react_system_prompt(&req),
             progress: req.progress.clone(),
             initial_images: req.images.clone(),
+            watchdog: turn_budget
+                .watchdog_total_secs
+                .map(|secs| {
+                    crate::harness::watchdog::WatchdogBounds::new(
+                        crate::harness::watchdog::DEFAULT_NO_PROGRESS_SECS,
+                        secs,
+                    )
+                })
+                .unwrap_or_default(),
             ..HarnessConfig::default()
         };
 
@@ -1070,6 +1115,7 @@ impl WiredHarness {
         // blocked tickets against. While this session has a live
         // pending, the watchdog freezes its clocks.
         let park_session = req.session_id.clone();
+        let park_session_for_plan = req.session_id.clone();
         let mut react_loop = ReActLoop::new(llm, executor, config, schemas)
             .with_policy(Arc::new(
                 crate::server::approvals::ApprovalGatePolicy::for_turn(
@@ -1887,7 +1933,6 @@ fn extract_user_text(prompt: &str) -> &str {
     }
     prompt.trim()
 }
-
 
 #[cfg(test)]
 #[path = "wiring_tests.rs"]

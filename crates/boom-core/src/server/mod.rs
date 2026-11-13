@@ -44,6 +44,7 @@ pub mod provider_defs;
 pub mod file_providers;
 pub mod goal_runner;
 pub mod initiative;
+pub mod long_runs;
 pub mod landing_page;
 pub mod language;
 pub mod oauth_state;
@@ -531,6 +532,17 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/goal-runner/runs/{id}/cancel",
             post(routes::goal_runner::cancel_goal_run),
         )
+        // Work-until-done (P2): start/list a bot's long-budget
+        // runs; stop rides the existing turn-cancel signal.
+        .route(
+            "/api/bots/{id}/long-runs",
+            get(routes::long_runs::list_bot_long_runs)
+                .post(routes::long_runs::start_bot_long_run),
+        )
+        .route(
+            "/api/long-runs/{id}/stop",
+            post(routes::long_runs::stop_long_run),
+        )
         .route(
             "/api/bots/{id}/crons",
             get(bots::get_bot_crons).post(bots::create_bot_cron),
@@ -942,6 +954,9 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     // Goal Runner boot reconciliation (P1): continuation runs the
     // previous process left `running` become `interrupted`.
     crate::server::goal_runner::reconcile_goal_runner();
+    // Work-until-done boot reconciliation (P2): same verdict for
+    // long runs the previous process left `running`.
+    crate::server::long_runs::reconcile_long_runs();
     // Meeting watches never survive a restart: sessions the index
     // still calls active become `interrupted`, notes kept.
     crate::tools::meeting::reconcile_on_boot();
@@ -1066,6 +1081,7 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
     crate::server::cron::start_scheduler(state.clone());
     crate::harness::subagent::warm_global_store();
     crate::server::goal_runner::reconcile_goal_runner();
+    crate::server::long_runs::reconcile_long_runs();
     crate::tools::meeting::reconcile_on_boot();
     crate::tools::crawl::warm_crawl_job_store();
     // Portable Node.js runtime: provisioned automatically in the

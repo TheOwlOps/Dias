@@ -148,6 +148,39 @@ pub fn task_from_goal_run(run: &crate::server::goal_runner::RunnerRun) -> Value 
     out
 }
 
+/// Work-until-done runs (P2): a run still journaled `running`
+/// whose session holds a parked PAYMENT approval reads as
+/// `paused_payment` — the run is holding for the owner, exactly
+/// like a goal run. The end-of-run report rides along when the
+/// run has finished.
+pub fn task_from_long_run(run: &crate::server::long_runs::LongRun) -> Value {
+    let status = if run.status == "running"
+        && crate::server::approvals::pending_for_session(&run.session_id)
+            .iter()
+            .any(|p| p.class == "payment")
+    {
+        "paused_payment".to_string()
+    } else {
+        run.status.clone()
+    };
+    let mut out = json!({
+        "kind": "long_run",
+        "id": run.id,
+        "title": truncate(&run.task, 80),
+        "bot_id": run.bot_id,
+        "status": status,
+        "started_at": run.started_at,
+        "updated_at": run.ended_at.unwrap_or(run.started_at),
+        "finished_at": run.ended_at,
+        "session_id": run.session_id,
+        "budget_mins": run.budget_mins,
+    });
+    if let Some(report) = &run.report {
+        out["report"] = json!(report);
+    }
+    out
+}
+
 /// Merge every source into one newest-first list.
 pub fn collect_tasks() -> Vec<Value> {
     let mut tasks: Vec<Value> = Vec::new();
@@ -156,6 +189,9 @@ pub fn collect_tasks() -> Vec<Value> {
     }
     for run in crate::server::goal_runner::list_runs() {
         tasks.push(task_from_goal_run(&run));
+    }
+    for run in crate::server::long_runs::list_runs() {
+        tasks.push(task_from_long_run(&run));
     }
     let routines = crate::tools::cron::list_jobs_at(
         &crate::server::state::boom_home_dir(),
