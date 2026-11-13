@@ -608,6 +608,13 @@ pub fn snapshot() -> Value {
     ) {
         list.extend(extra.iter().cloned());
     }
+    // Plan-approval pendings (P3, opt-in per bot) join the same
+    // list in the broker shape (class "plan_gate") so the owner's
+    // existing surfaces show them; decisions route back through
+    // the same decide endpoint. NOT a broker class — the broker
+    // never sees these; this is presentation merging only.
+    if let Some(list) = out["pending"].as_array_mut() {
+        list.extend(super::plan_gate::snapshot_entries());
     }
     out["grants"] = broker["grants"].clone();
     out["broker_timeout_secs"] = json!(BROKER_TIMEOUT_SECS);

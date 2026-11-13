@@ -21,6 +21,7 @@ pub mod health;
 pub mod goal_runner;
 pub mod initiative;
 pub mod long_runs;
+pub mod plan_gate;
 pub mod marketplace;
 pub mod misc;
 pub mod message_feedback;

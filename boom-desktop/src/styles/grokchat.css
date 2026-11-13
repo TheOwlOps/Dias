@@ -1551,3 +1551,9 @@
 }
 button.group-decision-line:hover { text-decoration: underline; }
 div.group-decision-line { cursor: default; }
+
+/* Plan-approval card (P3): the step list under review + the edit button. */
+.approval-prompt-plansteps { margin: 6px 0 2px; padding-left: 20px; display: grid; gap: 4px; }
+.approval-prompt-plansteps li { line-height: 1.4; }
+.approval-prompt-edit { border: 1px solid var(--border-input); background: transparent; color: var(--text); border-radius: 999px; padding: 6px 14px; font: inherit; cursor: pointer; }
+.approval-prompt-edit:disabled { opacity: 0.5; cursor: default; }

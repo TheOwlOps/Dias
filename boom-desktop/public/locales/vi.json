@@ -1492,7 +1492,15 @@
     "ticketAge": "từ {date}",
     "ticketRequeue": "Xếp lại",
     "ticketDiscard": "Bỏ qua",
-    "ticketActionFailed": "Không cập nhật được việc đó. Danh sách đã được làm mới."
+    "ticketActionFailed": "Không cập nhật được việc đó. Danh sách đã được làm mới.",
+    "planGateTitle": "Duyệt kế hoạch",
+    "planGateHint": "Bot đang chờ anh quyết định trước khi bắt đầu kế hoạch này.",
+    "planGateApprove": "Duyệt",
+    "planGateEdit": "Sửa",
+    "planGateDecline": "Từ chối",
+    "planGateSaveApprove": "Lưu & duyệt",
+    "planGateBack": "Quay lại",
+    "planGateStep": "Bước {n}"
   },
   "initiative": {
     "cardLabel": "Bước tiếp theo gợi ý",

@@ -27,7 +27,10 @@ pub async fn list_approvals(State(_state): State<AppState>) -> Json<Value> {
 
 /// `POST /api/approvals/decide` `{id, decision}` where decision is
 /// `allow_once` | `allow_remember` | `deny` (`always` is accepted
-/// and grants once, for compatibility).
+/// and grants once, for compatibility). Plan-approval pendings
+/// (P3) accept the same verbs — `allow_once` approves, `deny`
+/// declines — plus their own: `approve` | `edit` (with `steps`)
+/// | `decline`.
 pub async fn decide_approval(
     State(_state): State<AppState>,
     JsonBody(body): JsonBody,
@@ -40,9 +43,41 @@ pub async fn decide_approval(
         .get("decision")
         .and_then(Value::as_str)
         .ok_or_else(|| ApiError::bad_request("decision is required"))?;
-    if !matches!(decision, "allow_once" | "allow_remember" | "always" | "deny") {
+    if !matches!(
+        decision,
+        "allow_once" | "allow_remember" | "always" | "deny" | "approve" | "edit" | "decline"
+    ) {
         return Err(ApiError::bad_request(
-            "decision must be allow_once, allow_remember, always or deny",
+            "decision must be allow_once, allow_remember, always, deny, approve, edit or decline",
+        ));
+    }
+    // Plan-gate pendings are not broker requests: route their
+    // verbs (and the shared allow/deny verbs) to the plan gate
+    // first when the id is one of its pendings.
+    if crate::server::plan_gate::pending_views()
+        .iter()
+        .any(|p| p.id == id)
+    {
+        let edited_steps = body
+            .get("steps")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            });
+        if crate::server::plan_gate::decide_from_route(id, decision, edited_steps) {
+            return Ok(Json(json!({
+                "ok": true,
+                "outcome": match decision {
+                    "deny" | "decline" => "declined",
+                    "edit" => "edited",
+                    _ => "approved",
+                },
+            })));
+        }
+        return Err(ApiError::not_found(
+            "plan approval request not found or expired",
         ));
     }
     match decide(id, decision) {

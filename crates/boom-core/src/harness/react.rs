@@ -1200,6 +1200,113 @@ fn plan_gate_note_for_turn(shared: &Shared) -> Option<String> {
     crate::tools::plan::plan_gate_note(&session_id)
 }
 
+/// The turn continues with the published plan as-is.
+const PLAN_GATE_APPROVED_NOTE: &str = "[System] The owner approved your plan. Execute it now, step by step, keeping update_plan current as steps complete.";
+
+/// The turn continues with the owner's edited plan.
+const PLAN_GATE_EDITED_NOTE: &str = "[System] The owner edited your plan before approving it. The saved plan now holds the owner's steps — execute THAT plan, keeping update_plan current as steps complete.";
+
+/// The plan must not execute (owner declined).
+const PLAN_GATE_DECLINE_NOTE: &str = "[System] The owner declined the plan you published. Do NOT execute any of its steps and do NOT call any more tools. In your final answer, briefly confirm that nothing was executed and ask how the owner wants to proceed.";
+
+/// The plan must not execute (nobody decided in time — the wait
+/// resolving to the safe side, like a broker park timing out).
+const PLAN_GATE_EXPIRED_NOTE: &str = "[System] The plan-approval wait timed out without an owner decision, so the plan counts as declined. Do NOT execute any of its steps and do NOT call any more tools. In your final answer, briefly say the plan was not approved in time and nothing was executed.";
+
+/// The deterministic final answer when the post-decline
+/// tool-less call yields nothing.
+const PLAN_GATE_DECLINED_FALLBACK: &str =
+    "Plan not approved — nothing was executed. (Kế hoạch chưa được duyệt — em chưa thực hiện bước nào.)";
+
+/// What the plan-approval park resolved to (P3).
+enum PlanGateOutcome {
+    Proceed,
+    ProceedEdited,
+    /// End the turn without executing; the payload is the note
+    /// the model sees before its tool-less confirmation call.
+    Declined(String),
+    /// The owner's Stop landed during the park.
+    Cancelled,
+}
+
+/// The plan-approval park (P3): when this bot's owner enabled the
+/// gate and the turn just published a multi-step plan, register
+/// the pending and wait for the owner's decision. `None` = the
+/// gate does not apply and the turn must proceed untouched —
+/// gate off (the default), no bot identity on the turn, or the
+/// published plan has fewer than two steps.
+///
+/// The wait is watchdog-supervised with the park oracle extended
+/// to plan pendings (see wiring), so owner-waiting time freezes
+/// the watchdog clocks exactly like a broker park.
+async fn plan_gate_decision(
+    shared: &Shared,
+    watchdog: &TurnWatchdog,
+    park_check: &(dyn Fn() -> bool + Send + Sync),
+) -> Option<PlanGateOutcome> {
+    use crate::server::plan_gate::PlanDecision;
+    let bot_id = crate::groups::bot_factory::BOT_FACTORY_CONTEXT
+        .try_with(|ctx| ctx.requester_bot_id.clone())
+        .ok()?;
+    if !crate::server::plan_gate::enabled_for(&bot_id) {
+        return None;
+    }
+    let session_id = crate::tools::plan::PLAN_CONTEXT
+        .try_with(|c| c.session_id.clone())
+        .ok()?;
+    let plan = crate::tools::plan::load_plan(&session_id)?;
+    if plan.steps.len() < 2 {
+        return None;
+    }
+    let steps: Vec<String> = plan.steps.iter().map(|s| s.text.clone()).collect();
+    let (id, rx) = crate::server::plan_gate::create_pending(&bot_id, &session_id, steps);
+    emit_phase(
+        &shared.config.progress,
+        TurnPhase::with_detail("plan_gate_waiting", &id),
+    );
+    let decision = match await_supervised(
+        crate::server::plan_gate::wait_decision_owned(id, rx),
+        watchdog,
+        park_check,
+    )
+    .await
+    {
+        StepOutcome::Done(decision) => decision,
+        // The clocks freeze while a plan pending is live, so a
+        // cut here means the wait ended some other way — resolve
+        // to the safe side.
+        StepOutcome::WatchdogCut(_) => PlanDecision::Expired,
+    };
+    match decision {
+        PlanDecision::Approve => Some(PlanGateOutcome::Proceed),
+        PlanDecision::Edit(new_steps) => {
+            let steps: Vec<crate::tools::plan::PlanStep> = new_steps
+                .iter()
+                .map(|text| crate::tools::plan::PlanStep {
+                    text: text.clone(),
+                    status: "pending".to_string(),
+                    error: None,
+                })
+                .collect();
+            if let Ok(saved) = crate::tools::plan::save_plan(&session_id, steps) {
+                // Re-stream so the PlanCard shows the owner's plan.
+                if let Some(tx) = &shared.config.progress {
+                    let detail = serde_json::to_string(&saved.steps).unwrap_or_default();
+                    let _ = tx.send(TurnPhase::with_detail("plan", &detail));
+                }
+            }
+            Some(PlanGateOutcome::ProceedEdited)
+        }
+        PlanDecision::Decline => Some(PlanGateOutcome::Declined(
+            PLAN_GATE_DECLINE_NOTE.to_string(),
+        )),
+        PlanDecision::Expired => Some(PlanGateOutcome::Declined(
+            PLAN_GATE_EXPIRED_NOTE.to_string(),
+        )),
+        PlanDecision::Cancelled => Some(PlanGateOutcome::Cancelled),
+    }
+}
+
 /// Plain-language reason a turn stopped early, in the user's
 /// language. These strings are user-facing: no stop-reason jargon
 /// (`early_exit:…`), just what actually happened.
@@ -1752,6 +1859,11 @@ impl ReActLoop {
         // discipline as the gates above.
         let mut goal_evidence = GoalEvidenceTracker::default();
         let mut goal_evidence_gate_fired = false;
+        // Plan-approval gate (P3): whether this turn already
+        // parked on its first published plan. The gate itself is
+        // opt-in per bot and OFF by default — see
+        // `plan_gate_decision`.
+        let mut plan_gate_parked = false;
         let mut tool_steps: usize = 0;
         let draft_threshold = (max_turns * 2 / 3).max(1);
         let mut trace: Vec<ReactStep> = Vec::new();
@@ -2159,6 +2271,10 @@ impl ReActLoop {
                 .map(|tc| (tc.name.clone(), tc.arguments.clone()))
                 .collect();
             let mut turn_observations: Vec<String> = Vec::with_capacity(outcomes.len());
+            // Plan gate (P3): did THIS batch publish a plan? Set
+            // inside the recording loop below; the park check runs
+            // once the whole batch is recorded.
+            let mut plan_published_this_batch = false;
 
             // Recording stays strictly sequential in the original
             // tool_calls order, however the calls were executed.
@@ -2212,6 +2328,11 @@ impl ReActLoop {
                 // Goal evidence (P4): the same recording point
                 // feeds the completion-claim tracker.
                 goal_evidence.record(&call, &observation, _is_error);
+                // Plan gate (P3): a successfully published plan in
+                // this batch arms the park check below.
+                if call.name == "update_plan" && !_is_error {
+                    plan_published_this_batch = true;
+                }
                 if let Some(file) = &deliverable {
                     if call.name == "file_write"
                         && !_is_error
@@ -2258,6 +2379,79 @@ impl ReActLoop {
             if wd_cut.is_some() {
                 broke = true;
                 break;
+            }
+
+            // --- plan-approval gate (P3, opt-in per bot, default
+            // OFF) ------------------------------------------------
+            // This batch published a plan and the owner enabled
+            // the gate for this bot: park until the owner approves,
+            // edits, or declines it. `plan_gate_decision` returns
+            // None when the gate does not apply (off, no bot
+            // context, subagent child, single-step plan) — the
+            // turn then continues exactly as it always has.
+            if plan_published_this_batch
+                && !plan_gate_parked
+                && self.shared.subagent_depth == 0
+            {
+                plan_gate_parked = true;
+                match plan_gate_decision(&self.shared, &watchdog, &*park_check).await {
+                    Some(PlanGateOutcome::Proceed) => {
+                        self.messages.push(Message::user(PLAN_GATE_APPROVED_NOTE));
+                    }
+                    Some(PlanGateOutcome::ProceedEdited) => {
+                        self.messages.push(Message::user(PLAN_GATE_EDITED_NOTE));
+                    }
+                    Some(PlanGateOutcome::Declined(note)) => {
+                        // The plan must NOT execute: end the turn
+                        // with one tool-less call so the bot
+                        // confirms in character, or the fixed
+                        // fallback line when that call yields
+                        // nothing. No further tool batch runs.
+                        self.messages.push(Message::user(&note));
+                        watchdog.note("writing");
+                        let text = match await_supervised(
+                            crate::harness::cancel::await_cancellable(
+                                self.shared.llm.stream_with_tools(
+                                    &self.messages,
+                                    &[],
+                                    self.shared.config.progress.as_ref(),
+                                ),
+                            ),
+                            &watchdog,
+                            &*park_check,
+                        )
+                        .await
+                        {
+                            StepOutcome::Done(Some(Ok(resp))) => {
+                                if let Some(usage) = &resp.usage {
+                                    self.ledger
+                                        .record(usage.input_tokens, usage.output_tokens);
+                                }
+                                resp.content.trim().to_string()
+                            }
+                            _ => String::new(),
+                        };
+                        final_text = if text.is_empty() {
+                            PLAN_GATE_DECLINED_FALLBACK.to_string()
+                        } else {
+                            text
+                        };
+                        broke = true;
+                        break;
+                    }
+                    Some(PlanGateOutcome::Cancelled) => {
+                        // The owner's Stop landed during the park:
+                        // the ordinary cancelled outcome.
+                        final_text = trace
+                            .last()
+                            .and_then(|s| s.observation.clone())
+                            .unwrap_or_default();
+                        stop_reason = "cancelled".to_string();
+                        broke = true;
+                        break;
+                    }
+                    None => {}
+                }
             }
 
             // --- smart early exit -------------------------------------
@@ -4158,6 +4352,7 @@ async fn execute_calls(
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
 
 #[cfg(test)]
 mod tests;

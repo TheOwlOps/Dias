@@ -1492,7 +1492,15 @@
     "ticketAge": "since {date}",
     "ticketRequeue": "Requeue",
     "ticketDiscard": "Discard",
-    "ticketActionFailed": "Couldn't update that work item. The list has been refreshed."
+    "ticketActionFailed": "Couldn't update that work item. The list has been refreshed.",
+    "planGateTitle": "Plan approval",
+    "planGateHint": "This bot is waiting for your decision before it starts this plan.",
+    "planGateApprove": "Approve",
+    "planGateEdit": "Edit",
+    "planGateDecline": "Decline",
+    "planGateSaveApprove": "Save & approve",
+    "planGateBack": "Back",
+    "planGateStep": "Step {n}"
   },
   "initiative": {
     "cardLabel": "Suggested next step",

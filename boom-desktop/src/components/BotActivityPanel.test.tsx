@@ -46,6 +46,7 @@ const payment = {
   kind: "broker" as const,
   summary: "Charge for plan upgrade",
   payment: { amount: "25", currency: "USD", description: "Plan upgrade" },
+  plan_steps: null,
   created_at: 1_700_000_000,
   expires_at: 1_700_000_900,
   review: null,

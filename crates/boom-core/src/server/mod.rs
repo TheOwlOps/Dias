@@ -45,6 +45,7 @@ pub mod file_providers;
 pub mod goal_runner;
 pub mod initiative;
 pub mod long_runs;
+pub mod plan_gate;
 pub mod landing_page;
 pub mod language;
 pub mod oauth_state;
@@ -538,6 +539,13 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/bots/{id}/long-runs",
             get(routes::long_runs::list_bot_long_runs)
                 .post(routes::long_runs::start_bot_long_run),
+        )
+        // Plan-approval gate (P3): the per-bot opt-in toggle.
+        // Parked plans themselves ride /api/approvals.
+        .route(
+            "/api/bots/{id}/plan-gate",
+            get(routes::plan_gate::get_bot_plan_gate)
+                .put(routes::plan_gate::put_bot_plan_gate),
         )
         .route(
             "/api/long-runs/{id}/stop",

@@ -186,6 +186,13 @@ pub fn move_plan(from: &str, to: &str) -> bool {
     move_plan_at(&plans_path(), from, to)
 }
 
+/// Store-facing wrapper over [`save_plan_at`] on the real store
+/// (P3: the plan-approval gate replaces a plan with the owner's
+/// edited steps through here).
+pub fn save_plan(session_id: &str, steps: Vec<PlanStep>) -> Result<SessionPlan, ToolError> {
+    save_plan_at(&plans_path(), session_id, steps)
+}
+
 pub fn save_plan_at(path: &Path, session_id: &str, steps: Vec<PlanStep>) -> Result<SessionPlan, ToolError> {
     let mut all = load_all_at(path);
     let plan = SessionPlan {

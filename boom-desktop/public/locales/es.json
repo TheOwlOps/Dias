@@ -1492,7 +1492,15 @@
     "ticketAge": "desde el {date}",
     "ticketRequeue": "Volver a poner en cola",
     "ticketDiscard": "Descartar",
-    "ticketActionFailed": "No se pudo actualizar ese elemento. La lista se ha actualizado."
+    "ticketActionFailed": "No se pudo actualizar ese elemento. La lista se ha actualizado.",
+    "planGateTitle": "Aprobación del plan",
+    "planGateHint": "Este bot espera tu decisión antes de comenzar este plan.",
+    "planGateApprove": "Aprobar",
+    "planGateEdit": "Editar",
+    "planGateDecline": "Rechazar",
+    "planGateSaveApprove": "Guardar y aprobar",
+    "planGateBack": "Atrás",
+    "planGateStep": "Paso {n}"
   },
   "initiative": {
     "cardLabel": "Siguiente paso sugerido",

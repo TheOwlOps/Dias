@@ -5273,3 +5273,257 @@ async fn goal_evidence_gate_rejects_pointer_this_turn_never_produced() {
         "the gate bounces exactly once even when ignored"
     );
 }
+
+// -- plan-approval gate (P3) ----------------------------------------------
+
+/// Stub bot-factory executor for scoping a BOT_FACTORY_CONTEXT in
+/// plan-gate tests — the gate only reads the requester identity.
+struct PlanGateStubExecutor;
+
+#[async_trait::async_trait]
+impl crate::groups::bot_factory::BotFactoryExecutor for PlanGateStubExecutor {
+    async fn create_bot(
+        &self,
+        _ctx: &crate::groups::bot_factory::BotFactoryContext,
+        _req: &crate::groups::bot_factory::CreateBotRequest,
+    ) -> Result<crate::groups::bot_factory::CreatedBot, String> {
+        Err("stub executor never creates bots".to_string())
+    }
+}
+
+fn plan_gate_bot_context(bot_id: &str) -> crate::groups::bot_factory::BotFactoryContext {
+    crate::groups::bot_factory::BotFactoryContext {
+        executor: std::sync::Arc::new(PlanGateStubExecutor),
+        group_id: None,
+        requester_bot_id: bot_id.to_string(),
+        requester_bot_name: "GateTester".to_string(),
+    }
+}
+
+/// Poll until the session's plan pending appears (the turn is
+/// parked) — up to ~5s.
+async fn wait_for_plan_pending(session_id: &str) -> Option<String> {
+    // 30s of patience: under a full parallel suite the spawned
+    // turn shares two CPUs with every other scripted turn.
+    for _ in 0..600 {
+        if let Some(view) = crate::server::plan_gate::pending_views()
+            .into_iter()
+            .find(|v| v.session_id == session_id)
+        {
+            return Some(view.id);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
+#[tokio::test]
+async fn plan_gate_off_turns_never_wait() {
+    // No bot context on the turn (the gate is per-bot) and the
+    // toggle store untouched: a published multi-step plan runs
+    // straight through, exactly like before P3 existed. The
+    // temp-home guard (plan-completion gate pattern above) keeps
+    // parallel BOOM_HOME tests from swapping the stores mid-turn.
+    let _home = plan_gate_home().await;
+    let session = format!("pg-off-{}", std::process::id());
+    crate::tools::plan::save_plan(
+        &session,
+        vec![
+            crate::tools::plan::PlanStep {
+                text: "first".to_string(),
+                status: "pending".to_string(),
+                error: None,
+            },
+            crate::tools::plan::PlanStep {
+                text: "second".to_string(),
+                status: "pending".to_string(),
+                error: None,
+            },
+        ],
+    )
+    .unwrap();
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("p1", "update_plan", json!({"steps": ["first", "second"]}))]),
+        resp("Plan published and work started right away.", vec![]),
+        // The plan-completion gate bounces once at finalize (the
+        // canned plan never completes); the repeated answer stands.
+        resp("Plan published and work started right away.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[("update_plan", "{\"saved\":true}")]),
+        vec![schema("update_plan")],
+    );
+    let r = crate::tools::plan::PLAN_CONTEXT
+        .scope(
+            crate::tools::plan::PlanContext {
+                session_id: session.clone(),
+                progress: None,
+            },
+            async { h.run_turn("Do the two-step job").await },
+        )
+        .await
+        .unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert!(r.final_answer.contains("work started right away"));
+    assert!(
+        crate::server::plan_gate::pending_views()
+            .iter()
+            .all(|v| v.session_id != session),
+        "a gate-off turn must never create a plan pending"
+    );
+    assert!(!llm.all_text_seen().contains("owner approved your plan"));
+}
+
+#[tokio::test]
+async fn plan_gate_on_decline_executes_nothing() {
+    let _home = plan_gate_home().await;
+    let bot_id = format!("pg-decline-bot-{}", std::process::id());
+    let session = format!("pg-decline-{}", std::process::id());
+    crate::server::plan_gate::set_enabled(&bot_id, true).unwrap();
+    crate::tools::plan::save_plan(
+        &session,
+        vec![
+            crate::tools::plan::PlanStep {
+                text: "first".to_string(),
+                status: "pending".to_string(),
+                error: None,
+            },
+            crate::tools::plan::PlanStep {
+                text: "second".to_string(),
+                status: "pending".to_string(),
+                error: None,
+            },
+        ],
+    )
+    .unwrap();
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("p1", "update_plan", json!({"steps": ["first", "second"]}))]),
+        // Consumed by the TOOL-LESS confirmation call after the
+        // decline (its tool call must be ignored — nothing runs).
+        resp(
+            "Understood — nothing was executed.",
+            vec![tc("w1", "file_write", json!({"path": "should-not-exist.txt", "content": "x"}))],
+        ),
+        // Only consumed if the gate wrongly lets execution run.
+        resp("EXECUTED-ANYWAY", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[
+            ("update_plan", "{\"saved\":true}"),
+            ("file_write", "ran file_write"),
+        ]),
+        vec![schema("update_plan"), schema("file_write")],
+    );
+    let bot_id_for_turn = bot_id.clone();
+    let session_for_turn = session.clone();
+    let turn = tokio::spawn(async move {
+        crate::tools::plan::PLAN_CONTEXT
+            .scope(
+                crate::tools::plan::PlanContext {
+                    session_id: session_for_turn,
+                    progress: None,
+                },
+                crate::groups::bot_factory::BOT_FACTORY_CONTEXT.scope(
+                    plan_gate_bot_context(&bot_id_for_turn),
+                    async { h.run_turn("Do the two-step job").await },
+                ),
+            )
+            .await
+    });
+    let pending_id = wait_for_plan_pending(&session)
+        .await
+        .expect("the gate-on turn must park on its published plan");
+    assert!(crate::server::plan_gate::decide(
+        &pending_id,
+        crate::server::plan_gate::PlanDecision::Decline,
+    ));
+    let r = turn.await.unwrap().unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert!(
+        llm.all_text_seen().contains("owner declined the plan"),
+        "the decline note must reach the model"
+    );
+    assert_eq!(
+        r.final_answer, "Understood — nothing was executed.",
+        "the tool-less confirmation is the final answer; execution never ran"
+    );
+    crate::server::plan_gate::set_enabled(&bot_id, false).unwrap();
+}
+
+#[tokio::test]
+async fn plan_gate_on_approve_executes_the_plan() {
+    let _home = plan_gate_home().await;
+    let bot_id = format!("pg-approve-bot-{}", std::process::id());
+    let session = format!("pg-approve-{}", std::process::id());
+    crate::server::plan_gate::set_enabled(&bot_id, true).unwrap();
+    crate::tools::plan::save_plan(
+        &session,
+        vec![
+            crate::tools::plan::PlanStep {
+                text: "first".to_string(),
+                status: "pending".to_string(),
+                error: None,
+            },
+            crate::tools::plan::PlanStep {
+                text: "second".to_string(),
+                status: "pending".to_string(),
+                error: None,
+            },
+        ],
+    )
+    .unwrap();
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("p1", "update_plan", json!({"steps": ["first", "second"]}))]),
+        resp("", vec![tc("w1", "file_write", json!({"path": "out.txt", "content": "x"}))]),
+        resp("Done — the approved plan was executed.", vec![]),
+        // The finalize plan-completion gate bounces once (the
+        // saved plan still shows open steps — the canned tool
+        // results never rewrite it); the repeated answer stands.
+        resp("Done — the approved plan was executed.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[
+            ("update_plan", "{\"saved\":true}"),
+            ("file_write", "ran file_write"),
+        ]),
+        vec![schema("update_plan"), schema("file_write")],
+    );
+    let bot_id_for_turn = bot_id.clone();
+    let session_for_turn = session.clone();
+    let turn = tokio::spawn(async move {
+        crate::tools::plan::PLAN_CONTEXT
+            .scope(
+                crate::tools::plan::PlanContext {
+                    session_id: session_for_turn,
+                    progress: None,
+                },
+                crate::groups::bot_factory::BOT_FACTORY_CONTEXT.scope(
+                    plan_gate_bot_context(&bot_id_for_turn),
+                    async { h.run_turn("Do the two-step job").await },
+                ),
+            )
+            .await
+    });
+    let pending_id = wait_for_plan_pending(&session)
+        .await
+        .expect("the gate-on turn must park on its published plan");
+    assert!(crate::server::plan_gate::decide(
+        &pending_id,
+        crate::server::plan_gate::PlanDecision::Approve,
+    ));
+    let r = turn.await.unwrap().unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert!(
+        llm.all_text_seen().contains("owner approved your plan"),
+        "the approval note must reach the model"
+    );
+    assert!(
+        llm.all_text_seen().contains("ran file_write"),
+        "after approval the plan's work actually executes (its tool result reaches the model)"
+    );
+    assert!(r.final_answer.contains("approved plan was executed"));
+    crate::server::plan_gate::set_enabled(&bot_id, false).unwrap();
+}

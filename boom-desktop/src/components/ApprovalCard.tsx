@@ -62,11 +62,12 @@
  * disappears instead of going dead.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { HelpCircle, ShieldAlert, TriangleAlert, Wallet } from "lucide-react";
+import { HelpCircle, ListChecks, ShieldAlert, TriangleAlert, Wallet } from "lucide-react";
 import { useLanguage } from "../lib/language";
 import {
   answerApprovalQuestion,
   decideApproval,
+  decidePlanApproval,
   denyApprovalQuestion,
   discardTicket,
   getApprovals,
@@ -76,6 +77,7 @@ import {
   type ApprovalPending,
   type ApprovalQuestion,
   type ApprovalQuestionField,
+  type PlanApprovalDecision,
   type TicketSummary,
 } from "../lib/api";
 import { pendingVisibleInDm } from "../lib/approvalPlacement";
@@ -90,6 +92,12 @@ export interface ApprovalsSurface {
   notice: string | null;
   busyId: string | null;
   decide: (p: ApprovalPending, decision: ApprovalDecision) => Promise<void>;
+  /** P3: decide a parked plan (approve / edit with steps / decline). */
+  decidePlan: (
+    p: ApprovalPending,
+    decision: PlanApprovalDecision,
+    steps?: string[],
+  ) => Promise<void>;
   answerQuestion: (
     q: ApprovalQuestion,
     inputResponses: Record<string, { answer: unknown }>,
@@ -222,6 +230,24 @@ export function useApprovalsSurface(
     [refresh, t],
   );
 
+  const decidePlan = useCallback(
+    async (p: ApprovalPending, decision: PlanApprovalDecision, steps?: string[]) => {
+      setBusyId(p.id);
+      try {
+        await decidePlanApproval(p.id, decision, steps);
+        setNotice(null);
+      } catch {
+        // 404 (expired/already decided): same stale-card
+        // discipline as the payment decide above.
+        setNotice(t("approvals.decideFailed"));
+      } finally {
+        setBusyId(null);
+        void refresh();
+      }
+    },
+    [refresh, t],
+  );
+
   const answerQuestion = useCallback(
     async (
       q: ApprovalQuestion,
@@ -293,6 +319,7 @@ export function useApprovalsSurface(
     notice,
     busyId,
     decide,
+    decidePlan,
     answerQuestion,
     declineQuestion,
     actOnTicket,
@@ -751,25 +778,177 @@ export function ApprovalQuestionCardView({
 }
 
 /**
+ * The plan-approval card (P3, opt-in per bot, default OFF): a bot
+ * with the gate enabled published a multi-step plan and its turn
+ * is parked until the owner decides. The steps render verbatim;
+ * Approve executes them, Edit opens one textarea per step and
+ * executes the owner's replacement list, Decline ends the turn
+ * with nothing executed. This is NOT a payment and not a broker
+ * decision — its buttons are Approve / Edit / Decline, and the
+ * payments-only policy is untouched by its existence.
+ */
+function PlanGatePendingCard({
+  pending: p,
+  botLabel,
+  busy,
+  onDecidePlan,
+  nowSecs,
+}: {
+  pending: ApprovalPending;
+  botLabel: string | null;
+  busy: boolean;
+  onDecidePlan: (
+    p: ApprovalPending,
+    decision: PlanApprovalDecision,
+    steps?: string[],
+  ) => void;
+  nowSecs: number;
+}) {
+  const { t } = useLanguage();
+  const steps = p.plan_steps ?? [];
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<string[]>(steps);
+  const setStep = (i: number, value: string) =>
+    setDraft((prev) => prev.map((s, j) => (j === i ? value : s)));
+  const editedSteps = draft.map((s) => s.trim()).filter((s) => s !== "");
+  return (
+    <div
+      className="approval-prompt-card approval-prompt-card--plan"
+      role="alert"
+      data-kind="plan-gate"
+    >
+      <div className="approval-prompt-main">
+        <div className="approval-prompt-head">
+          <span className="approval-prompt-paychip" aria-hidden="true">
+            <ListChecks size={15} />
+          </span>
+          <span className="approval-prompt-title">{t("approvals.planGateTitle")}</span>
+          {botLabel !== null && (
+            <span className="approval-prompt-bot">{botLabel}</span>
+          )}
+        </div>
+        <div className="approval-prompt-desc">{t("approvals.planGateHint")}</div>
+        {editing ? (
+          <div className="approval-prompt-plansteps">
+            {draft.map((s, i) => (
+              <textarea
+                key={i}
+                className="approval-prompt-qtext"
+                rows={2}
+                value={s}
+                aria-label={t("approvals.planGateStep", { n: i + 1 })}
+                onChange={(e) => setStep(i, e.target.value)}
+              />
+            ))}
+          </div>
+        ) : (
+          <ol className="approval-prompt-plansteps">
+            {steps.map((s, i) => (
+              <li key={i}>{s}</li>
+            ))}
+          </ol>
+        )}
+        <div className="approval-prompt-foot">
+          <span className="approval-prompt-expchip">
+            <ExpiryLabel expiresAt={p.expires_at} nowSecs={nowSecs} />
+          </span>
+        </div>
+      </div>
+      <div className="approval-prompt-actions">
+        {editing ? (
+          <>
+            <button
+              type="button"
+              className="approval-prompt-allow"
+              disabled={busy || editedSteps.length === 0}
+              onClick={() => onDecidePlan(p, "edit", editedSteps)}
+            >
+              {t("approvals.planGateSaveApprove")}
+            </button>
+            <button
+              type="button"
+              className="approval-prompt-deny"
+              disabled={busy}
+              onClick={() => setEditing(false)}
+            >
+              {t("approvals.planGateBack")}
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="approval-prompt-allow"
+              disabled={busy}
+              onClick={() => onDecidePlan(p, "approve")}
+            >
+              {t("approvals.planGateApprove")}
+            </button>
+            <button
+              type="button"
+              className="approval-prompt-edit"
+              disabled={busy}
+              onClick={() => {
+                setDraft(steps);
+                setEditing(true);
+              }}
+            >
+              {t("approvals.planGateEdit")}
+            </button>
+            <button
+              type="button"
+              className="approval-prompt-deny"
+              disabled={busy}
+              onClick={() => onDecidePlan(p, "decline")}
+            >
+              {t("approvals.planGateDecline")}
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
  * The payment pending card — the only approval card left under the
  * payments-only policy: Allow once / Deny, no remember button.
- * Payment pendings render the dedicated payment layout; any other
- * (legacy) pending keeps the generic broker card below.
+ * Payment pendings render the dedicated payment layout; plan
+ * pendings (P3) render the plan-approval card when the host wires
+ * `onDecidePlan`; any other (legacy) pending keeps the generic
+ * broker card below.
  */
 export function ApprovalPendingCardView({
   pending: p,
   botNames,
   busy,
   onDecide,
+  onDecidePlan,
 }: {
   pending: ApprovalPending;
   botNames?: ReadonlyMap<string, string>;
   busy: boolean;
   onDecide: (p: ApprovalPending, decision: ApprovalDecision) => void;
+  onDecidePlan?: (
+    p: ApprovalPending,
+    decision: PlanApprovalDecision,
+    steps?: string[],
+  ) => void;
 }) {
   const { t } = useLanguage();
   const botLabel = useBotLabel(botNames);
   const nowSecs = Math.floor(Date.now() / 1000);
+  if (p.class === "plan_gate" && onDecidePlan) {
+    return (
+      <PlanGatePendingCard
+        pending={p}
+        botLabel={botLabel(p.bot_id)}
+        busy={busy}
+        onDecidePlan={onDecidePlan}
+        nowSecs={nowSecs}
+      />
+    );
+  }
   if (brokerActionKey(p) === "approvals.actionPayment") {
     return (
       <PaymentPendingCard

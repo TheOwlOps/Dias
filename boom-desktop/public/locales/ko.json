@@ -1492,7 +1492,15 @@
     "ticketAge": "{date}부터",
     "ticketRequeue": "다시 대기",
     "ticketDiscard": "버리기",
-    "ticketActionFailed": "해당 작업을 업데이트하지 못했습니다. 목록을 새로고침했습니다."
+    "ticketActionFailed": "해당 작업을 업데이트하지 못했습니다. 목록을 새로고침했습니다.",
+    "planGateTitle": "계획 승인",
+    "planGateHint": "이 봇은 이 계획을 시작하기 전에 사용자의 결정을 기다리고 있습니다.",
+    "planGateApprove": "승인",
+    "planGateEdit": "편집",
+    "planGateDecline": "거절",
+    "planGateSaveApprove": "저장 및 승인",
+    "planGateBack": "뒤로",
+    "planGateStep": "단계 {n}"
   },
   "initiative": {
     "cardLabel": "제안하는 다음 단계",

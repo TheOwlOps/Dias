@@ -2912,6 +2912,8 @@ export interface ApprovalPending {
   summary: string | null;
   /** Structured payment facts (class "payment" only; null otherwise). */
   payment: ApprovalPaymentDetails | null;
+  /** Plan steps awaiting approval (class "plan_gate" only, P3; null otherwise). */
+  plan_steps: string[] | null;
   created_at: number;
   expires_at: number;
   review: ApprovalReview | null;
@@ -3136,6 +3138,9 @@ export function parseApprovalsSnapshot(v: unknown): ApprovalsSnapshot {
       kind: p.kind === "consent" ? ("consent" as const) : ("broker" as const),
       summary: typeof p.summary === "string" && p.summary !== "" ? p.summary : null,
       payment: parseApprovalPayment(p.payment),
+      plan_steps: Array.isArray(p.plan_steps)
+        ? p.plan_steps.filter((s): s is string => typeof s === "string")
+        : null,
       created_at: typeof p.created_at === "number" ? p.created_at : 0,
       expires_at: typeof p.expires_at === "number" ? p.expires_at : 0,
       review: parseApprovalReview(p.review),
@@ -3190,6 +3195,28 @@ async function postApproval(path: string, payload: unknown): Promise<void> {
  */
 export function decideApproval(id: string, decision: ApprovalDecision): Promise<void> {
   return postApproval("/api/approvals/decide", { id, decision });
+}
+
+/** Decisions for a parked plan (P3 plan-approval gate). */
+export type PlanApprovalDecision = "approve" | "edit" | "decline";
+
+/**
+ * POST /api/approvals/decide for a plan pending (class
+ * "plan_gate"): approve executes the published plan, decline
+ * stops the turn without executing, edit replaces the steps with
+ * the owner's list and executes that. 404 when the plan expired
+ * or was already decided.
+ */
+export function decidePlanApproval(
+  id: string,
+  decision: PlanApprovalDecision,
+  steps?: string[],
+): Promise<void> {
+  return postApproval("/api/approvals/decide", {
+    id,
+    decision,
+    ...(decision === "edit" ? { steps: steps ?? [] } : {}),
+  });
 }
 
 /**
@@ -3319,4 +3346,3 @@ export function getRoutineDrafts(botId: string): Promise<RoutineDraftSummary[]> 
     parseRoutineDrafts,
   );
 }
-

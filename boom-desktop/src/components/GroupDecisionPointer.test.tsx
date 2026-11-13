@@ -82,6 +82,7 @@ function pending(botId: string, kind: "broker" | "consent" = "broker") {
     payment: null,
     created_at: now,
     expires_at: now + 600,
+    plan_steps: null,
     review: null,
   };
 }

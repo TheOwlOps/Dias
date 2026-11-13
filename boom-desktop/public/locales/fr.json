@@ -1492,7 +1492,15 @@
     "ticketAge": "depuis le {date}",
     "ticketRequeue": "Remettre en file",
     "ticketDiscard": "Ignorer",
-    "ticketActionFailed": "Impossible de mettre à jour cet élément. La liste a été actualisée."
+    "ticketActionFailed": "Impossible de mettre à jour cet élément. La liste a été actualisée.",
+    "planGateTitle": "Approbation du plan",
+    "planGateHint": "Ce bot attend votre décision avant de commencer ce plan.",
+    "planGateApprove": "Approuver",
+    "planGateEdit": "Modifier",
+    "planGateDecline": "Refuser",
+    "planGateSaveApprove": "Enregistrer et approuver",
+    "planGateBack": "Retour",
+    "planGateStep": "Étape {n}"
   },
   "initiative": {
     "cardLabel": "Prochaine étape suggérée",

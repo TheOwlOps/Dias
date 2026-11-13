@@ -2098,6 +2098,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                   botNames={botNames}
                   busy={approvals.busyId === p.id}
                   onDecide={(pend, d) => void approvals.decide(pend, d)}
+                  onDecidePlan={(pend, d, steps) =>
+                    void approvals.decidePlan(pend, d, steps)
+                  }
                 />
               </div>
             ))}
@@ -2162,6 +2165,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 botNames={botNames}
                 busy={approvals.busyId === p.id}
                 onDecide={(pend, d) => void approvals.decide(pend, d)}
+                onDecidePlan={(pend, d, steps) =>
+                  void approvals.decidePlan(pend, d, steps)
+                }
               />
             ))}
             {questionPlacement.atEnd.map((q) => (

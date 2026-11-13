@@ -1124,9 +1124,15 @@ impl WiredHarness {
                 ),
             ))
             .with_park_check(Arc::new(move || {
+                // Broker parks freeze the watchdog — and so do
+                // plan-approval parks (P3): both are owner waits,
+                // not stalls.
                 crate::server::approvals::pending_session_ids()
                     .iter()
                     .any(|s| s == &park_session)
+                    || crate::server::plan_gate::has_pending_for_session(
+                        &park_session_for_plan,
+                    )
             }));
         // Deferred tool loading (ToolDeck) session retention: seed
         // the deck with what earlier turns of this conversation
@@ -1147,6 +1153,12 @@ impl WiredHarness {
         // the turn) resolves to Deny — a card never outlives its
         // turn (DESIGN §3).
         crate::server::approvals::deny_turn_pendings(
+            req.bot_id.as_deref().unwrap_or("main"),
+            &req.session_id,
+        );
+        // Same teardown for a parked plan (P3): a plan approval
+        // never outlives its turn either.
+        crate::server::plan_gate::expire_turn_pendings(
             req.bot_id.as_deref().unwrap_or("main"),
             &req.session_id,
         );
@@ -1933,6 +1945,7 @@ fn extract_user_text(prompt: &str) -> &str {
     }
     prompt.trim()
 }
+
 
 #[cfg(test)]
 #[path = "wiring_tests.rs"]

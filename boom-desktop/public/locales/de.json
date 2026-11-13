@@ -1492,7 +1492,15 @@
     "ticketAge": "seit {date}",
     "ticketRequeue": "Erneut einreihen",
     "ticketDiscard": "Verwerfen",
-    "ticketActionFailed": "Die Aufgabe konnte nicht aktualisiert werden. Die Liste wurde aktualisiert."
+    "ticketActionFailed": "Die Aufgabe konnte nicht aktualisiert werden. Die Liste wurde aktualisiert.",
+    "planGateTitle": "Plan genehmigen",
+    "planGateHint": "Dieser Bot wartet auf Ihre Entscheidung, bevor er diesen Plan startet.",
+    "planGateApprove": "Genehmigen",
+    "planGateEdit": "Bearbeiten",
+    "planGateDecline": "Ablehnen",
+    "planGateSaveApprove": "Speichern & genehmigen",
+    "planGateBack": "Zurück",
+    "planGateStep": "Schritt {n}"
   },
   "initiative": {
     "cardLabel": "Vorgeschlagener nächster Schritt",

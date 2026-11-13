@@ -1492,7 +1492,15 @@
     "ticketAge": "{date} から",
     "ticketRequeue": "再キュー",
     "ticketDiscard": "破棄",
-    "ticketActionFailed": "その作業を更新できませんでした。リストを更新しました。"
+    "ticketActionFailed": "その作業を更新できませんでした。リストを更新しました。",
+    "planGateTitle": "プランの承認",
+    "planGateHint": "このボットは、このプランを開始する前にあなたの判断を待っています。",
+    "planGateApprove": "承認",
+    "planGateEdit": "編集",
+    "planGateDecline": "却下",
+    "planGateSaveApprove": "保存して承認",
+    "planGateBack": "戻る",
+    "planGateStep": "ステップ {n}"
   },
   "initiative": {
     "cardLabel": "おすすめの次のステップ",

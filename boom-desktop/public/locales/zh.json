@@ -1492,7 +1492,15 @@
     "ticketAge": "自 {date}",
     "ticketRequeue": "重新排队",
     "ticketDiscard": "丢弃",
-    "ticketActionFailed": "无法更新该工作项。列表已刷新。"
+    "ticketActionFailed": "无法更新该工作项。列表已刷新。",
+    "planGateTitle": "计划审批",
+    "planGateHint": "此机器人在开始此计划前正在等待您的决定。",
+    "planGateApprove": "批准",
+    "planGateEdit": "编辑",
+    "planGateDecline": "拒绝",
+    "planGateSaveApprove": "保存并批准",
+    "planGateBack": "返回",
+    "planGateStep": "步骤 {n}"
   },
   "initiative": {
     "cardLabel": "建议的下一步",

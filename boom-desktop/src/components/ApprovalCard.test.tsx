@@ -45,6 +45,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   getApprovals: vi.fn(),
   decideApproval: vi.fn(async (_id: string, _decision: string) => {}),
+  decidePlanApproval: vi.fn(
+    async (_id: string, _decision: string, _steps?: string[]) => {},
+  ),
   answerApprovalQuestion: vi.fn(
     async (_id: string, _inputResponses: unknown) => {},
   ),
@@ -58,6 +61,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../lib/api", () => ({
   getApprovals: mocks.getApprovals,
   decideApproval: mocks.decideApproval,
+  decidePlanApproval: mocks.decidePlanApproval,
   answerApprovalQuestion: mocks.answerApprovalQuestion,
   denyApprovalQuestion: mocks.denyApprovalQuestion,
   getNeedsHumanTickets: mocks.getNeedsHumanTickets,
@@ -121,6 +125,7 @@ function ApprovalSurfaceHarness({
           botNames={botNames}
           busy={s.busyId === p.id}
           onDecide={(pend, d) => void s.decide(pend, d)}
+          onDecidePlan={(pend, d, steps) => void s.decidePlan(pend, d, steps)}
         />
       ))}
       {s.questions.map((q) => (
@@ -163,6 +168,7 @@ function paymentPending(): ApprovalPending {
     payment: null,
     created_at: now,
     expires_at: now + 900,
+    plan_steps: null,
     review: null,
   };
 }
@@ -260,6 +266,8 @@ beforeEach(() => {
   }));
   mocks.decideApproval.mockClear();
   mocks.decideApproval.mockImplementation(async () => {});
+  mocks.decidePlanApproval.mockClear();
+  mocks.decidePlanApproval.mockImplementation(async () => {});
   mocks.answerApprovalQuestion.mockClear();
   mocks.answerApprovalQuestion.mockImplementation(async () => {});
   mocks.denyApprovalQuestion.mockClear();
@@ -939,5 +947,97 @@ describe("question answer builders", () => {
         note: { "": "hi" },
       }),
     ).toBe(true);
+  });
+});
+
+/** A parked plan (P3): class "plan_gate", steps on the pending. */
+function planPending(): ApprovalPending {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    id: "plan_1",
+    tool: "update_plan",
+    bot_id: "bot-7",
+    session_id: "s1",
+    class: "plan_gate",
+    kind: "broker",
+    summary: "Plan approval — 2 steps. First: Research the options",
+    payment: null,
+    plan_steps: ["Research the options", "Write the report"],
+    created_at: now,
+    expires_at: now + 900,
+    review: null,
+  };
+}
+
+describe("ApprovalCard plan pending (P3)", () => {
+  it("renders the plan card — steps verbatim, Approve/Edit/Decline, no payment buttons", async () => {
+    snapshot = { pending: [planPending()] };
+    await mount();
+    const card = container.querySelector('[data-kind="plan-gate"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("approvals.planGateTitle");
+    expect(card!.textContent).toContain("Research the options");
+    expect(card!.textContent).toContain("Write the report");
+    const labels = buttons().map((b) => b.textContent);
+    expect(labels).toEqual([
+      "approvals.planGateApprove",
+      "approvals.planGateEdit",
+      "approvals.planGateDecline",
+    ]);
+    // A plan pending never routes through the payment decide.
+    expect(container.textContent).not.toContain("approvals.allowOnce");
+  });
+
+  it("Approve posts the plan approve decision", async () => {
+    snapshot = { pending: [planPending()] };
+    await mount();
+    await act(async () => {
+      buttonByText("approvals.planGateApprove").click();
+    });
+    expect(mocks.decidePlanApproval).toHaveBeenCalledWith(
+      "plan_1",
+      "approve",
+      undefined,
+    );
+    expect(mocks.decideApproval).not.toHaveBeenCalled();
+  });
+
+  it("Decline posts the plan decline decision", async () => {
+    snapshot = { pending: [planPending()] };
+    await mount();
+    await act(async () => {
+      buttonByText("approvals.planGateDecline").click();
+    });
+    expect(mocks.decidePlanApproval).toHaveBeenCalledWith(
+      "plan_1",
+      "decline",
+      undefined,
+    );
+  });
+
+  it("Edit opens one editor per step and posts the owner's replacement list", async () => {
+    snapshot = { pending: [planPending()] };
+    await mount();
+    await act(async () => {
+      buttonByText("approvals.planGateEdit").click();
+    });
+    const areas = [...container.querySelectorAll("textarea")];
+    expect(areas).toHaveLength(2);
+    expect(areas[0].value).toBe("Research the options");
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )!.set!;
+    await act(async () => {
+      setter.call(areas[0], "Research only vendor A");
+      areas[0].dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      buttonByText("approvals.planGateSaveApprove").click();
+    });
+    expect(mocks.decidePlanApproval).toHaveBeenCalledWith("plan_1", "edit", [
+      "Research only vendor A",
+      "Write the report",
+    ]);
   });
 });
