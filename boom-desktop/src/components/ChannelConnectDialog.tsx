@@ -107,14 +107,14 @@ export default function ChannelConnectDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className="fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       onClick={handleClose}
       role="dialog"
       aria-modal="true"
       aria-label={`${t("channels.dialog.title")} ${channelName}`}
     >
       <div
-        className="w-full max-w-md rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] p-5"
+        className="dialog-pop-in w-full max-w-md rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] p-5"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

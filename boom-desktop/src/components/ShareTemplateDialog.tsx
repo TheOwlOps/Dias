@@ -236,12 +236,12 @@ export default function ShareTemplateDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className="fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       onClick={handleClose}
       role="presentation"
     >
       <div
-        className="max-h-full w-full max-w-md overflow-y-auto rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] p-6 shadow-2xl"
+        className="dialog-pop-in max-h-full w-full max-w-md overflow-y-auto rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
