@@ -1376,10 +1376,11 @@ impl Tool for WebCrawlCancel {
         "web_crawl_cancel"
     }
     fn description(&self) -> &str {
-        "Cancel one RUNNING background crawl job: the crawl stops at its current \
-         page and the job settles as cancelled (no output files are written — a \
-         crawl writes its files when it completes). Cancelling a finished job is \
-         a no-op (the reply says so); unknown ids are an error."
+        "Abandon one RUNNING background crawl job mid-flight: the crawl halts at \
+         its current page and the job settles as cancelled (no output files are \
+         written — a crawl writes its files only on a normal finish). Halting a \
+         job that already ended changes nothing and simply reports its final \
+         status; unknown ids are an error."
     }
     fn schema(&self) -> Value {
         schema_of(

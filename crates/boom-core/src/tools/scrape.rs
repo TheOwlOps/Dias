@@ -557,7 +557,7 @@ impl Tool for WebScrape {
          PDF's embedded text plus `pages`/`pdf_bytes` metadata; a scanned PDF with no text \
          layer returns an error saying so (OCR is not supported). \
          STRUCTURED EXTRACTION: pass `json_schema` (a JSON Schema object) and the result \
-         gains a `json` field — data extracted from the page by ONE model call and \
+         gains a `json` field — data one model call pulls from the page and \
          VALIDATED against your schema in code before it is returned (one repair retry; \
          still invalid = an error, never unvalidated data). The `extraction` field names \
          the model used. This costs one model call per URL — use it when you need fields, \
