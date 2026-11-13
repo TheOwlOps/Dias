@@ -238,7 +238,8 @@
       "config_template": {
         "args": [
           "-y",
-          "@bytebase/dbhub@1.6.0"
+          "@bytebase/dbhub@1.6.0",
+          "--demo"
         ],
         "command": "npx"
       },
@@ -251,7 +252,7 @@
       "publisher": "Bytebase",
       "required_secrets": [],
       "risk_notes": [
-        "With no --dsn it starts against a built-in --demo database; add --dsn <connection string> for a real database and prefer --readonly mode for agent use."
+        "The template starts DBHub with --demo (its built-in sample database) — with no flag at all the server exits demanding a config, it does NOT fall back to demo by itself (measured 2026-11-14). For a real database, replace --demo in the args with --dsn <connection string> and prefer --readonly mode for agent use."
       ],
       "source_url": "https://github.com/bytebase/dbhub",
       "transport": "stdio",
