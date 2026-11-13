@@ -195,7 +195,7 @@ export function ComposerMenuWithPill() {
       />
 
       {open && (
-        <div className="absolute bottom-full left-0 z-50 mb-2 w-72 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-xl">
+        <div className="menu-pop-in-up absolute bottom-full left-0 z-50 mb-2 w-72 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-xl">
           <div className="p-1.5">
             {attachCommands.map((cmd) => {
               const CmdIcon = cmd.icon ?? FileUp;
@@ -823,7 +823,7 @@ export function HeaderModelPill({
       </button>
 
       {open && (
-        <div data-model-pill-menu className="absolute right-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-xl">
+        <div data-model-pill-menu className="menu-pop-in-tr absolute right-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-xl">
           <div className="px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
             {t("providers.model")}
           </div>
