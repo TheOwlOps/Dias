@@ -151,7 +151,14 @@ pub async fn test_connection(
         _ => return Err(ApiError::bad_request("provider_id is required")),
     };
     match state.providers.test_connection(&provider_id).await {
-        Ok((ok, message)) => Ok(Json(json!({ "ok": ok, "message": message }))),
+        Ok((ok, message)) => {
+            if ok {
+                // A successful owner-initiated test revives any parked
+                // (hard-dead) combo members of this provider.
+                crate::proxy::combo_client::revive_provider(&provider_id);
+            }
+            Ok(Json(json!({ "ok": ok, "message": message })))
+        }
         Err(e) => {
             // The registry reports an unknown id as `Err("unknown provider:
             // {id}")` — that's a client error, not a server failure.

@@ -39,6 +39,31 @@ pub fn shared_cooldown() -> Arc<Mutex<AccountCooldown>> {
         .clone()
 }
 
+/// Revive every parked (hard-dead) member of a provider. Called after
+/// the owner successfully re-tests/reconnects that provider — the one
+/// sanctioned way back into rotation for a parked member.
+pub fn revive_provider(provider_id: &str) {
+    if let Ok(mut cd) = shared_cooldown().lock() {
+        cd.unpark_provider(provider_id);
+    }
+}
+
+/// Provider ids that currently have at least one parked member.
+pub fn parked_providers() -> Vec<String> {
+    let arc = shared_cooldown();
+    let Ok(cd) = arc.lock() else {
+        return Vec::new();
+    };
+    let mut providers: Vec<String> = cd
+        .parked_keys()
+        .iter()
+        .map(|k| k.split('/').next().unwrap_or(k).to_string())
+        .collect();
+    providers.sort();
+    providers.dedup();
+    providers
+}
+
 fn member_key(m: &ComboMember) -> String {
     format!("{}/{}", m.provider_id, m.model)
 }
@@ -301,6 +326,37 @@ impl ComboShared {
     }
 
     fn exhausted_error(&self, last: Option<ProviderError>) -> ProviderError {
+        if last.is_none() {
+            // Nothing was even attempted: if any member is parked, say
+            // so plainly — a timed-cooldown message would send the
+            // owner waiting for a recovery that never comes on its own.
+            let parked_here: Vec<String> = self
+                .cooldown
+                .lock()
+                .map(|cd| {
+                    cd.parked_keys()
+                        .into_iter()
+                        .filter(|k| {
+                            self.members
+                                .iter()
+                                .any(|(m, _)| &member_key(m) == k)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !parked_here.is_empty() {
+                return ProviderError::Api {
+                    retry_after: None,
+                    status: 403,
+                    message: format!(
+                        "combo '{}': member(s) {} parked — provider account disabled; \
+                         test/reconnect the provider in Settings → Providers to revive",
+                        self.combo.name,
+                        parked_here.join(", ")
+                    ),
+                };
+            }
+        }
         last.unwrap_or_else(|| {
             ProviderError::MissingKey(format!(
                 "combo '{}': every member is in cooldown or unconfigured",
