@@ -214,9 +214,9 @@
     "desc": "How Boom alerts you when work finishes. Saved in this browser.",
     "done": "Bot finished replying ✨",
     "sound": "Sound",
-    "soundDesc": "Play a sound with notifications. Saved as boom.sound.",
+    "soundDesc": "Play a sound with notifications.",
     "taskComplete": "Task completion notifications",
-    "taskCompleteDesc": "Show a notification when the bot finishes a task. Saved as boom.notifications.",
+    "taskCompleteDesc": "Show a notification when the bot finishes a task.",
     "title": "Notifications"
   },
   "providers": {
@@ -1417,9 +1417,9 @@
   "appearance": {
     "desc": "Client-side only — applied immediately and stored in this browser.",
     "theme": "Theme",
-    "themeDesc": "Dark or light interface. Saved as boom.theme.",
+    "themeDesc": "Dark or light interface.",
     "fontSize": "Font size",
-    "fontSizeDesc": "Scales UI text via the --boom-font-size CSS variable. Saved as boom.fontSize.",
+    "fontSizeDesc": "Scales text size across the whole interface.",
     "dark": "Dark",
     "light": "Light",
     "small": "Small",

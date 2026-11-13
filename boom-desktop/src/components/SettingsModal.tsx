@@ -8,8 +8,11 @@
  *
  * Sections:
  *   - Appearance / Notifications / About: SettingsPage
- *   - Plugins (Providers / Combos) — Connections moved to the
- *     Marketplace surface (its own tab there)
+ *   - Providers: ProviderSettings — its own rail section since
+ *     W3/D-4 (it used to hide as a tab inside Plugins, while Boom's
+ *     own banners sent users to "Settings → Providers")
+ *   - Plugins: ComboSettings (Connections moved to the Marketplace
+ *     surface, its own tab there)
  *   - Usage: UsageCost
  *   - Browser logins: BrowserLoginsSettings
  */
@@ -18,6 +21,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Bell,
   Coins,
+  Cpu,
   Info,
   KeyRound,
   Palette,
@@ -53,7 +57,8 @@ const SECTIONS: Array<{
   icon: LucideIcon;
   keywords: string[];
 }> = [
-  { id: "plugins", icon: Plug, keywords: ["plugin", "plugins", "provider", "api key", "model", "llm", "openai", "anthropic", "tool", "function", "mcp", "combo", "fallback", "round robin"] },
+  { id: "plugins", icon: Plug, keywords: ["plugin", "plugins", "tool", "function", "mcp", "combo", "fallback", "round robin"] },
+  { id: "providers", icon: Cpu, keywords: ["provider", "providers", "api key", "model", "llm", "openai", "anthropic", "oauth", "nha cung cap"] },
   { id: "appearance", icon: Palette, keywords: ["theme", "appearance", "font", "dark", "light"] },
   { id: "notifications", icon: Bell, keywords: ["notification", "sound", "alert"] },
   { id: "about", icon: Info, keywords: ["about", "version", "update"] },
@@ -88,8 +93,8 @@ export function isSettingsSection(v: unknown): v is SettingsSection {
  * requested section (command palette / deep link) always wins; else
  * the last section the user visited, persisted client-side; else
  * Appearance — never Providers (API-key management) as the front
- * door. "providers" is the Plugins sub-tab's alias: both land on the
- * Plugins section. Exported for tests.
+ * door. Since W3/D-4 "providers" is a rail section of its own, not
+ * an alias for a Plugins sub-tab. Exported for tests.
  */
 export function resolveSettingsLanding(
   explicit: SettingsSection | undefined,
@@ -169,10 +174,7 @@ export function SettingsModal({ open, onClose, initialSection }: SettingsModalPr
       )
     : SECTIONS;
 
-  const activeLabel =
-    section === "plugins" || section === "providers"
-      ? t("settings.sections.plugins")
-      : sectionLabel(t, section);
+  const activeLabel = sectionLabel(t, section);
 
   return (
     <div
@@ -207,9 +209,7 @@ export function SettingsModal({ open, onClose, initialSection }: SettingsModalPr
           </div>
           <nav aria-label={t("settings.title")} className="flex-1 overflow-y-auto p-2">
             {filtered.map(({ id, icon: Icon }) => {
-              const isActive =
-                section === id ||
-                (id === "plugins" && section === "providers");
+              const isActive = section === id;
               return (
               <button
                 key={id}
@@ -266,67 +266,13 @@ export function SettingsModal({ open, onClose, initialSection }: SettingsModalPr
             {(section === "appearance" || section === "notifications" || section === "about") && (
               <SettingsPage section={section} />
             )}
-            {(section === "plugins" || section === "providers") && (
-              <PluginsPage key={section} initialTab="providers" />
-            )}
+            {section === "providers" && <ProviderSettings />}
+            {section === "plugins" && <ComboSettings />}
             {section === "usage" && <UsageCost />}
             {section === "browserLogins" && <BrowserLoginsSettings />}
           </div>
         </div>
       </div>
-    </div>
-  );
-}
-
-type PluginTab = "providers" | "combos";
-
-/**
- * Plugins — one home for model providers and combos, under one
- * Plugins entry with a compact segmented switch. (The Tools/MCP
- * tab was removed on Son's call, 2026-10-24: tools are never
- * displayed; the backend keeps running them. Connections moved
- * to the Marketplace surface, 2026-11-02.)
- */
-function PluginsPage({ initialTab }: { initialTab: PluginTab }) {
-  const { t } = useLanguage();
-  const [tab, setTab] = useState<PluginTab>(initialTab);
-  return (
-    <div className="space-y-4">
-      <div
-        className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5"
-        role="tablist"
-        aria-label={t("settings.sections.plugins")}
-      >
-        {(
-          [
-            { id: "providers", label: t("settings.sections.providers") },
-            { id: "combos", label: t("settings.sections.combos") },
-          ] as Array<{ id: PluginTab; label: string }>
-        ).map(({ id, label }) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={tab === id}
-            onClick={() => setTab(id)}
-            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-              tab === id
-                ? "bg-[var(--surface-2)] text-[var(--text)]"
-                : "text-[var(--muted)] hover:text-[var(--text)]"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      {tab === "providers" ? (
-        // Rendered directly, not via SettingsPage: that page caps its
-        // content at max-w-2xl for its standalone layout, which starves
-        // the master–detail provider console of width.
-        <ProviderSettings />
-      ) : (
-        <ComboSettings />
-      )}
     </div>
   );
 }

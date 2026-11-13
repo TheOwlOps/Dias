@@ -214,9 +214,9 @@
     "desc": "Cách Boom báo cho bạn khi xong việc. Lưu trong trình duyệt này.",
     "done": "Bot đã trả lời xong ✨",
     "sound": "Âm thanh",
-    "soundDesc": "Phát âm thanh cùng thông báo. Lưu dưới dạng boom.sound.",
+    "soundDesc": "Phát âm thanh cùng thông báo.",
     "taskComplete": "Thông báo hoàn thành task",
-    "taskCompleteDesc": "Hiện thông báo khi bot xong việc. Lưu dưới dạng boom.notifications.",
+    "taskCompleteDesc": "Hiện thông báo khi bot xong việc.",
     "title": "Thông báo"
   },
   "providers": {
@@ -1417,9 +1417,9 @@
   "appearance": {
     "desc": "Chỉ phía máy khách — áp dụng ngay và lưu trong trình duyệt này.",
     "theme": "Chủ đề",
-    "themeDesc": "Giao diện tối hoặc sáng. Lưu thành boom.theme.",
+    "themeDesc": "Giao diện tối hoặc sáng.",
     "fontSize": "Cỡ chữ",
-    "fontSizeDesc": "Chỉnh cỡ chữ giao diện qua biến CSS --boom-font-size. Lưu thành boom.fontSize.",
+    "fontSizeDesc": "Chỉnh cỡ chữ trên toàn bộ giao diện.",
     "dark": "Tối",
     "light": "Sáng",
     "small": "Nhỏ",

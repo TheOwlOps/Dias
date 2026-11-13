@@ -214,9 +214,9 @@
     "desc": "Cómo te avisa Boom cuando termina un trabajo. Se guarda en este navegador.",
     "done": "El bot terminó de responder ✨",
     "sound": "Sonido",
-    "soundDesc": "Reproduce un sonido con las notificaciones. Se guarda como boom.sound.",
+    "soundDesc": "Reproduce un sonido con las notificaciones.",
     "taskComplete": "Notificaciones de finalización de tareas",
-    "taskCompleteDesc": "Muestra una notificación cuando el bot termina una tarea. Se guarda como boom.notifications.",
+    "taskCompleteDesc": "Muestra una notificación cuando el bot termina una tarea.",
     "title": "Notificaciones"
   },
   "providers": {
@@ -1417,9 +1417,9 @@
   "appearance": {
     "desc": "Solo del cliente: se aplica de inmediato y se guarda en este navegador.",
     "theme": "Tema",
-    "themeDesc": "Interfaz oscura o clara. Se guarda como boom.theme.",
+    "themeDesc": "Interfaz oscura o clara.",
     "fontSize": "Tamaño de fuente",
-    "fontSizeDesc": "Escala el texto de la interfaz con la variable CSS --boom-font-size. Se guarda como boom.fontSize.",
+    "fontSizeDesc": "Ajusta el tamaño del texto en toda la interfaz.",
     "dark": "Oscuro",
     "light": "Claro",
     "small": "Pequeño",

@@ -214,9 +214,9 @@
     "desc": "任务完成时 Boom 如何提醒您。保存在此浏览器中。",
     "done": "机器人已回复完毕 ✨",
     "sound": "声音",
-    "soundDesc": "随通知播放声音。保存为 boom.sound。",
+    "soundDesc": "随通知播放声音。",
     "taskComplete": "任务完成通知",
-    "taskCompleteDesc": "机器人完成任务时显示通知。保存为 boom.notifications。",
+    "taskCompleteDesc": "机器人完成任务时显示通知。",
     "title": "通知"
   },
   "providers": {
@@ -1417,9 +1417,9 @@
   "appearance": {
     "desc": "仅客户端 — 立即应用并存储在此浏览器中。",
     "theme": "主题",
-    "themeDesc": "深色或浅色界面。保存为 boom.theme。",
+    "themeDesc": "深色或浅色界面。",
     "fontSize": "字体大小",
-    "fontSizeDesc": "通过 --boom-font-size CSS 变量缩放界面文字。保存为 boom.fontSize。",
+    "fontSizeDesc": "调整整个界面的文字大小。",
     "dark": "深色",
     "light": "浅色",
     "small": "小",

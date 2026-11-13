@@ -214,9 +214,9 @@
     "desc": "Wie Boom Sie benachrichtigt, wenn Arbeit erledigt ist. In diesem Browser gespeichert.",
     "done": "Bot hat geantwortet ✨",
     "sound": "Ton",
-    "soundDesc": "Bei Benachrichtigungen einen Ton abspielen. Gespeichert als boom.sound.",
+    "soundDesc": "Bei Benachrichtigungen einen Ton abspielen.",
     "taskComplete": "Benachrichtigungen bei Aufgabenabschluss",
-    "taskCompleteDesc": "Eine Benachrichtigung anzeigen, wenn der Bot eine Aufgabe beendet. Gespeichert als boom.notifications.",
+    "taskCompleteDesc": "Eine Benachrichtigung anzeigen, wenn der Bot eine Aufgabe beendet.",
     "title": "Benachrichtigungen"
   },
   "providers": {
@@ -1417,9 +1417,9 @@
   "appearance": {
     "desc": "Nur clientseitig — wird sofort angewendet und in diesem Browser gespeichert.",
     "theme": "Design",
-    "themeDesc": "Dunkle oder helle Oberfläche. Als boom.theme gespeichert.",
+    "themeDesc": "Dunkle oder helle Oberfläche.",
     "fontSize": "Schriftgröße",
-    "fontSizeDesc": "Skaliert UI-Text über die CSS-Variable --boom-font-size. Als boom.fontSize gespeichert.",
+    "fontSizeDesc": "Skaliert die Textgröße der gesamten Oberfläche.",
     "dark": "Dunkel",
     "light": "Hell",
     "small": "Klein",

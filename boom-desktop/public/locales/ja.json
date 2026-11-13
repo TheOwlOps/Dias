@@ -214,9 +214,9 @@
     "desc": "作業完了時に Boom がどのように通知するか。このブラウザに保存されます。",
     "done": "ボットの返信が完了しました ✨",
     "sound": "サウンド",
-    "soundDesc": "通知と一緒にサウンドを再生します。boom.sound として保存されます。",
+    "soundDesc": "通知と一緒にサウンドを再生します。",
     "taskComplete": "タスク完了通知",
-    "taskCompleteDesc": "ボットがタスクを完了したら通知を表示します。boom.notifications として保存されます。",
+    "taskCompleteDesc": "ボットがタスクを完了したら通知を表示します。",
     "title": "通知"
   },
   "providers": {
@@ -1417,9 +1417,9 @@
   "appearance": {
     "desc": "クライアント側のみ — 即座に適用され、このブラウザに保存されます。",
     "theme": "テーマ",
-    "themeDesc": "ダークまたはライトのインターフェース。boom.theme として保存されます。",
+    "themeDesc": "ダークまたはライトのインターフェース。",
     "fontSize": "フォントサイズ",
-    "fontSizeDesc": "CSS 変数 --boom-font-size で UI テキストを拡大縮小します。boom.fontSize として保存されます。",
+    "fontSizeDesc": "インターフェース全体の文字サイズを調整します。",
     "dark": "ダーク",
     "light": "ライト",
     "small": "小",

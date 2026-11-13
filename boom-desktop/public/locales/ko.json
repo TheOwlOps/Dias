@@ -214,9 +214,9 @@
     "desc": "작업이 끝났을 때 Boom이 알리는 방식입니다. 이 브라우저에 저장됩니다.",
     "done": "봇이 답장을 마쳤어요 ✨",
     "sound": "소리",
-    "soundDesc": "알림과 함께 소리를 재생합니다. boom.sound로 저장됩니다.",
+    "soundDesc": "알림과 함께 소리를 재생합니다.",
     "taskComplete": "작업 완료 알림",
-    "taskCompleteDesc": "봇이 작업을 마쳤을 때 알림을 표시합니다. boom.notifications로 저장됩니다.",
+    "taskCompleteDesc": "봇이 작업을 마쳤을 때 알림을 표시합니다.",
     "title": "알림"
   },
   "providers": {
@@ -1417,9 +1417,9 @@
   "appearance": {
     "desc": "클라이언트 전용 — 즉시 적용되며 이 브라우저에 저장됩니다.",
     "theme": "테마",
-    "themeDesc": "다크 또는 라이트 인터페이스. boom.theme으로 저장됩니다.",
+    "themeDesc": "다크 또는 라이트 인터페이스.",
     "fontSize": "글자 크기",
-    "fontSizeDesc": "--boom-font-size CSS 변수로 UI 텍스트 크기를 조절합니다. boom.fontSize로 저장됩니다.",
+    "fontSizeDesc": "인터페이스 전체의 글자 크기를 조정합니다.",
     "dark": "다크",
     "light": "라이트",
     "small": "작게",

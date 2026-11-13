@@ -214,9 +214,9 @@
     "desc": "Comment Boom vous avertit lorsque le travail est terminé. Enregistré dans ce navigateur.",
     "done": "Le bot a fini de répondre ✨",
     "sound": "Son",
-    "soundDesc": "Jouer un son avec les notifications. Enregistré sous boom.sound.",
+    "soundDesc": "Jouer un son avec les notifications.",
     "taskComplete": "Notifications de fin de tâche",
-    "taskCompleteDesc": "Afficher une notification lorsque le bot termine une tâche. Enregistré sous boom.notifications.",
+    "taskCompleteDesc": "Afficher une notification lorsque le bot termine une tâche.",
     "title": "Notifications"
   },
   "providers": {
@@ -1417,9 +1417,9 @@
   "appearance": {
     "desc": "Côté client uniquement — appliqué immédiatement et enregistré dans ce navigateur.",
     "theme": "Thème",
-    "themeDesc": "Interface sombre ou claire. Enregistré sous boom.theme.",
+    "themeDesc": "Interface sombre ou claire.",
     "fontSize": "Taille de police",
-    "fontSizeDesc": "Met à l'échelle le texte via la variable CSS --boom-font-size. Enregistré sous boom.fontSize.",
+    "fontSizeDesc": "Règle la taille du texte dans toute l'interface.",
     "dark": "Sombre",
     "light": "Clair",
     "small": "Petit",
