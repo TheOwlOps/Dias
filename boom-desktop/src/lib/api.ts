@@ -3346,3 +3346,313 @@ export function getRoutineDrafts(botId: string): Promise<RoutineDraftSummary[]> 
     parseRoutineDrafts,
   );
 }
+
+
+/* ---------------- Goals, Goal Runner, work-until-done (P1/P2/P3/P6) ---------------- */
+
+/** One step of a bot's durable goal, as served by GET /api/bots/{id}/goal. */
+export interface BotGoalStep {
+  n: number;
+  text: string;
+  done: boolean;
+  /** Evidence pointer backing a completed step (P4); null while unbacked. */
+  evidence: string | null;
+}
+
+export interface BotGoalNote {
+  text: string;
+  at: number;
+  label: string;
+}
+
+/** A bot's live durable goal (status "active" | "paused" as served live). */
+export interface BotGoal {
+  id: string;
+  title: string;
+  detail: string;
+  status: string;
+  steps: BotGoalStep[];
+  steps_done: number;
+  steps_total: number;
+  notes: BotGoalNote[];
+  created_at: number;
+  updated_at: number;
+}
+
+export function parseBotGoal(v: unknown): BotGoal | null {
+  if (!isRecord(v)) return null;
+  const steps: BotGoalStep[] = (Array.isArray(v.steps) ? v.steps : [])
+    .filter(isRecord)
+    .map((s) => ({
+      n: typeof s.n === "number" ? s.n : 0,
+      text: typeof s.text === "string" ? s.text : "",
+      done: s.done === true,
+      evidence: typeof s.evidence === "string" && s.evidence !== "" ? s.evidence : null,
+    }));
+  const notes: BotGoalNote[] = (Array.isArray(v.notes) ? v.notes : [])
+    .filter(isRecord)
+    .map((n) => ({
+      text: typeof n.text === "string" ? n.text : "",
+      at: typeof n.at === "number" ? n.at : 0,
+      label: typeof n.label === "string" ? n.label : "",
+    }));
+  return {
+    id: typeof v.id === "string" ? v.id : "",
+    title: typeof v.title === "string" ? v.title : "",
+    detail: typeof v.detail === "string" ? v.detail : "",
+    status: typeof v.status === "string" ? v.status : "",
+    steps,
+    steps_done: typeof v.steps_done === "number" ? v.steps_done : steps.filter((s) => s.done).length,
+    steps_total: typeof v.steps_total === "number" ? v.steps_total : steps.length,
+    notes,
+    created_at: typeof v.created_at === "number" ? v.created_at : 0,
+    updated_at: typeof v.updated_at === "number" ? v.updated_at : 0,
+  };
+}
+
+/** GET /api/bots/{id}/goal — the bot's live goal, or null. */
+export function getBotGoal(botId: string): Promise<BotGoal | null> {
+  return getJson(`/api/bots/${encodeURIComponent(botId)}/goal`, (v) => {
+    if (!isRecord(v)) throw new Error("malformed response: /goal");
+    return parseBotGoal(v.goal);
+  });
+}
+
+/** PUT /api/bots/{id}/goal/notes — replace the goal's notes with the edited list. */
+export function setBotGoalNotes(botId: string, notes: string[]): Promise<BotGoal | null> {
+  return sendJson(
+    "PUT",
+    `/api/bots/${encodeURIComponent(botId)}/goal/notes`,
+    (v) => {
+      if (!isRecord(v)) throw new Error("malformed response: PUT /goal/notes");
+      return parseBotGoal(v.goal);
+    },
+    { notes },
+    { auth: true },
+  );
+}
+
+/** POST /api/bots/{id}/goal/pause — pause or resume the live goal. */
+export function setBotGoalPaused(botId: string, paused: boolean): Promise<BotGoal | null> {
+  return sendJson(
+    "POST",
+    `/api/bots/${encodeURIComponent(botId)}/goal/pause`,
+    (v) => {
+      if (!isRecord(v)) throw new Error("malformed response: POST /goal/pause");
+      return parseBotGoal(v.goal);
+    },
+    { paused },
+    { auth: true },
+  );
+}
+
+/** DELETE /api/bots/{id}/goal — drop the live goal (kept in history as dropped). */
+export function dropBotGoal(botId: string): Promise<void> {
+  return sendJson(
+    "DELETE",
+    `/api/bots/${encodeURIComponent(botId)}/goal`,
+    () => undefined,
+    {},
+    { auth: true },
+  );
+}
+
+/** Per-bot Goal Runner configuration (P1). */
+export interface GoalRunnerConfig {
+  enabled: boolean;
+  daily_turn_budget: number;
+  daily_token_budget: number;
+  quiet_start: string | null;
+  quiet_end: string | null;
+}
+
+export interface GoalRunnerRun {
+  id: string;
+  bot_id: string;
+  goal_id: string;
+  goal_title: string;
+  session_id: string;
+  status: string;
+  started_at: number;
+  ended_at: number | null;
+  outcome: string | null;
+}
+
+export interface GoalRunnerPause {
+  reason: string;
+  since: number;
+  goal_title: string;
+}
+
+/** GET /api/bots/{id}/goal-runner — config + today's accounting + last run. */
+export interface GoalRunnerView {
+  config: GoalRunnerConfig;
+  turns_today: number;
+  tokens_today: number;
+  pause: GoalRunnerPause | null;
+  last_run: GoalRunnerRun | null;
+}
+
+export function parseGoalRunnerView(v: unknown): GoalRunnerView {
+  if (!isRecord(v) || !isRecord(v.config)) {
+    throw new Error("malformed response: /goal-runner");
+  }
+  const c = v.config;
+  const run = isRecord(v.last_run) ? v.last_run : null;
+  const pause = isRecord(v.pause) ? v.pause : null;
+  return {
+    config: {
+      enabled: c.enabled === true,
+      daily_turn_budget: typeof c.daily_turn_budget === "number" ? c.daily_turn_budget : 0,
+      daily_token_budget: typeof c.daily_token_budget === "number" ? c.daily_token_budget : 0,
+      quiet_start: typeof c.quiet_start === "string" ? c.quiet_start : null,
+      quiet_end: typeof c.quiet_end === "string" ? c.quiet_end : null,
+    },
+    turns_today: typeof v.turns_today === "number" ? v.turns_today : 0,
+    tokens_today: typeof v.tokens_today === "number" ? v.tokens_today : 0,
+    pause: pause
+      ? {
+          reason: typeof pause.reason === "string" ? pause.reason : "",
+          since: typeof pause.since === "number" ? pause.since : 0,
+          goal_title: typeof pause.goal_title === "string" ? pause.goal_title : "",
+        }
+      : null,
+    last_run: run
+      ? {
+          id: typeof run.id === "string" ? run.id : "",
+          bot_id: typeof run.bot_id === "string" ? run.bot_id : "",
+          goal_id: typeof run.goal_id === "string" ? run.goal_id : "",
+          goal_title: typeof run.goal_title === "string" ? run.goal_title : "",
+          session_id: typeof run.session_id === "string" ? run.session_id : "",
+          status: typeof run.status === "string" ? run.status : "",
+          started_at: typeof run.started_at === "number" ? run.started_at : 0,
+          ended_at: typeof run.ended_at === "number" ? run.ended_at : null,
+          outcome: typeof run.outcome === "string" ? run.outcome : null,
+        }
+      : null,
+  };
+}
+
+export function getBotGoalRunner(botId: string): Promise<GoalRunnerView> {
+  return getJson(`/api/bots/${encodeURIComponent(botId)}/goal-runner`, parseGoalRunnerView);
+}
+
+/** A partial Goal Runner config update; absent fields keep their values. */
+export interface GoalRunnerPatch {
+  enabled?: boolean;
+  daily_turn_budget?: number;
+  daily_token_budget?: number;
+  quiet_start?: string | null;
+  quiet_end?: string | null;
+}
+
+/** PUT /api/bots/{id}/goal-runner — partial config update; returns the fresh view. */
+export function putBotGoalRunner(botId: string, patch: GoalRunnerPatch): Promise<GoalRunnerView> {
+  return sendJson(
+    "PUT",
+    `/api/bots/${encodeURIComponent(botId)}/goal-runner`,
+    parseGoalRunnerView,
+    patch as unknown as Record<string, unknown>,
+    { auth: true },
+  );
+}
+
+/** POST /api/goal-runner/runs/{id}/cancel — stop a running continuation. */
+export function cancelGoalRun(runId: string): Promise<void> {
+  return sendJson(
+    "POST",
+    `/api/goal-runner/runs/${encodeURIComponent(runId)}/cancel`,
+    () => undefined,
+    {},
+    { auth: true },
+  );
+}
+
+/** One work-until-done run (P2), as served by GET /api/bots/{id}/long-runs. */
+export interface LongRun {
+  id: string;
+  bot_id: string;
+  session_id: string;
+  task: string;
+  budget_mins: number;
+  status: string;
+  started_at: number;
+  ended_at: number | null;
+  report: string | null;
+}
+
+export function parseLongRun(v: unknown): LongRun | null {
+  if (!isRecord(v)) return null;
+  return {
+    id: typeof v.id === "string" ? v.id : "",
+    bot_id: typeof v.bot_id === "string" ? v.bot_id : "",
+    session_id: typeof v.session_id === "string" ? v.session_id : "",
+    task: typeof v.task === "string" ? v.task : "",
+    budget_mins: typeof v.budget_mins === "number" ? v.budget_mins : 0,
+    status: typeof v.status === "string" ? v.status : "",
+    started_at: typeof v.started_at === "number" ? v.started_at : 0,
+    ended_at: typeof v.ended_at === "number" ? v.ended_at : null,
+    report: typeof v.report === "string" ? v.report : null,
+  };
+}
+
+/** GET /api/bots/{id}/long-runs — the bot's work-until-done runs, newest first. */
+export function getBotLongRuns(botId: string): Promise<LongRun[]> {
+  return getJson(`/api/bots/${encodeURIComponent(botId)}/long-runs`, (v) => {
+    if (!isRecord(v) || !Array.isArray(v.runs)) {
+      throw new Error("malformed response: /long-runs");
+    }
+    return v.runs.map(parseLongRun).filter((r): r is LongRun => r !== null);
+  });
+}
+
+/** POST /api/bots/{id}/long-runs — start a work-until-done run (budget clamps to 60–120). */
+export function startBotLongRun(
+  botId: string,
+  task: string,
+  budgetMins: number,
+): Promise<LongRun | null> {
+  return sendJson(
+    "POST",
+    `/api/bots/${encodeURIComponent(botId)}/long-runs`,
+    (v) => {
+      if (!isRecord(v)) throw new Error("malformed response: POST /long-runs");
+      return parseLongRun(v.run);
+    },
+    { task, budget_mins: budgetMins },
+    { auth: true },
+  );
+}
+
+/** POST /api/long-runs/{id}/stop — stop a running work-until-done run. */
+export function stopLongRun(runId: string): Promise<void> {
+  return sendJson(
+    "POST",
+    `/api/long-runs/${encodeURIComponent(runId)}/stop`,
+    () => undefined,
+    {},
+    { auth: true },
+  );
+}
+
+/** GET /api/bots/{id}/plan-gate — the bot's plan-approval gate switch (P3, default off). */
+export function getBotPlanGate(botId: string): Promise<{ enabled: boolean }> {
+  return getJson(`/api/bots/${encodeURIComponent(botId)}/plan-gate`, (v) => {
+    if (!isRecord(v)) throw new Error("malformed response: /plan-gate");
+    return { enabled: v.enabled === true };
+  });
+}
+
+/** PUT /api/bots/{id}/plan-gate — set the bot's plan-approval gate switch. */
+export function setBotPlanGate(botId: string, enabled: boolean): Promise<{ enabled: boolean }> {
+  return sendJson(
+    "PUT",
+    `/api/bots/${encodeURIComponent(botId)}/plan-gate`,
+    (v) => {
+      if (!isRecord(v)) throw new Error("malformed response: PUT /plan-gate");
+      return { enabled: v.enabled === true };
+    },
+    { enabled },
+    { auth: true },
+  );
+}

@@ -1650,3 +1650,30 @@
   color: var(--text-2);
   font-size: var(--text-caption-size);
 }
+
+/* Goal panel (P6): inline rows, status chips, goal step list. */
+.botpanel-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 6px 0;
+}
+
+.botpanel-pill {
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.35));
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.botpanel-goal-steps {
+  margin: 6px 0;
+  padding-left: 18px;
+}
+
+.botpanel-goal-steps li {
+  margin: 3px 0;
+}

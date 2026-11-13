@@ -1987,6 +1987,54 @@
       "empty": "Noch keine SSH-Hosts im Verzeichnis — fügen Sie einen unter Verbindungen → SSH hinzu.",
       "disabledSuffix": "deaktiviert",
       "saved": "Gespeichert"
+    },
+    "goal": {
+      "title": "Ziel",
+      "loading": "Lädt…",
+      "none": "Dieser Bot hat noch kein Ziel. Ziele werden im Gespräch gesetzt — bitten Sie den Bot, ein Ziel zu übernehmen, und es erscheint hier.",
+      "statusActive": "Aktiv",
+      "statusPaused": "Pausiert",
+      "progress": "{done} von {total} Schritten erledigt",
+      "evidence": "Nachweis",
+      "notes": "Notizen (eine pro Zeile)",
+      "saveNotes": "Notizen speichern",
+      "pause": "Ziel pausieren",
+      "resume": "Ziel fortsetzen",
+      "drop": "Ziel verwerfen",
+      "dropConfirm": "Verwerfen bestätigen",
+      "dropCancel": "Behalten"
+    },
+    "goalRunner": {
+      "title": "Goal Runner",
+      "note": "Wenn aktiviert, öffnet Boom einen Arbeitsdurchlauf für das Ziel dieses Bots, sobald Schritte offen sind und nichts anderes läuft. Es läuft nur, solange Boom auf diesem Rechner geöffnet ist — kein ständig aktiver Cloud-Dienst. Eine wartende Zahlung pausiert es, bis Sie entscheiden.",
+      "enable": "Automatisch am Ziel weiterarbeiten",
+      "turnBudget": "Durchläufe pro Tag",
+      "tokenBudget": "Token pro Tag",
+      "quietStart": "Ruhe ab",
+      "quietEnd": "Ruhe bis",
+      "save": "Budget speichern",
+      "today": "Heute: {turns} Durchläufe, {tokens} Token",
+      "pausedPayment": "Pausiert — eine Zahlung wartet auf Ihre Entscheidung.",
+      "pausedBudget": "Pausiert — das heutige Budget ist aufgebraucht.",
+      "lastRun": "Letzter Lauf: {status}",
+      "cancel": "Lauf abbrechen"
+    },
+    "planGate": {
+      "title": "Plan-Genehmigung",
+      "enable": "Vor mehrschrittigen Plänen nachfragen",
+      "note": "Standardmäßig aus. Wenn aktiviert, wartet ein Durchlauf, der einen Plan mit zwei oder mehr Schritten veröffentlicht, auf Ihre Genehmigung / Bearbeitung / Ablehnung, bevor etwas läuft. Zahlungsgenehmigungen funktionieren unverändert und unabhängig davon."
+    },
+    "longRun": {
+      "title": "Arbeiten bis fertig",
+      "note": "Geben Sie diesem Bot eine Aufgabe und ein Zeitbudget (60–120 Minuten). Er plant zuerst, arbeitet, bis die Aufgabe erledigt ist oder das Budget endet, und hinterlässt hier einen Bericht. Eine Zahlung wartet weiterhin auf Ihre Genehmigung — der Lauf pausiert an Ort und Stelle.",
+      "taskPlaceholder": "Aufgabe beschreiben…",
+      "budget": "Zeitbudget",
+      "minutes": "{mins} Min.",
+      "start": "Starten",
+      "startFailed": "Der Lauf konnte nicht gestartet werden — der Bot ist möglicherweise beschäftigt oder nicht konfiguriert.",
+      "status": "Status: {status}",
+      "stop": "Stoppen",
+      "report": "Abschlussbericht"
     }
   },
   "onboarding": {

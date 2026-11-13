@@ -19,6 +19,7 @@ pub mod combos;
 pub mod groups;
 pub mod health;
 pub mod goal_runner;
+pub mod goals;
 pub mod initiative;
 pub mod long_runs;
 pub mod plan_gate;

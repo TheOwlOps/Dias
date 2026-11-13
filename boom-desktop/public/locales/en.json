@@ -1987,6 +1987,54 @@
       "empty": "No SSH hosts in the book yet — add one under Connections → SSH.",
       "disabledSuffix": "disabled",
       "saved": "Saved"
+    },
+    "goal": {
+      "title": "Goal",
+      "loading": "Loading…",
+      "none": "This bot has no goal yet. Goals are set in conversation — ask the bot to take on a goal and it will appear here.",
+      "statusActive": "Active",
+      "statusPaused": "Paused",
+      "progress": "{done} of {total} steps done",
+      "evidence": "evidence",
+      "notes": "Notes (one per line)",
+      "saveNotes": "Save notes",
+      "pause": "Pause goal",
+      "resume": "Resume goal",
+      "drop": "Drop goal",
+      "dropConfirm": "Confirm drop",
+      "dropCancel": "Keep it"
+    },
+    "goalRunner": {
+      "title": "Goal Runner",
+      "note": "When on, Boom opens a work turn for this bot's goal whenever it has open steps and nothing else is running. It only runs while Boom is open on this machine — it is not an always-on cloud service. A parked payment pauses it until you decide.",
+      "enable": "Keep working on the goal automatically",
+      "turnBudget": "Turns per day",
+      "tokenBudget": "Tokens per day",
+      "quietStart": "Quiet from",
+      "quietEnd": "Quiet until",
+      "save": "Save budget",
+      "today": "Today: {turns} turns, {tokens} tokens",
+      "pausedPayment": "Paused — a payment is waiting for your decision.",
+      "pausedBudget": "Paused — today's budget is used up.",
+      "lastRun": "Last run: {status}",
+      "cancel": "Cancel run"
+    },
+    "planGate": {
+      "title": "Plan approval",
+      "enable": "Ask me before a multi-step plan runs",
+      "note": "Off by default. When on, a turn that publishes a plan of two or more steps waits for your Approve / Edit / Decline before anything runs. Payment approvals work exactly as before, independently."
+    },
+    "longRun": {
+      "title": "Work until done",
+      "note": "Give this bot one task and a time budget (60–120 minutes). It plans first, works until the task is done or the budget ends, and leaves a report here. A payment still waits for your approval — the run pauses in place.",
+      "taskPlaceholder": "Describe the task…",
+      "budget": "Time budget",
+      "minutes": "{mins} min",
+      "start": "Start",
+      "startFailed": "Could not start the run — the bot may be busy or not configured.",
+      "status": "Status: {status}",
+      "stop": "Stop",
+      "report": "End-of-run report"
     }
   },
   "onboarding": {

@@ -39,6 +39,7 @@ import { formatSmartTime, formatFullTime } from "../lib/formatTime";
 import { formatReadableUrl, tierLocaleKey } from "../lib/browserDisplay";
 import BotMarketplaceCard from "./BotMarketplaceCard";
 import { BotInitiative } from "./BotInitiative";
+import { BotGoalPanel } from "./BotGoalPanel";
 import ShareTemplateDialog from "./ShareTemplateDialog";
 import { BrowserViewPanel, type BrowserViewMode } from "./BrowserViewPanel";
 import { BotAvatar } from "./BotAvatar";
@@ -3057,6 +3058,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
                 default + this bot's override), next to the job record
                 whose failures feed the suggestions. */}
             <BotInitiative botId={bot.id} initialOverride={bot.initiative_enabled ?? null} />
+            <BotGoalPanel botId={bot.id} />
 
             {/* Marketplace Đường A W5: provenance / withdrawal /
                 update card — renders only for catalog installs. */}

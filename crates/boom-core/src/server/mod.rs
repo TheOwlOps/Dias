@@ -547,6 +547,21 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             get(routes::plan_gate::get_bot_plan_gate)
                 .put(routes::plan_gate::put_bot_plan_gate),
         )
+        // Goal panel (P6): the bot's live goal — view, edit
+        // notes, pause/resume, drop. Runner controls live at
+        // /api/bots/{id}/goal-runner (P1).
+        .route(
+            "/api/bots/{id}/goal",
+            get(routes::goals::get_bot_goal).delete(routes::goals::delete_bot_goal),
+        )
+        .route(
+            "/api/bots/{id}/goal/notes",
+            axum::routing::put(routes::goals::put_bot_goal_notes),
+        )
+        .route(
+            "/api/bots/{id}/goal/pause",
+            post(routes::goals::post_bot_goal_pause),
+        )
         .route(
             "/api/long-runs/{id}/stop",
             post(routes::long_runs::stop_long_run),

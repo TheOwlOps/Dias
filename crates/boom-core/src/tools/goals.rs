@@ -404,8 +404,105 @@ pub(crate) fn steps_missing_evidence(g: &BotGoal) -> Vec<usize> {
         .collect()
 }
 
+/// The bot's LIVE goal for owner surfaces (P6): the newest goal
+/// that is `active` or `paused`. Closed goals (`done`/`dropped`)
+/// are history, not the live objective.
+pub(crate) fn live_goal_at(path: &Path, bot_id: &str) -> Option<BotGoal> {
+    goals_at(path, bot_id)
+        .into_iter()
+        .rev()
+        .find(|g| g.status == "active" || g.status == "paused")
+}
 
-fn goal_json(g: &BotGoal) -> Value {
+fn live_goal_mut<'a>(goals: &'a mut [BotGoal]) -> Option<&'a mut BotGoal> {
+    goals
+        .iter_mut()
+        .rev()
+        .find(|g| g.status == "active" || g.status == "paused")
+}
+
+/// Owner action (P6): pause or resume the live goal. A paused
+/// goal leaves the prompt block and the Goal Runner's sights (it
+/// is not `active`), but nothing is deleted — resume restores it
+/// exactly. Refused when another goal is already active on
+/// resume (the one-active-goal rule still holds).
+pub(crate) fn set_goal_paused_at(
+    path: &Path,
+    bot_id: &str,
+    paused: bool,
+) -> Result<BotGoal, ToolError> {
+    let mut all = load_all_at(path);
+    let goals = all.entry(bot_id.to_string()).or_default();
+    if !paused {
+        if goals.iter().any(|g| g.status == "active") {
+            return Err(ToolError::Other(
+                "another goal is already active for this bot".to_string(),
+            ));
+        }
+    }
+    let Some(goal) = live_goal_mut(goals) else {
+        return Err(ToolError::Other(
+            "bot has no live goal to pause or resume".to_string(),
+        ));
+    };
+    goal.status = if paused { "paused" } else { "active" }.to_string();
+    goal.updated_at = now_secs();
+    let updated = goal.clone();
+    save_all_at(path, &all)?;
+    Ok(updated)
+}
+
+/// Owner action (P6): drop the live goal — the same terminal
+/// `dropped` status the tool path uses, so the record stays in
+/// history with its steps and notes.
+pub(crate) fn drop_goal_at(path: &Path, bot_id: &str) -> Result<BotGoal, ToolError> {
+    let mut all = load_all_at(path);
+    let goals = all.entry(bot_id.to_string()).or_default();
+    let Some(goal) = live_goal_mut(goals) else {
+        return Err(ToolError::Other("bot has no live goal to drop".to_string()));
+    };
+    goal.status = "dropped".to_string();
+    goal.updated_at = now_secs();
+    let updated = goal.clone();
+    save_all_at(path, &all)?;
+    Ok(updated)
+}
+
+/// Owner action (P6): replace the live goal's notes with the
+/// edited list (plain texts; each is stamped now, capped like
+/// tool-written notes, oldest dropped past the cap).
+pub(crate) fn set_goal_notes_at(
+    path: &Path,
+    bot_id: &str,
+    notes: &[String],
+) -> Result<BotGoal, ToolError> {
+    let mut all = load_all_at(path);
+    let goals = all.entry(bot_id.to_string()).or_default();
+    let Some(goal) = live_goal_mut(goals) else {
+        return Err(ToolError::Other("bot has no live goal to edit".to_string()));
+    };
+    let now = now_secs();
+    let mut kept: Vec<GoalNote> = notes
+        .iter()
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty())
+        .map(|t| GoalNote {
+            text: t.chars().take(MAX_NOTE_CHARS).collect(),
+            at: now,
+        })
+        .collect();
+    let excess = kept.len().saturating_sub(MAX_GOAL_NOTES);
+    if excess > 0 {
+        kept.drain(..excess);
+    }
+    goal.notes = kept;
+    goal.updated_at = now;
+    let updated = goal.clone();
+    save_all_at(path, &all)?;
+    Ok(updated)
+}
+
+pub(crate) fn goal_json(g: &BotGoal) -> Value {
     let done = g.steps.iter().filter(|s| s.done).count();
     serde_json::json!({
         "id": g.id,

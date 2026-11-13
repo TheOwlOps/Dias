@@ -411,3 +411,61 @@ fn legacy_goals_file_without_evidence_field_loads() {
     assert_eq!(steps_missing_evidence(&active), vec![1]);
     let _ = std::fs::remove_file(&path);
 }
+
+// ---------------------------------------------------------------------------
+// P6: owner goal controls (pause / resume / drop / notes)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn owner_pause_resume_drop_and_notes() {
+    let path = temp_path("ownerctl");
+    let _ = std::fs::remove_file(&path);
+    set_goal_at(&path, "bot_a", "Goal", "", &texts(&["one", "two"])).unwrap();
+
+    // Notes replace wholesale (owner edit).
+    let goal = set_goal_notes_at(&path, "bot_a", &texts(&["first note", "second note"])).unwrap();
+    assert_eq!(goal.notes.len(), 2);
+    assert_eq!(goal.notes[1].text, "second note");
+
+    // Pause: the goal leaves the active slot (prompt block and
+    // the Goal Runner only see `active`), but stays live.
+    let goal = set_goal_paused_at(&path, "bot_a", true).unwrap();
+    assert_eq!(goal.status, "paused");
+    assert!(active_goal_at(&path, "bot_a").is_none());
+    assert!(goal_prompt_block_at(&path, "bot_a").is_none());
+    let live = live_goal_at(&path, "bot_a").unwrap();
+    assert_eq!(live.status, "paused");
+
+    // Resume restores it exactly, notes intact.
+    let goal = set_goal_paused_at(&path, "bot_a", false).unwrap();
+    assert_eq!(goal.status, "active");
+    assert_eq!(goal.notes.len(), 2);
+    assert!(active_goal_at(&path, "bot_a").is_some());
+
+    // Drop: terminal `dropped`, kept in history, no longer live.
+    let goal = drop_goal_at(&path, "bot_a").unwrap();
+    assert_eq!(goal.status, "dropped");
+    assert!(live_goal_at(&path, "bot_a").is_none());
+    assert_eq!(goals_at(&path, "bot_a").len(), 1);
+    // Owner actions on a bot with no live goal are honest errors.
+    assert!(drop_goal_at(&path, "bot_a").is_err());
+    assert!(set_goal_paused_at(&path, "bot_a", true).is_err());
+    assert!(set_goal_notes_at(&path, "bot_a", &texts(&["x"])).is_err());
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn owner_notes_are_capped_like_tool_notes() {
+    let path = temp_path("ownernotes");
+    let _ = std::fs::remove_file(&path);
+    set_goal_at(&path, "bot_a", "Goal", "", &[]).unwrap();
+    let many: Vec<String> = (0..MAX_GOAL_NOTES + 5).map(|i| format!("n{i}")).collect();
+    let goal = set_goal_notes_at(&path, "bot_a", &many).unwrap();
+    assert_eq!(goal.notes.len(), MAX_GOAL_NOTES);
+    assert_eq!(goal.notes[0].text, "n5", "oldest dropped past the cap");
+    // Blank notes are dropped, not stored.
+    let goal = set_goal_notes_at(&path, "bot_a", &texts(&["  ", "real"])).unwrap();
+    assert_eq!(goal.notes.len(), 1);
+    assert_eq!(goal.notes[0].text, "real");
+    let _ = std::fs::remove_file(&path);
+}

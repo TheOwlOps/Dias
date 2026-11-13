@@ -1987,6 +1987,54 @@
       "empty": "Sổ host chưa có host SSH nào — thêm ở Kết nối → SSH.",
       "disabledSuffix": "đang tắt",
       "saved": "Đã lưu"
+    },
+    "goal": {
+      "title": "Mục tiêu",
+      "loading": "Đang tải…",
+      "none": "Bot này chưa có mục tiêu. Mục tiêu được đặt trong cuộc trò chuyện — hãy bảo bot nhận một mục tiêu và nó sẽ hiện ở đây.",
+      "statusActive": "Đang chạy",
+      "statusPaused": "Đã tạm dừng",
+      "progress": "Đã xong {done} / {total} bước",
+      "evidence": "bằng chứng",
+      "notes": "Ghi chú (mỗi dòng một ghi chú)",
+      "saveNotes": "Lưu ghi chú",
+      "pause": "Tạm dừng mục tiêu",
+      "resume": "Tiếp tục mục tiêu",
+      "drop": "Bỏ mục tiêu",
+      "dropConfirm": "Xác nhận bỏ",
+      "dropCancel": "Giữ lại"
+    },
+    "goalRunner": {
+      "title": "Goal Runner — tự chạy tiếp mục tiêu",
+      "note": "Khi bật, Boom sẽ tự mở một lượt làm việc cho mục tiêu của bot này mỗi khi còn bước chưa xong và không có lượt nào đang chạy. Nó chỉ chạy khi Boom đang mở trên máy này — không phải dịch vụ đám mây luôn bật. Một thanh toán đang chờ duyệt sẽ tạm dừng nó cho tới khi anh quyết định.",
+      "enable": "Tự động làm tiếp mục tiêu",
+      "turnBudget": "Số lượt mỗi ngày",
+      "tokenBudget": "Token mỗi ngày",
+      "quietStart": "Giờ yên lặng từ",
+      "quietEnd": "Đến",
+      "save": "Lưu ngân sách",
+      "today": "Hôm nay: {turns} lượt, {tokens} token",
+      "pausedPayment": "Đang tạm dừng — có một thanh toán đang chờ anh quyết định.",
+      "pausedBudget": "Đang tạm dừng — đã hết ngân sách hôm nay.",
+      "lastRun": "Lượt chạy gần nhất: {status}",
+      "cancel": "Huỷ lượt chạy"
+    },
+    "planGate": {
+      "title": "Duyệt kế hoạch",
+      "enable": "Hỏi anh trước khi chạy kế hoạch nhiều bước",
+      "note": "Mặc định tắt. Khi bật, một lượt công bố kế hoạch từ hai bước trở lên sẽ chờ anh Duyệt / Sửa / Từ chối trước khi chạy bất cứ bước nào. Duyệt thanh toán vẫn hoạt động y như trước, độc lập với tính năng này."
+    },
+    "longRun": {
+      "title": "Làm cho tới khi xong",
+      "note": "Giao cho bot một việc cùng ngân sách thời gian (60–120 phút). Bot sẽ lập kế hoạch trước, làm cho tới khi xong việc hoặc hết ngân sách, và để lại báo cáo tại đây. Thanh toán vẫn chờ anh duyệt — lượt chạy tạm dừng tại chỗ.",
+      "taskPlaceholder": "Mô tả việc cần làm…",
+      "budget": "Ngân sách thời gian",
+      "minutes": "{mins} phút",
+      "start": "Bắt đầu",
+      "startFailed": "Không bắt đầu được lượt chạy — bot có thể đang bận hoặc chưa được cấu hình.",
+      "status": "Trạng thái: {status}",
+      "stop": "Dừng",
+      "report": "Báo cáo cuối lượt"
     }
   },
   "onboarding": {

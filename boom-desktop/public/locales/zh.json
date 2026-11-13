@@ -1987,6 +1987,54 @@
       "empty": "主机册中尚无 SSH 主机 — 请在 连接 → SSH 中添加。",
       "disabledSuffix": "已禁用",
       "saved": "已保存"
+    },
+    "goal": {
+      "title": "目标",
+      "loading": "加载中…",
+      "none": "此机器人还没有目标。目标在对话中设置——让机器人承担一个目标，它就会出现在这里。",
+      "statusActive": "进行中",
+      "statusPaused": "已暂停",
+      "progress": "已完成 {total} 步中的 {done} 步",
+      "evidence": "证据",
+      "notes": "备注（每行一条）",
+      "saveNotes": "保存备注",
+      "pause": "暂停目标",
+      "resume": "恢复目标",
+      "drop": "放弃目标",
+      "dropConfirm": "确认放弃",
+      "dropCancel": "保留"
+    },
+    "goalRunner": {
+      "title": "目标运行器",
+      "note": "开启后，只要目标还有未完成的步骤且没有其他任务在运行，Boom 就会为此机器人的目标打开一个工作回合。它仅在 Boom 在此机器上打开时运行——不是常开云服务。有待处理的付款时，它会暂停，直到您做出决定。",
+      "enable": "自动继续推进目标",
+      "turnBudget": "每天回合数",
+      "tokenBudget": "每天令牌数",
+      "quietStart": "安静时段开始",
+      "quietEnd": "安静时段结束",
+      "save": "保存预算",
+      "today": "今天：{turns} 回合，{tokens} 令牌",
+      "pausedPayment": "已暂停——有一笔付款正在等待您的决定。",
+      "pausedBudget": "已暂停——今天的预算已用完。",
+      "lastRun": "上次运行：{status}",
+      "cancel": "取消运行"
+    },
+    "planGate": {
+      "title": "计划审批",
+      "enable": "执行多步骤计划前先询问我",
+      "note": "默认关闭。开启后，发布了两个或更多步骤计划的回合会在执行任何操作之前等待您的批准/编辑/拒绝。付款审批仍与以前完全一样，独立运作。"
+    },
+    "longRun": {
+      "title": "一直工作到完成",
+      "note": "给此机器人一项任务和一个时间预算（60–120 分钟）。它会先做计划，一直工作到任务完成或预算用完，并在这里留下一份报告。付款仍需等待您的批准——运行会原地暂停。",
+      "taskPlaceholder": "描述任务…",
+      "budget": "时间预算",
+      "minutes": "{mins} 分钟",
+      "start": "开始",
+      "startFailed": "无法开始运行——机器人可能正忙或尚未配置。",
+      "status": "状态：{status}",
+      "stop": "停止",
+      "report": "运行结束报告"
     }
   },
   "onboarding": {

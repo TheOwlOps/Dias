@@ -1987,6 +1987,54 @@
       "empty": "Aucun hôte SSH dans le carnet — ajoutez-en un dans Connexions → SSH.",
       "disabledSuffix": "désactivé",
       "saved": "Enregistré"
+    },
+    "goal": {
+      "title": "Objectif",
+      "loading": "Chargement…",
+      "none": "Ce bot n'a pas encore d'objectif. Les objectifs se définissent dans la conversation — demandez au bot d'en prendre un et il apparaîtra ici.",
+      "statusActive": "Actif",
+      "statusPaused": "En pause",
+      "progress": "{done} étapes sur {total} terminées",
+      "evidence": "preuve",
+      "notes": "Notes (une par ligne)",
+      "saveNotes": "Enregistrer les notes",
+      "pause": "Mettre l'objectif en pause",
+      "resume": "Reprendre l'objectif",
+      "drop": "Abandonner l'objectif",
+      "dropConfirm": "Confirmer l'abandon",
+      "dropCancel": "Le garder"
+    },
+    "goalRunner": {
+      "title": "Goal Runner",
+      "note": "Lorsqu'il est activé, Boom ouvre un tour de travail pour l'objectif de ce bot dès qu'il reste des étapes et que rien d'autre ne tourne. Il ne fonctionne que pendant que Boom est ouvert sur cette machine — ce n'est pas un service cloud toujours actif. Un paiement en attente le met en pause jusqu'à votre décision.",
+      "enable": "Continuer l'objectif automatiquement",
+      "turnBudget": "Tours par jour",
+      "tokenBudget": "Jetons par jour",
+      "quietStart": "Silence à partir de",
+      "quietEnd": "Silence jusqu'à",
+      "save": "Enregistrer le budget",
+      "today": "Aujourd'hui : {turns} tours, {tokens} jetons",
+      "pausedPayment": "En pause — un paiement attend votre décision.",
+      "pausedBudget": "En pause — le budget du jour est épuisé.",
+      "lastRun": "Dernier run : {status}",
+      "cancel": "Annuler le run"
+    },
+    "planGate": {
+      "title": "Approbation du plan",
+      "enable": "Me demander avant l'exécution d'un plan en plusieurs étapes",
+      "note": "Désactivé par défaut. Lorsqu'il est activé, un tour qui publie un plan de deux étapes ou plus attend votre Approuver / Modifier / Refuser avant toute exécution. Les approbations de paiement fonctionnent exactement comme avant, indépendamment."
+    },
+    "longRun": {
+      "title": "Travailler jusqu'au bout",
+      "note": "Confiez à ce bot une tâche et un budget temps (60 à 120 minutes). Il planifie d'abord, travaille jusqu'à la fin de la tâche ou du budget, et laisse un rapport ici. Un paiement attend toujours votre approbation — le run se met en pause sur place.",
+      "taskPlaceholder": "Décrivez la tâche…",
+      "budget": "Budget temps",
+      "minutes": "{mins} min",
+      "start": "Démarrer",
+      "startFailed": "Impossible de démarrer le run — le bot est peut-être occupé ou non configuré.",
+      "status": "Statut : {status}",
+      "stop": "Arrêter",
+      "report": "Rapport de fin"
     }
   },
   "onboarding": {
