@@ -17,7 +17,7 @@
  *   - Browser logins: BrowserLoginsSettings
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bell,
   Coins,
@@ -136,6 +136,24 @@ export function SettingsModal({ open, onClose, initialSection }: SettingsModalPr
   );
   const [search, setSearch] = useState("");
   const closeRef = useRef<HTMLButtonElement>(null);
+  // Exit motion (house pattern, cf. ConnectionsDialog): closing plays
+  // the fade/pop-out pair and only then reports the close upward, so
+  // the parent unmount lands after the exit has played.
+  const [closing, setClosing] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const requestClose = useCallback(() => {
+    if (closing) return;
+    setClosing(true);
+    closeTimer.current = window.setTimeout(() => onCloseRef.current(), 140);
+  }, [closing]);
+  useEffect(() => {
+    if (open) setClosing(false);
+    return () => {
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    };
+  }, [open ]);
 
   /** Switch section AND remember it as the last-used landing. */
   const setSection = (id: SettingsSection) => {
@@ -157,11 +175,11 @@ export function SettingsModal({ open, onClose, initialSection }: SettingsModalPr
     if (!open) return;
     closeRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") requestClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, requestClose]);
 
   if (!open) return null;
 
@@ -178,14 +196,14 @@ export function SettingsModal({ open, onClose, initialSection }: SettingsModalPr
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
-      onClick={onClose}
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm ${closing ? "fade-out" : "fade-in"}`}
+      onClick={requestClose}
       role="dialog"
       aria-modal="true"
       aria-label={t("settings.title")}
     >
       <div
-        className="flex h-[85vh] w-full max-w-5xl overflow-hidden rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--bg)] shadow-2xl"
+        className={`flex h-[85vh] w-full max-w-5xl overflow-hidden rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--bg)] shadow-2xl ${closing ? "dialog-pop-out" : "dialog-pop-in"}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Left sidebar: search + section nav */}
@@ -255,7 +273,7 @@ export function SettingsModal({ open, onClose, initialSection }: SettingsModalPr
             <button
               ref={closeRef}
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               aria-label={t("settings.closeSettings")}
               className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
             >
@@ -263,13 +281,15 @@ export function SettingsModal({ open, onClose, initialSection }: SettingsModalPr
             </button>
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto p-6">
-            {(section === "appearance" || section === "notifications" || section === "about") && (
-              <SettingsPage section={section} />
-            )}
-            {section === "providers" && <ProviderSettings />}
-            {section === "plugins" && <ComboSettings />}
-            {section === "usage" && <UsageCost />}
-            {section === "browserLogins" && <BrowserLoginsSettings />}
+            <div key={section} className="view-switch-in">
+              {(section === "appearance" || section === "notifications" || section === "about") && (
+                <SettingsPage section={section} />
+              )}
+              {section === "providers" && <ProviderSettings />}
+              {section === "plugins" && <ComboSettings />}
+              {section === "usage" && <UsageCost />}
+              {section === "browserLogins" && <BrowserLoginsSettings />}
+            </div>
           </div>
         </div>
       </div>

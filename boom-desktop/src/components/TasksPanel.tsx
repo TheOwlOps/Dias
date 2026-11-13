@@ -8,7 +8,7 @@
  * Read-only on purpose — cancelling/pausing stays with the surface
  * that owns the work (chat tools, the bot's Routines panel).
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw, X } from "lucide-react";
 import { useLanguage } from "../lib/language";
 import { getTasks, type TaskEntry } from "../lib/api";
@@ -31,6 +31,23 @@ export function TasksPanel({ onClose, bots }: Props) {
   const { t } = useLanguage();
   const [tasks, setTasks] = useState<TaskEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Exit motion (house pattern, cf. ConnectionsDialog): play the
+  // fade/pop-out pair first, then report the close upward.
+  const [closing, setClosing] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const requestClose = useCallback(() => {
+    if (closing) return;
+    setClosing(true);
+    closeTimer.current = window.setTimeout(() => onCloseRef.current(), 140);
+  }, [closing]);
+  useEffect(
+    () => () => {
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    },
+    [],
+  );
 
   const load = useCallback(async () => {
     try {
@@ -49,25 +66,25 @@ export function TasksPanel({ onClose, bots }: Props) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") requestClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [requestClose]);
 
   const botName = (id: string | null) =>
     id ? (bots.find((b) => b.id === id)?.name ?? id) : null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-4 sm:items-center fade-in"
+      className={`fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-4 sm:items-center ${closing ? "fade-out" : "fade-in"}`}
       role="dialog"
       aria-modal="true"
       aria-label={t("tasks.title")}
-      onClick={onClose}
+      onClick={requestClose}
     >
       <div
-        className="flex max-h-[min(760px,92vh)] w-full max-w-[780px] flex-col overflow-hidden rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] shadow-2xl dialog-pop-in"
+        className={`flex max-h-[min(760px,92vh)] w-full max-w-[780px] flex-col overflow-hidden rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] shadow-2xl ${closing ? "dialog-pop-out" : "dialog-pop-in"}`}
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex items-center gap-2.5 px-7 pt-6 pb-4">
@@ -81,7 +98,7 @@ export function TasksPanel({ onClose, bots }: Props) {
           </button>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label={t("common.close")}
             className="rounded-full p-1.5 text-[var(--muted)] transition hover:bg-[var(--surface-hover)]"
           >
