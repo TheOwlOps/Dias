@@ -39,7 +39,12 @@ export function StatusWhisperLine({
   if (!visible) return null;
   return (
     <div className="status-whisper" role="status" aria-live="polite">
-      <span className="status-whisper-text">{whisper.text}</span>
+      {/* Keyed by text: a state change remounts the wrapper so the
+          whisper-swap rise/fade plays instead of the line swapping in
+          place. The shimmer stays on the inner text span. */}
+      <span key={whisper.text} className="whisper-swap">
+        <span className="status-whisper-text">{whisper.text}</span>
+      </span>
       {count && (
         <span className="status-whisper-count" aria-hidden="true">
           {count}
