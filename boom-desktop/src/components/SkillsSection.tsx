@@ -22,6 +22,7 @@ import {
   stageMarketplaceSkill,
 } from "../lib/api";
 import { LearningsQueue } from "./LearningsQueue";
+import { SkeletonCard } from "./Skeleton";
 import type { SkillMarketEntry } from "../lib/api";
 
 /** Per-entry state of a marketplace skill install (existing pipeline:
@@ -182,7 +183,16 @@ export function SkillsSection() {
 
   const catalog =
     skillEntries === null ? (
-      <p className="py-8 text-sm text-[var(--muted)]">{t("mcp.catalog.loading")}</p>
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label={t("mcp.catalog.loading")}
+        className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+      >
+        {[0, 1, 2, 3, 4, 5].map((i) => (
+          <SkeletonCard key={i} />
+        ))}
+      </div>
     ) : skillEntries.length === 0 ? (
       <p className="py-8 text-sm text-[var(--muted)]">{t("skills.noResults")}</p>
     ) : (

@@ -49,6 +49,7 @@ import { getBotTemplatePackage, listBotTemplates, useBotTemplate } from "../lib/
 import type { Bot, BotPackageDetail, BotTemplate } from "../lib/types";
 import { BotAvatar } from "./BotAvatar";
 import { CommunityInstallDialog } from "./CommunityInstallDialog";
+import { SkeletonCard } from "./Skeleton";
 import { SkillsSection } from "./SkillsSection";
 
 /** Open a URL in the system browser (Tauri) or a new tab (web dev). */
@@ -475,9 +476,16 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
           {botsSegment === "skills" && view.kind === "home" && <SkillsSection />}
 
           {botsSegment === "templates" && templates === null && (
-            <p className="py-16 text-center text-sm text-[var(--muted)]">
-              {t("marketplace.loading")}
-            </p>
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label={t("marketplace.loading")}
+              className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+            >
+              {[0, 1, 2, 3, 4, 5].map((i) => (
+                <SkeletonCard key={i} />
+              ))}
+            </div>
           )}
 
           {botsSegment === "templates" && templates !== null && templates.length === 0 && (
