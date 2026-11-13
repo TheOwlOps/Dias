@@ -116,6 +116,14 @@ pub struct ProxyConfig {
     /// including an explicit 0 to disable the cap.
     #[serde(default)]
     pub max_in_flight: HashMap<String, u32>,
+    /// ONE overall deadline for a whole retry chain, in seconds
+    /// (default [`DEFAULT_RETRY_BUDGET_SECS`]; 0 = no cap). Without
+    /// it, layers multiply: proxy retries × per-attempt timeouts ×
+    /// combo member hops could stretch a doomed call to many minutes.
+    /// With it, attempts are cut at the deadline and a sleep that
+    /// would cross it is never started.
+    #[serde(default = "default_retry_budget_secs")]
+    pub retry_budget_secs: u64,
     /// Record per-call metadata in the ring buffer (default true).
     #[serde(default = "default_true")]
     pub log_requests: bool,
@@ -123,6 +131,22 @@ pub struct ProxyConfig {
     /// false — message bodies may contain private data.
     #[serde(default)]
     pub log_bodies: bool,
+}
+
+/// Default overall retry-chain budget: 3 minutes. Generous for one
+/// slow-but-alive provider, far below the unbounded product of
+/// per-layer timeouts it replaces.
+pub const DEFAULT_RETRY_BUDGET_SECS: u64 = 180;
+
+fn default_retry_budget_secs() -> u64 {
+    DEFAULT_RETRY_BUDGET_SECS
+}
+
+/// True when `budget` (zero = disabled) has been spent since `start`.
+/// Shared by the proxy retry loops and the combo member walk so the
+/// whole chain answers to one clock.
+pub(crate) fn retry_budget_spent(start: Instant, budget: Duration) -> bool {
+    !budget.is_zero() && start.elapsed() >= budget
 }
 
 fn default_true() -> bool {
@@ -171,6 +195,7 @@ impl Default for ProxyConfig {
             base_backoff_ms: default_backoff_ms(),
             min_interval_ms: HashMap::new(),
             max_in_flight: HashMap::new(),
+            retry_budget_secs: default_retry_budget_secs(),
             log_requests: true,
             log_bodies: false,
         }
@@ -562,13 +587,34 @@ impl ProxyClient {
         req: &ChatRequest,
     ) -> (Result<ChatResponse, ProviderError>, u32) {
         let cfg = &self.state.config;
+        // One deadline for the whole chain (item: retry budget).
+        let deadline = (cfg.retry_budget_secs > 0)
+            .then(|| Instant::now() + Duration::from_secs(cfg.retry_budget_secs));
         let mut attempts: u32 = 0;
         loop {
             attempts += 1;
-            match self.inner.complete(req).await {
+            let attempt = self.inner.complete(req);
+            let result = match deadline {
+                Some(d) => {
+                    let remaining = d.saturating_duration_since(Instant::now());
+                    match tokio::time::timeout(remaining, attempt).await {
+                        Ok(r) => r,
+                        Err(_) => return (Err(ProviderError::Timeout), attempts),
+                    }
+                }
+                None => attempt.await,
+            };
+            match result {
                 Ok(resp) => return (Ok(resp), attempts),
                 Err(e) if attempts <= cfg.max_retries && is_retryable(&e) => {
                     let delay = self.retry_delay(attempts, &e);
+                    if let Some(d) = deadline {
+                        if Instant::now() + delay > d {
+                            // Sleeping would cross the budget — fail
+                            // now with the real error instead.
+                            return (Err(e), attempts);
+                        }
+                    }
                     tokio::time::sleep(delay).await;
                 }
                 Err(e) => return (Err(e), attempts),
@@ -612,13 +658,31 @@ impl LlmClient for ProxyClient {
         // Retry only the handshake: once the stream is open, mid-stream
         // failures belong to the consumer, not the proxy.
         let cfg = &self.state.config;
+        let deadline = (cfg.retry_budget_secs > 0)
+            .then(|| Instant::now() + Duration::from_secs(cfg.retry_budget_secs));
         let mut attempts: u32 = 0;
         let stream = loop {
             attempts += 1;
-            match self.inner.stream(&req).await {
+            let attempt = self.inner.stream(&req);
+            let result = match deadline {
+                Some(d) => {
+                    let remaining = d.saturating_duration_since(Instant::now());
+                    match tokio::time::timeout(remaining, attempt).await {
+                        Ok(r) => r,
+                        Err(_) => break Err(ProviderError::Timeout),
+                    }
+                }
+                None => attempt.await,
+            };
+            match result {
                 Ok(s) => break Ok(s),
                 Err(e) if attempts <= cfg.max_retries && is_retryable(&e) => {
                     let delay = self.retry_delay(attempts, &e);
+                    if let Some(d) = deadline {
+                        if Instant::now() + delay > d {
+                            break Err(e);
+                        }
+                    }
                     tokio::time::sleep(delay).await;
                 }
                 Err(e) => break Err(e),
@@ -896,6 +960,45 @@ mod tests {
             "retry ignored the Retry-After floor: {:?}",
             started.elapsed()
         );
+    }
+
+    #[tokio::test]
+    async fn retry_budget_blocks_sleep_that_would_cross_deadline() {
+        // Backoff is 60s but the budget is 1s: the chain must fail
+        // fast with the real error instead of sleeping past budget.
+        let client = wrap_with(
+            ProxyConfig {
+                max_retries: 5,
+                base_backoff_ms: 60_000,
+                retry_budget_secs: 1,
+                ..ProxyConfig::default()
+            },
+            Box::new(ScriptClient::new(99, "never")),
+        );
+        let started = Instant::now();
+        let err = client.complete(&req()).await.unwrap_err();
+        assert!(matches!(err, ProviderError::Timeout));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "budget ignored: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn retry_budget_spent_helper_semantics() {
+        // The shared clock for proxy retries + combo hops: spent only
+        // when elapsed ≥ budget; a zero budget disables the cap.
+        assert!(retry_budget_spent(
+            Instant::now() - Duration::from_millis(300),
+            Duration::from_millis(250)
+        ));
+        assert!(!retry_budget_spent(Instant::now(), Duration::from_millis(250)));
+        assert!(!retry_budget_spent(
+            Instant::now() - Duration::from_secs(999),
+            Duration::ZERO
+        ));
+        assert_eq!(ProxyConfig::default().retry_budget_secs, DEFAULT_RETRY_BUDGET_SECS);
     }
 
     #[tokio::test]

@@ -125,9 +125,17 @@ impl ComboClient {
 #[async_trait::async_trait]
 impl LlmClient for ComboClient {
     async fn complete(&self, req: &ChatRequest) -> Result<ChatResponse, ProviderError> {
+        // One hop budget shared with the proxy layer: member hops
+        // stop starting once the overall retry budget is spent.
+        let started = std::time::Instant::now();
+        let budget =
+            std::time::Duration::from_secs(super::DEFAULT_RETRY_BUDGET_SECS);
         let mut last_err: Option<ProviderError> = None;
         let mut last_empty: Option<ChatResponse> = None;
         for idx in self.shared.order() {
+            if super::retry_budget_spent(started, budget) {
+                break;
+            }
             let (member, client) = &self.shared.members[idx];
             if self.shared.is_cooled(member) {
                 continue;
@@ -177,6 +185,7 @@ impl LlmClient for ComboClient {
             emitted: bool,
             last_err: Option<ProviderError>,
             done: bool,
+            started: std::time::Instant,
         }
 
         // The unfold state must own the member list (the returned stream
@@ -191,6 +200,7 @@ impl LlmClient for ComboClient {
             emitted: false,
             last_err: None,
             done: false,
+            started: std::time::Instant::now(),
         };
 
         let stream = futures_util::stream::unfold(state, |mut st: State| async move {
@@ -202,6 +212,14 @@ impl LlmClient for ComboClient {
                 if st.current.is_none() {
                     let mut started = false;
                     while st.pos < st.order.len() {
+                        if super::retry_budget_spent(
+                            st.started,
+                            std::time::Duration::from_secs(
+                                super::DEFAULT_RETRY_BUDGET_SECS,
+                            ),
+                        ) {
+                            break;
+                        }
                         let idx = st.order[st.pos];
                         st.pos += 1;
                         let (member, mc) = &st.client.members[idx];
