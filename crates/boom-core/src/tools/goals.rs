@@ -43,6 +43,16 @@ const PROMPT_BLOCK_CHARS: usize = 1_600;
 pub struct GoalStep {
     pub text: String,
     pub done: bool,
+    /// Evidence pointer for a completed step (P4, 2026-11-14): a
+    /// file path, URL, or tool-result reference produced by the
+    /// run that did the work. `None` on steps completed before
+    /// evidence existed — and on any step whose completion claim
+    /// has not been backed yet; the finalize gate in the harness
+    /// bounces a turn once when a step IT claimed done carries no
+    /// evidence. Old goals.json files have no such field and load
+    /// unchanged (`serde(default)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -138,6 +148,7 @@ fn normalize_step_texts(raw: &[String]) -> Result<Vec<GoalStep>, ToolError> {
         .map(|t| GoalStep {
             text: t.chars().take(MAX_STEP_CHARS).collect(),
             done: false,
+            evidence: None,
         })
         .collect())
 }
@@ -193,11 +204,17 @@ pub(crate) fn set_goal_at(
     Ok(goal)
 }
 
+/// Longest evidence pointer kept on a step.
+pub const MAX_EVIDENCE_CHARS: usize = 300;
+
 /// Apply one progress update to the bot's active goal: mark steps
-/// done (1-based indices, as rendered in the prompt block), append
-/// new steps, add a timestamped note, and/or close the goal out
-/// (`done` / `dropped`). All indices are validated before anything
-/// is saved, so a bad index never leaves a half-applied update.
+/// done (1-based indices, as rendered in the prompt block), attach
+/// evidence pointers to steps (P4 — an evidence-only call is a
+/// valid update: it is how a bounced turn backs a claim it already
+/// made), append new steps, add a timestamped note, and/or close
+/// the goal out (`done` / `dropped`). All indices are validated
+/// before anything is saved, so a bad index never leaves a
+/// half-applied update.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn progress_at(
     path: &Path,
@@ -206,6 +223,7 @@ pub(crate) fn progress_at(
     new_step_texts: &[String],
     note: Option<&str>,
     status: Option<&str>,
+    evidence: &[(usize, String)],
 ) -> Result<BotGoal, ToolError> {
     let status = match status {
         None => None,
@@ -220,9 +238,32 @@ pub(crate) fn progress_at(
     };
     let new_steps = normalize_step_texts(new_step_texts)?;
     let note = note.map(str::trim).filter(|t| !t.is_empty());
-    if done_steps.is_empty() && new_steps.is_empty() && note.is_none() && status.is_none() {
+    // Evidence pairs: trim pointers, reject blanks — an empty
+    // pointer backs nothing.
+    let mut evidence_pairs: Vec<(usize, String)> = Vec::with_capacity(evidence.len());
+    for (idx, pointer) in evidence {
+        let pointer = pointer.trim();
+        if pointer.is_empty() {
+            return Err(ToolError::InvalidArgs(
+                "evidence pointer is empty — pass the file path, URL, or result \
+                 reference that proves the step"
+                    .to_string(),
+            ));
+        }
+        evidence_pairs.push((
+            *idx,
+            pointer.chars().take(MAX_EVIDENCE_CHARS).collect(),
+        ));
+    }
+    if done_steps.is_empty()
+        && new_steps.is_empty()
+        && note.is_none()
+        && status.is_none()
+        && evidence_pairs.is_empty()
+    {
         return Err(ToolError::InvalidArgs(
-            "nothing to update: pass done_steps, add_steps, note, or status".to_string(),
+            "nothing to update: pass done_steps, add_steps, note, status, or evidence"
+                .to_string(),
         ));
     }
     let mut all = load_all_at(path);
@@ -240,6 +281,14 @@ pub(crate) fn progress_at(
             )));
         }
     }
+    for (idx, _) in &evidence_pairs {
+        if *idx == 0 || *idx > goal.steps.len() {
+            return Err(ToolError::InvalidArgs(format!(
+                "evidence index {idx} is out of range (goal has {} steps)",
+                goal.steps.len()
+            )));
+        }
+    }
     if goal.steps.len() + new_steps.len() > MAX_GOAL_STEPS {
         return Err(ToolError::InvalidArgs(format!(
             "goal would exceed the {MAX_GOAL_STEPS}-step cap (has {}, adding {})",
@@ -249,6 +298,9 @@ pub(crate) fn progress_at(
     }
     for &idx in done_steps {
         goal.steps[idx - 1].done = true;
+    }
+    for (idx, pointer) in &evidence_pairs {
+        goal.steps[idx - 1].evidence = Some(pointer.clone());
     }
     goal.steps.extend(new_steps);
     if let Some(text) = note {
@@ -298,8 +350,22 @@ pub(crate) fn goal_prompt_block_at(path: &Path, bot_id: &str) -> Option<String> 
         block.push_str(&format!("Các bước ({done}/{} xong):\n", goal.steps.len()));
         for (i, step) in goal.steps.iter().enumerate() {
             let mark = if step.done { "x" } else { " " };
-            block.push_str(&format!("{}. [{}] {}\n", i + 1, mark, step.text));
+            match &step.evidence {
+                Some(ev) => block.push_str(&format!(
+                    "{}. [{}] {} [evidence: {}]\n",
+                    i + 1,
+                    mark,
+                    step.text,
+                    ev
+                )),
+                None => block.push_str(&format!("{}. [{}] {}\n", i + 1, mark, step.text)),
+            }
         }
+        block.push_str(
+            "Khi đánh dấu một bước là xong bằng goal_progress, luôn kèm evidence: \
+             đường dẫn file, URL, hoặc kết quả tool của lượt này chứng minh bước đó \
+             (a step marked done without an evidence pointer will be bounced back).\n",
+        );
     }
     if let Some(note) = goal.notes.last() {
         block.push_str(&format!(
@@ -326,6 +392,19 @@ fn current_bot_id() -> Result<String, ToolError> {
         })
 }
 
+/// 1-based numbers of steps marked done that carry no evidence
+/// pointer yet (P4) — surfaced in the goal_progress result so the
+/// model can back its claims in the same turn it made them.
+pub(crate) fn steps_missing_evidence(g: &BotGoal) -> Vec<usize> {
+    g.steps
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.done && s.evidence.as_deref().map(str::trim).unwrap_or("").is_empty())
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+
 fn goal_json(g: &BotGoal) -> Value {
     let done = g.steps.iter().filter(|s| s.done).count();
     serde_json::json!({
@@ -333,11 +412,17 @@ fn goal_json(g: &BotGoal) -> Value {
         "title": g.title,
         "detail": g.detail,
         "status": g.status,
-        "steps": g.steps.iter().enumerate().map(|(i, s)| serde_json::json!({
-            "n": i + 1,
-            "text": s.text,
-            "done": s.done,
-        })).collect::<Vec<_>>(),
+        "steps": g.steps.iter().enumerate().map(|(i, s)| {
+            let mut step = serde_json::json!({
+                "n": i + 1,
+                "text": s.text,
+                "done": s.done,
+            });
+            if let Some(ev) = &s.evidence {
+                step["evidence"] = Value::String(ev.clone());
+            }
+            step
+        }).collect::<Vec<_>>(),
         "steps_done": done,
         "steps_total": g.steps.len(),
         "notes": g.notes.iter().map(|n| serde_json::json!({
@@ -422,11 +507,14 @@ impl Tool for GoalProgress {
     }
     fn description(&self) -> &str {
         "Record progress on your active goal (set with goal_set). Mark steps done by \
-         their 1-based numbers (as shown in your goal block / goal_get), append new \
-         steps, add a short timestamped progress note, and/or close the goal out with \
-         status \"done\" (achieved) or \"dropped\" (abandoned — say why in the note). \
-         Call this whenever you complete a step, not just at the end: the record is \
-         what future conversations see."
+         their 1-based numbers (as shown in your goal block / goal_get) — and back \
+         every step you mark done with an `evidence` pointer: a file path you wrote, \
+         a URL you opened, or a tool result from THIS run that proves the step \
+         happened. A completion claim without evidence is bounced back at the end \
+         of the turn. Append new steps, add a short timestamped progress note, \
+         and/or close the goal out with status \"done\" (achieved) or \"dropped\" \
+         (abandoned — say why in the note). Call this whenever you complete a step, \
+         not just at the end: the record is what future conversations see."
     }
     fn schema(&self) -> Value {
         serde_json::json!({
@@ -436,6 +524,19 @@ impl Tool for GoalProgress {
                     "type": "array",
                     "description": "1-based numbers of steps now complete.",
                     "items": { "type": "integer" }
+                },
+                "evidence": {
+                    "type": "array",
+                    "description": "Evidence pointers backing completed steps: one entry per step, {\"step\": <1-based number>, \"pointer\": \"<file path, URL, or tool-result reference produced this run>\"}. Required for steps you mark done; may also be sent alone to back a step marked done earlier.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "step": { "type": "integer" },
+                            "pointer": { "type": "string" }
+                        },
+                        "required": ["step", "pointer"],
+                        "additionalProperties": false
+                    }
                 },
                 "add_steps": {
                     "type": "array",
@@ -467,6 +568,19 @@ impl Tool for GoalProgress {
                     .collect()
             })
             .unwrap_or_default();
+        let evidence: Vec<(usize, String)> = args
+            .get("evidence")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| {
+                        let step = v.get("step").and_then(Value::as_u64)? as usize;
+                        let pointer = v.get("pointer").and_then(Value::as_str)?;
+                        Some((step, pointer.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let add_steps = str_list(&args, "add_steps");
         let note = args.get("note").and_then(Value::as_str);
         let status = args.get("status").and_then(Value::as_str);
@@ -477,11 +591,23 @@ impl Tool for GoalProgress {
             &add_steps,
             note,
             status,
+            &evidence,
         )?;
-        Ok(serde_json::json!({
+        let mut out = serde_json::json!({
             "saved": true,
             "goal": goal_json(&goal),
-        }))
+        });
+        let missing = steps_missing_evidence(&goal);
+        if !missing.is_empty() {
+            out["steps_missing_evidence"] = serde_json::json!(missing);
+            out["evidence_warning"] = Value::String(format!(
+                "steps {missing:?} are marked done without an evidence pointer — \
+                 call goal_progress again with `evidence` for them (a file path, \
+                 URL, or tool result from this run), or the completion claim will \
+                 be bounced at the end of the turn"
+            ));
+        }
+        Ok(out)
     }
 }
 

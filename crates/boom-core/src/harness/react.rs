@@ -735,6 +735,211 @@ impl SourceLedger {
     }
 }
 
+/// Why the goal-evidence gate (P4) is bouncing an answer: steps
+/// this turn claimed complete whose completion is not backed by an
+/// evidence pointer produced by this turn's own work.
+#[derive(Debug, Default, PartialEq)]
+struct GoalEvidenceViolation {
+    /// 1-based step numbers marked done this turn with NO evidence
+    /// pointer on the step at all.
+    missing: Vec<usize>,
+    /// (step, pointer) pairs where a pointer was attached but
+    /// nothing this turn produced matches it — the pointer names
+    /// work this turn never did.
+    unproduced: Vec<(usize, String)>,
+}
+
+/// The per-turn goal-evidence tracker (P4): watches `goal_progress`
+/// calls and the pointers this turn's OTHER tools produced, so the
+/// finalize gate can judge completion claims the way the research
+/// gate judges citations. Goal-tool calls themselves never count
+/// as production — otherwise the claim would be its own evidence.
+///
+/// Production is matched pragmatically: a pointer counts as
+/// produced when it appears verbatim in a non-goal tool call's
+/// arguments (a written file's path, a fetched URL), equals a tool
+/// call's id, appears inside a longer produced string (a directory
+/// the file lives under, an opened page's URL with a fragment), or
+/// appears in a non-goal tool's result text (a created file's path
+/// echoed back by the tool).
+#[derive(Default)]
+struct GoalEvidenceTracker {
+    /// Step numbers any successful goal_progress call this turn
+    /// listed in `done_steps` (first-claim order, deduped).
+    claimed_done: Vec<usize>,
+    /// A successful goal_progress call this turn closed the goal
+    /// with status "done" — a whole-goal completion claim, so every
+    /// done step is judged for missing evidence.
+    closed_goal: bool,
+    /// The goal snapshot from the most recent successful
+    /// goal_progress result this turn.
+    last_goal: Option<Value>,
+    /// Strings harvested from non-goal tool calls: call ids and
+    /// every string in their arguments.
+    produced_args: Vec<String>,
+    /// Non-goal tool results (truncated), for verbatim containment.
+    observations: Vec<String>,
+}
+
+const GOAL_EVIDENCE_MAX_PRODUCED: usize = 512;
+const GOAL_EVIDENCE_MAX_OBSERVATIONS: usize = 64;
+const GOAL_EVIDENCE_OBSERVATION_CHARS: usize = 4096;
+
+fn collect_arg_strings(value: &Value, out: &mut Vec<String>) {
+    if out.len() >= GOAL_EVIDENCE_MAX_PRODUCED {
+        return;
+    }
+    match value {
+        Value::String(s) => out.push(s.clone()),
+        Value::Array(items) => {
+            for item in items {
+                collect_arg_strings(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                collect_arg_strings(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+impl GoalEvidenceTracker {
+    fn record(&mut self, call: &ToolCall, observation: &str, is_error: bool) {
+        if call.name.starts_with("goal_") {
+            // Bookkeeping, never production. Only goal_progress
+            // carries claims; goal_get snapshots are reads of state
+            // other turns produced, so they judge nothing here.
+            if call.name == "goal_progress" && !is_error {
+                if let Some(done) = call
+                    .arguments
+                    .get("done_steps")
+                    .and_then(Value::as_array)
+                {
+                    for v in done {
+                        if let Some(n) = v.as_u64().map(|n| n as usize) {
+                            if !self.claimed_done.contains(&n) {
+                                self.claimed_done.push(n);
+                            }
+                        }
+                    }
+                }
+                if call.arguments.get("status").and_then(Value::as_str) == Some("done") {
+                    self.closed_goal = true;
+                }
+                if let Ok(v) = serde_json::from_str::<Value>(observation) {
+                    if let Some(goal) = v.get("goal") {
+                        self.last_goal = Some(goal.clone());
+                    }
+                }
+            }
+            return;
+        }
+        if self.produced_args.len() < GOAL_EVIDENCE_MAX_PRODUCED {
+            self.produced_args.push(call.id.clone());
+            collect_arg_strings(&call.arguments, &mut self.produced_args);
+        }
+        if !is_error {
+            if self.observations.len() >= GOAL_EVIDENCE_MAX_OBSERVATIONS {
+                self.observations.remove(0);
+            }
+            self.observations.push(
+                observation
+                    .chars()
+                    .take(GOAL_EVIDENCE_OBSERVATION_CHARS)
+                    .collect(),
+            );
+        }
+    }
+
+    fn produced(&self, pointer: &str) -> bool {
+        let pointer = pointer.trim();
+        if pointer.is_empty() {
+            return false;
+        }
+        self.produced_args
+            .iter()
+            .any(|s| s == pointer || s.contains(pointer))
+            || self.observations.iter().any(|o| o.contains(pointer))
+    }
+
+    /// Judge the turn's completion claims against its final goal
+    /// snapshot. `None` = every step claimed this turn is backed
+    /// (or nothing was claimed). Steps completed in EARLIER turns
+    /// are not judged for production — their pointers predate the
+    /// tracker — only for presence, and only when this turn closed
+    /// the whole goal.
+    fn violation(&self) -> Option<GoalEvidenceViolation> {
+        let goal = self.last_goal.as_ref()?;
+        let steps = goal.get("steps").and_then(Value::as_array)?;
+        let mut violation = GoalEvidenceViolation::default();
+        for step in steps {
+            let Some(n) = step.get("n").and_then(Value::as_u64).map(|n| n as usize)
+            else {
+                continue;
+            };
+            if step.get("done").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let claimed = self.claimed_done.contains(&n);
+            let evidence = step
+                .get("evidence")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|e| !e.is_empty());
+            match evidence {
+                None => {
+                    if claimed || self.closed_goal {
+                        violation.missing.push(n);
+                    }
+                }
+                Some(pointer) => {
+                    if claimed && !self.produced(pointer) {
+                        violation.unproduced.push((n, pointer.to_string()));
+                    }
+                }
+            }
+        }
+        if violation.missing.is_empty() && violation.unproduced.is_empty() {
+            None
+        } else {
+            Some(violation)
+        }
+    }
+}
+
+/// The one-bounce nudge for the goal-evidence gate (P4): name the
+/// unbacked steps and the two honest ways out — attach real
+/// pointers from this turn's work, or stop claiming completion.
+fn goal_evidence_nudge(violation: &GoalEvidenceViolation) -> String {
+    let mut out = String::from(
+        "Goal-evidence check: before this answer stands, back the goal steps you \
+         marked done in this turn with evidence — a step may only be reported \
+         complete when the work that proves it actually happened in this run.\n",
+    );
+    if !violation.missing.is_empty() {
+        out.push_str(&format!(
+            "Steps {:?} are marked done with no evidence pointer at all.\n",
+            violation.missing
+        ));
+    }
+    for (n, pointer) in &violation.unproduced {
+        out.push_str(&format!(
+            "Step {n}'s evidence \"{pointer}\" matches nothing this turn produced \
+             (no tool call used it and no tool result contains it).\n"
+        ));
+    }
+    out.push_str(
+        "Fix it now: call goal_progress again with `evidence` for those steps — \
+         each pointer must be a file path you wrote, a URL you opened, or a tool \
+         result from THIS turn. If a step is not actually complete, say so plainly \
+         in your answer (and leave a goal_progress note recording that) instead of \
+         claiming it done.",
+    );
+    out
+}
+
 /// Remove fenced code blocks and inline code spans: URLs inside
 /// code are data (endpoints, examples), not citations.
 fn strip_code_spans(text: &str) -> String {
@@ -1541,6 +1746,12 @@ impl ReActLoop {
         // bounced once.
         let mut source_ledger = SourceLedger::default();
         let mut research_gate_fired = false;
+        // Goal evidence (P4): steps this turn claimed done via
+        // goal_progress, judged at finalize against the pointers
+        // this turn's own tools produced — one bounce, same
+        // discipline as the gates above.
+        let mut goal_evidence = GoalEvidenceTracker::default();
+        let mut goal_evidence_gate_fired = false;
         let mut tool_steps: usize = 0;
         let draft_threshold = (max_turns * 2 / 3).max(1);
         let mut trace: Vec<ReactStep> = Vec::new();
@@ -1802,6 +2013,25 @@ impl ReActLoop {
                         continue;
                     }
                 }
+                // Goal-evidence gate (P4): the model marked goal
+                // steps done in this turn without evidence pointers
+                // this turn's work produced — the completion-claim
+                // twin of the research gate above. Bounce ONCE to
+                // attach real pointers (or to stop claiming the
+                // step); the next answer stands whatever it says.
+                // Subagent children are exempt, like the plan gate:
+                // their claims settle through the parent's turn.
+                // Chitchat and turns that never touch goal_progress
+                // record no claims and pass silently.
+                if !goal_evidence_gate_fired && self.shared.subagent_depth == 0 {
+                    if let Some(violation) = goal_evidence.violation() {
+                        goal_evidence_gate_fired = true;
+                        self.messages.push(Message::assistant(&resp.content));
+                        self.messages
+                            .push(Message::user(&goal_evidence_nudge(&violation)));
+                        continue;
+                    }
+                }
                 // Real phase: no more tools — the model is writing the final answer.
                 emit_phase(&self.shared.config.progress, TurnPhase::new("writing"));
                 final_text = resp.content.clone();
@@ -1979,6 +2209,9 @@ impl ReActLoop {
                 // actually opened, so the finalize-time integrity
                 // gate can judge the answer's citations against it.
                 source_ledger.record(&call, &observation, _is_error);
+                // Goal evidence (P4): the same recording point
+                // feeds the completion-claim tracker.
+                goal_evidence.record(&call, &observation, _is_error);
                 if let Some(file) = &deliverable {
                     if call.name == "file_write"
                         && !_is_error
@@ -3925,7 +4158,6 @@ async fn execute_calls(
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
-
 
 #[cfg(test)]
 mod tests;

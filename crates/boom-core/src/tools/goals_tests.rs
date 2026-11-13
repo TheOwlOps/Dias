@@ -59,7 +59,7 @@ fn one_active_goal_enforced_until_closed() {
 
     // Close it out, then a new goal is accepted and the old one is
     // kept as history.
-    progress_at(&path, "bot_a", &[], &[], None, Some("done")).unwrap();
+    progress_at(&path, "bot_a", &[], &[], None, Some("done"), &[]).unwrap();
     assert!(active_goal_at(&path, "bot_a").is_none());
     let second = set_goal_at(&path, "bot_a", "Second goal", "", &[]).unwrap();
     assert_eq!(second.status, "active");
@@ -102,6 +102,7 @@ fn progress_marks_steps_appends_and_notes() {
         &texts(&["three"]),
         Some("first step verified"),
         None,
+        &[],
     )
     .unwrap();
     assert_eq!(goal.steps.len(), 3);
@@ -114,7 +115,7 @@ fn progress_marks_steps_appends_and_notes() {
     assert_eq!(goal.status, "active");
 
     // Marking the same step again is idempotent.
-    let goal = progress_at(&path, "bot_a", &[1, 2], &[], None, None).unwrap();
+    let goal = progress_at(&path, "bot_a", &[1, 2], &[], None, None, &[]).unwrap();
     assert!(goal.steps[0].done && goal.steps[1].done);
 
     // Persisted state matches.
@@ -128,23 +129,23 @@ fn progress_rejects_bad_input_without_partial_writes() {
     let path = temp_path("badprogress");
     let _ = std::fs::remove_file(&path);
     // No active goal at all.
-    assert!(progress_at(&path, "bot_a", &[1], &[], None, None).is_err());
+    assert!(progress_at(&path, "bot_a", &[1], &[], None, None, &[]).is_err());
 
     set_goal_at(&path, "bot_a", "Goal", "", &texts(&["one", "two"])).unwrap();
     // Index 0 and out-of-range indices are refused...
-    assert!(progress_at(&path, "bot_a", &[0], &[], None, None).is_err());
-    assert!(progress_at(&path, "bot_a", &[3], &[], None, None).is_err());
+    assert!(progress_at(&path, "bot_a", &[0], &[], None, None, &[]).is_err());
+    assert!(progress_at(&path, "bot_a", &[3], &[], None, None, &[]).is_err());
     // ...and a mixed valid+invalid call applies NOTHING.
-    assert!(progress_at(&path, "bot_a", &[1, 9], &[], Some("n"), None).is_err());
+    assert!(progress_at(&path, "bot_a", &[1, 9], &[], Some("n"), None, &[]).is_err());
     let active = active_goal_at(&path, "bot_a").unwrap();
     assert!(active.steps.iter().all(|s| !s.done));
     assert!(active.notes.is_empty());
     // Empty update and bogus status are refused too.
-    assert!(progress_at(&path, "bot_a", &[], &[], None, None).is_err());
-    assert!(progress_at(&path, "bot_a", &[], &[], None, Some("paused")).is_err());
+    assert!(progress_at(&path, "bot_a", &[], &[], None, None, &[]).is_err());
+    assert!(progress_at(&path, "bot_a", &[], &[], None, Some("paused"), &[]).is_err());
     // Appending beyond the step cap is refused.
     let fill: Vec<String> = (0..MAX_GOAL_STEPS).map(|i| format!("s{i}")).collect();
-    assert!(progress_at(&path, "bot_a", &[], &fill, None, None).is_err());
+    assert!(progress_at(&path, "bot_a", &[], &fill, None, None, &[]).is_err());
     let _ = std::fs::remove_file(&path);
 }
 
@@ -154,7 +155,7 @@ fn progress_notes_are_capped_to_most_recent() {
     let _ = std::fs::remove_file(&path);
     set_goal_at(&path, "bot_a", "Goal", "", &[]).unwrap();
     for i in 0..MAX_GOAL_NOTES + 3 {
-        progress_at(&path, "bot_a", &[], &[], Some(&format!("note {i}")), None).unwrap();
+        progress_at(&path, "bot_a", &[], &[], Some(&format!("note {i}")), None, &[]).unwrap();
     }
     let active = active_goal_at(&path, "bot_a").unwrap();
     assert_eq!(active.notes.len(), MAX_GOAL_NOTES);
@@ -182,8 +183,8 @@ fn prompt_block_present_only_with_active_goal() {
         &texts(&["Read crates", "Read desktop app"]),
     )
     .unwrap();
-    progress_at(&path, "bot_a", &[1], &[], Some("crates mapped"), None).unwrap();
-    progress_at(&path, "bot_a", &[], &[], Some("started desktop"), None).unwrap();
+    progress_at(&path, "bot_a", &[1], &[], Some("crates mapped"), None, &[]).unwrap();
+    progress_at(&path, "bot_a", &[], &[], Some("started desktop"), None, &[]).unwrap();
 
     let block = goal_prompt_block_at(&path, "bot_a").unwrap();
     assert!(block.contains("## Mục tiêu đang theo đuổi"));
@@ -199,7 +200,7 @@ fn prompt_block_present_only_with_active_goal() {
     assert!(!block.contains("crates mapped"));
 
     // Closed goal → block disappears again.
-    progress_at(&path, "bot_a", &[], &[], None, Some("dropped")).unwrap();
+    progress_at(&path, "bot_a", &[], &[], None, Some("dropped"), &[]).unwrap();
     assert!(goal_prompt_block_at(&path, "bot_a").is_none());
     let _ = std::fs::remove_file(&path);
 }
@@ -278,4 +279,135 @@ async fn tools_refuse_outside_a_bot_turn_and_roundtrip_inside_one() {
             assert_eq!(out["history"][0]["title"], "Tool-level goal");
         })
         .await;
+}
+
+// ---------------------------------------------------------------------------
+// P4: evidence-bound goal steps
+// ---------------------------------------------------------------------------
+
+#[test]
+fn evidence_attaches_to_done_steps_and_missing_list_reports() {
+    let path = temp_path("evidence");
+    let _ = std::fs::remove_file(&path);
+    set_goal_at(&path, "bot_a", "Goal", "", &texts(&["one", "two"])).unwrap();
+
+    // Mark both done, back only step 1: step 2 reports missing.
+    let goal = progress_at(
+        &path,
+        "bot_a",
+        &[1, 2],
+        &[],
+        None,
+        None,
+        &[(1, "docs/report.md".to_string())],
+    )
+    .unwrap();
+    assert_eq!(goal.steps[0].evidence.as_deref(), Some("docs/report.md"));
+    assert!(goal.steps[1].evidence.is_none());
+    assert_eq!(steps_missing_evidence(&goal), vec![2]);
+
+    // Persisted: a fresh read sees the pointer.
+    let active = active_goal_at(&path, "bot_a").unwrap();
+    assert_eq!(active.steps[0].evidence.as_deref(), Some("docs/report.md"));
+
+    // The prompt block carries the pointer so later turns can see
+    // what backed the claim.
+    let block = goal_prompt_block_at(&path, "bot_a").unwrap();
+    assert!(block.contains("[evidence: docs/report.md]"), "block: {block}");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn evidence_only_update_backs_an_earlier_claim() {
+    // The finalize-gate bounce recovery path: the step was marked
+    // done in an earlier call; a later call carrying ONLY evidence
+    // must be a valid update (not "nothing to update").
+    let path = temp_path("evidenceonly");
+    let _ = std::fs::remove_file(&path);
+    set_goal_at(&path, "bot_a", "Goal", "", &texts(&["one"])).unwrap();
+    let goal = progress_at(&path, "bot_a", &[1], &[], None, None, &[]).unwrap();
+    assert_eq!(steps_missing_evidence(&goal), vec![1]);
+    let goal = progress_at(
+        &path,
+        "bot_a",
+        &[],
+        &[],
+        None,
+        None,
+        &[(1, "https://example.com/proof".to_string())],
+    )
+    .unwrap();
+    assert!(steps_missing_evidence(&goal).is_empty());
+    assert_eq!(
+        goal.steps[0].evidence.as_deref(),
+        Some("https://example.com/proof")
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn evidence_rejects_bad_index_and_blank_pointer() {
+    let path = temp_path("evidencebad");
+    let _ = std::fs::remove_file(&path);
+    set_goal_at(&path, "bot_a", "Goal", "", &texts(&["one"])).unwrap();
+    assert!(progress_at(
+        &path,
+        "bot_a",
+        &[],
+        &[],
+        None,
+        None,
+        &[(2, "x.rs".to_string())]
+    )
+    .is_err());
+    assert!(progress_at(
+        &path,
+        "bot_a",
+        &[],
+        &[],
+        None,
+        None,
+        &[(0, "x.rs".to_string())]
+    )
+    .is_err());
+    assert!(progress_at(
+        &path,
+        "bot_a",
+        &[],
+        &[],
+        None,
+        None,
+        &[(1, "   ".to_string())]
+    )
+    .is_err());
+    // Nothing was applied by the refused calls.
+    let active = active_goal_at(&path, "bot_a").unwrap();
+    assert!(active.steps[0].evidence.is_none());
+    assert!(!active.steps[0].done);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn legacy_goals_file_without_evidence_field_loads() {
+    // A goals.json written before P4 has steps with no `evidence`
+    // key at all — it must load unchanged, pointers absent.
+    let path = temp_path("legacy");
+    let body = r#"{
+        "bot_a": [{
+            "id": "goal_1_1_0",
+            "title": "Legacy goal",
+            "detail": "",
+            "status": "active",
+            "steps": [{"text": "old step", "done": true}],
+            "notes": [],
+            "created_at": 100,
+            "updated_at": 100
+        }]
+    }"#;
+    std::fs::write(&path, body).unwrap();
+    let active = active_goal_at(&path, "bot_a").unwrap();
+    assert!(active.steps[0].done);
+    assert!(active.steps[0].evidence.is_none());
+    assert_eq!(steps_missing_evidence(&active), vec![1]);
+    let _ = std::fs::remove_file(&path);
 }

@@ -5089,3 +5089,187 @@ fn compact_for_overflow_keeps_pairs_and_recent() {
         "newest messages kept"
     );
 }
+
+// -- goal-evidence gate (P4) ----------------------------------------------
+
+const GOAL_STEP1_DONE_NO_EVIDENCE: &str = r#"{"saved": true, "goal": {"id": "goal_1", "title": "G", "detail": "", "status": "active", "steps": [{"n": 1, "text": "write the report", "done": true}, {"n": 2, "text": "verify it", "done": false}], "steps_done": 1, "steps_total": 2, "notes": []}}"#;
+
+const GOAL_STEP1_DONE_WITH_EVIDENCE: &str = r#"{"saved": true, "goal": {"id": "goal_1", "title": "G", "detail": "", "status": "active", "steps": [{"n": 1, "text": "write the report", "done": true, "evidence": "report.md"}, {"n": 2, "text": "verify it", "done": false}], "steps_done": 1, "steps_total": 2, "notes": []}}"#;
+
+const GOAL_STEP1_DONE_FOREIGN_EVIDENCE: &str = r#"{"saved": true, "goal": {"id": "goal_1", "title": "G", "detail": "", "status": "active", "steps": [{"n": 1, "text": "write the report", "done": true, "evidence": "never-made.md"}, {"n": 2, "text": "verify it", "done": false}], "steps_done": 1, "steps_total": 2, "notes": []}}"#;
+
+#[test]
+fn goal_evidence_tracker_units() {
+    let write_call = ToolCall {
+        id: "w1".into(),
+        name: "file_write".into(),
+        arguments: json!({"path": "report.md", "content": "body"}),
+        thought_signature: None,
+    };
+    // No goal claim at all: silent.
+    let mut t = GoalEvidenceTracker::default();
+    t.record(&write_call, "ok", false);
+    assert!(t.violation().is_none());
+
+    // Claim without evidence → missing.
+    let claim = ToolCall {
+        id: "g1".into(),
+        name: "goal_progress".into(),
+        arguments: json!({"done_steps": [1]}),
+        thought_signature: None,
+    };
+    let mut t = GoalEvidenceTracker::default();
+    t.record(&write_call, "ok", false);
+    t.record(&claim, GOAL_STEP1_DONE_NO_EVIDENCE, false);
+    let v = t.violation().expect("an unbacked claim must violate");
+    assert_eq!(v.missing, vec![1]);
+    assert!(v.unproduced.is_empty());
+
+    // Claim backed by a pointer this turn produced → passes.
+    let backed = ToolCall {
+        id: "g2".into(),
+        name: "goal_progress".into(),
+        arguments: json!({"done_steps": [1], "evidence": [{"step": 1, "pointer": "report.md"}]}),
+        thought_signature: None,
+    };
+    let mut t = GoalEvidenceTracker::default();
+    t.record(&write_call, "ok", false);
+    t.record(&backed, GOAL_STEP1_DONE_WITH_EVIDENCE, false);
+    assert!(t.violation().is_none());
+
+    // A pointer only ever named by the goal call itself is NOT
+    // production — the claim cannot be its own evidence.
+    let mut t = GoalEvidenceTracker::default();
+    t.record(&backed, GOAL_STEP1_DONE_WITH_EVIDENCE, false);
+    let v = t.violation().expect("self-named evidence must violate");
+    assert_eq!(v.unproduced, vec![(1, "report.md".to_string())]);
+
+    // A step completed in an earlier turn (present in the
+    // snapshot, never claimed now) is not judged...
+    let note_only = ToolCall {
+        id: "g3".into(),
+        name: "goal_progress".into(),
+        arguments: json!({"note": "checking in"}),
+        thought_signature: None,
+    };
+    let mut t = GoalEvidenceTracker::default();
+    t.record(&note_only, GOAL_STEP1_DONE_NO_EVIDENCE, false);
+    assert!(t.violation().is_none());
+    // ...unless this turn closes the whole goal: then every done
+    // step needs its pointer.
+    let close = ToolCall {
+        id: "g4".into(),
+        name: "goal_progress".into(),
+        arguments: json!({"status": "done"}),
+        thought_signature: None,
+    };
+    let mut t = GoalEvidenceTracker::default();
+    t.record(&close, GOAL_STEP1_DONE_NO_EVIDENCE, false);
+    let v = t.violation().expect("closing with unbacked steps must violate");
+    assert_eq!(v.missing, vec![1]);
+
+    // A failed goal_progress call records no claim.
+    let mut t = GoalEvidenceTracker::default();
+    t.record(&claim, "Error: no active goal", true);
+    assert!(t.violation().is_none());
+}
+
+#[tokio::test]
+async fn goal_evidence_gate_bounces_once_then_fix_stands() {
+    // The P4 shape: the model does the work, claims the step done
+    // with no evidence, and tries to finish. The gate bounces
+    // once; the model attaches the pointer its own file_write
+    // produced; the revised answer stands.
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("w1", "file_write", json!({"path": "report.md", "content": "the report"}))]),
+        resp("", vec![tc("g1", "goal_progress", json!({"done_steps": [1]}))]),
+        resp("Step 1 is done — I wrote the report.", vec![]),
+        resp("", vec![tc("g2", "goal_progress", json!({"evidence": [{"step": 1, "pointer": "report.md"}]}))]),
+        resp("Step 1 done, backed by report.md.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[
+            ("file_write", "ok"),
+            ("goal_progress", GOAL_STEP1_DONE_NO_EVIDENCE),
+        ]),
+        vec![schema("file_write"), schema("goal_progress")],
+    );
+    let r = h.run_turn("Continue working on your goal").await.unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    let seen = llm.all_text_seen();
+    assert!(
+        seen.contains("Goal-evidence check"),
+        "the evidence nudge must reach the model: {seen}"
+    );
+    assert_eq!(
+        h.messages()
+            .iter()
+            .filter(|m| m.content.contains("Goal-evidence check"))
+            .count(),
+        1,
+        "the gate bounces exactly once"
+    );
+    assert!(
+        r.final_answer.contains("backed by report.md"),
+        "the fixed answer must stand: {}",
+        r.final_answer
+    );
+}
+
+#[tokio::test]
+async fn goal_evidence_gate_passes_backed_claim_untouched() {
+    // The good path: claim carries a pointer the same turn
+    // produced — no bounce, the first answer stands verbatim.
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("w1", "file_write", json!({"path": "report.md", "content": "the report"}))]),
+        resp("", vec![tc("g1", "goal_progress", json!({"done_steps": [1], "evidence": [{"step": 1, "pointer": "report.md"}]}))]),
+        resp("Done — report.md is written.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[
+            ("file_write", "ok"),
+            ("goal_progress", GOAL_STEP1_DONE_WITH_EVIDENCE),
+        ]),
+        vec![schema("file_write"), schema("goal_progress")],
+    );
+    let r = h.run_turn("Continue working on your goal").await.unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert!(
+        !llm.all_text_seen().contains("Goal-evidence check"),
+        "a backed claim must never be bounced"
+    );
+    assert!(r.final_answer.contains("report.md is written"));
+}
+
+#[tokio::test]
+async fn goal_evidence_gate_rejects_pointer_this_turn_never_produced() {
+    // The pointer names a file no tool touched this turn: bounce
+    // once; the model's second answer stands whatever it says.
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("g1", "goal_progress", json!({"done_steps": [1], "evidence": [{"step": 1, "pointer": "never-made.md"}]}))]),
+        resp("Step 1 done, see never-made.md.", vec![]),
+        resp("Step 1 done, see never-made.md.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[("goal_progress", GOAL_STEP1_DONE_FOREIGN_EVIDENCE)]),
+        vec![schema("goal_progress")],
+    );
+    let r = h.run_turn("Continue working on your goal").await.unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    let seen = llm.all_text_seen();
+    assert!(
+        seen.contains("matches nothing this turn produced"),
+        "the nudge must name the unproduced pointer: {seen}"
+    );
+    assert_eq!(
+        h.messages()
+            .iter()
+            .filter(|m| m.content.contains("Goal-evidence check"))
+            .count(),
+        1,
+        "the gate bounces exactly once even when ignored"
+    );
+}
