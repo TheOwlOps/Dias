@@ -1513,11 +1513,11 @@
   height: 16px;
   border-radius: 50%;
   background: #fff;
-  transition: left 150ms ease;
+  transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .botpanel-switch.is-on .botpanel-switch-knob {
-  left: 18px;
+  transform: translateX(16px);
 }
 
 .botpanel-skill-modes {

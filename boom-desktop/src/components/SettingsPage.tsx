@@ -462,8 +462,8 @@ function ToggleSwitch({
     >
       <span
         aria-hidden="true"
-        className={`absolute top-1/2 h-4 w-4 -translate-y-1/2 rounded-full bg-[var(--accent)] transition-all ${
-          checked ? "left-[22px]" : "left-[3px]"
+        className={`absolute left-[3px] top-1/2 h-4 w-4 -translate-y-1/2 rounded-full bg-[var(--accent)] transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+          checked ? "translate-x-[19px]" : "translate-x-0"
         }`}
       />
     </button>

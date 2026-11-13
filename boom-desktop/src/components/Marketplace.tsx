@@ -473,6 +473,7 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
         )}
 
         <div className="min-h-0 flex-1 overflow-y-auto px-7 pb-7">
+         <div key={`${botsSegment}:${view.kind}`} className="view-switch-in">
           {botsSegment === "skills" && view.kind === "home" && <SkillsSection />}
 
           {botsSegment === "templates" && templates === null && (
@@ -674,6 +675,7 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
               )}
             </article>
           )}
+         </div>
         </div>
       </div>
 

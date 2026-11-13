@@ -372,8 +372,8 @@ export function McpServers({
                   }`}
                 >
                   <span
-                    className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${
-                      server.disabled ? "left-0.5" : "left-[22px]"
+                    className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+                      server.disabled ? "translate-x-0" : "translate-x-[20px]"
                     }`}
                   />
                 </button>
@@ -586,8 +586,8 @@ export function McpServers({
                           }`}
                         >
                           <span
-                            className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${
-                              tool.disabled ? "left-0.5" : "left-[22px]"
+                            className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+                              tool.disabled ? "translate-x-0" : "translate-x-[20px]"
                             }`}
                           />
                         </button>
