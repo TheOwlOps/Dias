@@ -220,6 +220,83 @@
   animation: anim-fade-out var(--motion-exit-sm) both;
 }
 
+/* ---------- motion wave 2 (2026-11-14): anchored pops, view swaps,
+ * whisper swaps ----------
+ * Same rules as the Phase-1 scale: transform + opacity only, enter-sm
+ * token, no bounce. Menus gain a slight scale so they feel attached to
+ * their trigger; the transform-origin names the trigger side. */
+
+@keyframes anim-menu-in-scale {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes anim-menu-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* dropdown anchored to the trigger's top-right (model pill menu). */
+.menu-pop-in-tr {
+  animation: anim-menu-in-scale var(--motion-enter-sm) both;
+  transform-origin: top right;
+}
+
+/* menu opening upward from a bottom-docked trigger (composer "+"). */
+.menu-pop-in-up {
+  animation: anim-menu-in-up var(--motion-enter-sm) both;
+  transform-origin: bottom left;
+}
+
+@keyframes anim-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* keyed view/content swap: chat <-> group, settings section bodies,
+ * dialog segment bodies. Pair with a React key on the swapped node so
+ * the animation replays exactly on the switch. */
+.view-switch-in {
+  animation: anim-view-in var(--motion-enter) both;
+}
+
+@keyframes anim-whisper-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* status-whisper state change: wrap the (separately shimmer-animated)
+ * text in this keyed span so a state change cross-fades/rises instead
+ * of swapping in place. */
+.whisper-swap {
+  display: inline-block;
+  animation: anim-whisper-in var(--motion-enter-sm) both;
+}
+
 /* ---------- reduced motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {
@@ -233,6 +310,10 @@
 
   .msg-appear,
   .menu-pop-in,
+  .menu-pop-in-tr,
+  .menu-pop-in-up,
+  .view-switch-in,
+  .whisper-swap,
   .dialog-pop-in,
   .dialog-pop-out,
   .fade-out,
