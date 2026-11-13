@@ -83,6 +83,10 @@ pub fn normalize_description(raw: &str) -> String {
     if one_line.chars().count() <= 60 && one_line.ends_with('.') {
         return one_line;
     }
+    if one_line.chars().count() <= 59 {
+        let base = one_line.trim_end_matches(['.', ',', ';', ':', ' ']);
+        return format!("{base}.");
+    }
     let mut cut: String = one_line.chars().take(59).collect();
     if let Some(pos) = cut.rfind(' ') {
         cut.truncate(pos);
