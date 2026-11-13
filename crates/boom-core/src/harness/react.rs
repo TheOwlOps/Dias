@@ -544,6 +544,424 @@ const TRANSCRIPT_GROUNDING_NUDGE: &str = "[System] Every youtube_transcript call
 /// the forced-synthesis call).
 const TRANSCRIPT_SYNTHESIS_NOTE: &str = "[System] Note for the final answer: every youtube_transcript call in this turn failed or returned no caption cues. The answer must NOT contain segment timestamps — none are grounded — and must state plainly that the transcript could not be obtained.";
 
+// ---------------------------------------------------------------------------
+// Research integrity (finding F2): cited means opened
+// ---------------------------------------------------------------------------
+
+/// Tools whose call marks the turn as web-research-active for the
+/// research-integrity gate: a search, or a page read of any kind.
+const SOURCE_SEARCH_TOOLS: &[&str] = &["web_search", "deep_research"];
+
+/// Tools that actually OPEN a page (or a batch of pages) and return
+/// its content. A `web_search` hit is deliberately NOT in this set:
+/// seeing a URL in search results is not reading the page — the
+/// exact gap behind Part B finding F2, where the B1 report cited
+/// the canonical caching page (surfaced by search / a deep-research
+/// bibliography) while the turn's fetched-URL list stayed empty and
+/// the caching section described a mechanism the page never states.
+const SOURCE_READ_TOOLS: &[&str] = &[
+    "web_fetch",
+    "web_scrape",
+    "web_map",
+    "web_crawl",
+    "web_crawl_result",
+    "http_get",
+    "http_post",
+    "browser_open",
+    "browser_snapshot",
+    "deep_research",
+];
+
+fn is_source_search_tool(name: &str) -> bool {
+    SOURCE_SEARCH_TOOLS.contains(&name)
+}
+
+fn is_source_read_tool(name: &str) -> bool {
+    SOURCE_READ_TOOLS.contains(&name)
+}
+
+/// Canonical form for comparing a cited URL against an opened one:
+/// lowercased, fragment dropped, trailing slashes dropped. Two
+/// URLs that differ only in those cosmetics are the same source;
+/// different paths or queries stay different sources.
+fn normalize_source_url(raw: &str) -> String {
+    let mut u = raw.trim().to_string();
+    if let Some(i) = u.find('#') {
+        u.truncate(i);
+    }
+    while u.len() > "https://".len() && u.ends_with('/') {
+        u.pop();
+    }
+    u.to_lowercase()
+}
+
+/// Every `http(s)://` URL appearing in `text`, in first-seen order
+/// (raw, unnormalized). Stops each URL at whitespace or a delimiter
+/// that cannot be part of a bare URL in prose/markdown, and trims
+/// trailing sentence punctuation.
+fn extract_urls_from_text(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &text[i..];
+        let scheme_len = if rest.starts_with("https://") {
+            8
+        } else if rest.starts_with("http://") {
+            7
+        } else {
+            i += rest.chars().next().map(char::len_utf8).unwrap_or(1);
+            continue;
+        };
+        let mut end = i + scheme_len;
+        while end < bytes.len() {
+            let c = text[end..].chars().next().unwrap();
+            if c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | '|' | '`') {
+                break;
+            }
+            end += c.len_utf8();
+        }
+        let raw = text[i..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        if raw.len() > scheme_len && !out.iter().any(|u| u == raw) {
+            out.push(raw.to_string());
+        }
+        i = end.max(i + scheme_len);
+    }
+    out
+}
+
+/// Collect the URLs a successful read-tool observation proves were
+/// opened: `url` / `final_url` values anywhere in a JSON-shaped
+/// observation (a scrape batch's per-page results, a crawl
+/// manifest's pages, a browser snapshot's current URL all nest
+/// them differently — the recursion keeps this shape-agnostic).
+fn collect_opened_urls_from_value(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, v) in map {
+                if key == "url" || key == "final_url" {
+                    if let Some(u) = v.as_str() {
+                        let u = u.trim();
+                        if u.starts_with("http://") || u.starts_with("https://") {
+                            out.push(u.to_string());
+                        }
+                    }
+                }
+                collect_opened_urls_from_value(v, out);
+            }
+        }
+        Value::Array(items) => {
+            for v in items {
+                collect_opened_urls_from_value(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The per-turn source ledger: which external sources this turn
+/// actually OPENED (fetched / scraped / browsed / read), as opposed
+/// to merely saw named in search results. Fed from the same outcome
+/// recording point as the transcript tracking above — every tool
+/// result passes through it — and read by the research-integrity
+/// gate at finalize time. The post-turn counterpart is the turn
+/// digest's `urls_fetched` (trajectory.rs), which is computed from
+/// the recorded steps and carries the same meaning.
+#[derive(Default)]
+struct SourceLedger {
+    /// Normalized URLs proved opened this turn, first-open order.
+    opened: Vec<String>,
+    /// Any web tool ran at all (search or read).
+    web_active: bool,
+    /// Any tool ran at all (distinguishes a local-only turn — file /
+    /// shell / code work — from a no-tool turn).
+    any_tool: bool,
+}
+
+impl SourceLedger {
+    fn record(&mut self, call: &ToolCall, observation: &str, is_error: bool) {
+        self.any_tool = true;
+        if is_source_search_tool(&call.name) {
+            self.web_active = true;
+        }
+        if is_source_read_tool(&call.name) {
+            self.web_active = true;
+        }
+        if is_error || !is_source_read_tool(&call.name) {
+            return;
+        }
+        let mut candidates: Vec<String> = Vec::new();
+        if let Some(u) = call.arguments.get("url").and_then(Value::as_str) {
+            candidates.push(u.to_string());
+        }
+        if let Some(urls) = call.arguments.get("urls").and_then(Value::as_array) {
+            for u in urls.iter().filter_map(Value::as_str) {
+                candidates.push(u.to_string());
+            }
+        }
+        if call.name == "deep_research" {
+            // The evidence pack's report text names exactly the
+            // sources the tool fetched and digested internally —
+            // those count as opened; a URL the pack never read
+            // cannot appear here.
+            candidates.extend(extract_urls_from_text(observation));
+        } else if let Ok(v) = serde_json::from_str::<Value>(observation) {
+            collect_opened_urls_from_value(&v, &mut candidates);
+        }
+        for raw in candidates {
+            let norm = normalize_source_url(&raw);
+            if (norm.starts_with("http://") || norm.starts_with("https://"))
+                && !self.opened.contains(&norm)
+            {
+                self.opened.push(norm);
+            }
+        }
+    }
+
+    fn has_opened(&self, normalized: &str) -> bool {
+        self.opened.contains(&normalized.to_string())
+    }
+
+    fn opened_is_empty(&self) -> bool {
+        self.opened.is_empty()
+    }
+
+    /// A turn that used tools but never touched the web (file /
+    /// shell / code work): its prose may legitimately quote URLs
+    /// from the local material it read, and the gate must not
+    /// bounce it — the no-bounce list in the F2 spec.
+    fn local_only(&self) -> bool {
+        self.any_tool && !self.web_active
+    }
+}
+
+/// Remove fenced code blocks and inline code spans: URLs inside
+/// code are data (endpoints, examples), not citations.
+fn strip_code_spans(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_fence = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    // Inline `code` spans.
+    let mut cleaned = String::with_capacity(out.len());
+    let mut in_span = false;
+    for c in out.chars() {
+        if c == '`' {
+            in_span = !in_span;
+            continue;
+        }
+        if !in_span {
+            cleaned.push(c);
+        }
+    }
+    cleaned
+}
+
+/// Normalized URLs cited in an answer's prose (code excluded).
+fn cited_urls_in_answer(answer: &str) -> Vec<String> {
+    let prose = strip_code_spans(answer);
+    let mut out: Vec<String> = Vec::new();
+    for raw in extract_urls_from_text(&prose) {
+        let norm = normalize_source_url(&raw);
+        if !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+/// Count bracket citation markers (`[1]`, `[23]`) in prose.
+fn count_bracket_citations(text: &str) -> usize {
+    let ch: Vec<char> = text.chars().collect();
+    let mut count = 0;
+    let mut i = 0;
+    while i < ch.len() {
+        if ch[i] == '[' {
+            let mut j = i + 1;
+            while j < ch.len() && ch[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > i + 1 && j < ch.len() && ch[j] == ']' {
+                count += 1;
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    count
+}
+
+/// Whether the prose carries a sources / references section header
+/// (a heading line, or a short label line ending in a colon).
+fn answer_has_sources_section(text: &str) -> bool {
+    const KEYS: &[&str] = &[
+        "sources",
+        "references",
+        "bibliography",
+        "nguồn tham khảo",
+        "tài liệu tham khảo",
+        "nguồn:",
+    ];
+    text.lines().any(|line| {
+        let l = line.trim().to_lowercase();
+        let heading = l.starts_with('#');
+        let label = l.ends_with(':') && l.chars().count() <= 60;
+        (heading || label) && KEYS.iter().any(|k| l.contains(k))
+    })
+}
+
+/// Phrases that label a claim as not verified — an answer carrying
+/// one has already taken the honest path the gate exists to force,
+/// for claims it does not attach a citation to.
+const UNVERIFIED_MARKERS: &[&str] = &[
+    "unverified",
+    "not verified",
+    "could not verify",
+    "couldn't verify",
+    "never opened",
+    "not opened",
+    "did not open",
+    "chưa kiểm chứng",
+    "chưa được kiểm chứng",
+    "chưa xác minh",
+    "chưa được xác minh",
+    "không thể kiểm chứng",
+    "chưa mở nguồn",
+];
+
+fn answer_labels_unverified(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    UNVERIFIED_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// Narrow phrases that attribute a factual claim to a specific
+/// external source (a spec / changelog / official page) without
+/// linking it. Kept deliberately specific — generic prose must
+/// never trip this.
+const SOURCE_ATTRIBUTION_PHRASES: &[&str] = &[
+    "according to the official",
+    "the official documentation",
+    "official docs state",
+    "the documentation states",
+    "the documentation says",
+    "the changelog states",
+    "the changelog shows",
+    "the specification defines",
+    "the spec defines",
+    "per the official documentation",
+    "as documented in the",
+    "theo tài liệu chính thức",
+    "trang chính thức cho biết",
+];
+
+fn answer_attributes_to_external_source(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    SOURCE_ATTRIBUTION_PHRASES.iter().any(|p| lower.contains(p))
+}
+
+/// Why the research-integrity gate is bouncing an answer.
+struct ResearchViolation {
+    /// Cited URLs (normalized) that were never opened this turn.
+    unopened: Vec<String>,
+    /// Citations exist (`[n]` markers / a sources section) but no
+    /// URL can be checked because none was opened at all.
+    bracket_only: bool,
+    /// The answer attributes claims to a specific external source
+    /// although nothing was opened this turn.
+    attributed: bool,
+}
+
+/// Judge one text (a final answer, or a deliverable file's content)
+/// against the turn's source ledger. `Some` = the text cites
+/// sources this turn never opened. Tight activation, mirroring
+/// the gate's spec: the text must carry citation form (a prose
+/// URL, bracket citations, a sources section) or — on a turn that
+/// did web research and opened nothing — attribute claims to a
+/// specific external source. Silent for local-only turns
+/// (file/shell/code work), for answers without citation form, for
+/// answers whose citations were all opened, and for un-cited
+/// claims the answer already labels unverified.
+fn research_violation_for_text(text: &str, ledger: &SourceLedger) -> Option<ResearchViolation> {
+    if ledger.local_only() {
+        return None;
+    }
+    let prose = strip_code_spans(text);
+    let cited = cited_urls_in_answer(text);
+    let unopened: Vec<String> = cited
+        .iter()
+        .filter(|u| !ledger.has_opened(u))
+        .cloned()
+        .collect();
+    if !unopened.is_empty() {
+        return Some(ResearchViolation { unopened, bracket_only: false, attributed: false });
+    }
+    if !cited.is_empty() {
+        return None; // every cited source was opened this turn
+    }
+    if ledger.opened_is_empty() && !answer_labels_unverified(&prose) {
+        let brackets = count_bracket_citations(&prose);
+        let section = answer_has_sources_section(&prose);
+        if brackets >= 2 || (brackets >= 1 && section) || section {
+            return Some(ResearchViolation {
+                unopened: Vec::new(),
+                bracket_only: true,
+                attributed: false,
+            });
+        }
+        if ledger.web_active && answer_attributes_to_external_source(&prose) {
+            return Some(ResearchViolation {
+                unopened: Vec::new(),
+                bracket_only: false,
+                attributed: true,
+            });
+        }
+    }
+    None
+}
+
+/// The bounce sent (once per turn) when the research-integrity
+/// gate fires: open the cited sources and revise, or drop the
+/// citations and label the claims unverified. The next answer
+/// after the bounce stands whatever it says.
+fn research_grounding_nudge(violation: &ResearchViolation) -> String {
+    if violation.bracket_only {
+        return "[System] Research-integrity check: your answer carries citations (bracket references or a sources list), but no source was opened in this turn — nothing was fetched or read, so those citations point at pages you never saw. Open the sources you cite now (web_fetch / web_scrape / browser_open) and revise any claim they do not support, or remove the citations and label the claims unverified (chưa kiểm chứng). The same rule applies to any deliverable file you wrote this turn. Then give your final answer."
+            .to_string();
+    }
+    if violation.attributed {
+        return "[System] Research-integrity check: your answer attributes factual claims to a specific external source, but no source was opened in this turn — nothing was fetched or read, so those claims come from memory, not from that source. Open the source now (web_fetch / web_scrape / browser_open) and revise any claim it does not support, or label the claims unverified (chưa kiểm chứng) and remove the attribution. The same rule applies to any deliverable file you wrote this turn. Then give your final answer."
+            .to_string();
+    }
+    let list = violation
+        .unopened
+        .iter()
+        .take(3)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = if violation.unopened.len() > 3 {
+        format!(" (and {} more)", violation.unopened.len() - 3)
+    } else {
+        String::new()
+    };
+    format!(
+        "[System] Research-integrity check: your answer cites source(s) you never opened in this turn: {list}{more}. Cited means opened: a link may only be cited for a page you actually fetched or read this turn — a search result, a snippet, or a bibliography entry you never opened is not a read source. Open each cited source now (web_fetch / web_scrape / browser_open) and revise any claim it does not support, or remove the citation and label the claim unverified (chưa kiểm chứng). The same rule applies to any deliverable file you wrote this turn. Then give your final answer."
+    )
+}
+
+/// The synthesis-path form of the research-integrity rule (no
+/// bounce is possible once tool turns run out).
+const RESEARCH_SYNTHESIS_NOTE: &str = "[System] Note for the final answer: research integrity — cite only sources actually opened in this turn (fetched, scraped, browsed or read). A claim whose source was never opened must be labelled unverified (chưa kiểm chứng) and must not carry that source's link as a citation.";
+
 /// The closing instruction for the forced final-synthesis call made
 /// when a turn runs out of tool turns.
 const FINAL_SYNTHESIS_NUDGE: &str = "[System] You have run out of tool turns. Write the final answer NOW from the tool results above — synthesize them into a real reply in the user's language. Never paste raw tool output (such as JSON) as your answer. If the results do not contain what was asked for, say honestly what you could and could not find.";
@@ -1114,6 +1532,12 @@ impl ReActLoop {
         let mut transcript_calls: usize = 0;
         let mut transcript_got_cues = false;
         let mut transcript_gate_fired = false;
+        // Research integrity (finding F2): the per-turn source
+        // ledger — which external sources this turn actually
+        // opened — and whether the integrity gate has already
+        // bounced once.
+        let mut source_ledger = SourceLedger::default();
+        let mut research_gate_fired = false;
         let mut tool_steps: usize = 0;
         let draft_threshold = (max_turns * 2 / 3).max(1);
         let mut trace: Vec<ReactStep> = Vec::new();
@@ -1326,6 +1750,34 @@ impl ReActLoop {
                     self.messages.push(Message::user(TRANSCRIPT_GROUNDING_NUDGE));
                     continue;
                 }
+                // Research-integrity gate (finding F2): the model
+                // is finishing an answer — or a deliverable file —
+                // that cites sources this turn never opened (the
+                // B1 shape: the report cited the canonical caching
+                // page, surfaced by search, while nothing was ever
+                // fetched and the mechanism described was wrong).
+                // Bounce ONCE to open the cited sources and revise,
+                // or to drop the citations and label the claims
+                // unverified; the next answer stands whatever it
+                // says. The deliverable file's content is judged by
+                // the same ledger at this same finalize point — no
+                // separate path (the N1 write-back below still owns
+                // landing the final text in the file).
+                if !research_gate_fired {
+                    let violation = research_violation_for_text(&resp.content, &source_ledger)
+                        .or_else(|| {
+                            deliverable_last_write.as_ref().and_then(|(_, content)| {
+                                research_violation_for_text(content, &source_ledger)
+                            })
+                        });
+                    if let Some(violation) = violation {
+                        research_gate_fired = true;
+                        self.messages.push(Message::assistant(&resp.content));
+                        self.messages
+                            .push(Message::user(&research_grounding_nudge(&violation)));
+                        continue;
+                    }
+                }
                 // Real phase: no more tools — the model is writing the final answer.
                 emit_phase(&self.shared.config.progress, TurnPhase::new("writing"));
                 final_text = resp.content.clone();
@@ -1498,6 +1950,11 @@ impl ReActLoop {
                         transcript_got_cues = true;
                     }
                 }
+                // Source ledger (finding F2): every tool result
+                // passes through here — record what this call
+                // actually opened, so the finalize-time integrity
+                // gate can judge the answer's citations against it.
+                source_ledger.record(&call, &observation, _is_error);
                 if let Some(file) = &deliverable {
                     if call.name == "file_write"
                         && !_is_error
@@ -1617,6 +2074,22 @@ impl ReActLoop {
                 // synthesis instruction.
                 if transcript_calls > 0 && !transcript_got_cues {
                     self.messages.push(Message::user(TRANSCRIPT_SYNTHESIS_NOTE));
+                }
+                // Research integrity, synthesis edition (F2): no
+                // bounce is possible once tool turns run out, so
+                // when the turn did web research but opened nothing
+                // — or the deliverable file already on disk cites
+                // sources never opened — the cite-only-what-was-
+                // opened rule rides along with the synthesis call.
+                let deliverable_violation = deliverable_last_write
+                    .as_ref()
+                    .and_then(|(_, content)| {
+                        research_violation_for_text(content, &source_ledger)
+                    });
+                if (source_ledger.web_active && source_ledger.opened_is_empty())
+                    || deliverable_violation.is_some()
+                {
+                    self.messages.push(Message::user(RESEARCH_SYNTHESIS_NOTE));
                 }
                 self.messages.push(Message::user(FINAL_SYNTHESIS_NUDGE));
                 watchdog.note("writing");

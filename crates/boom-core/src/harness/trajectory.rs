@@ -289,6 +289,15 @@ impl Trajectory {
                     if let Some(u) = args.get("url").and_then(Value::as_str) {
                         push_unique(&mut urls_fetched, u.trim(), MAX_DIGEST_PATHS);
                     }
+                    // Batch reads (`web_scrape`'s `urls`): every
+                    // entry was opened, so every entry belongs in
+                    // the digest — the same set the harness's
+                    // per-turn source ledger records live.
+                    if let Some(urls) = args.get("urls").and_then(Value::as_array) {
+                        for u in urls.iter().filter_map(Value::as_str) {
+                            push_unique(&mut urls_fetched, u.trim(), MAX_DIGEST_PATHS);
+                        }
+                    }
                 }
             }
             if errors.len() < MAX_DIGEST_ERRORS {

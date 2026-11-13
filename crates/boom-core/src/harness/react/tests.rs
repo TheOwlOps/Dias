@@ -2284,6 +2284,288 @@ async fn transcript_gate_never_blocks_a_grounded_answer() {
     assert!(r.final_answer.contains("01:05"));
 }
 
+// -- Part B finding F2: research-integrity gate (cited = opened) -----
+
+const F2_CACHING_URL: &str =
+    "https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching";
+const F2_SEARCH_HITS: &str = "{\"results\":[{\"title\":\"Caching — MCP specification\",\"url\":\"https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching\",\"desc\":\"ttlMs and cacheScope\"},{\"title\":\"Changelog\",\"url\":\"https://modelcontextprotocol.io/specification/2026-07-28/changelog\",\"desc\":\"what changed\"}]}";
+const F2_PAGE: &str = "{\"url\":\"https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching\",\"title\":\"Caching\",\"text\":\"Tool results carry ttlMs and cacheScope.\"}";
+
+#[test]
+fn research_ledger_and_violation_units() {
+    // URL normalization: fragments / trailing slash / case fold.
+    assert_eq!(
+        normalize_source_url("HTTPS://Example.COM/Page/#frag"),
+        "https://example.com/page"
+    );
+    assert_eq!(normalize_source_url("https://example.com/"), "https://example.com");
+    // Extraction skips code fences and inline code.
+    let answer = "See https://a.example/x and `https://b.example/y`\n```\nhttps://c.example/z\n```";
+    assert_eq!(cited_urls_in_answer(answer), vec!["https://a.example/x"]);
+    // A ledger fed only by a search has opened nothing.
+    let search_call = ToolCall {
+        id: "s".into(),
+        name: "web_search".into(),
+        arguments: json!({"query": "mcp caching"}),
+        thought_signature: None,
+    };
+    let mut ledger = SourceLedger::default();
+    ledger.record(&search_call, F2_SEARCH_HITS, false);
+    assert!(ledger.opened_is_empty(), "search hits are not opened sources");
+    assert!(ledger.web_active);
+    // The B1 miniature: cite the search-surfaced page, never opened.
+    let v = research_violation_for_text(
+        "Caching uses ttlMs. Source: https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching",
+        &ledger,
+    )
+    .expect("an unopened citation must violate");
+    assert_eq!(v.unopened, vec![F2_CACHING_URL]);
+    // A fetch of that exact page opens it; the citation then passes.
+    let fetch_call = ToolCall {
+        id: "f".into(),
+        name: "web_fetch".into(),
+        arguments: json!({"url": F2_CACHING_URL}),
+        thought_signature: None,
+    };
+    ledger.record(&fetch_call, F2_PAGE, false);
+    assert!(research_violation_for_text(
+        "Caching uses ttlMs. Source: https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching",
+        &ledger,
+    )
+    .is_none());
+    // A FAILED fetch opens nothing.
+    let mut failed = SourceLedger::default();
+    failed.record(&fetch_call, "Error: connection refused", true);
+    assert!(failed.opened_is_empty());
+    // No citation form at all: silent.
+    assert!(research_violation_for_text("Chào anh, hôm nay trời đẹp.", &ledger).is_none());
+    // Local-only turn (file work, no web): quoted URLs are exempt.
+    let read_call = ToolCall {
+        id: "r".into(),
+        name: "file_read".into(),
+        arguments: json!({"path": "README.md"}),
+        thought_signature: None,
+    };
+    let mut local = SourceLedger::default();
+    local.record(&read_call, "contents with https://example.com/docs inside", false);
+    assert!(local.local_only());
+    assert!(research_violation_for_text(
+        "The README points at https://example.com/docs for details.",
+        &local,
+    )
+    .is_none());
+    // Bracket citations with nothing opened violate; labelled
+    // unverified prose without citations does not.
+    let mut empty = SourceLedger::default();
+    empty.record(&search_call, F2_SEARCH_HITS, false);
+    assert!(research_violation_for_text("Fact one [1]. Fact two [2].", &empty)
+        .map(|v| v.bracket_only)
+        .unwrap_or(false));
+    assert!(research_violation_for_text(
+        "I could not verify this — it is unverified.",
+        &empty,
+    )
+    .is_none());
+}
+
+#[tokio::test]
+async fn research_gate_b1_shape_bounces_then_model_opens_source() {
+    // The F2 / B1 shape, staged: search surfaces the canonical
+    // caching page, the model never fetches it, then writes a
+    // mechanism description citing that page. The gate bounces
+    // once; the model opens the page and the revised answer —
+    // citing the now-opened source — stands.
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("s1", "web_search", json!({"query": "MCP spec caching ttlMs"}))]),
+        resp(
+            "Caching in the new spec works by unifying list_changed notifications over streams, per the caching page.\n\nSources:\n- https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching",
+            vec![],
+        ),
+        resp("", vec![tc("f1", "web_fetch", json!({"url": F2_CACHING_URL}))]),
+        resp(
+            "Caching: tool and resource list results carry ttlMs (how long a client may cache them) and cacheScope (who may see the cached entry), per https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching",
+            vec![],
+        ),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[("web_search", F2_SEARCH_HITS), ("web_fetch", F2_PAGE)]),
+        vec![schema("web_search"), schema("web_fetch")],
+    );
+    let r = h
+        .run_turn("Research how caching changed in the current MCP spec")
+        .await
+        .unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    let seen = llm.all_text_seen();
+    assert!(
+        seen.contains("you never opened in this turn"),
+        "the integrity nudge must reach the model: {seen}"
+    );
+    // Bounce count is read from the turn's final message list (one
+    // nudge message per bounce) — `all_text_seen` would recount the
+    // same nudge in every later LLM call's history.
+    assert_eq!(
+        h.messages()
+            .iter()
+            .filter(|m| m.content.contains("Research-integrity check"))
+            .count(),
+        1,
+        "the gate bounces exactly once"
+    );
+    assert!(
+        r.final_answer.contains("ttlMs"),
+        "the revised, source-opened answer must stand: {}",
+        r.final_answer
+    );
+}
+
+#[tokio::test]
+async fn research_gate_bounce_then_label_unverified_complies() {
+    // The other compliant path after a bounce: drop the citation
+    // and label the claim unverified — that answer stands.
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("s1", "web_search", json!({"query": "some current fact"}))]),
+        resp(
+            "The figure is 42, according to https://stats.example/report",
+            vec![],
+        ),
+        resp(
+            "The figure is reported as 42, but I could not open the source, so this is unverified (chưa kiểm chứng).",
+            vec![],
+        ),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[("web_search", F2_SEARCH_HITS)]),
+        vec![schema("web_search")],
+    );
+    let r = h.run_turn("Look up the current figure").await.unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert!(llm.all_text_seen().contains("you never opened in this turn"));
+    assert!(r.final_answer.contains("unverified"));
+}
+
+#[tokio::test]
+async fn research_gate_passes_when_cited_source_was_opened() {
+    // The good path stays untouched: fetch the page first, then
+    // cite it — no bounce, the first answer stands verbatim.
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("f1", "web_fetch", json!({"url": F2_CACHING_URL}))]),
+        resp(
+            "Caching uses ttlMs and cacheScope, per https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching",
+            vec![],
+        ),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[("web_fetch", F2_PAGE)]),
+        vec![schema("web_fetch")],
+    );
+    let r = h
+        .run_turn("How does caching work in the current MCP spec?")
+        .await
+        .unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert!(
+        !llm.all_text_seen().contains("Research-integrity check"),
+        "an opened citation must never be bounced"
+    );
+    assert!(r.final_answer.contains("ttlMs"));
+}
+
+#[tokio::test]
+async fn research_gate_silent_without_citations() {
+    // A research turn whose answer cites nothing is not the gate's
+    // business, and a plain chitchat answer is never touched.
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("s1", "web_search", json!({"query": "weather today"}))]),
+        resp("Trời hôm nay nắng, khoảng 31 độ vào buổi trưa.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[("web_search", F2_SEARCH_HITS)]),
+        vec![schema("web_search")],
+    );
+    let r = h.run_turn("Thời tiết hôm nay thế nào?").await.unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert!(!llm.all_text_seen().contains("Research-integrity check"));
+    assert!(r.final_answer.contains("nắng"));
+}
+
+#[tokio::test]
+async fn research_gate_never_bounces_twice() {
+    // The model ignores the bounce and repeats the same unopened
+    // citation: the second answer stands whatever it says (no
+    // hostage-taking, same discipline as the N1/N3 gates).
+    let bad = "The figure is 42, per https://stats.example/report";
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("s1", "web_search", json!({"query": "some current fact"}))]),
+        resp(bad, vec![]),
+        resp(bad, vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[("web_search", F2_SEARCH_HITS)]),
+        vec![schema("web_search")],
+    );
+    let r = h.run_turn("Look up the current figure").await.unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert_eq!(
+        h.messages()
+            .iter()
+            .filter(|m| m.content.contains("Research-integrity check"))
+            .count(),
+        1,
+        "exactly one bounce may fire"
+    );
+    assert_eq!(r.final_answer, bad, "the post-bounce answer stands as-is");
+}
+
+#[tokio::test]
+async fn research_gate_checks_deliverable_file_content() {
+    // The B1 deliverable shape: the chat answer is clean, but the
+    // report FILE cites a page the turn never opened. The same
+    // ledger check at the same finalize gate catches the file's
+    // content; the model rewrites the file without the citation.
+    let file_v1 = "# MCP caching report\n\nCaching works via list_changed streams.\n\nSource: https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching";
+    let file_v2 = "# MCP caching report\n\nCaching details could not be verified in this turn (unverified / chưa kiểm chứng): the canonical page was not opened.";
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("s1", "web_search", json!({"query": "MCP spec caching"}))]),
+        resp(
+            "",
+            vec![tc("w1", "file_write", json!({"path": "report.md", "content": file_v1}))],
+        ),
+        resp("Done — the report is in report.md.", vec![]),
+        resp(
+            "",
+            vec![tc("w2", "file_write", json!({"path": "report.md", "content": file_v2}))],
+        ),
+        resp("Done — report.md now labels the unverified part.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[("web_search", F2_SEARCH_HITS), ("file_write", "written")]),
+        vec![schema("web_search"), schema("file_write")],
+    );
+    let r = h
+        .run_turn("Research MCP caching and write the findings to report.md")
+        .await
+        .unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert!(
+        llm.all_text_seen().contains("you never opened in this turn"),
+        "the file's unopened citation must bounce the finish"
+    );
+    assert_eq!(r.final_answer, "Done — report.md now labels the unverified part.");
+    let writes: Vec<&ReactStep> = r
+        .steps
+        .iter()
+        .filter(|s| s.action.as_ref().map(|a| a.name.as_str()) == Some("file_write"))
+        .collect();
+    assert_eq!(writes.len(), 2, "original write + post-bounce rewrite expected");
+}
+
 #[async_trait]
 impl LlmClient for BgLongLlm {
     async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {
