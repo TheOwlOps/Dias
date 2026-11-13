@@ -752,6 +752,36 @@ struct StdioServer {
 }
 
 impl StdioServer {
+    /// Attach this server's own stderr tail to a connect-time error.
+    /// When a server dies during the handshake, the transport error
+    /// alone ("server closed stdout unexpectedly") tells the user
+    /// nothing, while the server's final stderr lines usually name
+    /// the exact cause (a missing API key, a missing directory, a
+    /// config error). The enriched error is what the install review
+    /// and the server status row surface, so the failure explains
+    /// itself instead of arriving as silence or a bare stack.
+    async fn with_stderr_context(&self, err: McpError) -> McpError {
+        // The drain task may lag the child's death by a few ms; give
+        // it a beat so the final lines are in the buffer.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let lines = self.stderr_log.snapshot();
+        let mut tail: Vec<&str> = lines
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .rev()
+            .take(3)
+            .collect();
+        if tail.is_empty() {
+            return err;
+        }
+        tail.reverse();
+        McpError::Other(format!(
+            "{err} — the server printed: {}",
+            tail.join(" | ")
+        ))
+    }
+
     /// Send one JSON-RPC request and wait for the matching `id`
     /// response, preserving a JSON-RPC error's code and `data`.
     /// Server notifications / unrelated messages are skipped. On a
@@ -1116,32 +1146,40 @@ async fn spawn_server_with_hint(
             let probe = srv
                 .rpc_full("server/discover", json!({}), DISCOVER_PROBE_TIMEOUT)
                 .await;
-            match judge_probe(probe)? {
-                ProbeVerdict::Modern(caps) => {
+            match judge_probe(probe) {
+                Ok(ProbeVerdict::Modern(caps)) => {
                     srv.server_capabilities = caps;
                     return Ok(srv);
                 }
-                ProbeVerdict::Unsupported(versions) => {
+                Ok(ProbeVerdict::Unsupported(versions)) => {
                     let _ = srv.child.kill().await;
                     return Err(unsupported_versions_error(&versions));
                 }
-                ProbeVerdict::Legacy => {
+                Ok(ProbeVerdict::Legacy) => {
                     srv.era = McpEra::Legacy;
                 }
+                Err(e) => return Err(srv.with_stderr_context(e).await),
             }
         }
     }
-    srv.rpc(
-        "initialize",
-        json!({
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "boom", "version": env!("CARGO_PKG_VERSION")},
-        }),
-        HANDSHAKE_TIMEOUT,
-    )
-    .await
-    .map_err(|e| McpError::Other(format!("mcp: initialize failed: {e}")))?;
+    if let Err(e) = srv
+        .rpc(
+            "initialize",
+            json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "boom", "version": env!("CARGO_PKG_VERSION")},
+            }),
+            HANDSHAKE_TIMEOUT,
+        )
+        .await
+    {
+        return Err(srv
+            .with_stderr_context(McpError::Other(format!(
+                "mcp: initialize failed: {e}"
+            )))
+            .await);
+    }
     srv.notify("notifications/initialized").await?;
     Ok(srv)
 }
@@ -2281,7 +2319,33 @@ async fn connect_any(cfg: &McpServerConfig, era_hint: EraHint) -> Result<ServerC
     } else if cfg.is_http() {
         connect_http_with_hint(cfg, era_hint).await.map(ServerConnection::Http)
     } else {
-        spawn_server_with_hint(cfg, era_hint).await.map(ServerConnection::Stdio)
+        spawn_server_with_hint(cfg, era_hint)
+            .await
+            .map(ServerConnection::Stdio)
+            .map_err(hint_stdio_first_run)
+    }
+}
+
+/// A stdio connect that died on a timeout — or on the closed pipe a
+/// killed-mid-download child leaves behind — most often means the
+/// first-run package download (npx/uvx fetching the server) is
+/// still in flight: the marketplace audit measured exactly this on
+/// large npm packages (first attempt dead at the handshake, retry
+/// fine once the cache was warm). Say so, with the fix step,
+/// instead of leaving a bare transport error. Skipped when the
+/// server's own stderr already explained the failure
+/// ([`StdioServer::with_stderr_context`]).
+fn hint_stdio_first_run(e: McpError) -> McpError {
+    let msg = e.to_string();
+    let looks_like_slow_start =
+        msg.contains("timeout") || msg.contains("closed stdout");
+    if looks_like_slow_start && !msg.contains("the server printed:") {
+        McpError::Other(format!(
+            "{msg} (if this is the server's first run, its package may still \
+             be downloading — wait a minute and try again)"
+        ))
+    } else {
+        e
     }
 }
 
@@ -5253,6 +5317,34 @@ for line in sys.stdin:
         };
         let report = validate_config(&dead_stdio).await;
         assert!(!report.ok, "dead stdio must be caught");
+    }
+
+    /// A stdio server that dies during the handshake explains
+    /// itself: the validation error must carry the server's own
+    /// stderr words (e.g. "YOUTUBE_API_KEY is required"), not just
+    /// the bare transport failure. Regression test for the
+    /// marketplace audit: catalog servers that exit at startup used
+    /// to surface only "server closed stdout unexpectedly".
+    #[tokio::test]
+    async fn validate_error_carries_server_stderr() {
+        let script = r#"python3 -c "
+import sys
+sys.stderr.write('FAKE_FATAL: DEMO_API_KEY is required, set it and retry\n')
+sys.stderr.flush()
+sys.exit(3)
+""#;
+        let cfg = McpServerConfig {
+            command: "sh".to_string(),
+            args: vec!["-c".to_string(), script.to_string()],
+            ..Default::default()
+        };
+        let report = validate_config(&cfg).await;
+        assert!(!report.ok, "dying server must fail validation");
+        let err = report.error.unwrap_or_default();
+        assert!(
+            err.contains("FAKE_FATAL: DEMO_API_KEY is required"),
+            "validation error must carry the server's stderr, got: {err}"
+        );
     }
 
     /// Full HTTP stack: manager → handshake → tools/list → tools/call,
