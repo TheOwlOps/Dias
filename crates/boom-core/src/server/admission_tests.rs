@@ -326,3 +326,29 @@ fn email_source_follows_the_channel_rules() {
         (Decision::Ignore, "not_on_allowlist")
     );
 }
+
+#[test]
+fn web_change_source_admits_unknown_sender_like_a_human() {
+    // The watch poll passes SenderKind::Unknown (a page has no
+    // sender kind); Auto must admit it exactly like the schedule
+    // source admits its owner.
+    let mut i = input(
+        AdmissionSource::RoutineWebChange,
+        SenderKind::Unknown,
+        AcceptMode::Auto,
+        EMPTY,
+        EMPTY,
+    );
+    i.channel = "web_change";
+    i.sender = Some("example.com");
+    assert_eq!(evaluate(&i).decision, Decision::Admit);
+    // Observe mode records instead of firing.
+    i.accept_mode = AcceptMode::Observe;
+    assert_eq!(
+        (evaluate(&i).decision, evaluate(&i).reason),
+        (Decision::Observe, "mode_observe")
+    );
+    // Off never fires.
+    i.accept_mode = AcceptMode::Off;
+    assert_eq!(evaluate(&i).decision, Decision::Ignore);
+}

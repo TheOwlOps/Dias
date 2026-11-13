@@ -10,7 +10,11 @@
 //! epoch seconds). A job may instead carry a `trigger`
 //! ([`CronTrigger`]) and NO schedule (`next_run_at` 0): it fires on
 //! channel messages / webhook calls / new matching mail, handled in
-//! `crate::server::routine_triggers`. API/tool surfaces must render
+//! `crate::server::routine_triggers`. The ONE exception is the
+//! `web_change` trigger, which carries BOTH a trigger and a
+//! schedule — the schedule is its page-check interval, and the
+//! scheduler still never claims the job as a timed prompt fire.
+//! API/tool surfaces must render
 //! jobs through [`job_view`] so a webhook trigger's stored
 //! `secret_hash` never leaves the file.
 //!
@@ -122,8 +126,8 @@ pub struct CronOutcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<String>,
     /// What fired this run: `"schedule"`, `"channel_message:<channel>"`,
-    /// `"webhook"` or `"email"` (event-triggered routines). Absent on
-    /// outcomes recorded before triggers existed.
+    /// `"webhook"`, `"email"` or `"web_change"` (event-triggered
+    /// routines). Absent on outcomes recorded before triggers existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_source: Option<String>,
     /// The durable ticket that drove this run (IDEA 1,
@@ -153,7 +157,9 @@ pub const TRIGGER_MIN_INTERVAL_SECS: i64 = 60;
 pub const TRIGGER_MAX_PER_HOUR: usize = 20;
 
 /// What fires an event-triggered job instead of a schedule. A job
-/// carries EITHER a `schedule` OR a `trigger`, never both.
+/// carries EITHER a `schedule` OR a `trigger`, never both — except
+/// [`CronTrigger::WebChange`], whose job carries a schedule AS WELL:
+/// the schedule is the check interval, not a prompt-fire clock.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CronTrigger {
@@ -207,6 +213,30 @@ pub enum CronTrigger {
         #[serde(default)]
         allow_bot_messages: bool,
     },
+    /// Fire when the content of a watched web page CHANGES. The
+    /// scheduler tick polls the page on the job's `schedule` (the
+    /// check interval — see the enum doc for the either/or
+    /// exception), extracts the page's main content the way
+    /// `web_scrape` does, and compares a hash against the persisted
+    /// snapshot (`server::routine_triggers::poll_web_change_triggers`).
+    /// The first successful check baselines silently; a later check
+    /// whose content differs fires ONE run whose prompt carries a
+    /// compact diff of what changed. Fetch failures and bot walls
+    /// never fire — they are recorded as the watch's status instead.
+    WebChange {
+        /// The page to watch (http/https URL).
+        url: String,
+        /// Compare only the page's main content region (the
+        /// `web_scrape` `only_main_content` scope) instead of the
+        /// whole converted page. Default true: navigation, ads and
+        /// footer churn should not read as "the page changed".
+        #[serde(default = "default_true")]
+        only_main_content: bool,
+    },
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Accept mode for event-triggered routines (IDEA 2, admission at
@@ -256,7 +286,10 @@ pub struct CronJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub prompt: String,
-    /// Absent for event-triggered jobs (they carry `trigger` instead).
+    /// Absent for event-triggered jobs (they carry `trigger`
+    /// instead) — EXCEPT `web_change` jobs, where the schedule is
+    /// the page-check interval (the job is still never claimed as
+    /// a timed prompt fire; see [`take_due_jobs_at`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<CronSchedule>,
     /// Event trigger; absent for plain scheduled jobs.
@@ -537,8 +570,36 @@ pub fn parse_schedule(v: &Value) -> Result<CronSchedule, ToolError> {
     }
 }
 
+/// Validate the URL of a `web_change` trigger: it must be an
+/// http/https URL with a non-empty host. Syntactic only — the
+/// SSRF guard runs again on every actual fetch (the shared
+/// `tools::http` fetcher), so a URL that passes here can still be
+/// refused at check time (private address, redirect to one, …),
+/// which the watcher records as a failed check, never a fire.
+/// Returns the trimmed URL to persist.
+pub fn validate_watch_url(raw: &str) -> Result<String, ToolError> {
+    let url = raw.trim();
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .ok_or_else(|| {
+            ToolError::InvalidArgs(format!(
+                "trigger.url must be an http:// or https:// URL, got '{raw}'"
+            ))
+        })?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit('@').next().unwrap_or("");
+    let host = host.split(':').next().unwrap_or("");
+    if host.is_empty() {
+        return Err(ToolError::InvalidArgs(format!(
+            "trigger.url must name a host, got '{raw}'"
+        )));
+    }
+    Ok(url.to_string())
+}
+
 /// Validate a `trigger` object (REST body / tool args) for the
-/// `channel_message` and `email` kinds. The `webhook` kind is
+/// `channel_message`, `email` and `web_change` kinds. The `webhook` kind is
 /// rejected here on purpose: webhook routines are created only
 /// through the desktop REST route, which generates the token +
 /// secret server-side — the secret must never travel through a
@@ -597,12 +658,29 @@ pub fn parse_trigger(v: &Value) -> Result<CronTrigger, ToolError> {
                     .unwrap_or(false),
             })
         }
+        Some("web_change") => {
+            let url = obj
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ToolError::InvalidArgs("trigger.url is required".into())
+                })?;
+            Ok(CronTrigger::WebChange {
+                url: validate_watch_url(url)?,
+                only_main_content: obj
+                    .get("only_main_content")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+            })
+        }
         Some("webhook") => Err(ToolError::InvalidArgs(
             "webhook triggers are created from the desktop Routines panel only              (the server generates the webhook secret there, so it never passes              through a tool call)"
                 .into(),
         )),
         _ => Err(ToolError::InvalidArgs(
-            "trigger.kind must be 'channel_message', 'email' or 'webhook'".into(),
+            "trigger.kind must be 'channel_message', 'email', 'webhook' or 'web_change'".into(),
         )),
     }
 }
@@ -726,6 +804,89 @@ pub fn add_triggered_job_at(
         now,
         true,
     )
+}
+
+/// Create a `web_change` job: the ONLY job shape carrying both a
+/// trigger and a schedule (the schedule is the page-check
+/// interval). The first check is due immediately (`next_run_at`
+/// rewound to `now`) so the baseline snapshot lands on the next
+/// scheduler tick instead of a full interval later; subsequent
+/// checks are advanced by the watcher itself
+/// ([`mark_web_checked_at`]).
+pub fn add_web_change_job_at(
+    home: &Path,
+    bot_id: &str,
+    name: Option<&str>,
+    prompt: &str,
+    schedule: CronSchedule,
+    trigger: CronTrigger,
+    deliver_to: Option<&str>,
+    now: i64,
+) -> Result<CronJob, ToolError> {
+    if !matches!(trigger, CronTrigger::WebChange { .. }) {
+        return Err(ToolError::InvalidArgs(
+            "add_web_change_job_at requires a web_change trigger".into(),
+        ));
+    }
+    let job = add_job_inner(
+        home,
+        bot_id,
+        name,
+        prompt,
+        Some(schedule),
+        Some(trigger),
+        deliver_to,
+        now,
+        true,
+    )?;
+    set_next_run_at(home, &job.id, now).map(|updated| updated.unwrap_or(job))
+}
+
+/// Set one job's `next_run_at` in place (the web-change check
+/// clock), under the usual file-lock discipline. Returns the
+/// updated job, or `None` when no such job exists.
+fn set_next_run_at(
+    home: &Path,
+    job_id: &str,
+    next_run_at: i64,
+) -> Result<Option<CronJob>, ToolError> {
+    let _guard = FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let path = home.join("crons.json");
+    let mut jobs = load_jobs_at(&path);
+    let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) else {
+        return Ok(None);
+    };
+    job.next_run_at = next_run_at;
+    let updated = job.clone();
+    save_jobs_at(&path, &jobs)?;
+    Ok(Some(updated))
+}
+
+/// Advance a web-change job's check clock after the watcher ran a
+/// check at `now`: `next_run_at` becomes the next slot of the job's
+/// schedule after `now` (missed checks collapse, like missed
+/// runs). `last_run_at` is deliberately untouched — a check is not
+/// a run; only a fired change records an outcome. Returns the
+/// updated job, or `None` when the job vanished (deleted between
+/// the poll's read and this write — the check is simply dropped).
+pub fn mark_web_checked_at(
+    home: &Path,
+    job_id: &str,
+    now: i64,
+) -> Result<Option<CronJob>, ToolError> {
+    let _guard = FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let path = home.join("crons.json");
+    let mut jobs = load_jobs_at(&path);
+    let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) else {
+        return Ok(None);
+    };
+    let Some(schedule) = job.schedule.clone() else {
+        return Ok(Some(job.clone()));
+    };
+    job.next_run_at = next_run_after(&schedule, now);
+    let updated = job.clone();
+    save_jobs_at(&path, &jobs)?;
+    Ok(Some(updated))
 }
 
 /// Create a job that lands PAUSED — the Marketplace install path
@@ -961,6 +1122,13 @@ pub fn take_due_jobs_at(path: &Path, now: i64) -> Result<Vec<CronJob>, ToolError
         let Some(schedule) = job.schedule.clone() else {
             continue;
         };
+        // Web-change jobs DO carry a schedule (their check
+        // interval) and a live `next_run_at`, but a due slot means
+        // "check the page", never "fire the prompt": the checks —
+        // and any fire — run from `server::routine_triggers`.
+        if matches!(job.trigger, Some(CronTrigger::WebChange { .. })) {
+            continue;
+        }
         // Paused jobs are NOT claimed and their `next_run_at` is
         // left untouched: on resume the missed-run collapse in
         // `next_run_after` (recomputed from *now* at claim time)
@@ -1129,6 +1297,11 @@ impl Tool for CronAdd {
          \"subject_contains\":?,\"allow_bot_messages\":false} to fire when NEW mail matching \
          the filters arrives in the owner's connected Gmail mailbox (same rate limits; \
          mail from the mailbox's own address is excluded unless allow_bot_messages). \
+         Or pass {\"kind\":\"web_change\",\"url\":\"https://...\",\"only_main_content\":true} \
+         TOGETHER with a `schedule`: the page is then checked on that schedule and the \
+         job fires only when its content actually changes — the first check silently \
+         records the baseline, and each later fire's prompt carries a diff of what \
+         changed (same rate limits). \
          Webhook triggers cannot be created here — desktop only. \
          Use for reminders, periodic checks and digests a bot should do \
          on its own. The bot must already exist. Missed runs collapse: if the server was \
@@ -1179,9 +1352,9 @@ impl Tool for CronAdd {
                 },
                 "trigger": {
                     "type": "object",
-                    "description": "Event trigger INSTEAD of schedule (channel_message or email kind; webhook triggers are desktop-only)",
+                    "description": "Event trigger INSTEAD of schedule (channel_message or email kind; webhook triggers are desktop-only). A web_change trigger is the exception: pass it TOGETHER with a schedule, which becomes its page-check interval",
                     "properties": {
-                        "kind": { "type": "string", "enum": ["channel_message", "email", "webhook"] },
+                        "kind": { "type": "string", "enum": ["channel_message", "email", "webhook", "web_change"] },
                         "channel": { "type": "string", "description": "Channel id, e.g. 'telegram' (required for channel_message)" },
                         "chat_id": { "type": "string", "description": "Only fire for this chat (optional)" },
                         "sender": { "type": "string", "description": "Only fire for this sender (optional)" },
@@ -1189,7 +1362,9 @@ impl Tool for CronAdd {
                         "account": { "type": "string", "description": "Email kind: only fire when the connected Gmail mailbox is this account (optional)" },
                         "from_contains": { "type": "string", "description": "Email kind: only fire when the From header contains this (case-insensitive, optional)" },
                         "subject_contains": { "type": "string", "description": "Email kind: only fire when the Subject contains this (case-insensitive, optional)" },
-                        "allow_bot_messages": { "type": "boolean", "description": "Also fire on bot-originated messages / self-sent mail (default false)" }
+                        "allow_bot_messages": { "type": "boolean", "description": "Also fire on bot-originated messages / self-sent mail (default false)" },
+                        "url": { "type": "string", "description": "Web_change kind: the http(s) page URL to watch for content changes (required for web_change)" },
+                        "only_main_content": { "type": "boolean", "description": "Web_change kind: compare only the page's main content region (default true)" }
                     },
                     "required": ["kind"]
                 }
@@ -1209,6 +1384,13 @@ impl Tool for CronAdd {
         let job = match (trigger_raw, schedule_raw) {
             (Some(trigger_v), None) => {
                 let trigger = parse_trigger(trigger_v)?;
+                if matches!(trigger, CronTrigger::WebChange { .. }) {
+                    return Err(ToolError::InvalidArgs(
+                        "a web_change trigger also needs a 'schedule' — it sets \
+                         how often the page is checked for changes"
+                            .into(),
+                    ));
+                }
                 add_triggered_job_at(
                     &boom_home_dir(),
                     &bot_id,
@@ -1219,10 +1401,29 @@ impl Tool for CronAdd {
                     now_epoch(),
                 )?
             }
-            (Some(_), Some(_)) => {
-                return Err(ToolError::InvalidArgs(
-                    "pass either 'schedule' or 'trigger', not both".into(),
-                ));
+            (Some(trigger_v), Some(schedule_v)) => {
+                // The one both-fields shape: a web_change trigger,
+                // whose schedule is the page-check interval.
+                let trigger = parse_trigger(trigger_v)?;
+                if !matches!(trigger, CronTrigger::WebChange { .. }) {
+                    return Err(ToolError::InvalidArgs(
+                        "pass either 'schedule' or 'trigger', not both (the only \
+                         exception is a web_change trigger, which takes a \
+                         schedule as its check interval)"
+                            .into(),
+                    ));
+                }
+                let schedule = parse_schedule(schedule_v)?;
+                add_web_change_job_at(
+                    &boom_home_dir(),
+                    &bot_id,
+                    None,
+                    prompt.trim(),
+                    schedule,
+                    trigger,
+                    deliver_to,
+                    now_epoch(),
+                )?
             }
             (None, Some(schedule_v)) => {
                 let schedule = parse_schedule(schedule_v)?;
@@ -1334,7 +1535,9 @@ impl Tool for RoutineDraftTool {
          creating a live job with cron_add. Arguments mirror cron_add: a \
          `prompt` plus either a `schedule` ({\"kind\":\"every_minutes\"|\"daily_at\"|\
          \"weekly_at\", …}, same rules — minimum 5-minute interval) or a \
-         `trigger` of kind `channel_message` or `email`. Webhook triggers cannot be \
+         `trigger` of kind `channel_message` or `email`. A `web_change` trigger \
+         ({\"kind\":\"web_change\",\"url\":\"https://...\"}) is drafted TOGETHER with a \
+         schedule — the schedule is the page-check interval. Webhook triggers cannot be \
          drafted: their secret is generated when the owner saves the routine. \
          Optional `name` and `deliver_to` (\"<channel>:<chat_id>\") carry over \
          to the saved routine. At most 10 drafts per bot; drafts never expire."
@@ -1386,9 +1589,9 @@ impl Tool for RoutineDraftTool {
                 },
                 "trigger": {
                     "type": "object",
-                    "description": "Event trigger INSTEAD of schedule (channel_message or email kind; webhook triggers are generated when the owner saves)",
+                    "description": "Event trigger INSTEAD of schedule (channel_message or email kind; webhook triggers are generated when the owner saves). A web_change trigger is drafted TOGETHER with a schedule (its check interval)",
                     "properties": {
-                        "kind": { "type": "string", "enum": ["channel_message", "email"] },
+                        "kind": { "type": "string", "enum": ["channel_message", "email", "web_change"] },
                         "channel": { "type": "string", "description": "Channel id, e.g. 'telegram' (required for channel_message)" },
                         "chat_id": { "type": "string", "description": "Only fire for this chat (optional)" },
                         "sender": { "type": "string", "description": "Only fire for this sender (optional)" },
@@ -1396,7 +1599,9 @@ impl Tool for RoutineDraftTool {
                         "account": { "type": "string", "description": "Email kind: only fire when the connected Gmail mailbox is this account (optional)" },
                         "from_contains": { "type": "string", "description": "Email kind: only fire when the From header contains this (case-insensitive, optional)" },
                         "subject_contains": { "type": "string", "description": "Email kind: only fire when the Subject contains this (case-insensitive, optional)" },
-                        "allow_bot_messages": { "type": "boolean", "description": "Also fire on bot-originated messages / self-sent mail (default false)" }
+                        "allow_bot_messages": { "type": "boolean", "description": "Also fire on bot-originated messages / self-sent mail (default false)" },
+                        "url": { "type": "string", "description": "Web_change kind: the http(s) page URL to watch (required for web_change)" },
+                        "only_main_content": { "type": "boolean", "description": "Web_change kind: compare only the page's main content region (default true)" }
                     },
                     "required": ["kind"]
                 }
@@ -1427,11 +1632,28 @@ impl Tool for RoutineDraftTool {
         let trigger_raw = args.get("trigger").filter(|v| !v.is_null());
         let schedule_raw = args.get("schedule").filter(|v| !v.is_null());
         let (schedule, trigger) = match (trigger_raw, schedule_raw) {
-            (Some(trigger_v), None) => (None, Some(parse_trigger(trigger_v)?)),
-            (Some(_), Some(_)) => {
-                return Err(ToolError::InvalidArgs(
-                    "pass either 'schedule' or 'trigger', not both".into(),
-                ));
+            (Some(trigger_v), None) => {
+                let trigger = parse_trigger(trigger_v)?;
+                if matches!(trigger, CronTrigger::WebChange { .. }) {
+                    return Err(ToolError::InvalidArgs(
+                        "a web_change trigger also needs a 'schedule' — it sets \
+                         how often the page is checked for changes"
+                            .into(),
+                    ));
+                }
+                (None, Some(trigger))
+            }
+            (Some(trigger_v), Some(schedule_v)) => {
+                let trigger = parse_trigger(trigger_v)?;
+                if !matches!(trigger, CronTrigger::WebChange { .. }) {
+                    return Err(ToolError::InvalidArgs(
+                        "pass either 'schedule' or 'trigger', not both (the only \
+                         exception is a web_change trigger, which takes a \
+                         schedule as its check interval)"
+                            .into(),
+                    ));
+                }
+                (Some(parse_schedule(schedule_v)?), Some(trigger))
             }
             (None, Some(schedule_v)) => (Some(parse_schedule(schedule_v)?), None),
             (None, None) => {

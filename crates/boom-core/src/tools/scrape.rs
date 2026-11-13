@@ -876,6 +876,143 @@ async fn scrape_one(
     Ok(out)
 }
 
+/// The outcome of one web-change watch fetch: either the page's
+/// converted content, or an honest failure (refused fetch, bot
+/// wall, robots disallow, unusable body). A failure is NEVER page
+/// content — the watcher records it as the watch's status and
+/// does not fire (see `server::routine_triggers`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum WatchFetch {
+    Content {
+        markdown: String,
+        final_url: String,
+    },
+    Failed(String),
+}
+
+/// Fetch one page for the web-change watcher: the STATIC scrape
+/// path only — the same SSRF-guarded fetcher and the same
+/// HTML→Markdown conversion as [`scrape_one`] (`only_main` picks
+/// the comparison scope, exactly like `web_scrape`), plus the
+/// crawl discipline of honoring robots.txt. Deliberately NO
+/// browser escalation: a background poll has no calling bot whose
+/// browser it could borrow, and a wall must surface as a failed
+/// check, never as rendered content. PDF targets are read through
+/// the same text extractor as the scrape PDF path.
+pub(crate) async fn fetch_watch_content(url: &str, only_main: bool, timeout: u64) -> WatchFetch {
+    // robots.txt first: a Disallow covering this path means do
+    // not fetch the page at all. An unreachable or non-2xx
+    // robots.txt is not a refusal (the crawl convention).
+    if let Some(origin) = super::crawl::origin_of(url) {
+        let robots_url = format!("{origin}/robots.txt");
+        if let Ok(r) = fetch_url("GET", &robots_url, &HashMap::new(), None, timeout).await {
+            if (200..300).contains(&r.status)
+                && !super::crawl::Robots::parse(&r.body).allowed(url)
+            {
+                return WatchFetch::Failed(format!(
+                    "robots.txt at {origin} disallows watching {url}"
+                ));
+            }
+        }
+    }
+    // PDF targets go through the byte fetcher + text extractor,
+    // like `scrape_pdf` (minus its browser escalation).
+    if url_path_looks_pdf(url) {
+        return fetch_watch_pdf(url, timeout).await;
+    }
+    let fetched = match fetch_url("GET", url, &HashMap::new(), None, timeout).await {
+        Ok(f) => f,
+        Err(e) => return WatchFetch::Failed(format!("fetch failed: {e}")),
+    };
+    if fetched.status == 401 || fetched.status == 403 {
+        return WatchFetch::Failed(format!(
+            "fetch refused with status {} (possible bot wall)",
+            fetched.status
+        ));
+    }
+    if !(200..300).contains(&fetched.status) {
+        return WatchFetch::Failed(format!(
+            "fetch returned status {}",
+            fetched.status
+        ));
+    }
+    let content_type = fetched
+        .headers
+        .get("content-type")
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    if content_type.contains("application/pdf") || fetched.body.starts_with("%PDF-") {
+        return fetch_watch_pdf(url, timeout).await;
+    }
+    let is_html = fetched
+        .headers
+        .get("content-type")
+        .map(|ct| ct.contains("html"))
+        .unwrap_or(true);
+    let markdown = if is_html {
+        html_to_markdown(&fetched.body, &fetched.final_url, only_main)
+    } else {
+        fetched.body.clone()
+    };
+    // JavaScript shell / wall interstitial on a 2xx: the static
+    // conversion came back thin while the raw page is script-heavy
+    // or carries a wall marker (the shared `web_fetch` heuristic).
+    // That thin text is not the page's content and must never
+    // become a watch snapshot.
+    if is_html && fetch_looks_walled(fetched.status, &fetched.body, markdown.chars().count()) {
+        return WatchFetch::Failed(
+            "page looks like a JavaScript shell or bot wall; the static fetch cannot read it"
+                .to_string(),
+        );
+    }
+    if markdown.trim().is_empty() {
+        return WatchFetch::Failed("page extraction produced no content".to_string());
+    }
+    WatchFetch::Content {
+        markdown,
+        final_url: fetched.final_url,
+    }
+}
+
+/// The PDF half of [`fetch_watch_content`]: download the bytes
+/// (same cap as the scrape PDF path) and extract the text layer.
+/// Extraction failures (encrypted, corrupt, no text layer) are
+/// failed checks, never empty content.
+async fn fetch_watch_pdf(url: &str, timeout: u64) -> WatchFetch {
+    let fetched = match fetch_url_bytes("GET", url, &HashMap::new(), None, timeout, PDF_DOWNLOAD_CAP)
+        .await
+    {
+        Ok(f) => f,
+        Err(e) => return WatchFetch::Failed(format!("fetch failed: {e}")),
+    };
+    if fetched.status == 401 || fetched.status == 403 {
+        return WatchFetch::Failed(format!(
+            "fetch refused with status {} (possible bot wall)",
+            fetched.status
+        ));
+    }
+    if !(200..300).contains(&fetched.status) {
+        return WatchFetch::Failed(format!(
+            "fetch returned status {}",
+            fetched.status
+        ));
+    }
+    if fetched.truncated {
+        return WatchFetch::Failed(format!(
+            "the PDF is larger than Boom's {} MB watch download cap",
+            PDF_DOWNLOAD_CAP / (1024 * 1024)
+        ));
+    }
+    match super::knowledge::pdf_extract(&fetched.bytes) {
+        Ok(extraction) if !extraction.text.trim().is_empty() => WatchFetch::Content {
+            markdown: extraction.text,
+            final_url: fetched.final_url,
+        },
+        Ok(_) => WatchFetch::Failed("the PDF has no extractable text layer".to_string()),
+        Err(e) => WatchFetch::Failed(format!("PDF extraction failed: {e}")),
+    }
+}
+
 /// Run structured extraction over one finished scrape result and
 /// attach the validated `json` + `extraction` provenance fields.
 /// The content source is the result's own markdown (preferred) or

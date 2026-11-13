@@ -40,7 +40,7 @@ async fn fetch_with_ua(u: String, t: u64) -> Result<Fetched, ToolError> {
 }
 
 /// scheme://authority (lowercased) of a URL.
-fn origin_of(url: &str) -> Option<String> {
+pub(crate) fn origin_of(url: &str) -> Option<String> {
     let scheme_end = url.find("://")?;
     let after = &url[scheme_end + 3..];
     let auth_end = after.find(['/', '?', '#']).unwrap_or(after.len());

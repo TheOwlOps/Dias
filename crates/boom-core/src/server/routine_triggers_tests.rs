@@ -1358,7 +1358,7 @@ async fn rest_create_email_triggered_routine() {
     let origin: &[(&str, &str)] = &[
         ("origin", "tauri://localhost"),
         ("content-type", "application/json"),
-        ("authorization", "Bearer <redacted>"),
+        ("authorization", "Bearer test-token-routines"),
     ];
     let (status, body) = call(
         test_router(),
@@ -1389,4 +1389,192 @@ async fn rest_create_email_triggered_routine() {
     assert_eq!(status, StatusCode::OK);
     let v: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["crons"][0]["trigger"]["kind"], "email");
+}
+
+// -- web-change trigger --------------------------------------------------------
+
+use crate::tools::scrape::WatchFetch;
+
+fn watch_content(markdown: &str, url: &str) -> WatchFetch {
+    WatchFetch::Content {
+        markdown: markdown.to_string(),
+        final_url: url.to_string(),
+    }
+}
+
+#[test]
+fn watch_url_host_extracts_bare_host() {
+    assert_eq!(
+        watch_url_host("https://User@News.Example.com:8443/a/b?x=1"),
+        Some("news.example.com".to_string())
+    );
+    assert_eq!(
+        watch_url_host("http://example.com/"),
+        Some("example.com".to_string())
+    );
+    assert_eq!(watch_url_host("ftp://example.com/"), None);
+    assert_eq!(watch_url_host("https:///path-only"), None);
+}
+
+#[test]
+fn diff_snapshots_reports_added_and_removed_lines() {
+    let old = "title\nprice: 10\nfooter";
+    let new = "title\nprice: 12\nnew badge\nfooter";
+    let diff = diff_snapshots(old, new);
+    assert_eq!(diff.removed_total, 1);
+    assert_eq!(diff.added_total, 2);
+    assert_eq!(diff.removed_excerpt, vec!["price: 10".to_string()]);
+    assert_eq!(
+        diff.added_excerpt,
+        vec!["price: 12".to_string(), "new badge".to_string()]
+    );
+    assert!(!diff.input_truncated);
+    // Identical inputs diff to nothing.
+    let same = diff_snapshots(old, old);
+    assert_eq!(same.removed_total, 0);
+    assert_eq!(same.added_total, 0);
+}
+
+#[test]
+fn web_watch_first_check_baselines_silently_then_unchanged() {
+    let url = "https://example.com/news";
+    let page = watch_content("# News\nprice: 10", url);
+    // First successful check: baseline, never a fire.
+    let (decision, state) = evaluate_watch_check(None, &page, url, 1_000);
+    assert_eq!(decision, WatchDecision::Baseline);
+    assert_eq!(state.last_status, "baseline");
+    assert!(state.content_hash.is_some());
+    assert_eq!(state.snapshot.as_deref(), Some("# News\nprice: 10"));
+    // The very same content again: unchanged — still no fire.
+    let (decision, state) = evaluate_watch_check(Some(&state), &page, url, 2_000);
+    assert_eq!(decision, WatchDecision::Unchanged);
+    assert_eq!(state.last_status, "unchanged");
+    assert_eq!(state.last_checked_at, 2_000);
+}
+
+#[test]
+fn web_watch_change_fires_once_with_a_diff() {
+    let url = "https://example.com/news";
+    let v1 = watch_content("# News\nprice: 10\nfooter", url);
+    let (_, state) = evaluate_watch_check(None, &v1, url, 1_000);
+    // The page changes: exactly one Changed decision, carrying a
+    // readable diff and the new hash.
+    let v2 = watch_content("# News\nprice: 12\nfooter", url);
+    let (decision, state) = evaluate_watch_check(Some(&state), &v2, url, 2_000);
+    let WatchDecision::Changed {
+        diff_payload,
+        new_hash,
+    } = decision
+    else {
+        panic!("expected Changed, got {decision:?}");
+    };
+    assert!(diff_payload.contains("- price: 10"), "payload: {diff_payload}");
+    assert!(diff_payload.contains("+ price: 12"), "payload: {diff_payload}");
+    assert_eq!(state.content_hash.as_deref(), Some(new_hash.as_str()));
+    assert_eq!(state.last_changed_at, Some(2_000));
+    // Re-checking the SAME new content (the state advanced) does
+    // not fire again.
+    let (decision, _) = evaluate_watch_check(Some(&state), &v2, url, 3_000);
+    assert_eq!(decision, WatchDecision::Unchanged);
+}
+
+#[test]
+fn web_watch_failed_fetch_never_fires_and_preserves_snapshot() {
+    let url = "https://example.com/news";
+    let v1 = watch_content("# News\nprice: 10", url);
+    let (_, state) = evaluate_watch_check(None, &v1, url, 1_000);
+    let baseline_hash = state.content_hash.clone();
+    // A wall / outage: Failed decision, snapshot + hash untouched.
+    let failed = WatchFetch::Failed("fetch refused with status 403 (possible bot wall)".to_string());
+    let (decision, state) = evaluate_watch_check(Some(&state), &failed, url, 2_000);
+    assert!(matches!(decision, WatchDecision::Failed(_)));
+    assert_eq!(state.last_status, "error");
+    assert_eq!(state.content_hash, baseline_hash);
+    assert_eq!(state.snapshot.as_deref(), Some("# News\nprice: 10"));
+    // Recovery with the SAME content as the baseline: unchanged,
+    // no spurious "changed" fire for the error gap.
+    let (decision, state) = evaluate_watch_check(Some(&state), &v1, url, 3_000);
+    assert_eq!(decision, WatchDecision::Unchanged);
+    // And a genuinely new page after the gap still fires.
+    let v2 = watch_content("# News\nprice: 99", url);
+    let (decision, _) = evaluate_watch_check(Some(&state), &v2, url, 4_000);
+    assert!(matches!(decision, WatchDecision::Changed { .. }));
+}
+
+#[test]
+fn web_watch_state_survives_store_reload() {
+    let home = tmp_home("web-persist");
+    let path = home.join("routine_trigger_state.json");
+    let t0 = 1_700_000_000;
+    let watch = WebWatchState {
+        content_hash: Some("abc123".to_string()),
+        snapshot: Some("# News".to_string()),
+        snapshot_truncated: false,
+        last_checked_at: t0,
+        last_status: "baseline".to_string(),
+        last_error: None,
+        last_changed_at: None,
+    };
+    let store = TriggerStateStore::load(path.clone(), t0);
+    store.set_web_watch("job_w", watch.clone());
+    drop(store);
+    // "Restart": a fresh store over the same file sees the watch.
+    let store2 = TriggerStateStore::load(path.clone(), t0);
+    assert_eq!(store2.web_watch("job_w"), Some(watch));
+    // Reconciliation drops watches of deleted jobs.
+    store2.reconcile_jobs(&HashSet::from(["job_other".to_string()]));
+    assert!(store2.web_watch("job_w").is_none());
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn rest_create_web_change_routine() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tmp_home("rest-web");
+    seed_bot(&home, "bot_web_rest");
+    let _home = set_home(&home);
+    let origin: &[(&str, &str)] = &[
+        ("origin", "tauri://localhost"),
+        ("content-type", "application/json"),
+        ("authorization", "Bearer test-token-routines"),
+    ];
+    // trigger + schedule together: the web_change shape.
+    let (status, body) = call(
+        test_router(),
+        "POST",
+        "/api/bots/bot_web_rest/crons",
+        origin,
+        r#"{"name":"Price watch","prompt":"summarize the change","schedule":{"kind":"every_minutes","minutes":30},"trigger":{"kind":"web_change","url":"https://example.com/prices","only_main_content":true}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["cron"]["trigger"]["kind"], "web_change");
+    assert_eq!(v["cron"]["trigger"]["url"], "https://example.com/prices");
+    assert_eq!(v["cron"]["trigger"]["only_main_content"], true);
+    assert_eq!(v["cron"]["schedule"]["kind"], "every_minutes");
+    assert_eq!(v["cron"]["schedule"]["minutes"], 30);
+    assert_eq!(v["cron"]["rate_limit"]["max_per_hour"], 20);
+    // A web_change trigger WITHOUT a schedule is rejected (no
+    // check interval = the watch could never run).
+    let (status, _) = call(
+        test_router(),
+        "POST",
+        "/api/bots/bot_web_rest/crons",
+        origin,
+        r#"{"prompt":"x","trigger":{"kind":"web_change","url":"https://example.com/prices"}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // And both-fields stays rejected for the other trigger kinds.
+    let (status, _) = call(
+        test_router(),
+        "POST",
+        "/api/bots/bot_web_rest/crons",
+        origin,
+        r#"{"prompt":"x","schedule":{"kind":"every_minutes","minutes":30},"trigger":{"kind":"email"}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

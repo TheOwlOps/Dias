@@ -172,6 +172,15 @@ pub fn routine_email_ticket_id(job_id: &str, message_id: &str) -> String {
     ticket_id(&format!("remail|{job_id}|{message_id}"))
 }
 
+/// Deterministic id for a web-change-triggered routine fire: one
+/// ticket per (job, detected content hash) — if the same change
+/// is re-detected (e.g. the watch state persisted but the fire's
+/// intake was lost in a crash) it intakes the same ticket and
+/// never double-fires.
+pub fn routine_web_change_ticket_id(job_id: &str, content_hash: &str) -> String {
+    ticket_id(&format!("rweb|{job_id}|{content_hash}"))
+}
+
 /// Id for an owner test-run fire (Wave 3). The `unique_key` is
 /// random per click, so a test-run ticket NEVER dedupes against a
 /// real fire (or another test-run).
@@ -187,6 +196,7 @@ pub enum TicketKind {
     RoutineChannel,
     RoutineWebhook,
     RoutineEmail,
+    RoutineWebChange,
     /// Owner-initiated test-run of a routine (Wave 3): same fire
     /// path and outcome recording as a real fire, keyed by a
     /// per-click unique key so it never dedupes.
@@ -474,6 +484,33 @@ impl NewTicket {
             sender,
             job_id: Some(job_id.to_string()),
             trigger_source: Some("email".to_string()),
+            msg: None,
+            prompt: Some(prompt),
+        }
+    }
+
+    /// Web-change fire: the watcher detected a new content hash
+    /// for the job's page. `sender` carries the page's host (the
+    /// admission record's identity for the change). The ticket id
+    /// keys on the content hash, so re-detecting the same change
+    /// dedupes instead of double-firing.
+    pub fn routine_web_change(
+        bot_id: &str,
+        job_id: &str,
+        content_hash: &str,
+        host: Option<String>,
+        prompt: String,
+    ) -> Self {
+        Self {
+            id: routine_web_change_ticket_id(job_id, content_hash),
+            kind: TicketKind::RoutineWebChange,
+            bot_id: bot_id.to_string(),
+            session_id: format!("cron_{job_id}"),
+            channel: Some("web_change".to_string()),
+            chat_id: None,
+            sender: host,
+            job_id: Some(job_id.to_string()),
+            trigger_source: Some("web_change".to_string()),
             msg: None,
             prompt: Some(prompt),
         }
@@ -1430,6 +1467,7 @@ async fn redrive(state: &super::state::AppState, ticket: Ticket) {
         | TicketKind::RoutineChannel
         | TicketKind::RoutineWebhook
         | TicketKind::RoutineEmail
+        | TicketKind::RoutineWebChange
         | TicketKind::RoutineTest => {
             // Send-retry for a routine whose turn already produced
             // the reply but whose delivery failed.

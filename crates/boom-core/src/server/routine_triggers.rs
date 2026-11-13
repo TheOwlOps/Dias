@@ -17,12 +17,21 @@
 //!   scheduler's tick: it polls the owner's connected Gmail mailbox
 //!   and fires jobs whose filters match NEW mail, behind a per-job
 //!   watermark so each message fires at most once.
+//! * **Web change** — [`poll_web_change_triggers`] runs on the
+//!   same tick: for each `web_change` job whose check interval
+//!   (the job's schedule) is due, it fetches the watched page,
+//!   hashes the extracted content and compares against the
+//!   persisted snapshot. The first check baselines silently; only
+//!   a real content change fires, with a compact diff as payload.
+//!   Fetch failures and bot walls are recorded as the watch's
+//!   status and never fire.
 //!
 //! All sources pass the per-job rate guard first: at most one fire
 //! per [`TRIGGER_MIN_INTERVAL_SECS`] and at most
 //! [`TRIGGER_MAX_PER_HOUR`] fires per rolling hour. Excess fires are
-//! DROPPED (never queued) and logged. The guard's windows AND the
-//! email watermarks persist in `$BOOM_HOME/routine_trigger_state.json`
+//! DROPPED (never queued) and logged. The guard's windows, the
+//! email watermarks AND the web-watch snapshots persist in
+//! `$BOOM_HOME/routine_trigger_state.json`
 //! (see [`TriggerStateStore`]), so a server restart no longer resets
 //! the burst counters or replays already-seen mail; loading the file
 //! reconciles it (stale window entries pruned, state for deleted
@@ -74,6 +83,53 @@ pub struct EmailWatermark {
     pub seen_ids: Vec<String>,
 }
 
+/// Per-job web-change watch state: the last snapshot extracted
+/// from the watched page, when it was checked and how the check
+/// ended. A watch with `content_hash: None` has not baselined yet
+/// (no successful check so far).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebWatchState {
+    /// sha256 hex of the FULL extracted text of the last
+    /// successful check. Change detection compares hashes, so it
+    /// is exact even when the stored snapshot text is capped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+    /// The extracted text the hash was computed over, capped at
+    /// [`WEB_SNAPSHOT_CAP_CHARS`] chars — the diff baseline for
+    /// the next detected change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
+    /// The stored snapshot was cut at the cap (detection is still
+    /// exact; only the diff is prefix-scoped, and the fire
+    /// payload says so).
+    #[serde(default)]
+    pub snapshot_truncated: bool,
+    /// Epoch seconds of the last completed check (any outcome).
+    pub last_checked_at: i64,
+    /// `"baseline"` | `"unchanged"` | `"changed"` | `"error"`.
+    pub last_status: String,
+    /// The fetch failure reason when `last_status` is `"error"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// Epoch seconds of the last detected change, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_changed_at: Option<i64>,
+}
+
+impl WebWatchState {
+    fn fresh(now: i64) -> Self {
+        Self {
+            content_hash: None,
+            snapshot: None,
+            snapshot_truncated: false,
+            last_checked_at: now,
+            last_status: String::new(),
+            last_error: None,
+            last_changed_at: None,
+        }
+    }
+}
+
 /// The on-disk shape of `routine_trigger_state.json`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct TriggerStateFile {
@@ -84,10 +140,14 @@ struct TriggerStateFile {
     /// job_id → email watermark.
     #[serde(default)]
     email_watermarks: HashMap<String, EmailWatermark>,
+    /// job_id → web-change watch state.
+    #[serde(default)]
+    web_watches: HashMap<String, WebWatchState>,
 }
 
 /// Store for the trigger runtime state that must survive restarts:
-/// the rate guard's burst windows and the email watermarks. One
+/// the rate guard's burst windows, the email watermarks and the
+/// web-watch snapshots. One
 /// file, one lock, atomic saves (tmp + rename, the `crons.json`
 /// discipline); a torn file is quarantined aside and state starts
 /// empty rather than crashing the trigger paths.
@@ -131,10 +191,14 @@ impl TriggerStateStore {
             return;
         }
         let mut file = self.lock();
-        let before = file.rate_windows.len() + file.email_watermarks.len();
+        let total = |f: &TriggerStateFile| {
+            f.rate_windows.len() + f.email_watermarks.len() + f.web_watches.len()
+        };
+        let before = total(&file);
         file.rate_windows.retain(|id, _| job_ids.contains(id));
         file.email_watermarks.retain(|id, _| job_ids.contains(id));
-        if file.rate_windows.len() + file.email_watermarks.len() != before {
+        file.web_watches.retain(|id, _| job_ids.contains(id));
+        if total(&file) != before {
             let _ = self.save(&file);
         }
     }
@@ -191,6 +255,16 @@ impl TriggerStateStore {
     fn set_email_watermark(&self, job_id: &str, watermark: EmailWatermark) {
         let mut file = self.lock();
         file.email_watermarks.insert(job_id.to_string(), watermark);
+        let _ = self.save(&file);
+    }
+
+    fn web_watch(&self, job_id: &str) -> Option<WebWatchState> {
+        self.lock().web_watches.get(job_id).cloned()
+    }
+
+    fn set_web_watch(&self, job_id: &str, watch: WebWatchState) {
+        let mut file = self.lock();
+        file.web_watches.insert(job_id.to_string(), watch);
         let _ = self.save(&file);
     }
 }
@@ -449,7 +523,9 @@ pub fn on_channel_message(
                     allow_bot_messages,
                     ..
                 } => (sender.as_deref(), *allow_bot_messages),
-                CronTrigger::Webhook { .. } | CronTrigger::Email { .. } => {
+                CronTrigger::Webhook { .. }
+                | CronTrigger::Email { .. }
+                | CronTrigger::WebChange { .. } => {
                     unreachable!("matcher only matches channel")
                 }
             };
@@ -1071,6 +1147,404 @@ async fn fire_email_match(
     let job = job.clone();
     tokio::spawn(async move {
         super::cron::fire_event(&state, &job, prompt, "email".to_string(), ticket).await;
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Web-change trigger
+// ---------------------------------------------------------------------------
+
+/// Per-request timeout for one watch fetch (robots.txt + page).
+const WEB_FETCH_TIMEOUT_SECS: u64 = 30;
+/// Stored snapshot cap, in chars. Detection hashes the FULL
+/// extracted text, so the cap only scopes the diff baseline.
+pub const WEB_SNAPSHOT_CAP_CHARS: usize = 32_000;
+/// Lines fed to the diff per side at most (the DP is quadratic in
+/// line count; real page markdown is far below this).
+const WEB_DIFF_MAX_LINES: usize = 1_500;
+/// Diff excerpt lines shown per side in the fire payload.
+const WEB_DIFF_EXCERPT_LINES: usize = 25;
+/// Diff excerpt per-line char cap in the fire payload.
+const WEB_DIFF_LINE_CHARS: usize = 200;
+
+/// The host of a watch URL (no scheme, userinfo or port) — the
+/// identity admission records for a detected change.
+pub fn watch_url_host(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next().unwrap_or("");
+    let host = host.split(':').next().unwrap_or("");
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_lowercase())
+    }
+}
+
+/// Cap an extracted text for snapshot storage; the bool reports
+/// the cut. The content hash is always computed over the FULL
+/// text (see [`evaluate_watch_check`]).
+fn cap_snapshot(text: &str) -> (String, bool) {
+    if text.chars().count() > WEB_SNAPSHOT_CAP_CHARS {
+        (
+            text.chars().take(WEB_SNAPSHOT_CAP_CHARS).collect(),
+            true,
+        )
+    } else {
+        (text.to_string(), false)
+    }
+}
+
+/// A line-based diff between two snapshots, as counts plus capped
+/// excerpts for the fire payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentDiff {
+    pub removed_total: usize,
+    pub added_total: usize,
+    pub removed_excerpt: Vec<String>,
+    pub added_excerpt: Vec<String>,
+    /// One side had more lines than the diff input cap — the diff
+    /// covers only the first [`WEB_DIFF_MAX_LINES`] lines per side.
+    pub input_truncated: bool,
+}
+
+/// Line diff via LCS over the two texts' lines (each side capped
+/// at [`WEB_DIFF_MAX_LINES`] lines first). Removed = lines only in
+/// `old`, added = lines only in `new`, both in document order.
+pub fn diff_snapshots(old: &str, new: &str) -> ContentDiff {
+    let old_all: Vec<&str> = old.lines().collect();
+    let new_all: Vec<&str> = new.lines().collect();
+    let input_truncated =
+        old_all.len() > WEB_DIFF_MAX_LINES || new_all.len() > WEB_DIFF_MAX_LINES;
+    let old_lines = &old_all[..old_all.len().min(WEB_DIFF_MAX_LINES)];
+    let new_lines = &new_all[..new_all.len().min(WEB_DIFF_MAX_LINES)];
+    let (n, m) = (old_lines.len(), new_lines.len());
+    // lengths[i][j] = LCS length of old_lines[i..] and new_lines[j..].
+    let mut lengths = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            lengths[i][j] = if old_lines[i] == new_lines[j] {
+                lengths[i + 1][j + 1] + 1
+            } else {
+                lengths[i + 1][j].max(lengths[i][j + 1])
+            };
+        }
+    }
+    let mut removed: Vec<String> = Vec::new();
+    let mut added: Vec<String> = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < n && j < m {
+        if old_lines[i] == new_lines[j] {
+            i += 1;
+            j += 1;
+        } else if lengths[i + 1][j] >= lengths[i][j + 1] {
+            removed.push(old_lines[i].to_string());
+            i += 1;
+        } else {
+            added.push(new_lines[j].to_string());
+            j += 1;
+        }
+    }
+    removed.extend(old_lines[i..].iter().map(|s| s.to_string()));
+    added.extend(new_lines[j..].iter().map(|s| s.to_string()));
+    let excerpt = |lines: &[String]| -> Vec<String> {
+        lines
+            .iter()
+            .take(WEB_DIFF_EXCERPT_LINES)
+            .map(|l| truncate_chars(l, WEB_DIFF_LINE_CHARS))
+            .collect()
+    };
+    ContentDiff {
+        removed_total: removed.len(),
+        added_total: added.len(),
+        removed_excerpt: excerpt(&removed),
+        added_excerpt: excerpt(&added),
+        input_truncated,
+    }
+}
+
+/// What one watch check decided.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchDecision {
+    /// First successful check: snapshot stored, never fires.
+    Baseline,
+    /// Content hash unchanged: nothing to do.
+    Unchanged,
+    /// Content changed: fire with this payload fragment and the
+    /// new content hash (the fire ticket keys on it).
+    Changed { diff_payload: String, new_hash: String },
+    /// The fetch failed: recorded as status, never fires.
+    Failed(String),
+}
+
+/// The pure watch step: given the persisted state and one fetch
+/// outcome, decide what happens and compute the new state to
+/// persist. The caller fires on `Changed` (after admission + the
+/// rate guard); the state advances in EVERY case — an observed /
+/// ignored / rate-dropped change is consumed, exactly like the
+/// other trigger sources consume their events.
+pub fn evaluate_watch_check(
+    prev: Option<&WebWatchState>,
+    fetched: &crate::tools::scrape::WatchFetch,
+    url: &str,
+    now: i64,
+) -> (WatchDecision, WebWatchState) {
+    use crate::tools::scrape::WatchFetch;
+    let mut state = prev.cloned().unwrap_or_else(|| WebWatchState::fresh(now));
+    state.last_checked_at = now;
+    match fetched {
+        WatchFetch::Failed(reason) => {
+            state.last_status = "error".to_string();
+            state.last_error = Some(reason.clone());
+            (WatchDecision::Failed(reason.clone()), state)
+        }
+        WatchFetch::Content { markdown, final_url } => {
+            let new_hash = sha256_hex(markdown.as_bytes());
+            let (snapshot, truncated) = cap_snapshot(markdown);
+            state.last_error = None;
+            match prev.and_then(|p| p.content_hash.as_deref()) {
+                None => {
+                    state.content_hash = Some(new_hash);
+                    state.snapshot = Some(snapshot);
+                    state.snapshot_truncated = truncated;
+                    state.last_status = "baseline".to_string();
+                    (WatchDecision::Baseline, state)
+                }
+                Some(old_hash) if old_hash == new_hash => {
+                    state.last_status = "unchanged".to_string();
+                    (WatchDecision::Unchanged, state)
+                }
+                Some(_) => {
+                    let old_snapshot = prev
+                        .and_then(|p| p.snapshot.clone())
+                        .unwrap_or_default();
+                    let diff = diff_snapshots(&old_snapshot, &snapshot);
+                    let mut payload = format!(
+                        "[The watched page changed: {url}]\n\
+                         {added} line(s) added, {removed} line(s) removed \
+                         since the last check.",
+                        added = diff.added_total,
+                        removed = diff.removed_total,
+                    );
+                    if state.snapshot_truncated
+                        || prev.map(|p| p.snapshot_truncated).unwrap_or(false)
+                        || diff.input_truncated
+                    {
+                        payload.push_str(
+                            "\n(The comparison covers the stored snapshot's \
+                             first part; the change itself was detected exactly.)",
+                        );
+                    }
+                    if final_url != url {
+                        payload.push_str(&format!("\n(Final URL after redirects: {final_url})"));
+                    }
+                    if !diff.removed_excerpt.is_empty() {
+                        payload.push_str("\n--- removed ---");
+                        for line in &diff.removed_excerpt {
+                            payload.push_str(&format!("\n- {line}"));
+                        }
+                    }
+                    if !diff.added_excerpt.is_empty() {
+                        payload.push_str("\n--- added ---");
+                        for line in &diff.added_excerpt {
+                            payload.push_str(&format!("\n+ {line}"));
+                        }
+                    }
+                    state.content_hash = Some(new_hash.clone());
+                    state.snapshot = Some(snapshot);
+                    state.snapshot_truncated = truncated;
+                    state.last_status = "changed".to_string();
+                    state.last_changed_at = Some(now);
+                    (
+                        WatchDecision::Changed {
+                            diff_payload: payload,
+                            new_hash,
+                        },
+                        state,
+                    )
+                }
+            }
+        }
+    }
+}
+
+static WEB_POLL_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// One web-change poll, run on the cron scheduler's tick (see
+/// `server::cron`). Every due `web_change` job is checked once;
+/// the poll refuses to overlap a still-running previous poll (a
+/// slow site must not stack fetches).
+pub async fn poll_web_change_triggers(state: &AppState) {
+    if WEB_POLL_RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    poll_web_change_triggers_inner(state).await;
+    WEB_POLL_RUNNING.store(false, Ordering::SeqCst);
+}
+
+async fn poll_web_change_triggers_inner(state: &AppState) {
+    let now = now_epoch();
+    let jobs: Vec<CronJob> = cron_tools::list_jobs_at(&boom_home_dir(), None)
+        .into_iter()
+        .filter(|j| {
+            j.enabled
+                && !j.paused
+                && matches!(j.trigger, Some(CronTrigger::WebChange { .. }))
+                && j.schedule.is_some()
+                && j.next_run_at <= now
+        })
+        .collect();
+    if jobs.is_empty() {
+        return;
+    }
+    let store = trigger_state_store();
+    for job in &jobs {
+        check_one_watch(state, &store, job, now).await;
+    }
+}
+
+/// Run one due check: advance the check clock, fetch, decide,
+/// persist, and fire on a real change. The clock advances FIRST —
+/// whatever happens below, this slot is consumed, so a slow or
+/// failing fetch can never re-enter on the next tick and missed
+/// checks collapse like missed runs.
+async fn check_one_watch(
+    state: &AppState,
+    store: &Arc<TriggerStateStore>,
+    job: &CronJob,
+    now: i64,
+) {
+    let Some(CronTrigger::WebChange {
+        url,
+        only_main_content,
+    }) = &job.trigger
+    else {
+        return;
+    };
+    if let Err(e) = cron_tools::mark_web_checked_at(&boom_home_dir(), &job.id, now) {
+        state.api_log(format!(
+            "routine trigger: job {} web check clock advance failed: {e}",
+            job.id
+        ));
+    }
+    let Some(bot) = state.storage.get_bot(&job.bot_id) else {
+        return;
+    };
+    let fetched =
+        crate::tools::scrape::fetch_watch_content(url, *only_main_content, WEB_FETCH_TIMEOUT_SECS)
+            .await;
+    let prev = store.web_watch(&job.id);
+    let (decision, new_state) = evaluate_watch_check(prev.as_ref(), &fetched, url, now);
+    // Fetch failures log on TRANSITION only: a dead URL would
+    // otherwise spam every check interval forever.
+    let was_error = prev.as_ref().map(|p| p.last_status.as_str()) == Some("error");
+    store.set_web_watch(&job.id, new_state);
+    match decision {
+        WatchDecision::Baseline => {
+            state.api_log(format!(
+                "routine trigger: job {} web watch baselined for {url} \
+                 (the first check never fires)",
+                job.id
+            ));
+        }
+        WatchDecision::Unchanged => {}
+        WatchDecision::Failed(reason) => {
+            if !was_error {
+                state.api_log(format!(
+                    "routine trigger: job {} web check failed for {url}: {reason}",
+                    job.id
+                ));
+            }
+        }
+        WatchDecision::Changed {
+            diff_payload,
+            new_hash,
+        } => {
+            fire_web_change(state, job, &bot, url, &new_hash, &diff_payload).await;
+        }
+    }
+}
+
+/// Admission → rate guard → fire for ONE detected change. The
+/// watch state has already advanced past the change (consumed,
+/// never queued — the other sources' semantics), so every exit
+/// here is final for this change.
+async fn fire_web_change(
+    state: &AppState,
+    job: &CronJob,
+    bot: &crate::server::state::Bot,
+    url: &str,
+    new_hash: &str,
+    diff_payload: &str,
+) {
+    let host = watch_url_host(url);
+    {
+        use super::admission::{
+            evaluate, make_record, record_decision, AdmissionInput, AdmissionSource, Decision,
+            SenderKind,
+        };
+        let v = evaluate(&AdmissionInput {
+            source: AdmissionSource::RoutineWebChange,
+            channel: "web_change",
+            sender: host.as_deref(),
+            // A web page is not a person and not a bot message:
+            // no sender-kind rule applies; the accept mode and
+            // any owner allowlist for the host decide.
+            sender_kind: SenderKind::Unknown,
+            accept_mode: job.accept_mode,
+            bot_allowlist: &bot.sender_allowlist,
+            channel_allowlist: &[],
+            exact_sender_filter: None,
+            allow_bot_messages: false,
+        });
+        record_decision(&make_record(
+            AdmissionSource::RoutineWebChange,
+            &job.bot_id,
+            "web_change",
+            None,
+            host.as_deref(),
+            SenderKind::Unknown,
+            &v,
+            Some(&job.id),
+            super::tickets::routine_web_change_ticket_id(&job.id, new_hash),
+        ));
+        if v.decision != Decision::Admit {
+            state.api_log(format!(
+                "routine trigger: job {} {} by admission ({})",
+                job.id,
+                v.decision.as_str(),
+                v.reason
+            ));
+            return;
+        }
+    }
+    if !global_guard().try_record(&job.id, now_epoch()) {
+        state.api_log(format!(
+            "routine trigger: job {} web-change fire dropped — rate limit \
+             (min {TRIGGER_MIN_INTERVAL_SECS}s between fires, \
+             max {TRIGGER_MAX_PER_HOUR}/hour)",
+            job.id
+        ));
+        return;
+    }
+    state.api_log(format!(
+        "routine trigger: job {} fired by web change at {url}",
+        job.id
+    ));
+    let prompt = format!("{}\n\n{}", job.prompt, diff_payload);
+    let ticket = super::tickets::NewTicket::routine_web_change(
+        &job.bot_id,
+        &job.id,
+        new_hash,
+        host,
+        prompt.clone(),
+    );
+    let state = state.clone();
+    let job = job.clone();
+    tokio::spawn(async move {
+        super::cron::fire_event(&state, &job, prompt, "web_change".to_string(), ticket).await;
     });
 }
 

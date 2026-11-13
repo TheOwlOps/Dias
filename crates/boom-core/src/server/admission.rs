@@ -1,7 +1,7 @@
 //! Authorization at intake (IDEA 2): ONE shared admission evaluator
 //! for every proactive / externally-triggered source of bot work —
 //! routine channel-message triggers, routine webhooks, routine
-//! email triggers, and direct
+//! email triggers, routine web-change triggers, and direct
 //! channel messages to a bound bot. Design:
 //! `~/workspace/boom-ts-bridges/intake-auth/DESIGN.md`.
 //!
@@ -118,6 +118,7 @@ pub enum AdmissionSource {
     RoutineChannel,
     RoutineWebhook,
     RoutineEmail,
+    RoutineWebChange,
     ChannelMessage,
 }
 
@@ -127,6 +128,7 @@ impl AdmissionSource {
             AdmissionSource::RoutineChannel => "routine_channel",
             AdmissionSource::RoutineWebhook => "routine_webhook",
             AdmissionSource::RoutineEmail => "routine_email",
+            AdmissionSource::RoutineWebChange => "routine_web_change",
             AdmissionSource::ChannelMessage => "channel_message",
         }
     }

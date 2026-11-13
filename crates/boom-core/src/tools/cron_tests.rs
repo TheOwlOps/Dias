@@ -1327,3 +1327,120 @@ fn save_quarantines_unparseable_existing_crons_file() {
     assert_eq!(asides.len(), 1, "expected exactly one quarantined file in {home:?}");
     assert_eq!(std::fs::read_to_string(asides[0].path()).unwrap(), torn);
 }
+
+// -- web_change trigger --------------------------------------------------------
+
+#[test]
+fn parse_trigger_web_change_validates_the_url() {
+    let t = parse_trigger(&serde_json::json!({
+        "kind": "web_change",
+        "url": "https://example.com/prices",
+    }))
+    .unwrap();
+    assert_eq!(
+        t,
+        CronTrigger::WebChange {
+            url: "https://example.com/prices".to_string(),
+            only_main_content: true,
+        },
+        "only_main_content defaults to true"
+    );
+    let t = parse_trigger(&serde_json::json!({
+        "kind": "web_change",
+        "url": "http://example.com/x",
+        "only_main_content": false,
+    }))
+    .unwrap();
+    assert_eq!(
+        t,
+        CronTrigger::WebChange {
+            url: "http://example.com/x".to_string(),
+            only_main_content: false,
+        }
+    );
+    // Missing URL, wrong scheme and hostless URLs are rejected.
+    assert!(parse_trigger(&serde_json::json!({ "kind": "web_change" })).is_err());
+    assert!(parse_trigger(&serde_json::json!({
+        "kind": "web_change",
+        "url": "ftp://example.com/x",
+    }))
+    .is_err());
+    assert!(parse_trigger(&serde_json::json!({
+        "kind": "web_change",
+        "url": "https:///path-only",
+    }))
+    .is_err());
+}
+
+#[test]
+fn web_change_job_is_due_immediately_but_never_scheduler_claimed() {
+    let home = tmp_home("webchange");
+    seed_bot(&home, "bot_watch");
+    let t0 = 1_700_000_000;
+    let job = add_web_change_job_at(
+        &home,
+        "bot_watch",
+        None,
+        "summarize the change",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        CronTrigger::WebChange {
+            url: "https://example.com/prices".to_string(),
+            only_main_content: true,
+        },
+        None,
+        t0,
+    )
+    .unwrap();
+    // Both halves are stored, and the first check is due NOW (the
+    // baseline must not wait a full interval).
+    assert!(job.schedule.is_some());
+    assert!(matches!(job.trigger, Some(CronTrigger::WebChange { .. })));
+    assert_eq!(job.next_run_at, t0);
+    // The scheduler must NEVER claim it as a timed prompt fire,
+    // even when due — checks run from routine_triggers only.
+    let path = home.join("crons.json");
+    let due = take_due_jobs_at(&path, t0 + 60).unwrap();
+    assert!(due.is_empty(), "web-change jobs are never claimed: {due:?}");
+    // Control: a plain scheduled job in the same file IS claimed.
+    let plain = add_job_at(
+        &home,
+        "bot_watch",
+        "plain",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        t0,
+    )
+    .unwrap();
+    let due = take_due_jobs_at(&path, t0 + 1800).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].id, plain.id);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn mark_web_checked_advances_the_check_clock_only() {
+    let home = tmp_home("webclock");
+    seed_bot(&home, "bot_clock");
+    let t0 = 1_700_000_000;
+    let job = add_web_change_job_at(
+        &home,
+        "bot_clock",
+        None,
+        "summarize the change",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        CronTrigger::WebChange {
+            url: "https://example.com/prices".to_string(),
+            only_main_content: true,
+        },
+        None,
+        t0,
+    )
+    .unwrap();
+    let updated = mark_web_checked_at(&home, &job.id, t0).unwrap().unwrap();
+    assert_eq!(updated.next_run_at, t0 + 1800);
+    // A check is not a run: last_run_at stays untouched.
+    assert_eq!(updated.last_run_at, None);
+    // Unknown job: None, no panic.
+    assert!(mark_web_checked_at(&home, "cron_nope", t0).unwrap().is_none());
+    std::fs::remove_dir_all(&home).ok();
+}

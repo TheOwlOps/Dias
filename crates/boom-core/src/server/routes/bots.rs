@@ -1296,7 +1296,9 @@ pub async fn get_bot_crons(Path(bot_id): Path<String>) -> Json<Value> {
 /// by `tools::cron::parse_trigger`; for `{"kind":"webhook"}` the
 /// server generates the token + secret, stores only the secret's
 /// hash, and returns the plaintext once as `webhook_secret` in the
-/// job object.
+/// job object. A `{"kind":"web_change"}` trigger is the one shape
+/// that takes BOTH: the `schedule` alongside it is the page-check
+/// interval.
 pub async fn create_bot_cron(
     Path(bot_id): Path<String>,
     JsonBody(body): JsonBody,
@@ -1333,12 +1335,29 @@ pub async fn create_bot_cron(
     let trigger_v = body.get("trigger").filter(|v| !v.is_null()).cloned();
     let schedule_v = body.get("schedule").filter(|v| !v.is_null()).cloned();
     if let Some(trigger_v) = trigger_v {
-        if schedule_v.is_some() {
-            return Err(ApiError::bad_request(
-                "pass either 'schedule' or 'trigger', not both",
-            ));
-        }
         let kind = trigger_v.get("kind").and_then(Value::as_str).unwrap_or("");
+        if let Some(schedule_v) = schedule_v {
+            // The one both-fields shape: a web_change trigger,
+            // whose schedule is the page-check interval.
+            if kind != "web_change" {
+                return Err(ApiError::bad_request(
+                    "pass either 'schedule' or 'trigger', not both",
+                ));
+            }
+            let trigger =
+                crate::tools::cron::parse_trigger(&trigger_v).map_err(map_err)?;
+            let schedule =
+                crate::tools::cron::parse_schedule(&schedule_v).map_err(map_err)?;
+            let job = crate::tools::cron::add_web_change_job_at(
+                &home, &bot_id, name, prompt, schedule, trigger, None, now,
+            )
+            .map_err(map_err)?;
+            let job = apply_accept_mode(&home, job, accept_mode).map_err(map_err)?;
+            return Ok(Json(json!({
+                "bot_id": bot_id,
+                "cron": crate::tools::cron::job_view(&job),
+            })));
+        }
         if kind == "webhook" {
             // Server-generated credentials: the client sends only
             // {"kind":"webhook"}; the plaintext secret is returned
@@ -1366,6 +1385,12 @@ pub async fn create_bot_cron(
         }
         let trigger =
             crate::tools::cron::parse_trigger(&trigger_v).map_err(map_err)?;
+        if matches!(trigger, crate::tools::cron::CronTrigger::WebChange { .. }) {
+            return Err(ApiError::bad_request(
+                "a web_change trigger also needs a 'schedule' — it sets \
+                 how often the page is checked",
+            ));
+        }
         let job = crate::tools::cron::add_triggered_job_at(
             &home, &bot_id, name, prompt, trigger, None, now,
         )

@@ -1516,6 +1516,10 @@ pub struct ExportReport {
     /// Email routines cannot travel either (they point at the
     /// author's own mailbox account); left behind and named here.
     pub email_routines_skipped: Vec<String>,
+    /// Web-change routines cannot travel either (they would make
+    /// the installer's machine poll the author's watch targets);
+    /// left behind and named here.
+    pub web_change_routines_skipped: Vec<String>,
     /// Jobs whose delivery target was dropped (§5.6: a delivery
     /// target names the author's chats).
     pub routine_delivery_dropped: usize,
@@ -1627,6 +1631,7 @@ pub fn export_bot_package(
         ssh_hosts_stripped: 0,
         webhook_routines_skipped: vec![],
         email_routines_skipped: vec![],
+        web_change_routines_skipped: vec![],
         routine_delivery_dropped: 0,
         source_bot_missing,
     };
@@ -1672,6 +1677,9 @@ pub fn export_bot_package(
                 }
                 Some(crate::tools::cron::CronTrigger::Email { .. }) => {
                     report.email_routines_skipped.push(job_name);
+                }
+                Some(crate::tools::cron::CronTrigger::WebChange { .. }) => {
+                    report.web_change_routines_skipped.push(job_name);
                 }
                 Some(crate::tools::cron::CronTrigger::ChannelMessage { channel, .. }) => {
                     if job.deliver_to.is_some() {

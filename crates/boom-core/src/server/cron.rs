@@ -79,9 +79,16 @@ async fn tick(state: &AppState) {
     // Email-triggered routines poll on the same tick (spawned: the
     // mailbox round-trips must not delay schedule claims; the poll
     // itself refuses to overlap a still-running previous poll).
-    let state = state.clone();
+    let email_state = state.clone();
     tokio::spawn(async move {
-        super::routine_triggers::poll_email_triggers(&state).await;
+        super::routine_triggers::poll_email_triggers(&email_state).await;
+    });
+    // Web-change routines poll on the same tick too (spawned: page
+    // fetches must not delay schedule claims; the poll itself
+    // refuses to overlap a still-running previous poll).
+    let web_state = state.clone();
+    tokio::spawn(async move {
+        super::routine_triggers::poll_web_change_triggers(&web_state).await;
     });
 }
 
@@ -600,6 +607,7 @@ pub(crate) fn sweep_unrecorded_outcomes(state: &AppState) {
                 | super::tickets::TicketKind::RoutineChannel
                 | super::tickets::TicketKind::RoutineWebhook
                 | super::tickets::TicketKind::RoutineEmail
+                | super::tickets::TicketKind::RoutineWebChange
                 | super::tickets::TicketKind::RoutineTest
         ) {
             continue;
