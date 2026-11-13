@@ -103,9 +103,19 @@ pub struct ProxyConfig {
     #[serde(default = "default_backoff_ms")]
     pub base_backoff_ms: u64,
     /// Per-provider minimum interval between calls, in ms. Providers not
-    /// listed (or mapped to 0) are unthrottled.
+    /// listed fall back to the class defaults (see
+    /// [`ProxyConfig::interval_for`]): subscription/OAuth providers get
+    /// [`DEFAULT_SUBSCRIPTION_INTERVAL_MS`], API-key providers 0.
     #[serde(default)]
     pub min_interval_ms: HashMap<String, u64>,
+    /// Per-provider cap on simultaneous in-flight calls. Providers not
+    /// listed fall back to the class defaults (see
+    /// [`ProxyConfig::max_in_flight_for`]): subscription/OAuth
+    /// providers get [`DEFAULT_SUBSCRIPTION_MAX_IN_FLIGHT`], API-key
+    /// providers 0 (= unlimited). Explicit entries always win,
+    /// including an explicit 0 to disable the cap.
+    #[serde(default)]
+    pub max_in_flight: HashMap<String, u32>,
     /// Record per-call metadata in the ring buffer (default true).
     #[serde(default = "default_true")]
     pub log_requests: bool,
@@ -125,6 +135,34 @@ fn default_backoff_ms() -> u64 {
     500
 }
 
+/// Provider ids backed by a subscription/OAuth account rather than a
+/// metered API key. These accounts are the ones a provider can
+/// rate-limit or disable for bursty automated use, so they get the
+/// conservative pacing defaults below; API-key providers (pay-per-call,
+/// provider-enforced quotas) stay unthrottled by default.
+pub const SUBSCRIPTION_PROVIDERS: &[&str] = &[
+    "antigravity",
+    "gemini-oauth",
+    "claude-oauth",
+    "codex-oauth",
+];
+
+/// Default minimum interval between calls to one subscription
+/// account: ~2.5 calls/sec sustained — fast enough that a single
+/// interactive turn never notices, slow enough that group turns,
+/// subagents and routines sharing the account don't burst it.
+pub const DEFAULT_SUBSCRIPTION_INTERVAL_MS: u64 = 400;
+
+/// Default cap on simultaneous in-flight calls to one subscription
+/// account. Three concurrent streams is a generous interactive load;
+/// the cap exists so a wide fan-out (group + subagents + routines)
+/// queues at ONE choke point instead of bursting the account.
+pub const DEFAULT_SUBSCRIPTION_MAX_IN_FLIGHT: u32 = 3;
+
+fn is_subscription_provider(provider_id: &str) -> bool {
+    SUBSCRIPTION_PROVIDERS.contains(&provider_id)
+}
+
 impl Default for ProxyConfig {
     fn default() -> Self {
         Self {
@@ -132,6 +170,7 @@ impl Default for ProxyConfig {
             max_retries: default_retries(),
             base_backoff_ms: default_backoff_ms(),
             min_interval_ms: HashMap::new(),
+            max_in_flight: HashMap::new(),
             log_requests: true,
             log_bodies: false,
         }
@@ -149,9 +188,30 @@ impl ProxyConfig {
             .unwrap_or_default()
     }
 
-    /// Minimum interval for a provider id, or zero when unthrottled.
+    /// Minimum interval for a provider id: the explicit config entry
+    /// when present, else the class default (subscription/OAuth →
+    /// 400ms, API-key → 0 = unthrottled).
     pub fn interval_for(&self, provider_id: &str) -> Duration {
-        Duration::from_millis(self.min_interval_ms.get(provider_id).copied().unwrap_or(0))
+        if let Some(ms) = self.min_interval_ms.get(provider_id) {
+            return Duration::from_millis(*ms);
+        }
+        if is_subscription_provider(provider_id) {
+            return Duration::from_millis(DEFAULT_SUBSCRIPTION_INTERVAL_MS);
+        }
+        Duration::ZERO
+    }
+
+    /// In-flight cap for a provider id: explicit config entry when
+    /// present, else the class default (subscription/OAuth → 3,
+    /// API-key → 0 = unlimited).
+    pub fn max_in_flight_for(&self, provider_id: &str) -> u32 {
+        if let Some(n) = self.max_in_flight.get(provider_id) {
+            return *n;
+        }
+        if is_subscription_provider(provider_id) {
+            return DEFAULT_SUBSCRIPTION_MAX_IN_FLIGHT;
+        }
+        0
     }
 }
 
@@ -231,6 +291,10 @@ struct SharedInner {
     stats: std::sync::Mutex<HashMap<String, ProviderStats>>,
     logs: std::sync::Mutex<VecDeque<LogEntry>>,
     rate: std::sync::Mutex<ProxyRateState>,
+    /// Per-provider in-flight semaphores, created lazily with the
+    /// limit from the first config that asks (config reloads do not
+    /// resize an existing semaphore — a restart applies new limits).
+    in_flight: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
 }
 
 const LOG_CAP: usize = 200;
@@ -343,6 +407,27 @@ impl SharedState {
         }
         let mut rate = mutex_recover(&self.inner.rate);
         rate_wait(&mut rate, provider_id, interval)
+    }
+
+    /// Acquire one in-flight slot for a provider (None = uncapped).
+    /// The permit is held by the caller for the whole call, so every
+    /// path into the provider — turns, group turns, subagents,
+    /// routines — queues at this one choke point per account.
+    async fn acquire_in_flight(
+        &self,
+        provider_id: &str,
+    ) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        let limit = self.config.max_in_flight_for(provider_id);
+        if limit == 0 {
+            return None;
+        }
+        let sem = {
+            let mut map = mutex_recover(&self.inner.in_flight);
+            map.entry(provider_id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(limit as usize)))
+                .clone()
+        };
+        sem.acquire_owned().await.ok()
     }
 }
 
@@ -499,6 +584,9 @@ impl LlmClient for ProxyClient {
         if let Some(err) = self.quota_gate(&req) {
             return Err(err);
         }
+        // Held across the whole retry loop: retries don't multiply
+        // the provider-visible concurrency.
+        let _permit = self.state.acquire_in_flight(self.provider_id).await;
         if let Some(wait) = self.state.rate_limit(self.provider_id) {
             tokio::time::sleep(wait).await;
         }
@@ -514,6 +602,9 @@ impl LlmClient for ProxyClient {
         if let Some(err) = self.quota_gate(&req) {
             return Err(err);
         }
+        // Acquired before the handshake and moved into the returned
+        // stream: the slot is held until the stream is dropped.
+        let permit = self.state.acquire_in_flight(self.provider_id).await;
         if let Some(wait) = self.state.rate_limit(self.provider_id) {
             tokio::time::sleep(wait).await;
         }
@@ -540,7 +631,22 @@ impl LlmClient for ProxyClient {
             Err(e) => Err(ProviderError::StreamError(scrub_secrets(&e.to_string()))),
         };
         self.log_call(&req, true, latency, attempts, &logged);
-        stream
+        match (stream, permit) {
+            (Ok(s), Some(permit)) => {
+                use futures_util::StreamExt as _;
+                let held = futures_util::stream::unfold(
+                    (s, permit),
+                    |(mut s, permit)| async move {
+                        match s.next().await {
+                            Some(item) => Some((item, (s, permit))),
+                            None => None,
+                        }
+                    },
+                );
+                Ok(Box::pin(held) as EventStream)
+            }
+            (other, _) => other,
+        }
     }
 
     fn provider_id(&self) -> &'static str {
@@ -822,6 +928,89 @@ mod tests {
         assert!(cfg.log_requests);
         assert!(!cfg.log_bodies);
         assert_eq!(cfg.interval_for("openai"), Duration::ZERO);
+    }
+
+    #[test]
+    fn pacing_defaults_split_by_provider_class() {
+        let cfg = ProxyConfig::default();
+        // Subscription/OAuth accounts get conservative defaults.
+        assert_eq!(
+            cfg.interval_for("antigravity"),
+            Duration::from_millis(DEFAULT_SUBSCRIPTION_INTERVAL_MS)
+        );
+        assert_eq!(cfg.max_in_flight_for("claude-oauth"), DEFAULT_SUBSCRIPTION_MAX_IN_FLIGHT);
+        assert_eq!(cfg.max_in_flight_for("codex-oauth"), DEFAULT_SUBSCRIPTION_MAX_IN_FLIGHT);
+        assert_eq!(cfg.max_in_flight_for("gemini-oauth"), DEFAULT_SUBSCRIPTION_MAX_IN_FLIGHT);
+        // API-key providers stay light.
+        assert_eq!(cfg.interval_for("openai"), Duration::ZERO);
+        assert_eq!(cfg.max_in_flight_for("openai"), 0);
+        assert_eq!(cfg.max_in_flight_for("anthropic"), 0);
+    }
+
+    #[test]
+    fn pacing_config_override_always_wins() {
+        let mut cfg = ProxyConfig::default();
+        cfg.min_interval_ms.insert("antigravity".to_string(), 0);
+        cfg.max_in_flight.insert("antigravity".to_string(), 7);
+        cfg.max_in_flight.insert("openai".to_string(), 2);
+        assert_eq!(cfg.interval_for("antigravity"), Duration::ZERO);
+        assert_eq!(cfg.max_in_flight_for("antigravity"), 7);
+        assert_eq!(cfg.max_in_flight_for("openai"), 2);
+    }
+
+    #[tokio::test]
+    async fn in_flight_semaphore_serializes_at_limit_one() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct SlowClient {
+            current: Arc<AtomicUsize>,
+            peak: Arc<AtomicUsize>,
+        }
+        #[async_trait]
+        impl LlmClient for SlowClient {
+            async fn complete(
+                &self,
+                _req: &ChatRequest,
+            ) -> Result<ChatResponse, ProviderError> {
+                let now = self.current.fetch_add(1, Ordering::SeqCst) + 1;
+                self.peak.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                self.current.fetch_sub(1, Ordering::SeqCst);
+                Ok(ChatResponse {
+                    content: "ok".into(),
+                    ..ChatResponse::default()
+                })
+            }
+            async fn stream(
+                &self,
+                _req: &ChatRequest,
+            ) -> Result<EventStream, ProviderError> {
+                Ok(Box::pin(futures_util::stream::empty()))
+            }
+            fn provider_id(&self) -> &'static str {
+                "test-proxy"
+            }
+            fn default_model(&self) -> &str {
+                "m"
+            }
+        }
+        let current = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut cfg = ProxyConfig::default();
+        cfg.max_in_flight.insert("test-proxy".to_string(), 1);
+        let state = Arc::new(SharedState::new(cfg, Arc::new(SharedInner::default())));
+        let mk = || ProxyClient {
+            inner: Box::new(SlowClient {
+                current: current.clone(),
+                peak: peak.clone(),
+            }),
+            provider_id: "test-proxy",
+            state: state.clone(),
+        };
+        let (c1, c2) = (mk(), mk());
+        let (r1, r2) = (req(), req());
+        let (a, b) = tokio::join!(c1.complete(&r1), c2.complete(&r2));
+        assert!(a.is_ok() && b.is_ok());
+        assert_eq!(peak.load(Ordering::SeqCst), 1, "cap of 1 must serialize concurrent calls");
     }
 
     #[test]
