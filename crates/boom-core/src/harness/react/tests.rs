@@ -4977,3 +4977,115 @@ async fn deck_seeded_discoveries_present_from_step_one() {
         vec!["obscure_quantum_flux".to_string()]
     );
 }
+
+// -- context-overflow recovery --------------------------------------
+
+struct OverflowLlm {
+    overflows_left: Mutex<u32>,
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl LlmClient for OverflowLlm {
+    async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {
+        Ok(String::new())
+    }
+
+    async fn complete_with_tools(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+    ) -> Result<LlmResponse, AgentError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let mut left = self.overflows_left.lock().unwrap();
+        if *left > 0 {
+            *left -= 1;
+            return Err(AgentError::Llm(crate::harness::types::LlmError {
+                kind: crate::harness::types::LlmErrorKind::ContextOverflow,
+                status: Some(400),
+                retry_after: None,
+                quota_reset_at: None,
+                provider: Some("test".to_string()),
+                raw: "prompt is too long: maximum context length exceeded".to_string(),
+            }));
+        }
+        Ok(resp("recovered answer", vec![]))
+    }
+}
+
+fn overflow_harness(overflows: u32) -> (ReActLoop, Arc<OverflowLlm>) {
+    let llm = Arc::new(OverflowLlm {
+        overflows_left: Mutex::new(overflows),
+        calls: AtomicUsize::new(0),
+    });
+    let h = ReActLoop::new(
+        llm.clone(),
+        Arc::new(MapTools { outputs: tools_map(&[]), delay_ms: 0 }),
+        HarnessConfig::default(),
+        vec![schema("read_file")],
+    );
+    (h, llm)
+}
+
+#[tokio::test]
+async fn context_overflow_compacts_and_retries_once() {
+    let (mut h, llm) = overflow_harness(1);
+    let r = h.run_turn("hi").await.unwrap();
+    assert!(r.success);
+    assert_eq!(r.final_answer, "recovered answer");
+    assert_eq!(llm.calls.load(Ordering::SeqCst), 2, "one overflow + one retry");
+}
+
+#[tokio::test]
+async fn context_overflow_twice_surfaces_structured_error() {
+    let (mut h, llm) = overflow_harness(99);
+    let err = h.run_turn("hi").await.unwrap_err();
+    match err {
+        AgentError::Llm(le) => {
+            assert_eq!(le.kind, crate::harness::types::LlmErrorKind::ContextOverflow);
+        }
+        other => panic!("expected structured Llm error, got {other:?}"),
+    }
+    assert_eq!(
+        llm.calls.load(Ordering::SeqCst),
+        2,
+        "exactly one recovery retry — never a loop"
+    );
+}
+
+#[test]
+fn compact_for_overflow_keeps_pairs_and_recent() {
+    let mut msgs: Vec<Message> = vec![Message::system("sys")];
+    // Old exchange with a tool call + result that will be dropped.
+    let mut a1 = Message::user("old question");
+    a1.role = "assistant".to_string();
+    a1.tool_calls = Some(vec![crate::harness::types::ToolCall {
+        id: "call_old".to_string(),
+        name: "read_file".to_string(),
+        arguments: json!({}),
+        thought_signature: None,
+    }]);
+    msgs.push(a1);
+    let mut t1 = Message::user("old result");
+    t1.role = "tool".to_string();
+    t1.tool_call_id = Some("call_old".to_string());
+    msgs.push(t1);
+    for i in 0..8 {
+        msgs.push(Message::user(format!("recent {i}")));
+    }
+    compact_for_overflow(&mut msgs);
+    assert_eq!(msgs[0].content, "sys", "system prefix kept");
+    assert!(
+        msgs.iter().any(|m| m.content.contains("automatic context compaction")),
+        "gap note inserted: {:?}",
+        msgs.iter().map(|m| m.content.clone()).collect::<Vec<_>>()
+    );
+    assert!(
+        !msgs.iter().any(|m| m.tool_call_id.as_deref() == Some("call_old")),
+        "orphaned tool result removed"
+    );
+    assert!(
+        msgs.iter().any(|m| m.content == "recent 7"),
+        "newest messages kept"
+    );
+}

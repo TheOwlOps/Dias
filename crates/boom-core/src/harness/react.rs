@@ -1506,6 +1506,9 @@ impl ReActLoop {
 
         let max_turns = self.shared.config.max_turns;
         let mut echo_nudged = false;
+        // Context-overflow recovery is a ONE-SHOT: compact + retry
+        // once; a second overflow surfaces the structured error.
+        let mut overflow_recovered = false;
         let mut plan_gate_fired = false;
         // Deliverable guard (Part B defect B1): when the prompt names
         // an output file, the turn tracks whether it was actually
@@ -1614,6 +1617,24 @@ impl ReActLoop {
                 StepOutcome::Done(Some(r)) => match r {
                     Ok(r) => r,
                     Err(e) => {
+                        // Context-overflow recovery: compact the
+                        // context once and retry the call once. The
+                        // tap/progress stay live (the turn continues);
+                        // a second overflow falls through to the
+                        // normal error path below — never a loop.
+                        if !overflow_recovered {
+                            let is_overflow = matches!(
+                                &e,
+                                AgentError::Llm(le)
+                                    if le.kind
+                                        == crate::harness::types::LlmErrorKind::ContextOverflow
+                            );
+                            if is_overflow {
+                                overflow_recovered = true;
+                                compact_for_overflow(&mut self.messages);
+                                continue;
+                            }
+                        }
                         self.shared.config.progress = saved_progress;
                         flush_tap(tap_flush).await;
                         // A provider error caused by cancellation
@@ -3725,6 +3746,62 @@ fn compact_stale_tool_outputs(messages: &mut [Message]) {
             "{head}\n…[older tool output truncated: {omitted} chars omitted to save context]"
         );
         over = over.saturating_sub(omitted);
+    }
+}
+
+/// Aggressive one-shot compaction after the provider reports a
+/// context overflow: first the cheap stale-tool-output truncation,
+/// then drop the oldest droppable messages after the leading system
+/// prefix, keeping the newest [`OVERFLOW_KEEP_RECENT`]. Tool-call
+/// integrity is preserved: dropping an assistant message also drops
+/// its tool results, and any tool result left orphaned by the drop is
+/// removed (providers reject orphaned calls/results). A system note
+/// marks the gap when anything was dropped.
+const OVERFLOW_KEEP_RECENT: usize = 6;
+
+fn compact_for_overflow(messages: &mut Vec<Message>) {
+    compact_stale_tool_outputs(messages);
+    let prefix = messages
+        .iter()
+        .take_while(|m| m.role == "system")
+        .count();
+    if messages.len() <= prefix + OVERFLOW_KEEP_RECENT {
+        return;
+    }
+    let drop_end = messages.len() - OVERFLOW_KEEP_RECENT;
+    let dropped: Vec<Message> = messages.drain(prefix..drop_end).collect();
+    let dropped_count = dropped.len();
+    // Remove tool results whose assistant call was just dropped.
+    let dropped_ids: std::collections::HashSet<&str> = dropped
+        .iter()
+        .filter_map(|m| m.tool_calls.as_ref())
+        .flatten()
+        .map(|c| c.id.as_str())
+        .collect();
+    if !dropped_ids.is_empty() {
+        messages.retain(|m| {
+            m.role != "tool"
+                || m.tool_call_id
+                    .as_deref()
+                    .map(|id| !dropped_ids.contains(id))
+                    .unwrap_or(true)
+        });
+    }
+    // Never leave a lone tool message at the head of the kept range:
+    // its call is gone, so the provider would reject the request.
+    while messages.len() > prefix && messages[prefix].role == "tool" {
+        messages.remove(prefix);
+    }
+    if dropped_count > 0 {
+        messages.insert(
+            prefix,
+            Message::system(
+                "Earlier messages were dropped by automatic context compaction \
+                 after the provider reported context overflow. Continue from the \
+                 recent messages still present; re-read files or re-run tools if \
+                 missing detail matters.",
+            ),
+        );
     }
 }
 
