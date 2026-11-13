@@ -272,13 +272,29 @@
       "description": "Google's database toolbox: prebuilt and custom tools for enterprise databases (Postgres preset shown; many sources supported).",
       "featured": true,
       "id": "mcp-toolbox",
-      "key_badge": "keyless",
+      "key_badge": "free_key",
       "license": "Apache-2.0",
       "name": "MCP Toolbox for Databases",
       "publisher": "Google",
-      "required_secrets": [],
+      "required_secrets": [
+        {
+          "description": "Database name for the prebuilt Postgres preset (required — the server exits at startup without it)",
+          "in": "env",
+          "name": "POSTGRES_DATABASE"
+        },
+        {
+          "description": "Database user for the prebuilt Postgres preset (required — the server exits at startup without it)",
+          "in": "env",
+          "name": "POSTGRES_USER"
+        },
+        {
+          "description": "Database password for the prebuilt Postgres preset (required — the server exits at startup without it)",
+          "in": "env",
+          "name": "POSTGRES_PASSWORD"
+        }
+      ],
       "risk_notes": [
-        "Template verified from the project README (googleapis/mcp-toolbox): the npx @toolbox-sdk/server wrapper is the documented MCP install path; a standalone `toolbox` binary is also published on the project's GitHub releases. Set the database connection env vars for the chosen --prebuilt source before use, and expect APIs to keep evolving between releases."
+        "Template verified from the project README (googleapis/mcp-toolbox): the npx @toolbox-sdk/server wrapper is the documented MCP install path; a standalone `toolbox` binary is also published on the project's GitHub releases. The --prebuilt=postgres preset reads its connection from env: POSTGRES_HOST / POSTGRES_PORT (default localhost:5432) plus the required POSTGRES_DATABASE, POSTGRES_USER and POSTGRES_PASSWORD — the server exits at startup naming whichever are missing (measured 2026-11-14). Expect APIs to keep evolving between releases."
       ],
       "source_url": "https://github.com/googleapis/mcp-toolbox",
       "transport": "stdio",
@@ -797,13 +813,18 @@
       "publisher": "Community (npm)",
       "required_secrets": [
         {
-          "description": "YouTube Data API v3 key (free, from your own Google Cloud project) - required for the search, comments and video-info tools",
+          "description": "YouTube Data API v3 key (free, from your own Google Cloud project) - required for the comments and video-info tools",
           "in": "env",
           "name": "YOUTUBE_API_KEY"
+        },
+        {
+          "description": "SerpAPI key - the server's search tool runs through SerpAPI and answers 'SERPAPI_KEY is not set' without it (measured 2026-11-14)",
+          "in": "env",
+          "name": "SERPAPI_KEY"
         }
       ],
       "risk_notes": [
-        "The server starts without a key, but its Data-API-backed tools (search, comments, video info) fail until YOUTUBE_API_KEY is set. Complements the YouTube MCP entry, which has no comment tools."
+        "The server starts without keys, but its tools fail until their keys are set: search runs through SerpAPI (needs SERPAPI_KEY), the Data-API tools (comments, video info) need YOUTUBE_API_KEY (measured 2026-11-14). Complements the YouTube MCP entry, which has no comment tools."
       ],
       "source_url": "https://www.npmjs.com/package/youtube-data-mcp",
       "tool_count_estimate": 5,
