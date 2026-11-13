@@ -42,6 +42,7 @@ pub mod defaults;
 pub mod digests;
 pub mod provider_defs;
 pub mod file_providers;
+pub mod goal_runner;
 pub mod initiative;
 pub mod landing_page;
 pub mod language;
@@ -518,6 +519,18 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/bots/{id}/initiative/{sid}/dismiss",
             post(routes::initiative::dismiss_bot_initiative),
         )
+        // Goal Runner (P1): per-bot continuation-engine config +
+        // today's accounting; run cancellation rides the existing
+        // turn-cancel signal (see routes::goal_runner).
+        .route(
+            "/api/bots/{id}/goal-runner",
+            get(routes::goal_runner::get_bot_goal_runner)
+                .put(routes::goal_runner::put_bot_goal_runner),
+        )
+        .route(
+            "/api/goal-runner/runs/{id}/cancel",
+            post(routes::goal_runner::cancel_goal_run),
+        )
         .route(
             "/api/bots/{id}/crons",
             get(bots::get_bot_crons).post(bots::create_bot_cron),
@@ -926,6 +939,9 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     // Job store boot housekeeping (leftover `running` jobs become
     // `interrupted`) — same real-serve-path gating.
     crate::harness::subagent::warm_global_store();
+    // Goal Runner boot reconciliation (P1): continuation runs the
+    // previous process left `running` become `interrupted`.
+    crate::server::goal_runner::reconcile_goal_runner();
     // Meeting watches never survive a restart: sessions the index
     // still calls active become `interrupted`, notes kept.
     crate::tools::meeting::reconcile_on_boot();
@@ -1049,6 +1065,7 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
     // `serve_on_port`.
     crate::server::cron::start_scheduler(state.clone());
     crate::harness::subagent::warm_global_store();
+    crate::server::goal_runner::reconcile_goal_runner();
     crate::tools::meeting::reconcile_on_boot();
     crate::tools::crawl::warm_crawl_job_store();
     // Portable Node.js runtime: provisioned automatically in the

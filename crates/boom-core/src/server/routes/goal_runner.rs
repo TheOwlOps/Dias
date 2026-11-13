@@ -1,0 +1,104 @@
+//! Goal Runner routes (P1 + the P6 panel's backend):
+//!
+//! - `GET /api/bots/{id}/goal-runner` — the bot's runner config
+//!   plus today's accounting (turns/tokens spent), the current
+//!   pause episode, and the most recent run.
+//! - `PUT /api/bots/{id}/goal-runner` — partial config update
+//!   (the Goal panel's controls; absent keys keep their values,
+//!   `quiet_start`/`quiet_end` accept `null` to clear).
+//! - `POST /api/goal-runner/runs/{id}/cancel` — stop a running
+//!   continuation through the existing turn-cancellation path.
+
+use axum::{
+    extract::{Path, State},
+    Json,
+};
+use serde_json::{json, Value};
+
+use super::super::{
+    goal_runner as gr,
+    state::{boom_home_dir, now_epoch, AppState},
+    ApiError,
+};
+
+fn runner_view(state: &AppState, bot_id: &str) -> Result<Value, ApiError> {
+    if state.storage.get_bot(bot_id).is_none() {
+        return Err(ApiError::not_found(format!("bot not found: '{bot_id}'")));
+    }
+    let home = boom_home_dir();
+    let store = gr::load_store_at(&home);
+    let config = store.config_for(bot_id);
+    let day_start = gr::local_day_start(now_epoch());
+    let pause = store.pauses.get(bot_id);
+    let last_run = store.last_run(bot_id);
+    Ok(json!({
+        "ok": true,
+        "config": config,
+        "turns_today": store.turns_today(bot_id, day_start),
+        "tokens_today": gr::tokens_today_for_bot(bot_id, day_start),
+        "pause": pause,
+        "last_run": last_run,
+    }))
+}
+
+/// `GET /api/bots/{id}/goal-runner`
+pub async fn get_bot_goal_runner(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(runner_view(&state, &bot_id)?))
+}
+
+/// `PUT /api/bots/{id}/goal-runner` — partial update; returns the
+/// same view as the GET so the panel re-renders from one shape.
+pub async fn put_bot_goal_runner(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    if state.storage.get_bot(&bot_id).is_none() {
+        return Err(ApiError::not_found(format!("bot not found: '{bot_id}'")));
+    }
+    let mut patch = gr::RunnerConfigPatch::default();
+    if let Some(enabled) = body.get("enabled").and_then(Value::as_bool) {
+        patch.enabled = Some(enabled);
+    }
+    if let Some(turns) = body.get("daily_turn_budget").and_then(Value::as_u64) {
+        patch.daily_turn_budget = Some(turns.min(u32::MAX as u64) as u32);
+    }
+    if let Some(tokens) = body.get("daily_token_budget").and_then(Value::as_u64) {
+        patch.daily_token_budget = Some(tokens);
+    }
+    for (key, slot) in [
+        ("quiet_start", &mut patch.quiet_start),
+        ("quiet_end", &mut patch.quiet_end),
+    ] {
+        match body.get(key) {
+            None => {}
+            Some(Value::Null) => *slot = Some(None),
+            Some(Value::String(s)) => *slot = Some(Some(s.clone())),
+            Some(_) => {
+                return Err(ApiError::bad_request(format!(
+                    "{key} must be an \"HH:MM\" string or null"
+                )))
+            }
+        }
+    }
+    gr::update_config(&bot_id, patch);
+    Ok(Json(runner_view(&state, &bot_id)?))
+}
+
+/// `POST /api/goal-runner/runs/{id}/cancel` — 404 when the run is
+/// unknown or no longer running.
+pub async fn cancel_goal_run(
+    State(_state): State<AppState>,
+    Path(run_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if gr::cancel_run(&run_id) {
+        Ok(Json(json!({ "ok": true, "cancelled": true })))
+    } else {
+        Err(ApiError::not_found(format!(
+            "goal run not found or not running: '{run_id}'"
+        )))
+    }
+}

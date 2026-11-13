@@ -608,6 +608,7 @@ pub fn snapshot() -> Value {
     ) {
         list.extend(extra.iter().cloned());
     }
+    }
     out["grants"] = broker["grants"].clone();
     out["broker_timeout_secs"] = json!(BROKER_TIMEOUT_SECS);
     // Owner questions (MRTR) ride the same snapshot under their own
@@ -2151,6 +2152,27 @@ pub fn pending_for_session(session_id: &str) -> Vec<BrokerPendingInfo> {
     global_broker().pending_for_session(session_id)
 }
 
+/// Live parked pendings of one BOT on the production broker, any
+/// session (P1: the Goal Runner's payment-park oracle — a parked
+/// payment pauses the bot's continuation engine until the owner
+/// resolves it). Same observer shape as [`pending_for_session`].
+pub fn pending_for_bot(bot_id: &str) -> Vec<BrokerPendingInfo> {
+    global_broker()
+        .pending_infos()
+        .into_iter()
+        .filter(|p| p.bot_id == bot_id)
+        .collect()
+}
+
+/// Whether the bot currently has a parked PAYMENT approval
+/// (P1 hard stop: the Goal Runner never starts — and never
+/// auto-proceeds past — a payment waiting on the owner).
+pub fn bot_has_parked_payment(bot_id: &str) -> bool {
+    pending_for_bot(bot_id)
+        .iter()
+        .any(|p| p.class == BrokerClass::Payment.as_str())
+}
+
 /// The browser-permissions floor for credential fills (DESIGN §2
 /// step 1): the same file and semantics `tools/browser.rs`
 /// enforces — missing file/key allows, `"deny"` for `fill_login`
@@ -3067,12 +3089,22 @@ impl Broker {
     /// identity), waiting bot, tool and brokered class. Same
     /// liveness rule as [`Broker::pending_session_ids`].
     pub fn pending_for_session(&self, session_id: &str) -> Vec<BrokerPendingInfo> {
+        self.pending_infos()
+            .into_iter()
+            .filter(|p| p.session_id == session_id)
+            .collect()
+    }
+
+    /// Every live parked pending on this broker, in the observer
+    /// shape of [`Broker::pending_for_session`]. Same liveness
+    /// rule (an expired-but-unswept pending is not live).
+    pub fn pending_infos(&self) -> Vec<BrokerPendingInfo> {
         let now = now_secs();
         let inner = self.lock();
         inner
             .pending
             .iter()
-            .filter(|p| p.expires_at > now && p.session_id == session_id)
+            .filter(|p| p.expires_at > now)
             .map(|p| BrokerPendingInfo {
                 id: p.id.clone(),
                 bot_id: p.bot_id.clone(),

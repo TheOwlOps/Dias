@@ -90,6 +90,13 @@ async fn tick(state: &AppState) {
     tokio::spawn(async move {
         super::routine_triggers::poll_web_change_triggers(&web_state).await;
     });
+    // Goal Runner (P1): per-bot goal continuation polls on the
+    // same tick (spawned; the poll refuses to overlap itself, and
+    // continuation turns run detached under the per-bot turn lock).
+    let runner_state = state.clone();
+    tokio::spawn(async move {
+        super::goal_runner::poll_goal_runner(&runner_state).await;
+    });
 }
 
 /// Run one claimed (scheduled) job: the shared fire path with the

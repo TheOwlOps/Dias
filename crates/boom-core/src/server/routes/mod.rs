@@ -18,6 +18,7 @@ pub mod chat;
 pub mod combos;
 pub mod groups;
 pub mod health;
+pub mod goal_runner;
 pub mod initiative;
 pub mod marketplace;
 pub mod misc;
