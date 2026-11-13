@@ -195,6 +195,7 @@ async fn exchange_code_at(
         let status = res.status().as_u16();
         let body = res.text().await.unwrap_or_default();
         return Err(ProviderError::Api {
+            retry_after: None,
             status,
             message: format!("token exchange failed: {}", truncate(&body, 300)),
         });
@@ -297,6 +298,7 @@ async fn refresh_access_token_at(
             }
         }
         return Err(ProviderError::Api {
+            retry_after: None,
             status,
             message: format!("token refresh failed: {}", truncate(&body, 300)),
         });

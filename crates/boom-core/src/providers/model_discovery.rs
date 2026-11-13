@@ -102,6 +102,7 @@ async fn get_json(
         let status = res.status().as_u16();
         let body = res.text().await.unwrap_or_default();
         return Err(ProviderError::Api {
+            retry_after: None,
             status,
             message: format!("model discovery failed: {}", truncate(&body, 200)),
         });
@@ -126,6 +127,7 @@ async fn post_json(
         let status = res.status().as_u16();
         let body = res.text().await.unwrap_or_default();
         return Err(ProviderError::Api {
+            retry_after: None,
             status,
             message: format!("model discovery failed: {}", truncate(&body, 200)),
         });

@@ -68,8 +68,15 @@ pub enum ProviderError {
     Http(#[from] reqwest::Error),
     /// The provider answered with an HTTP error status or an error payload.
     /// `message` is truncated and never contains the API key.
+    /// `retry_after` carries the provider's own `Retry-After` guidance
+    /// when it sent one (429/503), so the retry layer can wait as long
+    /// as the provider asked instead of knocking on a fixed schedule.
     #[error("LLM API error (HTTP {status}): {message}")]
-    Api { status: u16, message: String },
+    Api {
+        status: u16,
+        message: String,
+        retry_after: Option<Duration>,
+    },
     /// The request exceeded the configured timeout.
     #[error("request timed out")]
     Timeout,
@@ -89,6 +96,33 @@ pub enum ProviderError {
 }
 
 impl ProviderError {
+    /// Convenience constructor for an API error without retry guidance.
+    pub fn api(status: u16, message: String) -> Self {
+        ProviderError::Api {
+            status,
+            message,
+            retry_after: None,
+        }
+    }
+
+    /// HTTP status when the error carries one (API error body or a
+    /// reqwest transport error with a response status).
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            ProviderError::Api { status, .. } => Some(*status),
+            ProviderError::Http(e) => e.status().map(|s| s.as_u16()),
+            _ => None,
+        }
+    }
+
+    /// The provider's `Retry-After` guidance, when it sent one.
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            ProviderError::Api { retry_after, .. } => *retry_after,
+            _ => None,
+        }
+    }
+
     /// Map a reqwest error, surfacing timeouts as [`ProviderError::Timeout`].
     pub(crate) fn from_reqwest(e: reqwest::Error) -> Self {
         if e.is_timeout() {
@@ -369,6 +403,29 @@ pub(crate) fn trunc(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// Parse a `Retry-After` header value: either delta-seconds or an
+/// HTTP-date (IMF-fixdate, RFC 2822-shaped). Returns `None` when the
+/// header is absent or unparseable; a date in the past yields
+/// `Duration::ZERO` (retry may proceed immediately).
+pub fn parse_retry_after(
+    headers: &reqwest::header::HeaderMap,
+    now: std::time::SystemTime,
+) -> Option<Duration> {
+    let raw = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .to_string();
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(Duration::from_secs(secs));
+    }
+    let dt = chrono::DateTime::parse_from_rfc2822(&raw).ok()?;
+    let now_ts = now.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+    let delta = dt.timestamp() - now_ts;
+    Some(Duration::from_secs(delta.max(0) as u64))
+}
+
 /// Turn an HTTP response into `Ok(response)` on 2xx, else an [`ProviderError::Api`]
 /// carrying the (truncated) body. The URL is never included — for Gemini it
 /// carries the API key as a query parameter.
@@ -381,6 +438,9 @@ pub(crate) async fn ensure_success(
     if status.is_success() {
         return Ok(resp);
     }
+    // Capture the provider's own pacing guidance before the body is
+    // consumed — the retry layer honours it (see proxy middleware).
+    let retry_after = parse_retry_after(resp.headers(), std::time::SystemTime::now());
     let body = resp.text().await.unwrap_or_default();
     Err(ProviderError::Api {
         status: status.as_u16(),
@@ -391,6 +451,7 @@ pub(crate) async fn ensure_success(
             // 400-char cut once hid exactly that root cause for weeks.
             trunc(&body, 2000)
         ),
+        retry_after,
     })
 }
 
@@ -783,6 +844,56 @@ mod tests {
         p.push_bytes(b"data: line1\ndata: line2\n\n");
         let ev = p.pop_ready().unwrap();
         assert_eq!(ev.data, "line1\nline2");
+    }
+
+    #[test]
+    fn retry_after_parses_delta_seconds() {
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert(reqwest::header::RETRY_AFTER, "120".parse().unwrap());
+        assert_eq!(
+            parse_retry_after(&h, std::time::SystemTime::now()),
+            Some(Duration::from_secs(120))
+        );
+    }
+
+    #[test]
+    fn retry_after_parses_http_date() {
+        // A date ~90s in the future → a ~90s wait (a couple of seconds
+        // of slack for clock/format rounding).
+        let future = chrono::Utc::now() + chrono::Duration::seconds(90);
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert(
+            reqwest::header::RETRY_AFTER,
+            future
+                .format("%a, %d %b %Y %H:%M:%S GMT")
+                .to_string()
+                .parse()
+                .unwrap(),
+        );
+        let got = parse_retry_after(&h, std::time::SystemTime::now()).unwrap();
+        assert!(got >= Duration::from_secs(85) && got <= Duration::from_secs(90), "{got:?}");
+    }
+
+    #[test]
+    fn retry_after_past_date_is_zero_and_garbage_is_none() {
+        let past = chrono::Utc::now() - chrono::Duration::seconds(30);
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert(
+            reqwest::header::RETRY_AFTER,
+            past.format("%a, %d %b %Y %H:%M:%S GMT")
+                .to_string()
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(
+            parse_retry_after(&h, std::time::SystemTime::now()),
+            Some(Duration::ZERO)
+        );
+        let mut h2 = reqwest::header::HeaderMap::new();
+        h2.insert(reqwest::header::RETRY_AFTER, "soon-ish".parse().unwrap());
+        assert_eq!(parse_retry_after(&h2, std::time::SystemTime::now()), None);
+        let empty = reqwest::header::HeaderMap::new();
+        assert_eq!(parse_retry_after(&empty, std::time::SystemTime::now()), None);
     }
 
     #[test]

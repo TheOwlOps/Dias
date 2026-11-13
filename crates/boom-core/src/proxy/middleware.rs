@@ -34,6 +34,36 @@ pub fn is_retryable(err: &ProviderError) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// Retry delay: exponential backoff + jitter, floored by Retry-After
+// ---------------------------------------------------------------------------
+
+/// Hard cap on any single retry delay. A provider asking for a longer
+/// wait is effectively saying "not this turn" — the per-call retry
+/// budget in the proxy makes the final stop decision.
+pub const RETRY_DELAY_CAP: Duration = Duration::from_secs(120);
+
+/// Delay before the retry that follows failed attempt `attempt`
+/// (1-based). The exponential part (`base * 2^(attempt-1)`) is scaled
+/// by `jitter_factor` (clamped to [0.75, 1.25]) so parallel callers
+/// that hit the same 429 don't retry in lockstep. The provider's own
+/// `Retry-After`, when present, is a hard floor: we never knock again
+/// sooner than the provider asked. The result is capped at
+/// [`RETRY_DELAY_CAP`].
+pub fn compute_retry_delay(
+    base_backoff_ms: u64,
+    attempt: u32,
+    retry_after: Option<Duration>,
+    jitter_factor: f64,
+) -> Duration {
+    let exp = base_backoff_ms.saturating_mul(1u64 << attempt.saturating_sub(1).min(10));
+    let jittered = (exp as f64 * jitter_factor.clamp(0.75, 1.25)) as u64;
+    let floor = retry_after.unwrap_or(Duration::ZERO);
+    Duration::from_millis(jittered)
+        .max(floor)
+        .min(RETRY_DELAY_CAP)
+}
+
+// ---------------------------------------------------------------------------
 // Rate limiting
 // ---------------------------------------------------------------------------
 
@@ -109,32 +139,103 @@ mod tests {
         assert!(is_retryable(&ProviderError::Timeout));
         assert!(is_retryable(&ProviderError::StreamError("x".into())));
         assert!(is_retryable(&ProviderError::Api {
+            retry_after: None,
             status: 429,
             message: "slow down".into()
         }));
         assert!(is_retryable(&ProviderError::Api {
+            retry_after: None,
             status: 500,
             message: "oops".into()
         }));
         assert!(is_retryable(&ProviderError::Api {
+            retry_after: None,
             status: 503,
             message: "oops".into()
         }));
         assert!(!is_retryable(&ProviderError::Api {
+            retry_after: None,
             status: 400,
             message: "bad".into()
         }));
         assert!(!is_retryable(&ProviderError::Api {
+            retry_after: None,
             status: 401,
             message: "bad key".into()
         }));
         assert!(!is_retryable(&ProviderError::Api {
+            retry_after: None,
             status: 404,
             message: "nope".into()
         }));
         assert!(!is_retryable(&ProviderError::MissingKey("x".into())));
         assert!(!is_retryable(&ProviderError::UnknownProvider("x".into())));
         assert!(!is_retryable(&ProviderError::Parse("x".into())));
+    }
+
+    #[test]
+    fn retry_delay_grows_exponentially_without_guidance() {
+        // No Retry-After, neutral jitter: 0.5s → 1s → 2s.
+        assert_eq!(
+            compute_retry_delay(500, 1, None, 1.0),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            compute_retry_delay(500, 2, None, 1.0),
+            Duration::from_millis(1000)
+        );
+        assert_eq!(
+            compute_retry_delay(500, 3, None, 1.0),
+            Duration::from_millis(2000)
+        );
+    }
+
+    #[test]
+    fn retry_delay_honours_retry_after_as_floor() {
+        // Provider said "wait 90s": the 0.5s backoff must not win.
+        assert_eq!(
+            compute_retry_delay(500, 1, Some(Duration::from_secs(90)), 1.0),
+            Duration::from_secs(90)
+        );
+        // Jitter never shrinks below the floor either.
+        assert_eq!(
+            compute_retry_delay(500, 1, Some(Duration::from_secs(90)), 0.75),
+            Duration::from_secs(90)
+        );
+        // A short Retry-After under the backoff keeps the backoff.
+        assert_eq!(
+            compute_retry_delay(500, 3, Some(Duration::from_millis(100)), 1.0),
+            Duration::from_millis(2000)
+        );
+    }
+
+    #[test]
+    fn retry_delay_is_capped() {
+        assert_eq!(
+            compute_retry_delay(500, 1, Some(Duration::from_secs(600)), 1.0),
+            RETRY_DELAY_CAP
+        );
+    }
+
+    #[test]
+    fn retry_delay_jitter_scales_the_exponential_part() {
+        assert_eq!(
+            compute_retry_delay(1000, 1, None, 0.75),
+            Duration::from_millis(750)
+        );
+        assert_eq!(
+            compute_retry_delay(1000, 1, None, 1.25),
+            Duration::from_millis(1250)
+        );
+        // Out-of-range factors are clamped, not trusted.
+        assert_eq!(
+            compute_retry_delay(1000, 1, None, 0.1),
+            Duration::from_millis(750)
+        );
+        assert_eq!(
+            compute_retry_delay(1000, 1, None, 3.0),
+            Duration::from_millis(1250)
+        );
     }
 
     #[test]

@@ -139,6 +139,7 @@ impl OpenAiClient {
     pub(crate) fn parse_response(data: &Value, model: &str) -> Result<ChatResponse, ProviderError> {
         if let Some(err) = data.get("error") {
             return Err(ProviderError::Api {
+                retry_after: None,
                 status: 200,
                 message: format!(
                     "LLM error from provider for model '{model}': {}",
@@ -610,7 +611,7 @@ mod tests {
     fn parse_response_error_object_is_api_error() {
         let data = serde_json::json!({"error": {"message": "bad key", "type": "auth"}});
         match OpenAiClient::parse_response(&data, "m") {
-            Err(ProviderError::Api { status, message }) => {
+            Err(ProviderError::Api { status, message, .. }) => {
                 assert_eq!(status, 200);
                 assert!(message.contains("bad key"));
             }

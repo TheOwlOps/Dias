@@ -54,6 +54,7 @@ impl FakeClient {
 
 fn api_err(status: u16, msg: &str) -> ProviderError {
     ProviderError::Api {
+        retry_after: None,
         status,
         message: msg.to_string(),
     }

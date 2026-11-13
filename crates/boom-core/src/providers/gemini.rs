@@ -194,6 +194,7 @@ impl GeminiClient {
                 .and_then(|m| m.as_str())
                 .unwrap_or(fallback.as_str());
             return Err(ProviderError::Api {
+                retry_after: None,
                 status: err.get("code").and_then(|c| c.as_u64()).unwrap_or(200) as u16,
                 message: format!("Gemini error: {}", trunc(msg, 400)),
             });
@@ -211,6 +212,7 @@ impl GeminiClient {
                     .and_then(|r| r.as_str())
                 {
                     return Err(ProviderError::Api {
+                        retry_after: None,
                         status: 200,
                         message: format!("Gemini blocked the prompt: {reason}"),
                     });

@@ -369,6 +369,7 @@ impl providers::LlmClient for ScriptProvider {
     ) -> Result<providers::ChatResponse, providers::ProviderError> {
         if let Some(msg) = &self.fail {
             return Err(providers::ProviderError::Api {
+                retry_after: None,
                 status: 500,
                 message: msg.clone(),
             });
@@ -1573,8 +1574,9 @@ impl crate::providers::LlmClient for ErrStreamClient {
             .iter()
             .map(|it| match it {
                 Ok(s) => Ok(s.clone()),
-                Err(crate::providers::ProviderError::Api { status, message }) => {
+                Err(crate::providers::ProviderError::Api { status, message, .. }) => {
                     Err(crate::providers::ProviderError::Api {
+                        retry_after: None,
                         status: *status,
                         message: message.clone(),
                     })
@@ -1605,6 +1607,7 @@ async fn adapter_stream_error_after_tokens_propagates_instead_of_truncating() {
             Ok(r#"{"type":"token","text":"partial "}"#.to_string()),
             Ok(r#"{"type":"token","text":"answer"}"#.to_string()),
             Err(crate::providers::ProviderError::Api {
+                retry_after: None,
                 status: 500,
                 message: "stream broke".into(),
             }),
@@ -1628,6 +1631,7 @@ async fn adapter_stream_error_before_any_event_uses_plain_fallback() {
     use crate::harness::types::LlmClient as _;
     let stub = ErrStreamClient {
         items: vec![Err(crate::providers::ProviderError::Api {
+            retry_after: None,
             status: 502,
             message: "stream never started".into(),
         })],
@@ -1990,6 +1994,7 @@ fn discovered_tool_retention_merges_caps_and_isolates() {
     let harness = WiredHarness::new(
         Arc::new(|| {
             Err(crate::providers::ProviderError::Api {
+                retry_after: None,
                 status: 500,
                 message: "no client in this test".to_string(),
             })

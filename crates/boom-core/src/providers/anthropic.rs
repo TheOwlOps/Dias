@@ -212,6 +212,7 @@ impl AnthropicClient {
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown error");
             return Err(ProviderError::Api {
+                retry_after: None,
                 status: 200,
                 message: format!("Anthropic error: {}", trunc(msg, 400)),
             });

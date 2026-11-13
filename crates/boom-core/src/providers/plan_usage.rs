@@ -332,6 +332,7 @@ pub async fn fetch_cloud_quota(provider_id: &str) -> Result<PlanSnapshot, Provid
         let status = res.status().as_u16();
         let body = res.text().await.unwrap_or_default();
         return Err(ProviderError::Api {
+            retry_after: None,
             status,
             message: format!("quota fetch failed: {}", body.chars().take(200).collect::<String>()),
         });

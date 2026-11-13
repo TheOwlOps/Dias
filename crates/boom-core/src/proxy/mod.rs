@@ -11,9 +11,11 @@
 //!   message bodies are never logged unless `log_bodies` is explicitly
 //!   enabled in the config.
 //! - **Retry** — failed calls are retried with exponential backoff
-//!   (`max_retries`, default 3). Only retryable failures are retried
-//!   (transport errors, timeouts, HTTP 429 and 5xx); client errors like
-//!   400/401/403 are returned immediately.
+//!   (`max_retries`, default 3) plus jitter. Only retryable failures
+//!   are retried (transport errors, timeouts, HTTP 429 and 5xx);
+//!   client errors like 400/401/403 are returned immediately. When the
+//!   provider sends `Retry-After`, that wait is honoured as a floor —
+//!   Boom never knocks again sooner than the provider asked.
 //! - **Rate limiting** — a per-provider minimum interval between calls
 //!   (`min_interval_ms`), configured in `$BOOM_HOME/proxy.json`.
 //! - **Normalization** — [`transform::normalize_request`] fills in an empty
@@ -68,7 +70,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::providers::{ChatRequest, ChatResponse, EventStream, LlmClient, ProviderError};
 
-use middleware::{is_retryable, rate_wait, ProxyRateState};
+use middleware::{compute_retry_delay, is_retryable, rate_wait, ProxyRateState};
+
+/// Non-cryptographic jitter factor in [0.75, 1.25] for retry delays.
+/// Derived from wall-clock nanos mixed with the attempt number — its
+/// only job is to desynchronise parallel callers that hit the same
+/// rate limit at the same moment.
+fn jitter_factor(attempt: u32) -> f64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::from(d.subsec_nanos()))
+        .unwrap_or(0);
+    let x = (nanos ^ u64::from(attempt).wrapping_mul(0x9E37_79B9)) % 1000;
+    0.75 + (x as f64 / 1000.0) * 0.5
+}
 
 // ---------------------------------------------------------------------------
 // Config
@@ -371,6 +386,17 @@ impl ProxyClient {
         });
     }
 
+    /// Delay before the next retry: exponential backoff with jitter,
+    /// floored by the provider's own `Retry-After` when it sent one.
+    fn retry_delay(&self, attempt: u32, err: &ProviderError) -> Duration {
+        compute_retry_delay(
+            self.state.config.base_backoff_ms,
+            attempt,
+            err.retry_after(),
+            jitter_factor(attempt),
+        )
+    }
+
     async fn call_with_retry(
         &self,
         req: &ChatRequest,
@@ -382,8 +408,8 @@ impl ProxyClient {
             match self.inner.complete(req).await {
                 Ok(resp) => return (Ok(resp), attempts),
                 Err(e) if attempts <= cfg.max_retries && is_retryable(&e) => {
-                    let backoff = cfg.base_backoff_ms.saturating_mul(1u64 << (attempts - 1).min(10));
-                    tokio::time::sleep(Duration::from_millis(backoff)).await;
+                    let delay = self.retry_delay(attempts, &e);
+                    tokio::time::sleep(delay).await;
                 }
                 Err(e) => return (Err(e), attempts),
             }
@@ -420,8 +446,8 @@ impl LlmClient for ProxyClient {
             match self.inner.stream(&req).await {
                 Ok(s) => break Ok(s),
                 Err(e) if attempts <= cfg.max_retries && is_retryable(&e) => {
-                    let backoff = cfg.base_backoff_ms.saturating_mul(1u64 << (attempts - 1).min(10));
-                    tokio::time::sleep(Duration::from_millis(backoff)).await;
+                    let delay = self.retry_delay(attempts, &e);
+                    tokio::time::sleep(delay).await;
                 }
                 Err(e) => break Err(e),
             }
@@ -591,6 +617,7 @@ mod tests {
                 _req: &ChatRequest,
             ) -> Result<ChatResponse, ProviderError> {
                 Err(ProviderError::Api {
+                    retry_after: None,
                     status: 401,
                     message: "bad key".into(),
                 })
@@ -621,6 +648,67 @@ mod tests {
         assert!(matches!(err, ProviderError::Api { status: 401, .. }));
         // No retries → returns fast (well under the backoff schedule).
         assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[tokio::test]
+    async fn retry_waits_for_retry_after_floor() {
+        // Client fails once with a 429 carrying Retry-After: 60ms,
+        // then succeeds. Base backoff is 1ms, so without honouring
+        // the header the call would return in ~1ms.
+        struct RateLimitedOnce {
+            failed: std::sync::Mutex<bool>,
+        }
+        #[async_trait]
+        impl LlmClient for RateLimitedOnce {
+            async fn complete(
+                &self,
+                _req: &ChatRequest,
+            ) -> Result<ChatResponse, ProviderError> {
+                let mut f = self.failed.lock().unwrap();
+                if !*f {
+                    *f = true;
+                    return Err(ProviderError::Api {
+                        status: 429,
+                        message: "slow down".into(),
+                        retry_after: Some(Duration::from_millis(60)),
+                    });
+                }
+                Ok(ChatResponse {
+                    content: "ok".into(),
+                    ..ChatResponse::default()
+                })
+            }
+            async fn stream(
+                &self,
+                _req: &ChatRequest,
+            ) -> Result<EventStream, ProviderError> {
+                Ok(Box::pin(futures_util::stream::empty()))
+            }
+            fn provider_id(&self) -> &'static str {
+                "test-proxy"
+            }
+            fn default_model(&self) -> &str {
+                "m"
+            }
+        }
+        let client = wrap_with(
+            ProxyConfig {
+                max_retries: 3,
+                base_backoff_ms: 1,
+                ..ProxyConfig::default()
+            },
+            Box::new(RateLimitedOnce {
+                failed: std::sync::Mutex::new(false),
+            }),
+        );
+        let started = Instant::now();
+        let resp = client.complete(&req()).await.unwrap();
+        assert_eq!(resp.content, "ok");
+        assert!(
+            started.elapsed() >= Duration::from_millis(50),
+            "retry ignored the Retry-After floor: {:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
