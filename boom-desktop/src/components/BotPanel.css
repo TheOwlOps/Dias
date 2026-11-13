@@ -894,6 +894,27 @@
 .botpanel-decision-badge.is-ignored { color: #f87171; background: color-mix(in srgb, #f87171 14%, transparent); }
 .botpanel-decision-meta { color: var(--muted, #999); }
 
+/* W5 (D-5) — per-bot Activity rows: pending approvals (parked
+   payments) with in-place decide buttons + this bot's background
+   work, newest first. */
+.botpanel-activity-list { display: flex; flex-direction: column; gap: 6px; }
+.botpanel-activity-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card, 12px);
+}
+.botpanel-activity-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.botpanel-activity-headline { font-size: var(--text-body-size); font-weight: 500; }
+.botpanel-activity-sub { font-size: var(--text-caption-size); color: var(--text-2); }
+.botpanel-activity-meta { font-size: var(--text-micro-size); color: var(--muted, #999); }
+.botpanel-activity-actions { display: flex; gap: 6px; flex: none; }
+.botpanel-prompt-editor { padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 8px; }
+.botpanel-routines-hint { margin-top: 8px; }
+
 /* ==================================================================
  * Wave 3 — Routines UI: status states, drill-in, run history, chat
  * drafts. ONE appended block (coordinator merges parallel appends).

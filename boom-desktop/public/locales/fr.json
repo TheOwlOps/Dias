@@ -638,6 +638,8 @@
     },
     "routines": {
       "title": "Routines",
+      "explainer": "Les routines font tourner ce bot selon un horaire, ou lorsqu'un événement survient — même quand vous ne discutez pas.",
+      "askInChatHint": "Ou demandez simplement dans le chat : décrivez ce qu'il vous faut et le bot peut créer une routine avec vous.",
       "empty": "Aucune routine — demandez au bot d'en programmer une.",
       "every": "Toutes les {n} min",
       "daily": "Chaque jour à {time}",
@@ -1924,6 +1926,12 @@
     "addLabel": "Ajouter un libellé",
     "skills": "Compétences",
     "noSkills": "Aucune compétence attachée",
+    "activity": {
+      "title": "Activité",
+      "waitingTitle": "En attente de votre décision",
+      "workTitle": "Tâches en arrière-plan",
+      "empty": "Rien ici pour le moment. Quand ce bot exécute des tâches en arrière-plan, ou qu'un paiement attend votre approbation, cela apparaît ici."
+    },
     "admission": {
       "title": "Expéditeurs autorisés",
       "hint": "Seuls ces expéditeurs peuvent confier du travail à ce bot via les canaux et les routines. Vide = tout le monde (comme avant).",

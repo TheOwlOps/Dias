@@ -14,7 +14,7 @@
  * editable here — it is the bot's stored identity.
  */
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft, RotateCw, ChevronRight, FileText, Users, Activity, KeyRound } from "lucide-react";
+import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft, RotateCw, ChevronRight, FileText, Users, Activity, KeyRound, ClipboardList } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, listPages, deletePage, getBotSubagentJobs, type BrowserBotStatus, type BotSubagentJob } from "../lib/api";
 import {
@@ -32,6 +32,7 @@ import {
 import { PageViewer } from "./PageViewer";
 import { AllowedSendersEditor } from "./AllowedSendersEditor";
 import { BotSshHosts } from "./BotSshHosts";
+import { BotActivityPanel } from "./BotActivityPanel";
 import type { AllowedSender } from "../lib/types";
 import { useLanguage } from "../lib/language";
 import { formatSmartTime, formatFullTime } from "../lib/formatTime";
@@ -1667,6 +1668,7 @@ export function BotRoutines({
         <Clock size={14} aria-hidden="true" />
         {t("bot.routines.title")}
       </h3>
+      <p className="botpanel-note">{t("bot.routines.explainer")}</p>
 
       {drafts.map((draft) => (
         <div key={draft.id} className="botpanel-draft-card">
@@ -1778,6 +1780,7 @@ export function BotRoutines({
         </div>
       )}
       </div>
+      <p className="botpanel-note botpanel-routines-hint">{t("bot.routines.askInChatHint")}</p>
 
       {formOpen ? (
         <form
@@ -2709,7 +2712,10 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
   // MausBot seating (2026-11-06): the panel's heavy blocks (system
   // prompt, allowed senders, admission decisions) sit behind quiet
   // nav rows and open in a dialog — never as full-height walls.
-  const [panelDialog, setPanelDialog] = useState<null | "prompt" | "senders" | "activity" | "ssh">(null);
+  const [panelDialog, setPanelDialog] = useState<null | "senders" | "activity" | "ssh" | "botActivity">(null);
+  // W5: the system prompt edits in place (expand under its nav row),
+  // not in a read-only dialog; Admission keeps its dialog (D-6).
+  const [promptOpen, setPromptOpen] = useState(false);
 
   // Switching bots must not leak the previous bot's edit session
   // (bughunt 2026-11-05): the panel stays mounted while App swaps
@@ -3047,8 +3053,50 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
                 <BotPanelNavRow
                   icon={<FileText size={15} />}
                   label={t("bot.systemPrompt")}
-                  onClick={() => setPanelDialog("prompt")}
+                  onClick={() => setPromptOpen((open) => !open)}
                 />
+              )}
+              {!editing && promptOpen && (
+                <div className="botpanel-prompt-editor">
+                  <textarea
+                    value={systemPrompt}
+                    onChange={(e) => setSystemPrompt(e.target.value)}
+                    className="botpanel-textarea"
+                    placeholder={t("bot.systemPromptPlaceholder")}
+                    rows={6}
+                    disabled={busy}
+                    aria-label={t("bot.systemPrompt")}
+                  />
+                  <div className="botpanel-draft-actions">
+                    <button
+                      type="button"
+                      className="botpanel-pill-btn"
+                      disabled={busy}
+                      onClick={() => {
+                        // saveEdit persists every field from state —
+                        // in view mode the other fields still mirror
+                        // the bot, so this saves just the prompt in
+                        // effect. On failure the panel error banner
+                        // shows and the draft stays in state.
+                        void saveEdit();
+                        setPromptOpen(false);
+                      }}
+                    >
+                      {t("providers.save")}
+                    </button>
+                    <button
+                      type="button"
+                      className="botpanel-ghost-btn"
+                      disabled={busy}
+                      onClick={() => {
+                        setSystemPrompt(bot.system_prompt ?? "");
+                        setPromptOpen(false);
+                      }}
+                    >
+                      {t("common.cancel")}
+                    </button>
+                  </div>
+                </div>
               )}
               <BotPanelNavRow
                 icon={<Users size={15} />}
@@ -3060,6 +3108,11 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
                 icon={<Activity size={15} />}
                 label={t("botPanel.admission.decisionsTitle")}
                 onClick={() => setPanelDialog("activity")}
+              />
+              <BotPanelNavRow
+                icon={<ClipboardList size={15} />}
+                label={t("botPanel.activity.title")}
+                onClick={() => setPanelDialog("botActivity")}
               />
               <BotPanelNavRow
                 icon={<KeyRound size={15} />}
@@ -3130,22 +3183,9 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
         onClose={() => setShareOpen(false)}
       />
 
-      {panelDialog === "prompt" && (
-        <BotPanelDialog label={t("bot.systemPrompt")} onClose={() => setPanelDialog(null)}>
-          {bot.system_prompt?.trim() ? (
-            <p className="botpanel-prompt">{bot.system_prompt}</p>
-          ) : null}
-          <button
-            type="button"
-            className="botpanel-edit-btn botpanel-dialog-edit"
-            onClick={() => {
-              setPanelDialog(null);
-              startEdit();
-            }}
-          >
-            <Settings2 size={15} aria-hidden="true" />
-            {t("bot.edit")}
-          </button>
+      {panelDialog === "botActivity" && (
+        <BotPanelDialog label={t("botPanel.activity.title")} onClose={() => setPanelDialog(null)}>
+          <BotActivityPanel botId={bot.id} />
         </BotPanelDialog>
       )}
 

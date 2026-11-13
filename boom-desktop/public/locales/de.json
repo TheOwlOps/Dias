@@ -638,6 +638,8 @@
     },
     "routines": {
       "title": "Routinen",
+      "explainer": "Routinen lassen diesen Bot nach Zeitplan oder bei Ereignissen laufen — auch wenn Sie gerade nicht chatten.",
+      "askInChatHint": "Oder fragen Sie einfach im Chat — beschreiben Sie, was Sie brauchen, und der Bot richtet mit Ihnen eine Routine ein.",
       "empty": "Noch keine Routinen — bitten Sie den Bot, eine zu planen.",
       "every": "Alle {n} Min.",
       "daily": "Täglich um {time}",
@@ -1924,6 +1926,12 @@
     "addLabel": "Label hinzufügen",
     "skills": "Skills",
     "noSkills": "Keine Skills angehängt",
+    "activity": {
+      "title": "Aktivität",
+      "waitingTitle": "Wartet auf Sie",
+      "workTitle": "Hintergrundaufgaben",
+      "empty": "Noch nichts hier. Wenn dieser Bot Hintergrundaufgaben ausführt oder eine Zahlung auf Ihre Freigabe wartet, erscheint es hier."
+    },
     "admission": {
       "title": "Erlaubte Absender",
       "hint": "Nur diese Absender dürfen diesem Bot über Kanäle und Routinen Arbeit geben. Leer = alle (wie bisher).",

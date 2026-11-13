@@ -638,6 +638,8 @@
     },
     "routines": {
       "title": "Rutinas",
+      "explainer": "Las rutinas ejecutan este bot según un horario, o cuando ocurre algo, incluso cuando no estás chateando.",
+      "askInChatHint": "O simplemente pídelo en el chat: describe lo que necesitas y el bot puede crear una rutina contigo.",
       "empty": "Aún no hay rutinas: pide al bot que programe una.",
       "every": "Cada {n} min",
       "daily": "A diario a las {time}",
@@ -1924,6 +1926,12 @@
     "addLabel": "Añadir una etiqueta",
     "skills": "Habilidades",
     "noSkills": "Sin habilidades adjuntas",
+    "activity": {
+      "title": "Actividad",
+      "waitingTitle": "Esperando tu decisión",
+      "workTitle": "Trabajo en segundo plano",
+      "empty": "Nada por aquí todavía. Cuando este bot ejecute trabajo en segundo plano, o un pago espere tu aprobación, aparecerá aquí."
+    },
     "admission": {
       "title": "Remitentes permitidos",
       "hint": "Solo estos remitentes pueden dar trabajo a este bot desde canales y rutinas. Vacío = todos (como antes).",

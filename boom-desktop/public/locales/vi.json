@@ -638,6 +638,8 @@
     },
     "routines": {
       "title": "Lịch trình",
+      "explainer": "Routine cho bot tự chạy theo lịch, hoặc khi có sự kiện xảy ra — ngay cả khi bạn không đang chat.",
+      "askInChatHint": "Hoặc cứ nói trong chat — mô tả điều bạn cần, bot sẽ cùng bạn tạo routine.",
       "empty": "Chưa có lịch trình nào — hãy bảo bot đặt một lịch cho bạn.",
       "every": "Mỗi {n} phút",
       "daily": "Hằng ngày lúc {time}",
@@ -1924,6 +1926,12 @@
     "addLabel": "Thêm nhãn",
     "skills": "Kỹ năng",
     "noSkills": "Chưa gắn kỹ năng nào",
+    "activity": {
+      "title": "Hoạt động",
+      "waitingTitle": "Đang chờ bạn",
+      "workTitle": "Việc chạy nền",
+      "empty": "Chưa có gì ở đây. Khi bot này chạy việc nền, hoặc một khoản thanh toán chờ bạn duyệt, nó sẽ hiện ở đây."
+    },
     "admission": {
       "title": "Người gửi được phép",
       "hint": "Chỉ những người gửi này mới giao việc được cho bot qua kênh và routine. Để trống = tất cả mọi người (như trước).",

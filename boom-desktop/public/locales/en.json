@@ -638,6 +638,8 @@
     },
     "routines": {
       "title": "Routines",
+      "explainer": "Routines run this bot on a schedule, or when something happens — even when you're not chatting.",
+      "askInChatHint": "Or just ask in chat — describe what you need and the bot can set a routine up with you.",
       "empty": "No routines yet — ask the bot to schedule one.",
       "every": "Every {n} min",
       "daily": "Daily at {time}",
@@ -1924,6 +1926,12 @@
     "addLabel": "Add a label",
     "skills": "Skills",
     "noSkills": "No skills attached",
+    "activity": {
+      "title": "Activity",
+      "waitingTitle": "Waiting for you",
+      "workTitle": "Background work",
+      "empty": "Nothing here yet. When this bot runs background work, or a payment waits for your approval, it shows up here."
+    },
     "admission": {
       "title": "Allowed senders",
       "hint": "Only these senders may give this bot work from channels and routines. Empty = everyone (as before).",
