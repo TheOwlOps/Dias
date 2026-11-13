@@ -333,6 +333,13 @@ pub async fn message_bot(
                     friendly_turn_error(&msg),
                 )
             }
+            BotTurnError::FailedWithLlm { msg, err } => {
+                state.api_log(format!("bot chat turn failed: {msg}"));
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    super::chat::friendly_llm_turn_error(&msg, &err),
+                )
+            }
         })?;
     Ok(Json(json!({ "ok": true, "bot_id": bot.id, "reply": reply })))
 }
@@ -347,6 +354,12 @@ pub(crate) enum BotTurnError {
     Busy,
     /// The harness turn itself failed (route: 500).
     Failed(String),
+    /// The turn failed with a structured provider error (route: 500,
+    /// rendered via the structured friendly message).
+    FailedWithLlm {
+        msg: String,
+        err: crate::harness::types::LlmError,
+    },
 }
 
 /// The full outcome of one bot-message turn: the reply text plus,
@@ -511,6 +524,9 @@ async fn run_bot_message_turn_inner(
     .map_err(|e| match e {
         TurnError::NotConfigured => BotTurnError::NotConfigured,
         TurnError::Failed(msg) => BotTurnError::Failed(msg),
+        TurnError::FailedWithLlm { msg, err } => {
+            BotTurnError::FailedWithLlm { msg, err }
+        }
     })?;
     drop(_guard);
     // Clean the reply (strip raw tool/JSON "research pack" dumps)

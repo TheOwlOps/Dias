@@ -250,6 +250,88 @@ pub(crate) fn parse_stream_event(payload: &str) -> ParsedStreamEvent {
     ParsedStreamEvent::Other
 }
 
+/// Text fragments that mean the conversation outgrew the model's
+/// context window (provider wordings differ; all are unambiguous).
+const CONTEXT_OVERFLOW_PATTERNS: &[&str] = &[
+    "context length",
+    "context window",
+    "prompt is too long",
+    "too many tokens",
+    "maximum context",
+    "context_length_exceeded",
+    "input is too long",
+    "exceeds the maximum number of tokens",
+];
+
+/// Classify a structured provider error into an [`htypes::LlmError`]
+/// — the ONE place provider failures gain their kind. Presentation
+/// (routes) reads the kind; it never re-parses raw text.
+pub fn llm_error_from_provider(
+    e: &providers::ProviderError,
+    provider_id: &str,
+) -> htypes::LlmError {
+    let raw = e.to_string();
+    let lower = raw.to_lowercase();
+    let status = e.status();
+    let mut kind = htypes::LlmErrorKind::Other;
+    let mut quota_reset_at: Option<i64> = None;
+
+    if crate::proxy::fallback::is_hard_dead(&raw) {
+        kind = htypes::LlmErrorKind::AuthDead;
+    } else if CONTEXT_OVERFLOW_PATTERNS.iter().any(|p| lower.contains(p)) {
+        kind = htypes::LlmErrorKind::ContextOverflow;
+    } else {
+        match e {
+            providers::ProviderError::Timeout => kind = htypes::LlmErrorKind::Timeout,
+            providers::ProviderError::Http(_) => kind = htypes::LlmErrorKind::Network,
+            _ => {}
+        }
+        if kind == htypes::LlmErrorKind::Other {
+            match status {
+                Some(429) => {
+                    // Quota wording (or a known quota block) upgrades a
+                    // plain rate limit to QuotaExhausted + reset time.
+                    let snap = crate::providers::plan_usage::snapshot_for(provider_id);
+                    let earliest = snap.as_ref().and_then(|s| {
+                        let mut times: Vec<i64> =
+                            s.windows.iter().filter_map(|w| w.resets_at).collect();
+                        times.extend(s.models.iter().filter_map(|m| {
+                            m.resets_at.as_deref().and_then(|r| {
+                                chrono::DateTime::parse_from_rfc3339(r)
+                                    .ok()
+                                    .map(|dt| dt.timestamp())
+                            })
+                        }));
+                        let now = chrono::Utc::now().timestamp();
+                        times.into_iter().filter(|t| *t > now).min()
+                    });
+                    if lower.contains("quota") || earliest.is_some() {
+                        kind = htypes::LlmErrorKind::QuotaExhausted;
+                        quota_reset_at = earliest;
+                    } else {
+                        kind = htypes::LlmErrorKind::RateLimited;
+                    }
+                }
+                Some(404) => kind = htypes::LlmErrorKind::ModelNotFound,
+                _ => {
+                    if lower.contains("model") && lower.contains("not found") {
+                        kind = htypes::LlmErrorKind::ModelNotFound;
+                    }
+                }
+            }
+        }
+    }
+
+    htypes::LlmError {
+        kind,
+        status,
+        retry_after: e.retry_after(),
+        quota_reset_at,
+        provider: Some(provider_id.to_string()),
+        raw,
+    }
+}
+
 impl ProviderLlmAdapter {
     pub fn new(client: Box<dyn providers::LlmClient>, model: impl Into<String>) -> Self {
         Self {
@@ -301,7 +383,9 @@ impl htypes::LlmClient for ProviderLlmAdapter {
             .client
             .complete(&req)
             .await
-            .map_err(|e| htypes::AgentError::Llm(e.to_string()))?;
+            .map_err(|e| {
+                htypes::AgentError::Llm(llm_error_from_provider(&e, self.client.provider_id()))
+            })?;
         Ok(resp.content)
     }
 
@@ -315,7 +399,9 @@ impl htypes::LlmClient for ProviderLlmAdapter {
             .client
             .complete(&req)
             .await
-            .map_err(|e| htypes::AgentError::Llm(e.to_string()))?;
+            .map_err(|e| {
+                htypes::AgentError::Llm(llm_error_from_provider(&e, self.client.provider_id()))
+            })?;
         Ok(to_llm_response(resp))
     }
 
@@ -359,7 +445,10 @@ impl htypes::LlmClient for ProviderLlmAdapter {
                     // fallback below (`complete_with_tools`) engage,
                     // exactly as an empty stream does.
                     if saw_event {
-                        return Err(htypes::AgentError::Llm(e.to_string()));
+                        return Err(htypes::AgentError::Llm(llm_error_from_provider(
+                            &e,
+                            self.client.provider_id(),
+                        )));
                     }
                     break;
                 }
@@ -812,8 +901,12 @@ impl WiredHarness {
         )
         .await
         {
-            Some(r) => r.map_err(|e| {
-                sstate::TurnError::Failed(format!("chitchat turn failed: {e}"))
+            Some(r) => r.map_err(|e| match e {
+                htypes::AgentError::Llm(le) => sstate::TurnError::FailedWithLlm {
+                    msg: format!("chitchat turn failed: LLM call failed: {le}"),
+                    err: le,
+                },
+                other => sstate::TurnError::Failed(format!("chitchat turn failed: {other}")),
             })?,
             None => {
                 // Stopped mid-generation: no reply text, flagged in
@@ -1098,7 +1191,13 @@ impl WiredHarness {
                     errors,
                 })
             }
-            Err(e) => Err(sstate::TurnError::Failed(e.to_string())),
+            Err(e) => Err(match e {
+                htypes::AgentError::Llm(le) => sstate::TurnError::FailedWithLlm {
+                    msg: format!("LLM call failed: {le}"),
+                    err: le,
+                },
+                other => sstate::TurnError::Failed(other.to_string()),
+            }),
         }
     }
 }

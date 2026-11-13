@@ -470,6 +470,26 @@ pub(crate) async fn execute_ticket(state: &AppState, job: &CronJob, ticket: &Tic
                 );
             }
         }
+        Err(BotTurnError::FailedWithLlm { msg, .. }) => {
+            state.api_log(format!("cron {}: turn failed: {msg}", job.id));
+            let updated =
+                state
+                    .tickets
+                    .fail_attempt(&ticket.id, &msg, "turn_failed_exhausted");
+            if updated.is_some_and(|t| t.state == TicketState::NeedsHuman) {
+                record(
+                    state,
+                    job,
+                    CronOutcomeStatus::Error,
+                    started,
+                    None,
+                    Some(msg),
+                    None,
+                    &trigger_source,
+                    Some(&ticket.id),
+                );
+            }
+        }
         Err(BotTurnError::Failed(msg)) => {
             state.api_log(format!("cron {}: turn failed: {msg}", job.id));
             let updated =

@@ -2050,3 +2050,61 @@ fn discovered_tool_retention_merges_caps_and_isolates() {
         Some(format!("tool_{}", MAX_RETAINED_TOOLS_PER_SESSION + 4)).as_deref()
     );
 }
+
+#[test]
+fn llm_error_classifier_maps_kinds() {
+    use crate::harness::types::LlmErrorKind;
+    use crate::providers::ProviderError;
+    use crate::wiring::llm_error_from_provider;
+    use std::time::Duration;
+
+    let dead = llm_error_from_provider(
+        &ProviderError::Api {
+            status: 403,
+            message: "This service has been disabled in this account for violation of Terms of Service".into(),
+            retry_after: None,
+        },
+        "gemini-oauth",
+    );
+    assert_eq!(dead.kind, LlmErrorKind::AuthDead);
+    assert_eq!(dead.status, Some(403));
+    assert_eq!(dead.provider.as_deref(), Some("gemini-oauth"));
+
+    let limited = llm_error_from_provider(
+        &ProviderError::Api {
+            status: 429,
+            message: "rate limit exceeded".into(),
+            retry_after: Some(Duration::from_secs(30)),
+        },
+        "openai",
+    );
+    assert_eq!(limited.kind, LlmErrorKind::RateLimited);
+    assert_eq!(limited.retry_after, Some(Duration::from_secs(30)));
+
+    let overflow = llm_error_from_provider(
+        &ProviderError::Api {
+            status: 400,
+            message: "prompt is too long: exceeds maximum context length".into(),
+            retry_after: None,
+        },
+        "openai",
+    );
+    assert_eq!(overflow.kind, LlmErrorKind::ContextOverflow);
+
+    let missing = llm_error_from_provider(
+        &ProviderError::Api {
+            status: 404,
+            message: "model does not exist".into(),
+            retry_after: None,
+        },
+        "openai",
+    );
+    assert_eq!(missing.kind, LlmErrorKind::ModelNotFound);
+
+    let timeout = llm_error_from_provider(&ProviderError::Timeout, "openai");
+    assert_eq!(timeout.kind, LlmErrorKind::Timeout);
+
+    // Display text is the raw provider message, unchanged.
+    assert!(dead.raw.contains("LLM API error (HTTP 403)"));
+    assert_eq!(format!("{dead}"), dead.raw);
+}

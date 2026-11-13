@@ -26,11 +26,84 @@ use thiserror::Error;
 ///   [`TurnResult`] with `success: false`,
 /// - transport failures (the model or executor itself blew up) are returned
 ///   as `Err(AgentError)` so the caller (the wired harness) can record them honestly.
+/// What KIND of provider failure an [`LlmError`] is — classified once,
+/// at the wiring seam where the structured provider error still
+/// exists, so presentation code never string-matches raw provider
+/// text again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlmErrorKind {
+    /// HTTP 429 without a quota signal — wait and retry later.
+    RateLimited,
+    /// The plan/quota window is exhausted; `quota_reset_at` says when.
+    QuotaExhausted,
+    /// The account is dead at the provider (service disabled, invalid
+    /// licence/grant). Retrying will never fix it — the owner must
+    /// change provider or sign in with another account.
+    AuthDead,
+    /// The named model does not exist at this provider.
+    ModelNotFound,
+    Timeout,
+    Network,
+    /// The conversation no longer fits the model's context window.
+    ContextOverflow,
+    Other,
+}
+
+/// A provider failure with its structure intact: classification,
+/// HTTP status, provider retry guidance, and the earliest known
+/// quota reset. `raw` is the provider's own message and is what
+/// `Display` shows, so log lines and `AgentError` text are unchanged
+/// from the old string-flattened world.
+#[derive(Debug, Clone)]
+pub struct LlmError {
+    pub kind: LlmErrorKind,
+    pub status: Option<u16>,
+    pub retry_after: Option<std::time::Duration>,
+    /// Unix seconds of the earliest known quota reset, when any
+    /// plan-usage signal names one.
+    pub quota_reset_at: Option<i64>,
+    pub provider: Option<String>,
+    pub raw: String,
+}
+
+impl LlmError {
+    /// An unclassified error from raw text (scripted test clients,
+    /// synthetic failures).
+    pub fn other(raw: impl Into<String>) -> Self {
+        Self {
+            kind: LlmErrorKind::Other,
+            status: None,
+            retry_after: None,
+            quota_reset_at: None,
+            provider: None,
+            raw: raw.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for LlmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.raw)
+    }
+}
+
+impl From<String> for LlmError {
+    fn from(raw: String) -> Self {
+        Self::other(raw)
+    }
+}
+
+impl From<&str> for LlmError {
+    fn from(raw: &str) -> Self {
+        Self::other(raw)
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum AgentError {
     /// The model call itself failed (network, auth, provider error).
     #[error("LLM call failed: {0}")]
-    Llm(String),
+    Llm(LlmError),
     /// The tool executor itself failed (not a tool-level error observation).
     #[error("tool execution failed: {0}")]
     Tool(String),

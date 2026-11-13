@@ -612,6 +612,12 @@ pub async fn compact_session(
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             format!("summarization failed: {msg}"),
         )),
+        Err(crate::server::state::TurnError::FailedWithLlm { msg, .. }) => {
+            Err(ApiError::new(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("summarization failed: {msg}"),
+            ))
+        }
     }
 }
 

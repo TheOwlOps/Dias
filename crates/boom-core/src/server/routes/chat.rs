@@ -162,6 +162,60 @@ pub(crate) fn friendly_turn_error(raw: &str) -> String {
     }
 }
 
+/// User-facing message for a turn that failed with a STRUCTURED
+/// provider error. The kind was classified once at the wiring seam;
+/// kinds with precise guidance render it here, everything else
+/// delegates to the string-based [`friendly_turn_error`].
+pub(crate) fn friendly_llm_turn_error(
+    raw: &str,
+    err: &crate::harness::types::LlmError,
+) -> String {
+    use crate::harness::types::LlmErrorKind;
+    let detail: String = raw.chars().take(300).collect();
+    let provider = err.provider.as_deref().unwrap_or("provider");
+    match err.kind {
+        LlmErrorKind::AuthDead => format!(
+            "Tài khoản {provider} này đã bị nhà cung cấp vô hiệu hoá dịch vụ (HTTP 403) — \
+             gọi lại bao nhiêu lần cũng không được. Đổi provider hoặc đăng nhập tài khoản \
+             khác trong Settings → Providers. Chi tiết: {detail}"
+        ),
+        LlmErrorKind::QuotaExhausted | LlmErrorKind::RateLimited => {
+            let reset_note = match err.quota_reset_at {
+                Some(ts) => match chrono::DateTime::from_timestamp(ts, 0)
+                    .map(|d| d.with_timezone(&chrono::Local))
+                {
+                    Some(dt) if dt.date_naive() == chrono::Local::now().date_naive() => {
+                        format!(" Quota reset lúc {}.", dt.format("%H:%M"))
+                    }
+                    Some(dt) => format!(
+                        " Quota reset lúc {}.",
+                        dt.format("%H:%M ngày %d/%m")
+                    ),
+                    None => String::new(),
+                },
+                None => match err.retry_after {
+                    Some(d) => format!(
+                        " Thử lại sau khoảng {} giây.",
+                        d.as_secs().max(1)
+                    ),
+                    None => String::new(),
+                },
+            };
+            let what = if err.kind == LlmErrorKind::QuotaExhausted {
+                "đã hết quota"
+            } else {
+                "đang bị giới hạn tốc độ (rate limit)"
+            };
+            format!("Provider {provider} {what}.{reset_note} Chi tiết: {detail}")
+        }
+        LlmErrorKind::ContextOverflow => format!(
+            "Hội thoại đã quá dài so với ngữ cảnh của model — Boom đã tự nén một lần \
+             mà vẫn tràn. Mở chat mới hoặc rút gọn yêu cầu rồi thử lại. Chi tiết: {detail}"
+        ),
+        _ => friendly_turn_error(raw),
+    }
+}
+
 fn sse_event(name: &str, payload: &Value) -> Event {
     Event::default()
         .event(name)
@@ -738,6 +792,9 @@ pub async fn chat(
                     let msg = match e {
                         TurnError::NotConfigured => NOT_CONFIGURED_MESSAGE.to_string(),
                         TurnError::Failed(m) => friendly_turn_error(&m),
+                        TurnError::FailedWithLlm { msg, err } => {
+                            friendly_llm_turn_error(&msg, &err)
+                        }
                     };
                     let _ = wire_tx.send(ChatWireEvent::Error(json!({ "error": msg })));
                 }
@@ -802,6 +859,13 @@ pub async fn chat(
                 ApiError::new(
                     axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                     friendly_turn_error(&msg),
+                )
+            }
+            TurnError::FailedWithLlm { msg, err } => {
+                state.api_log(format!("chat turn failed: {msg}"));
+                ApiError::new(
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    friendly_llm_turn_error(&msg, &err),
                 )
             }
         })?;
@@ -2562,6 +2626,55 @@ mod tests {
     fn friendly_error_timeout() {
         let msg = friendly_turn_error("request timed out");
         assert!(msg.contains("timeout"), "got: {msg}");
+    }
+
+    #[test]
+    fn friendly_llm_auth_dead_names_provider_and_next_step() {
+        use crate::harness::types::{LlmError, LlmErrorKind};
+        let err = LlmError {
+            kind: LlmErrorKind::AuthDead,
+            status: Some(403),
+            retry_after: None,
+            quota_reset_at: None,
+            provider: Some("gemini-oauth".to_string()),
+            raw: "service has been disabled in this account".to_string(),
+        };
+        let msg = friendly_llm_turn_error("LLM call failed: service disabled", &err);
+        assert!(msg.contains("gemini-oauth"), "got: {msg}");
+        assert!(msg.contains("vô hiệu hoá"), "got: {msg}");
+        assert!(msg.contains("Settings → Providers"), "got: {msg}");
+    }
+
+    #[test]
+    fn friendly_llm_quota_includes_reset_clock() {
+        use crate::harness::types::{LlmError, LlmErrorKind};
+        let reset = chrono::Utc::now().timestamp() + 3600;
+        let err = LlmError {
+            kind: LlmErrorKind::QuotaExhausted,
+            status: Some(429),
+            retry_after: None,
+            quota_reset_at: Some(reset),
+            provider: Some("antigravity".to_string()),
+            raw: "quota exceeded".to_string(),
+        };
+        let msg = friendly_llm_turn_error("LLM call failed: quota exceeded", &err);
+        assert!(msg.contains("hết quota"), "got: {msg}");
+        assert!(msg.contains("Quota reset lúc"), "got: {msg}");
+    }
+
+    #[test]
+    fn friendly_llm_other_kinds_delegate_to_string_rules() {
+        use crate::harness::types::{LlmError, LlmErrorKind};
+        let err = LlmError {
+            kind: LlmErrorKind::ModelNotFound,
+            status: Some(404),
+            retry_after: None,
+            quota_reset_at: None,
+            provider: Some("openai".to_string()),
+            raw: "model does not exist".to_string(),
+        };
+        let msg = friendly_llm_turn_error("LLM API error (HTTP 404): model does not exist", &err);
+        assert!(msg.contains("Model không tồn tại"), "got: {msg}");
     }
 
     #[test]

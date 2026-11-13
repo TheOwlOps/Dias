@@ -1623,7 +1623,10 @@ impl ReActLoop {
                         if crate::harness::cancel::is_cancelled() {
                             drain_spawned_jobs(&self.shared).await;
                         }
-                        return Err(AgentError::Llm(e.to_string()));
+                        // Preserve the structured LlmError intact —
+                        // stringifying here would throw away the
+                        // classification the wiring seam just made.
+                        return Err(e);
                     }
                 },
                 StepOutcome::WatchdogCut(cut) => {

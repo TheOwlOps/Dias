@@ -129,6 +129,14 @@ pub enum TurnError {
     NotConfigured,
     /// The turn itself failed.
     Failed(String),
+    /// The turn failed on a provider call whose STRUCTURED error
+    /// survived the trip (kind, reset time, provider). `msg` is the
+    /// same text `Failed` would have carried; routes use `err` to
+    /// render the precise user-facing guidance for the kind.
+    FailedWithLlm {
+        msg: String,
+        err: crate::harness::types::LlmError,
+    },
 }
 
 /// The agent backend (Python: `BoomAPI` + injected `brain`/`loop`/`daemon`).

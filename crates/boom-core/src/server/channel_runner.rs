@@ -1478,6 +1478,7 @@ async fn dispatch_turn(
     .map_err(|e| match e {
         TurnError::NotConfigured => "no LLM provider configured".to_string(),
         TurnError::Failed(msg) => msg,
+        TurnError::FailedWithLlm { msg, .. } => msg,
     })?;
     // Channel conversations get the same reply cleaning as UI DM
     // and group replies: strip any tool/"research pack" JSON dump

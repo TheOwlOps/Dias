@@ -76,6 +76,10 @@ fn turn_error(e: TurnError) -> ApiError {
                 friendly_turn_error(&msg),
             )
         }
+        TurnError::FailedWithLlm { msg, err } => ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            super::chat::friendly_llm_turn_error(&msg, &err),
+        ),
     }
 }
 
