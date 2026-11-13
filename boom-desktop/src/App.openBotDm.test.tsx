@@ -99,6 +99,8 @@ vi.mock("./lib/speech", () => ({
   useSpeechStatus: () => null,
   speakText: vi.fn(async () => ""),
   transcribeAudio: vi.fn(async () => ""),
+  transcribeClip: vi.fn(async () => ({ text: "", language: null, engine: null })),
+  isTranscriptionUnavailable: () => false,
   fetchSpeechStatus: vi.fn(async () => null),
 }));
 
