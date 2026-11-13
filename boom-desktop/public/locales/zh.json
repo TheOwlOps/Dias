@@ -688,16 +688,12 @@
     "themeLight": "切换到浅色主题"
   },
   "setup": {
-    "stepWelcome": "欢迎",
-    "stepDone": "完成",
-    "step": "步骤",
-    "back": "返回",
     "title": "欢迎使用 Boom",
-    "welcomeDesc": "您的自主多渠道 AI 助手——随时在「设置」中添加 API 密钥以连接模型。",
-    "getStarted": "开始使用",
-    "doneTitle": "一切就绪！",
-    "doneDesc": "随时在「设置」中添加 API 密钥，让 Boom 开始与 AI 对话。",
-    "startUsingBoom": "开始使用 Boom"
+    "welcomeDesc": "您的 AI 机器人已准备好在各个渠道工作。连接一个 AI 让它们开始工作 — 或者先四处看看。",
+    "connectAi": "连接一个 AI",
+    "otherWays": "其他连接方式",
+    "otherWaysDesc": "使用订阅登录（Google、ChatGPT 或 Claude）、粘贴 API 密钥，或运行本地模型 — 所有方式都在“设置 → 提供商”中，可随时切换。",
+    "setUpLater": "稍后设置"
   },
   "updater": {
     "newVersion": "🎉 有新版本",

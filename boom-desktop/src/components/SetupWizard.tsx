@@ -1,32 +1,39 @@
 /**
- * SetupWizard — first-run onboarding for Boom desktop.
+ * SetupWizard — first-run onboarding for Boom desktop (census W6).
  *
- * A full-screen, 2-step wizard:
- *   1. Welcome — logo, greeting, "Get Started"
- *   2. Done    — "Ready!" + how to add an API key later in Settings
+ * ONE welcome screen, replacing the old 2-step rail wizard:
+ *   - the Boomi/Rogue mascot, the greeting, one primary CTA —
+ *     "Connect an AI" completes setup and hands off to
+ *     Settings → Providers (see OPEN_SETTINGS_SECTION_KEY);
+ *   - "Other ways to connect" explains the other paths (subscription
+ *     sign-in, API key, local model) — all of them live in that same
+ *     Providers section, so there is exactly one place to go;
+ *   - "Set up later" completes setup straight into the shell, no key
+ *     needed: a fresh profile reaches the app in one click, and the
+ *     in-chat no-provider gate picks up from there.
  *
- * Provider/API-key configuration is intentionally NOT part of onboarding:
- * users add keys any time in Settings, and the chat view shows a gentle
- * inline prompt when a message is sent without a configured provider.
- *
- * Dark theme, indigo accent, animations from ../styles/effects.css
- * (mesh-bg, tab-fade--once, glow-hover).
+ * Dark theme, animations from ../styles/effects.css (mesh-bg,
+ * glow-hover).
  */
-import { ArrowLeft, ArrowRight, Sparkles } from "lucide-react";
-import { useSetupWizard } from "../hooks/useSetupWizard";
+import { ArrowRight } from "lucide-react";
+import { stashOpenSettingsSection, useSetupWizard } from "../hooks/useSetupWizard";
 import { useLanguage } from "../lib/language";
+import { BoomiAvatar } from "./BoomiAvatar";
 import "../styles/effects.css";
 
 export function SetupWizard({ onComplete }: { onComplete: () => void }) {
-  // All wizard state lives in the shared hook (single source of truth).
   const wz = useSetupWizard();
   const { t } = useLanguage();
-  // Hook steps are 1-based; the UI below renders them 0-based.
-  const step = wz.step - 1;
 
-  const stepNames = [t("setup.stepWelcome"), t("setup.stepDone")];
+  async function handleConnect(): Promise<void> {
+    // Stash BEFORE completing: App consumes the handoff on its first
+    // mount, which only happens once WelcomeGate flips to the shell.
+    stashOpenSettingsSection("providers");
+    const ok = await wz.saveAndComplete();
+    if (ok) onComplete();
+  }
 
-  async function handleFinish(): Promise<void> {
+  async function handleLater(): Promise<void> {
     const ok = await wz.saveAndComplete();
     if (ok) onComplete();
   }
@@ -40,122 +47,47 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
         <span className="mesh-blob mesh-blob--c"></span>
       </div>
 
-      <div className="relative z-10 w-full max-w-2xl">
-        {/* ---- Progress header ---- */}
-        <div className="mb-6">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-xs font-medium uppercase tracking-widest text-[var(--muted)]">
-              {t("setup.step")} {step + 1} / 2
-            </span>
-            <span className="text-xs font-medium text-[var(--text)]">
-              {stepNames[step]}
-            </span>
-          </div>
-          <div className="h-1.5 overflow-hidden rounded-full bg-[var(--surface-2)]">
-            <div
-              className="h-full rounded-full bg-[var(--accent)] transition-all duration-500 ease-out"
-              style={{ width: `${((step + 1) / 2) * 100}%` }}
-            />
-          </div>
-          <div className="mt-3 flex justify-between">
-            {stepNames.map((name, i) => (
-              <span
-                key={name}
-                className={`text-[11px] font-medium transition-colors duration-300 ${
-                  i < step
-                    ? "text-[var(--muted)]"
-                    : i === step
-                      ? "text-[var(--text)]"
-                      : "text-[var(--muted)]"
-                }`}
-              >
-                {name}
-              </span>
-            ))}
-          </div>
+      <div className="tab-fade--once relative z-10 w-full max-w-xl rounded-[var(--radius-modal)] border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_90%,transparent)] p-8 text-center shadow-2xl shadow-black/50 backdrop-blur">
+        <div className="mx-auto mb-6 flex h-24 w-24 items-center justify-center rounded-3xl bg-[var(--surface-2)] shadow-lg shadow-black/50">
+          <BoomiAvatar size={72} alt="Boomi" />
         </div>
+        <h1 className="mb-2 text-4xl font-extrabold text-[var(--text)]">
+          {t("setup.title")}
+        </h1>
+        <p className="mx-auto mb-8 max-w-sm text-sm text-[var(--muted)]">
+          {t("setup.welcomeDesc")}
+        </p>
 
-        {/* ---- Step card ---- */}
-        <div
-          key={step}
-          className="tab-fade--once rounded-[var(--radius-modal)] border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_90%,transparent)] p-8 shadow-2xl shadow-black/50 backdrop-blur"
+        <button
+          type="button"
+          onClick={() => void handleConnect()}
+          disabled={wz.saving}
+          className="glow-hover inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-8 py-3 text-base font-semibold text-[var(--bg)] disabled:opacity-50"
         >
-          {step === 0 && <WelcomeStep onStart={() => wz.next()} />}
+          {t("setup.connectAi")}
+          <ArrowRight className="h-5 w-5" />
+        </button>
 
-          {step === 1 && <DoneStep onFinish={() => void handleFinish()} saving={wz.saving} />}
+        <details className="mx-auto mt-6 max-w-sm text-left">
+          <summary className="cursor-pointer text-center text-sm font-medium text-[var(--text)]">
+            {t("setup.otherWays")}
+          </summary>
+          <p className="mt-2 text-sm text-[var(--muted)]">
+            {t("setup.otherWaysDesc")}
+          </p>
+        </details>
+
+        <div className="mt-6">
+          <button
+            type="button"
+            onClick={() => void handleLater()}
+            disabled={wz.saving}
+            className="text-sm font-medium text-[var(--muted)] transition hover:text-[var(--text)] disabled:opacity-50"
+          >
+            {t("setup.setUpLater")}
+          </button>
         </div>
-
-        {/* ---- Nav buttons ---- */}
-        {step === 1 && (
-          <div className="mt-6 flex justify-start">
-            <button
-              type="button"
-              onClick={() => wz.back()}
-              className="inline-flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-sm font-medium text-[var(--text)] hover:bg-[var(--surface-2)]"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              {t("setup.back")}
-            </button>
-          </div>
-        )}
       </div>
-    </div>
-  );
-}
-
-/** Step 1: logo, greeting, one-line description, "Get Started" CTA. */
-function WelcomeStep({ onStart }: { onStart: () => void }) {
-  const { t } = useLanguage();
-  return (
-    <div className="py-8 text-center">
-      <div className="mx-auto mb-6 flex h-20 w-20 items-center justify-center rounded-3xl bg-[var(--surface-2)] shadow-lg shadow-black/50">
-        <Sparkles className="h-10 w-10 text-[var(--text)]" />
-      </div>
-      <h1 className="mb-2 text-4xl font-extrabold text-[var(--text)]">
-        {t("setup.title")}
-      </h1>
-      <p className="mx-auto mb-8 max-w-sm text-sm text-[var(--muted)]">
-        {t("setup.welcomeDesc")}
-      </p>
-      <button
-        type="button"
-        onClick={onStart}
-        className="glow-hover inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-8 py-3 text-base font-semibold text-[var(--bg)]"
-      >
-        {t("setup.getStarted")}
-        <ArrowRight className="h-5 w-5" />
-      </button>
-    </div>
-  );
-}
-
-/** Step 2: ready state — no provider step, keys are added later in Settings. */
-function DoneStep({
-  onFinish,
-  saving,
-}: {
-  onFinish: () => void;
-  saving: boolean;
-}) {
-  const { t } = useLanguage();
-  return (
-    <div className="py-6 text-center">
-      <div className="mx-auto mb-5 flex h-20 w-20 items-center justify-center rounded-3xl bg-[var(--surface-2)] text-4xl shadow-lg shadow-black/50">
-        🎉
-      </div>
-      <h2 className="mb-2 text-3xl font-bold text-[var(--text)]">{t("setup.doneTitle")}</h2>
-      <p className="mx-auto mb-8 max-w-sm text-sm text-[var(--muted)]">
-        {t("setup.doneDesc")}
-      </p>
-      <button
-        type="button"
-        onClick={onFinish}
-        disabled={saving}
-        className="glow-hover inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-8 py-3 text-base font-semibold text-[var(--bg)] disabled:opacity-50"
-      >
-        {t("setup.startUsingBoom")}
-        <ArrowRight className="h-5 w-5" />
-      </button>
     </div>
   );
 }

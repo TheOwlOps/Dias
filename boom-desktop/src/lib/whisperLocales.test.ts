@@ -38,7 +38,7 @@ describe("whisper locale guard", () => {
     }
   });
 
-  it("flattened key sets are identical across all 8 locale files (1761 keys)", () => {
+  it("flattened key sets are identical across all 8 locale files (1757 keys)", () => {
     const sets = LOCALES.map((loc) => flatten(load(loc)));
     // 1488 at the Wave 1 mark; +28 in the 2026-11-05 bughunt (3 app.*
     // aria labels, 15 approvals.ticket*, 10 botPanel.admission.reason.*);
@@ -88,7 +88,12 @@ describe("whisper locale guard", () => {
     // +6 in Maus census W5 (botPanel.activity.* — the per-bot
     // Activity panel; bot.routines.explainer/askInChatHint).
     // Count re-anchored by measurement at 1761.
-    expect(sets[0].length).toBe(1761);
+    // −4 net in Maus census W6 (setup.connectAi/otherWays/
+    // otherWaysDesc/setUpLater added; the 2-step wizard's
+    // stepWelcome/stepDone/step/back/getStarted/doneTitle/doneDesc/
+    // startUsingBoom removed with the wizard).
+    // Count re-anchored by measurement at 1757.
+    expect(sets[0].length).toBe(1757);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

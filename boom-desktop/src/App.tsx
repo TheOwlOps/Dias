@@ -5,7 +5,7 @@ import BotPanel from "./components/BotPanel";
 import { ChatView, type BotApi } from "./components/ChatView";
 import GroupChatView from "./components/GroupChatView";
 import { NewGroupModal } from "./components/BotGroupManager";
-import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
+import { SettingsModal, isSettingsSection, type SettingsSection } from "./components/SettingsModal";
 import { Marketplace } from "./components/Marketplace";
 import { ConnectionsDialog, type ConnectionsFocus } from "./components/ConnectionsDialog";
 import { TasksPanel } from "./components/TasksPanel";
@@ -30,6 +30,7 @@ import { Tooltip } from "./components/Tooltip";
 import BackendStatus from "./components/BackendStatus";
 import WelcomeGate from "./components/WelcomeGate";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import { OPEN_SETTINGS_SECTION_KEY } from "./hooks/useSetupWizard";
 import CommandPalette from "./components/CommandPalette";
 import type { Bot, Session } from "./lib/types";
 import {
@@ -211,6 +212,21 @@ function AppContent() {
     setSettingsSection(section);
     setSettingsOpen(true);
   }, []);
+
+  // First-run handoff (W6): the welcome screen's "Connect an AI"
+  // stashes a Settings section before the shell mounts; consume and
+  // clear it exactly once, here on first mount.
+  useEffect(() => {
+    try {
+      const stashed = window.localStorage.getItem(OPEN_SETTINGS_SECTION_KEY);
+      if (stashed) {
+        window.localStorage.removeItem(OPEN_SETTINGS_SECTION_KEY);
+        if (isSettingsSection(stashed)) openSettingsSection(stashed);
+      }
+    } catch {
+      // Storage unavailable: no handoff was possible either.
+    }
+  }, [openSettingsSection]);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Bot roster — App is the single source of truth. Fetched once on mount

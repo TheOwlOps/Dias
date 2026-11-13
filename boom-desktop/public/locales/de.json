@@ -688,16 +688,12 @@
     "themeLight": "Zum hellen Design wechseln"
   },
   "setup": {
-    "stepWelcome": "Willkommen",
-    "stepDone": "Fertig",
-    "step": "Schritt",
-    "back": "Zurück",
     "title": "Willkommen bei Boom",
-    "welcomeDesc": "Ihr autonomer KI-Agent für mehrere Kanäle — fügen Sie jederzeit in den Einstellungen einen API-Schlüssel hinzu, um ihn mit einem Modell zu verbinden.",
-    "getStarted": "Los geht's",
-    "doneTitle": "Alles bereit!",
-    "doneDesc": "Fügen Sie jederzeit in den Einstellungen einen API-Schlüssel hinzu, damit Boom mit der KI chatten kann.",
-    "startUsingBoom": "Boom verwenden"
+    "welcomeDesc": "Ihre KI-Bots, bereit für jeden Kanal. Verbinden Sie eine KI, um sie zum Leben zu erwecken — oder sehen Sie sich erst einmal um.",
+    "connectAi": "Eine KI verbinden",
+    "otherWays": "Andere Verbindungsmöglichkeiten",
+    "otherWaysDesc": "Melden Sie sich mit einem Abo an (Google, ChatGPT oder Claude), fügen Sie einen API-Schlüssel ein oder lassen Sie ein lokales Modell laufen — jeder Weg liegt in Einstellungen → Anbieter, und Sie können jederzeit wechseln.",
+    "setUpLater": "Später einrichten"
   },
   "updater": {
     "newVersion": "🎉 Neue Version",

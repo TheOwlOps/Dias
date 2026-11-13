@@ -688,16 +688,12 @@
     "themeLight": "Switch to light theme"
   },
   "setup": {
-    "stepWelcome": "Welcome",
-    "stepDone": "Done",
-    "step": "Step",
-    "back": "Back",
     "title": "Welcome to Boom",
-    "welcomeDesc": "Your autonomous multi-channel AI agent — add an API key in Settings any time to connect it to a model.",
-    "getStarted": "Get Started",
-    "doneTitle": "You're all set!",
-    "doneDesc": "Add an API key any time in Settings so Boom can start chatting with AI.",
-    "startUsingBoom": "Start using Boom"
+    "welcomeDesc": "Your AI bots, ready to work across every channel. Connect an AI to bring them to life — or take a look around first.",
+    "connectAi": "Connect an AI",
+    "otherWays": "Other ways to connect",
+    "otherWaysDesc": "Sign in with a subscription (Google, ChatGPT or Claude), paste an API key, or run a local model — every path lives in Settings → Providers, and you can switch any time.",
+    "setUpLater": "Set up later"
   },
   "updater": {
     "newVersion": "🎉 New version",

@@ -688,16 +688,12 @@
     "themeLight": "Chuyển sang giao diện sáng"
   },
   "setup": {
-    "stepWelcome": "Chào mừng",
-    "stepDone": "Hoàn tất",
-    "step": "Bước",
-    "back": "Quay lại",
     "title": "Chào mừng đến với Boom",
-    "welcomeDesc": "Trợ lý AI đa kênh tự động của bạn — thêm API key bất kỳ lúc nào trong Cài đặt để kết nối với model.",
-    "getStarted": "Bắt đầu",
-    "doneTitle": "Bạn đã sẵn sàng!",
-    "doneDesc": "Thêm API key bất kỳ lúc nào trong Cài đặt để Boom bắt đầu trò chuyện với AI.",
-    "startUsingBoom": "Bắt đầu dùng Boom"
+    "welcomeDesc": "Đội bot AI của bạn, sẵn sàng làm việc trên mọi kênh. Kết nối một AI để chúng bắt đầu — hoặc cứ xem quanh trước.",
+    "connectAi": "Kết nối một AI",
+    "otherWays": "Các cách kết nối khác",
+    "otherWaysDesc": "Đăng nhập bằng gói thuê bao (Google, ChatGPT hoặc Claude), dán API key, hoặc chạy model ngay trên máy — mọi cách đều nằm trong Cài đặt → Nhà cung cấp, và bạn đổi lúc nào cũng được.",
+    "setUpLater": "Để sau"
   },
   "updater": {
     "newVersion": "🎉 Có phiên bản mới",

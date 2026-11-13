@@ -688,16 +688,12 @@
     "themeLight": "ライトテーマに切り替え"
   },
   "setup": {
-    "stepWelcome": "ようこそ",
-    "stepDone": "完了",
-    "step": "ステップ",
-    "back": "戻る",
     "title": "Boom へようこそ",
-    "welcomeDesc": "自律型マルチチャネル AI エージェントです。設定でいつでも API キーを追加して、モデルに接続できます。",
-    "getStarted": "始める",
-    "doneTitle": "準備ができました！",
-    "doneDesc": "設定でいつでも API キーを追加すると、Boom が AI とチャットを始められます。",
-    "startUsingBoom": "Boom を使い始める"
+    "welcomeDesc": "あらゆるチャンネルで働く準備ができた、あなたのAIボットたち。AIに接続して命を吹き込むか、まずは見て回ることもできます。",
+    "connectAi": "AIに接続",
+    "otherWays": "その他の接続方法",
+    "otherWaysDesc": "サブスクリプションでサインイン（Google、ChatGPT、Claude）、APIキーを貼り付け、またはローカルモデルを実行 — すべての方法は「設定 → プロバイダー」にあり、いつでも切り替えられます。",
+    "setUpLater": "後で設定する"
   },
   "updater": {
     "newVersion": "🎉 新しいバージョン",

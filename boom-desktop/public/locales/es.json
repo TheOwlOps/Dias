@@ -688,16 +688,12 @@
     "themeLight": "Cambiar al tema claro"
   },
   "setup": {
-    "stepWelcome": "Bienvenida",
-    "stepDone": "Listo",
-    "step": "Paso",
-    "back": "Atrás",
     "title": "Bienvenido a Boom",
-    "welcomeDesc": "Tu agente de IA autónomo y multicanal: añade una clave API en Ajustes en cualquier momento para conectarlo a un modelo.",
-    "getStarted": "Empezar",
-    "doneTitle": "¡Ya está todo listo!",
-    "doneDesc": "Añade una clave API en Ajustes en cualquier momento para que Boom empiece a chatear con IA.",
-    "startUsingBoom": "Empezar a usar Boom"
+    "welcomeDesc": "Tus bots de IA, listos para trabajar en todos los canales. Conecta una IA para darles vida, o echa un vistazo primero.",
+    "connectAi": "Conectar una IA",
+    "otherWays": "Otras formas de conectar",
+    "otherWaysDesc": "Inicia sesión con una suscripción (Google, ChatGPT o Claude), pega una clave API o ejecuta un modelo local: todas las vías están en Ajustes → Proveedores, y puedes cambiar cuando quieras.",
+    "setUpLater": "Configurar más tarde"
   },
   "updater": {
     "newVersion": "🎉 Nueva versión",

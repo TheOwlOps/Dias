@@ -688,16 +688,12 @@
     "themeLight": "라이트 테마로 전환"
   },
   "setup": {
-    "stepWelcome": "환영합니다",
-    "stepDone": "완료",
-    "step": "단계",
-    "back": "뒤로",
     "title": "Boom에 오신 것을 환영합니다",
-    "welcomeDesc": "자율 멀티 채널 AI 에이전트 — 언제든 설정에서 API 키를 추가해 모델에 연결하세요.",
-    "getStarted": "시작하기",
-    "doneTitle": "모든 준비가 끝났습니다!",
-    "doneDesc": "언제든 설정에서 API 키를 추가하면 Boom이 AI와 채팅을 시작할 수 있습니다.",
-    "startUsingBoom": "Boom 사용 시작"
+    "welcomeDesc": "모든 채널에서 일할 준비가 된 AI 봇들입니다. AI를 연결해 생명을 불어넣거나, 먼저 둘러보셔도 됩니다.",
+    "connectAi": "AI 연결하기",
+    "otherWays": "다른 연결 방법",
+    "otherWaysDesc": "구독으로 로그인(Google, ChatGPT 또는 Claude), API 키 붙여넣기, 또는 로컬 모델 실행 — 모든 방법은 설정 → 제공업체에 있으며 언제든 바꿀 수 있습니다.",
+    "setUpLater": "나중에 설정"
   },
   "updater": {
     "newVersion": "🎉 새 버전",
