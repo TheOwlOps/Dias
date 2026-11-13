@@ -765,20 +765,36 @@ impl StdioServer {
         // it a beat so the final lines are in the buffer.
         tokio::time::sleep(Duration::from_millis(150)).await;
         let lines = self.stderr_log.snapshot();
-        let mut tail: Vec<&str> = lines
+        let clean: Vec<&str> = lines
             .iter()
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
-            .rev()
-            .take(3)
             .collect();
-        if tail.is_empty() {
+        if clean.is_empty() {
             return err;
         }
-        tail.reverse();
+        // Many servers print their real error FIRST and then dump a
+        // usage/help text (cobra-style CLIs, arg parsers): the tail
+        // alone would show only help fragments. When an early line
+        // looks like the actual error, lead with it and fill the
+        // remaining slots from the tail.
+        let head_error = clean.iter().take(3).find(|l| {
+            let low = l.to_ascii_lowercase();
+            low.starts_with("error") || low.contains("error:") || low.contains("fatal")
+        });
+        let mut picked: Vec<&str> = Vec::new();
+        if let Some(h) = head_error {
+            picked.push(h);
+        }
+        let fill = 3 - picked.len();
+        for l in clean.iter().rev().take(fill).collect::<Vec<_>>().iter().rev() {
+            if !picked.contains(l) {
+                picked.push(l);
+            }
+        }
         McpError::Other(format!(
             "{err} — the server printed: {}",
-            tail.join(" | ")
+            picked.join(" | ")
         ))
     }
 
