@@ -122,6 +122,116 @@ pub fn snapshots() -> Vec<PlanSnapshot> {
 }
 
 // ---------------------------------------------------------------------------
+// Quota signals → call decisions
+//
+// The snapshots above used to be display-only. These helpers let the
+// proxy/combo layers ask "is this provider/model already known to be
+// exhausted?" BEFORE burning a call: a window at ≥98% used, or a
+// per-model bucket at ≤2% remaining, blocks until its reset. Nothing
+// here probes the provider — it only reads signals real replies and
+// the on-demand quota fetch already produced.
+// ---------------------------------------------------------------------------
+
+/// A provider/model is known-exhausted until `resets_at` (unix secs,
+/// when the provider named one).
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuotaBlock {
+    pub resets_at: Option<i64>,
+    pub detail: String,
+}
+
+/// The freshest known snapshot for one provider: the persisted store
+/// (header-captured providers) first, then the in-memory Cloud Code
+/// quota cache.
+pub fn snapshot_for(provider_id: &str) -> Option<PlanSnapshot> {
+    if let Some(snap) = load_store().remove(provider_id) {
+        return Some(snap);
+    }
+    if let Ok(map) = quota_cache().lock() {
+        if let Some((_, snap)) = map.get(provider_id) {
+            return Some(snap.clone());
+        }
+    }
+    None
+}
+
+fn model_matches(bucket: &str, model: &str) -> bool {
+    let b = bucket.to_lowercase();
+    let m = model.to_lowercase();
+    !m.is_empty() && (b == m || b.starts_with(&m) || m.starts_with(&b))
+}
+
+fn parse_reset_str(s: &str) -> Option<i64> {
+    if let Ok(v) = s.trim().parse::<i64>() {
+        return Some(v);
+    }
+    chrono::DateTime::parse_from_rfc3339(s.trim())
+        .ok()
+        .map(|dt| dt.timestamp())
+}
+
+/// Pure decision: does this snapshot say `model` is exhausted at
+/// `now`? A window blocks at ≥98% used — with a future reset it blocks
+/// until then; with NO reset time it only blocks while the snapshot
+/// is fresh (<1h), so a stale header capture can't wedge a provider
+/// forever. A matching model bucket blocks at ≤2% remaining.
+pub fn evaluate_quota_block(snap: &PlanSnapshot, model: &str, now: i64) -> Option<QuotaBlock> {
+    for w in &snap.windows {
+        if w.used_percent < 98.0 {
+            continue;
+        }
+        match w.resets_at {
+            Some(reset) if reset > now => {
+                return Some(QuotaBlock {
+                    resets_at: Some(reset),
+                    detail: format!(
+                        "plan window '{}' at {:.0}% used, resets at {reset}",
+                        w.key, w.used_percent
+                    ),
+                });
+            }
+            Some(_) => {} // reset already passed — window has rolled over
+            None => {
+                if now - snap.updated_at < 3600 {
+                    return Some(QuotaBlock {
+                        resets_at: None,
+                        detail: format!(
+                            "plan window '{}' at {:.0}% used (fresh snapshot, no reset time given)",
+                            w.key, w.used_percent
+                        ),
+                    });
+                }
+            }
+        }
+    }
+    for mq in &snap.models {
+        if mq.remaining_percent <= 2.0 && model_matches(&mq.model, model) {
+            let reset = mq.resets_at.as_deref().and_then(parse_reset_str);
+            if let Some(r) = reset {
+                if r <= now {
+                    continue; // bucket already reset
+                }
+            }
+            return Some(QuotaBlock {
+                resets_at: reset,
+                detail: format!(
+                    "model '{}' quota at {:.0}% remaining",
+                    mq.model, mq.remaining_percent
+                ),
+            });
+        }
+    }
+    None
+}
+
+/// Live convenience wrapper over [`snapshot_for`] +
+/// [`evaluate_quota_block`] at the current time.
+pub fn quota_block(provider_id: &str, model: &str) -> Option<QuotaBlock> {
+    let snap = snapshot_for(provider_id)?;
+    evaluate_quota_block(&snap, model, now_unix())
+}
+
+// ---------------------------------------------------------------------------
 // Header parsers (pure — unit-tested in plan_usage_tests.rs)
 // ---------------------------------------------------------------------------
 

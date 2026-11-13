@@ -132,6 +132,11 @@ impl LlmClient for ComboClient {
             if self.shared.is_cooled(member) {
                 continue;
             }
+            if self.shared.quota_block(member).is_some() {
+                // Known-exhausted from plan-usage signals — don't burn
+                // a call (or mis-cool the member via the proxy gate).
+                continue;
+            }
             let mut mreq = req.clone();
             mreq.model = member.model.clone();
             match client.complete(&mreq).await {
@@ -201,6 +206,9 @@ impl LlmClient for ComboClient {
                         st.pos += 1;
                         let (member, mc) = &st.client.members[idx];
                         if st.client.is_cooled(member) {
+                            continue;
+                        }
+                        if st.client.quota_block(member).is_some() {
                             continue;
                         }
                         let mut mreq = st.req.clone();
@@ -309,6 +317,15 @@ impl ComboShared {
             .unwrap_or(false)
     }
 
+    /// Plan-usage quota block for this member, if signals say its
+    /// provider/model is already exhausted.
+    fn quota_block(
+        &self,
+        m: &ComboMember,
+    ) -> Option<crate::providers::plan_usage::QuotaBlock> {
+        crate::providers::plan_usage::quota_block(&m.provider_id, &m.model)
+    }
+
     fn record_failure(&self, m: &ComboMember, e: &ProviderError) -> bool {
         self.cooldown
             .lock()
@@ -354,6 +371,40 @@ impl ComboShared {
                         self.combo.name,
                         parked_here.join(", ")
                     ),
+                };
+            }
+            // Every member skipped and at least one is quota-blocked:
+            // fail with the EARLIEST reset time instead of a generic
+            // "in cooldown" shrug.
+            let quota_blocks: Vec<crate::providers::plan_usage::QuotaBlock> = self
+                .members
+                .iter()
+                .filter_map(|(m, _)| self.quota_block(m))
+                .collect();
+            if !quota_blocks.is_empty() {
+                let earliest = quota_blocks.iter().filter_map(|b| b.resets_at).min();
+                let (when, retry_after) = match earliest {
+                    Some(ts) => {
+                        let dt = chrono::DateTime::from_timestamp(ts, 0)
+                            .map(|d| d.to_rfc3339())
+                            .unwrap_or_else(|| ts.to_string());
+                        let now = chrono::Utc::now().timestamp();
+                        (
+                            format!("; earliest quota reset at {dt}"),
+                            Some(std::time::Duration::from_secs(
+                                ts.saturating_sub(now).max(0) as u64,
+                            )),
+                        )
+                    }
+                    None => ("; reset time not reported by provider".to_string(), None),
+                };
+                return ProviderError::Api {
+                    status: 429,
+                    message: format!(
+                        "combo '{}': every member is quota-exhausted{}",
+                        self.combo.name, when
+                    ),
+                    retry_after,
                 };
             }
         }

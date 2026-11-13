@@ -71,3 +71,98 @@ fn quota_buckets_parse_remaining_fraction() {
     assert!((q[0].remaining_percent - 83.0).abs() < 0.01);
     assert_eq!(q[0].resets_at.as_deref(), Some("2026-10-21T00:00:00Z"));
 }
+
+fn snap(windows: Vec<PlanWindow>, models: Vec<ModelQuota>, updated_at: i64) -> PlanSnapshot {
+    PlanSnapshot {
+        provider_id: "antigravity".to_string(),
+        source: "headers".to_string(),
+        updated_at,
+        windows,
+        models,
+    }
+}
+
+#[test]
+fn quota_block_window_at_limit_with_future_reset() {
+    let s = snap(
+        vec![PlanWindow {
+            key: "session_5h".to_string(),
+            used_percent: 99.5,
+            resets_at: Some(2_000),
+            window_minutes: Some(300),
+        }],
+        vec![],
+        1_000,
+    );
+    let b = evaluate_quota_block(&s, "any-model", 1_500).expect("blocked");
+    assert_eq!(b.resets_at, Some(2_000));
+}
+
+#[test]
+fn quota_block_window_below_limit_or_reset_passed() {
+    let s = snap(
+        vec![PlanWindow {
+            key: "session_5h".to_string(),
+            used_percent: 97.9,
+            resets_at: Some(2_000),
+            window_minutes: Some(300),
+        }],
+        vec![],
+        1_000,
+    );
+    assert!(evaluate_quota_block(&s, "m", 1_500).is_none());
+    let s2 = snap(
+        vec![PlanWindow {
+            key: "session_5h".to_string(),
+            used_percent: 100.0,
+            resets_at: Some(1_200),
+            window_minutes: Some(300),
+        }],
+        vec![],
+        1_000,
+    );
+    assert!(evaluate_quota_block(&s2, "m", 1_500).is_none(), "reset passed → window rolled over");
+}
+
+#[test]
+fn quota_block_no_reset_only_when_fresh() {
+    let s = snap(
+        vec![PlanWindow {
+            key: "week_7d".to_string(),
+            used_percent: 100.0,
+            resets_at: None,
+            window_minutes: Some(10080),
+        }],
+        vec![],
+        1_000,
+    );
+    assert!(evaluate_quota_block(&s, "m", 1_000 + 1800).is_some(), "fresh snapshot blocks");
+    assert!(evaluate_quota_block(&s, "m", 1_000 + 7200).is_none(), "stale snapshot must not wedge the provider");
+}
+
+#[test]
+fn quota_block_model_bucket_prefix_match() {
+    let s = snap(
+        vec![],
+        vec![ModelQuota {
+            model: "gemini-3.8-flash".to_string(),
+            remaining_percent: 1.0,
+            resets_at: Some("2999-01-01T00:00:00Z".to_string()),
+        }],
+        1_000,
+    );
+    // Configured name carries a tier suffix the bucket id lacks.
+    let b = evaluate_quota_block(&s, "gemini-3.8-flash-tiered", 1_500).expect("blocked");
+    assert!(b.resets_at.is_some());
+    assert!(evaluate_quota_block(&s, "claude-opus-4", 1_500).is_none(), "other model unaffected");
+    let s2 = snap(
+        vec![],
+        vec![ModelQuota {
+            model: "gemini-3.8-flash".to_string(),
+            remaining_percent: 25.0,
+            resets_at: None,
+        }],
+        1_000,
+    );
+    assert!(evaluate_quota_block(&s2, "gemini-3.8-flash-tiered", 1_500).is_none());
+}

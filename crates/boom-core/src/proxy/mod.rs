@@ -187,6 +187,14 @@ pub struct ProviderStats {
     pub last_error: Option<String>,
     #[serde(default)]
     pub last_call_ts: u64,
+    /// Calls refused BEFORE dialling because plan-usage signals said
+    /// the provider/model was already quota-exhausted.
+    #[serde(default)]
+    pub quota_skips: u64,
+    /// True while any combo member of this provider is parked
+    /// (hard-dead). Derived at snapshot time, not stored.
+    #[serde(default)]
+    pub parked: bool,
 }
 
 /// One recorded proxy call. Never contains API keys; message bodies only
@@ -276,7 +284,50 @@ impl SharedState {
 
     /// Snapshot of per-provider stats for `GET /api/proxy/stats`.
     pub fn stats_snapshot(&self) -> HashMap<String, ProviderStats> {
-        mutex_recover(&self.inner.stats).clone()
+        let mut map = mutex_recover(&self.inner.stats).clone();
+        let parked = crate::proxy::combo_client::parked_providers();
+        if !parked.is_empty() {
+            for (id, s) in map.iter_mut() {
+                if parked.iter().any(|p| p == id) {
+                    s.parked = true;
+                }
+            }
+            for p in parked {
+                map.entry(p).or_default().parked = true;
+            }
+        }
+        map
+    }
+
+    /// Record a call refused by the quota gate (no dial happened):
+    /// bumps `quota_skips` and appends an attempts=0 log entry.
+    fn record_quota_skip(&self, provider: &str, model: &str, detail: &str) {
+        {
+            let mut stats = mutex_recover(&self.inner.stats);
+            let s = stats.entry(provider.to_string()).or_default();
+            s.quota_skips += 1;
+            s.errors += 1;
+            s.last_call_ts = now_epoch_secs();
+            s.last_error = Some(detail.to_string());
+        }
+        if self.config.log_requests {
+            let mut logs = mutex_recover(&self.inner.logs);
+            if logs.len() >= LOG_CAP {
+                logs.pop_front();
+            }
+            logs.push_back(LogEntry {
+                ts: now_epoch_secs(),
+                provider: provider.to_string(),
+                model: model.to_string(),
+                messages: 0,
+                streaming: false,
+                latency_ms: 0,
+                ok: false,
+                error: Some(detail.to_string()),
+                attempts: 0,
+                bodies: None,
+            });
+        }
     }
 
     /// Newest-first log entries for `GET /api/proxy/logs`.
@@ -386,6 +437,30 @@ impl ProxyClient {
         });
     }
 
+    /// Quota gate: when plan-usage signals already know this
+    /// provider/model is exhausted, refuse BEFORE dialling and count
+    /// the skip. Returns the error to surface (a 429 carrying the
+    /// reset as `retry_after`) or None to proceed.
+    fn quota_gate(&self, req: &ChatRequest) -> Option<ProviderError> {
+        let block = crate::providers::plan_usage::quota_block(self.provider_id, &req.model)?;
+        let now = chrono::Utc::now().timestamp();
+        let retry_after = block
+            .resets_at
+            .map(|r| r.saturating_sub(now).max(0) as u64)
+            .map(Duration::from_secs);
+        let detail = format!(
+            "quota-exhausted (skipped before calling): {} — {}",
+            self.provider_id, block.detail
+        );
+        self.state
+            .record_quota_skip(self.provider_id, &req.model, &detail);
+        Some(ProviderError::Api {
+            status: 429,
+            message: detail,
+            retry_after,
+        })
+    }
+
     /// Delay before the next retry: exponential backoff with jitter,
     /// floored by the provider's own `Retry-After` when it sent one.
     fn retry_delay(&self, attempt: u32, err: &ProviderError) -> Duration {
@@ -421,6 +496,9 @@ impl ProxyClient {
 impl LlmClient for ProxyClient {
     async fn complete(&self, req: &ChatRequest) -> Result<ChatResponse, ProviderError> {
         let req = transform::normalize_request(req, self.inner.default_model());
+        if let Some(err) = self.quota_gate(&req) {
+            return Err(err);
+        }
         if let Some(wait) = self.state.rate_limit(self.provider_id) {
             tokio::time::sleep(wait).await;
         }
@@ -433,6 +511,9 @@ impl LlmClient for ProxyClient {
 
     async fn stream(&self, req: &ChatRequest) -> Result<EventStream, ProviderError> {
         let req = transform::normalize_request(req, self.inner.default_model());
+        if let Some(err) = self.quota_gate(&req) {
+            return Err(err);
+        }
         if let Some(wait) = self.state.rate_limit(self.provider_id) {
             tokio::time::sleep(wait).await;
         }
