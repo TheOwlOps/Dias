@@ -6,7 +6,10 @@
  * Security surface, deliberately un-summarized:
  *   - stdio: the FULL command + args, untruncated, in a wrapping mono
  *     block (no ellipsis, no line-clamp) — the user must be able to
- *     read exactly what will be executed.
+ *     read exactly what will be executed. The ARGS are editable in
+ *     place (one per line) and the preview always reflects the edit:
+ *     some catalog servers (Filesystem) cannot run at all until the
+ *     user supplies an argument.
  *   - http: the full URL, same treatment.
  *   - env / header entries are listed by KEY NAME ONLY, values masked;
  *     values the catalog declares as required secrets get a labelled
@@ -91,9 +94,25 @@ export function McpInstallReview({
   };
 
   const isHttp = (config.transport ?? "stdio") !== "stdio";
+  // Stdio args are EDITABLE (one per line): some catalog servers
+  // cannot run at all without a user-supplied argument — the
+  // Filesystem server needs the folder it may access, and its
+  // catalog note has always told users to add it here. The command
+  // itself stays fixed (that is the trust surface); the args are
+  // the user's to complete, and the command preview below always
+  // shows exactly what will run.
+  const [argsText, setArgsText] = useState(() => (config.args ?? []).join("\n"));
+  const editedArgs = useMemo(
+    () =>
+      argsText
+        .split("\n")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0),
+    [argsText],
+  );
   const commandLine = useMemo(
-    () => [config.command, ...config.args].join(" ").trim(),
-    [config.command, config.args],
+    () => [config.command, ...editedArgs].join(" ").trim(),
+    [config.command, editedArgs],
   );
   const envKeys = Object.keys(config.env ?? {});
   const headerKeys = Object.keys(config.headers ?? {});
@@ -102,6 +121,7 @@ export function McpInstallReview({
   const finalConfig = (): McpServerConfig => {
     const cfg: McpServerConfig = {
       ...config,
+      ...(isHttp ? {} : { args: editedArgs }),
       env: { ...config.env },
       ...(config.headers ? { headers: { ...config.headers } } : {}),
     };
@@ -223,6 +243,22 @@ export function McpInstallReview({
           <p className="mt-1.5 text-xs text-[var(--muted)]">
             {t("mcp.review.transport")}: {config.transport ?? "stdio"}
           </p>
+          {!isHttp && (
+            <>
+              <h3 className="mt-5 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                {t("mcp.review.argsLabel")}
+              </h3>
+              <textarea
+                value={argsText}
+                onChange={(e) => setArgsText(e.target.value)}
+                rows={Math.min(6, Math.max(2, editedArgs.length + 1))}
+                spellCheck={false}
+                className="mt-1.5 w-full rounded-xl bg-[var(--surface-2)] px-3 py-2 font-mono text-[13px] text-[var(--text)] outline-none placeholder:text-[var(--muted)]"
+                placeholder={t("mcp.review.argsPlaceholder")}
+              />
+              <p className="mt-1.5 text-xs text-[var(--muted)]">{t("mcp.review.argsHint")}</p>
+            </>
+          )}
 
           {(envKeys.length > 0 || headerKeys.length > 0) && (
             <>

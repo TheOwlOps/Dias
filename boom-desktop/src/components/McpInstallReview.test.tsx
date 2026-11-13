@@ -106,6 +106,26 @@ describe("McpInstallReview", () => {
     expect(html).toContain("disabled");
   });
 
+  it("renders the args editor for stdio installs, prefilled one arg per line", () => {
+    const html = render();
+    // Label + hint keys render (t() falls back to the key in tests).
+    expect(html).toContain("mcp.review.argsLabel");
+    expect(html).toContain("mcp.review.argsHint");
+    expect(html).toContain("<textarea");
+    // Every template arg is present as its own line in the editor.
+    for (const arg of LONG_ARGS) {
+      expect(html).toContain(arg);
+    }
+  });
+
+  it("does not render the args editor for http installs", () => {
+    const html = render({
+      config: { command: "", args: [], env: {}, disabled: false, transport: "http", url: "https://example.com/mcp" },
+    });
+    expect(html).not.toContain("mcp.review.argsLabel");
+    expect(html).not.toContain("<textarea");
+  });
+
   it("leaves Install enabled for a clean entry", () => {
     const html = render();
     // The only disabled attribute allowed is none at all in this render.
