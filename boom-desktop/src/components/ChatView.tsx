@@ -1739,7 +1739,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       : deriveWhisper({ plan: sessionPlan, steps: liveSteps, phase }, t);
 
   return (
-    <section className="chat-view relative" aria-label={t("chat.chatLabel")}>
+    <section className="chat-view view-switch-in relative" aria-label={t("chat.chatLabel")}>
       {/* Team-chat header: avatar + bot name + Online status.
           No bot-picker dropdown (sidebar owns selection via onBotApi),
           no panel toggle button. */}
@@ -1822,7 +1822,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       <div className="flex min-w-0 flex-1 flex-col">
       <div className="chat-scroll-anchor">
       <div className="gc-scroll" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("chat.messagesLabel")}>
-      <div className="gc-column" ref={columnRef} style={restoringScroll ? { visibility: "hidden" } : undefined}>
+      <div key={sessionId} className="gc-column view-switch-in" ref={columnRef} style={restoringScroll ? { visibility: "hidden" } : undefined}>
         {/* History loading: bubble-shaped skeletons. */}
         { loadingHistory && messages.length === 0 && (
           <div role="status" aria-busy="true" aria-label={t("chat.loadingHistory")}>
