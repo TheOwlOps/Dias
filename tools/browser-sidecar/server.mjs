@@ -4784,6 +4784,39 @@ const handlers = {
     return snap;
   },
 
+  async screenshot(params) {
+    const botId = botIdOf(params);
+    // A screenshot is perception, like snapshot: it obeys the
+    // one-driver barrier and never navigates or drives the page —
+    // the caller navigates first (the `open` handler); this handler
+    // only captures the page that is already there.
+    assertNotHeld(botId);
+    assertNoPendingDialog(botId);
+    const b = await botPageForRead(botId);
+    const fullPage = !params || params.full_page !== false;
+    const buf = await b.page.screenshot({ type: "png", fullPage });
+    // Same mid-flight takeover re-check as snapshot: a capture
+    // that started before the user took control must not deliver
+    // page content after it.
+    assertNotHeld(botId);
+    let dims = null;
+    try {
+      dims = await b.page.evaluate(() => ({
+        width: document.documentElement ? document.documentElement.scrollWidth : 0,
+        height: document.documentElement ? document.documentElement.scrollHeight : 0,
+      }));
+    } catch {}
+    b.usedAt = Date.now();
+    return {
+      image_base64: buf.toString("base64"),
+      bytes: buf.length,
+      width: dims && dims.width ? dims.width : null,
+      height: dims && dims.height ? dims.height : null,
+      url: b.page.url(),
+      full_page: fullPage,
+    };
+  },
+
   async click(params) {
     const botId = botIdOf(params);
     assertNotHeld(botId);

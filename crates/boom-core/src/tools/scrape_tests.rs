@@ -398,6 +398,145 @@ fn pdf_result_rejects_non_pdf_bytes() {
     assert!(err.to_string().contains("PDF"), "err: {err}");
 }
 
+// ---------------------------------------------------------------------------
+// html / screenshot formats + summarize option (Wave-2 item D)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn schema_advertises_new_formats_and_summarize() {
+    let s = WebScrape.schema();
+    let formats_desc = s["properties"]["formats"]["description"].as_str().unwrap();
+    assert!(formats_desc.contains("html"), "formats desc: {formats_desc}");
+    assert!(formats_desc.contains("screenshot"), "formats desc: {formats_desc}");
+    assert_eq!(s["properties"]["summarize"]["type"], "boolean");
+}
+
+/// A model caller that always answers the same text — the
+/// summarize path's `ScriptedCaller`, mirroring extract_tests.
+struct FixedCaller {
+    answer: String,
+}
+
+#[async_trait]
+impl crate::tools::extract::ExtractionCaller for FixedCaller {
+    async fn complete(&self, _system: &str, _user: &str) -> Result<String, ToolError> {
+        Ok(self.answer.clone())
+    }
+    fn model_label(&self) -> String {
+        "fixed/test-model".to_string()
+    }
+}
+
+#[tokio::test]
+async fn summarize_attaches_summary_with_provenance() {
+    let mut result = serde_json::json!({
+        "final_url": "https://ex.com/a",
+        "markdown": "# Title\n\nA long enough body of page content to summarize.",
+    });
+    let caller = FixedCaller { answer: "A short summary.".to_string() };
+    apply_summarize_with(&mut result, &caller).await.unwrap();
+    assert_eq!(result["summary"], "A short summary.");
+    assert_eq!(result["summary_model"], "fixed/test-model");
+    assert_eq!(result["summary_input_truncated"], false);
+}
+
+#[tokio::test]
+async fn summarize_challenge_is_an_honest_error() {
+    let mut result = serde_json::json!({ "challenge": true, "text": "wall" });
+    let caller = FixedCaller { answer: "nope".to_string() };
+    let err = apply_summarize_with(&mut result, &caller).await.unwrap_err();
+    assert!(err.to_string().contains("human check"), "err: {err}");
+    assert!(result.get("summary").is_none());
+}
+
+#[tokio::test]
+async fn summarize_without_content_is_an_honest_error() {
+    let mut result = serde_json::json!({ "final_url": "https://ex.com", "links": [] });
+    let caller = FixedCaller { answer: "nope".to_string() };
+    let err = apply_summarize_with(&mut result, &caller).await.unwrap_err();
+    assert!(err.to_string().contains("markdown"), "err: {err}");
+}
+
+#[tokio::test]
+async fn summarize_empty_answer_is_an_honest_error() {
+    let mut result = serde_json::json!({
+        "final_url": "https://ex.com/a",
+        "text": "Some real page content.",
+    });
+    let caller = FixedCaller { answer: "   ".to_string() };
+    let err = apply_summarize_with(&mut result, &caller).await.unwrap_err();
+    assert!(err.to_string().contains("empty summary"), "err: {err}");
+    assert!(result.get("summary").is_none());
+}
+
+#[tokio::test]
+async fn screenshot_challenge_is_an_honest_error() {
+    // The challenge refusal fires before any browser call, so
+    // this runs without a sidecar.
+    let mut result = serde_json::json!({ "challenge": true, "text": "wall" });
+    let err = apply_screenshot(&mut result, "https://ex.com/").await.unwrap_err();
+    assert!(err.to_string().contains("human check"), "err: {err}");
+    assert!(result.get("screenshot").is_none());
+}
+
+#[test]
+fn screenshot_file_name_cases() {
+    assert_eq!(
+        screenshot_file_name("https://Docs.Example.com:8443/a/b?x=1", 42),
+        "docs.example.com-42.png"
+    );
+    assert_eq!(screenshot_file_name("https://ex.com/", 7), "ex.com-7.png");
+    assert_eq!(screenshot_file_name("not a url", 7), "not-a-url-7.png");
+    assert_eq!(screenshot_file_name("", 7), "page-7.png");
+}
+
+/// A minimal PNG header: signature + an IHDR carrying 800×600.
+fn tiny_png() -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    v.extend_from_slice(&13u32.to_be_bytes());
+    v.extend_from_slice(b"IHDR");
+    v.extend_from_slice(&800u32.to_be_bytes());
+    v.extend_from_slice(&600u32.to_be_bytes());
+    v.extend_from_slice(&[8, 6, 0, 0, 0]);
+    v.extend_from_slice(&[0, 0, 0, 0]); // CRC placeholder — never checked
+    v
+}
+
+#[test]
+fn png_dimensions_cases() {
+    assert_eq!(png_dimensions(&tiny_png()), Some((800, 600)));
+    assert_eq!(png_dimensions(b"this is not a png at all"), None);
+    assert_eq!(png_dimensions(&tiny_png()[..10]), None);
+    let mut zeroed = tiny_png();
+    zeroed[16..20].copy_from_slice(&0u32.to_be_bytes());
+    assert_eq!(png_dimensions(&zeroed), None);
+}
+
+#[test]
+fn write_screenshot_png_saves_and_shapes_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("screenshots").join("ex.com-1.png");
+    let png = tiny_png();
+    let meta = write_screenshot_png(&png, &target).unwrap();
+    assert_eq!(meta["bytes"], png.len());
+    assert_eq!(meta["width"], 800);
+    assert_eq!(meta["height"], 600);
+    assert_eq!(meta["format"], "png");
+    assert_eq!(meta["full_page"], true);
+    assert_eq!(meta["path"], target.display().to_string());
+    assert_eq!(std::fs::read(&target).unwrap(), png);
+}
+
+#[test]
+fn write_screenshot_png_rejects_non_png_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("screenshots").join("bad.png");
+    let err = write_screenshot_png(b"<html>not a png</html>", &target).unwrap_err();
+    assert!(err.to_string().contains("not a valid PNG"), "err: {err}");
+    assert!(!target.exists(), "a rejected payload must not become a file");
+}
+
 #[test]
 fn pdf_result_no_text_layer_is_an_honest_error() {
     // A page with a content stream but no text-showing operations:

@@ -17,6 +17,16 @@
 //! ([`super::knowledge::pdf_extract`]) and served as text with
 //! page-count metadata, marked `"via": "pdf"` — a PDF with no text
 //! layer is an honest error, never an empty page.
+//!
+//! Two more formats ride the same pipeline: `html` returns the
+//! page's raw markup from the static fetch (capped like every
+//! other format), and `screenshot` captures a full-page PNG
+//! through the calling bot's real browser and saves it into the
+//! bot's workspace (the result carries the file path + pixel
+//! dimensions). `summarize: true` adds a short model-written
+//! summary through the same configured-provider call extraction
+//! uses. Both browser/model-dependent extras fail honestly when
+//! their path is unavailable — never with fabricated output.
 
 use std::collections::HashMap;
 
@@ -563,6 +573,14 @@ impl Tool for WebScrape {
          the model used. This costs one model call per URL — use it when you need fields, \
          not prose; it needs the markdown or text format present, and a configured \
          provider (Settings → Providers). \
+         MORE FORMATS: `html` returns the page's raw HTML source (static fetch only, \
+         capped at `max_chars`); `screenshot` renders the page in the bot's real browser, \
+         saves a full-page PNG into the bot's workspace and returns its path plus pixel \
+         dimensions in the `screenshot` field (an error if the browser is unavailable). \
+         With `summarize: true` the result also gains a `summary` — a short summary one \
+         model call writes from the scraped content (plus `summary_model` naming the \
+         model); like extraction it needs the markdown or text format and a configured \
+         provider, and fails honestly when neither exists. \
          Use `web_fetch` only when you need quick plain text without structure."
     }
     fn schema(&self) -> Value {
@@ -570,8 +588,9 @@ impl Tool for WebScrape {
             &[
                 ("url", "string", "Single URL to scrape"),
                 ("urls", "array", "Batch: up to 10 URLs to scrape"),
-                ("formats", "array", "Any of: markdown (default), text, links, json (json requires `json_schema`)"),
+                ("formats", "array", "Any of: markdown (default), text, links, json (json requires `json_schema`), html, screenshot"),
                 ("json_schema", "object", "JSON Schema for structured extraction: the page is scraped, one model call extracts data, and the result's `json` field is validated against this schema in code"),
+                ("summarize", "boolean", "Also produce a short model-written summary of the page (default false; needs a configured provider)"),
                 ("only_main_content", "boolean", "Restrict to the main content region (default true)"),
                 ("max_chars", "integer", "Max characters per format (default 30000)"),
                 ("timeout", "integer", "Timeout in seconds per URL (default 20)"),
@@ -631,6 +650,8 @@ impl Tool for WebScrape {
         let only_main = opt_bool(&args, "only_main_content", true);
         let max_chars = opt_u64(&args, "max_chars", 30_000).clamp(500, 200_000) as usize;
         let timeout = opt_u64(&args, "timeout", 20).clamp(3, 60);
+        let summarize = opt_bool(&args, "summarize", false);
+        let want_screenshot = formats.iter().any(|f| f == "screenshot");
 
         let mut results = Vec::new();
         for url in &urls {
@@ -650,6 +671,26 @@ impl Tool for WebScrape {
                                 }
                                 v["extraction_error"] = Value::String(e.to_string());
                             }
+                        }
+                    }
+                    // Screenshot + summarize ride the finished
+                    // scrape result with the same error policy as
+                    // extraction: single-URL failure fails the
+                    // call, batch failure is disclosed per item.
+                    if want_screenshot {
+                        if let Err(e) = apply_screenshot(&mut v, url).await {
+                            if urls.len() == 1 {
+                                return Err(e);
+                            }
+                            v["screenshot_error"] = Value::String(e.to_string());
+                        }
+                    }
+                    if summarize {
+                        if let Err(e) = apply_summarize(&mut v).await {
+                            if urls.len() == 1 {
+                                return Err(e);
+                            }
+                            v["summary_error"] = Value::String(e.to_string());
                         }
                     }
                     v["url"] = Value::String(url.clone());
@@ -779,6 +820,16 @@ async fn scrape_one(
             .collect();
         out["links"] = Value::Array(links);
     }
+    if formats.iter().any(|f| f == "html") && is_html {
+        // The raw source exactly as fetched — scripts, comments
+        // and all — capped like every other format. Static path
+        // only: a browser-rendered result has no original markup
+        // to hand back, so the field stays absent there instead
+        // of being dressed up from the snapshot.
+        let (html, t) = cap(fetched.body.clone());
+        truncated = truncated || t;
+        out["html"] = Value::String(html);
+    }
     // Hidden-instruction scan: concealed sources from the raw
     // HTML plus the fullest content form produced. Detection +
     // warning only — the content above is returned untouched.
@@ -871,6 +922,170 @@ async fn apply_extraction(result: &mut Value, schema: &Value) -> Result<(), Tool
         "input_truncated": outcome.input_truncated,
         "schema_validated": true,
     });
+    Ok(())
+}
+
+/// Capture a full-page screenshot of the scraped URL through the
+/// calling bot's real browser and save the PNG into the bot's
+/// workspace, attaching a `screenshot` metadata field (path,
+/// bytes, pixel size). The browser path is the same escalation
+/// machinery the scrape itself uses; when it is unavailable the
+/// error propagates — a screenshot that does not exist is never
+/// reported as saved.
+async fn apply_screenshot(result: &mut Value, url: &str) -> Result<(), ToolError> {
+    if result.get("challenge").and_then(Value::as_bool) == Some(true) {
+        return Err(ToolError::Other(
+            "screenshot is not possible: the page is behind a human check \
+             (challenge) in the bot's browser, so a capture would show the \
+             wall, not the page"
+                .to_string(),
+        ));
+    }
+    let shot = super::browser::screenshot_in_browser(url).await?;
+    let encoded = shot
+        .get("image_base64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            ToolError::Other("browser screenshot returned no image data".to_string())
+        })?;
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|e| {
+            ToolError::Other(format!("browser screenshot was not valid base64: {e}"))
+        })?;
+    let name = screenshot_file_name(url, unix_now_secs());
+    let target = super::fs::resolve_safe(&format!("screenshots/{name}"))?;
+    result["screenshot"] = write_screenshot_png(&bytes, &target)?;
+    Ok(())
+}
+
+/// Screenshot size cap: a full-page capture of a very tall page
+/// can run to tens of MB as PNG; above this the file would bloat
+/// the bot's workspace for little model value.
+const MAX_SCREENSHOT_BYTES: usize = 25 * 1024 * 1024;
+
+/// Validate `bytes` as a PNG (signature + IHDR dimensions),
+/// write them to `target`, and shape the result metadata. All
+/// validation runs before anything touches disk: an oversized or
+/// non-PNG payload from the browser is an error, never a file.
+fn write_screenshot_png(bytes: &[u8], target: &std::path::Path) -> Result<Value, ToolError> {
+    if bytes.len() > MAX_SCREENSHOT_BYTES {
+        return Err(ToolError::Other(format!(
+            "browser screenshot is {} bytes, over Boom's {} MB cap — not saved",
+            bytes.len(),
+            MAX_SCREENSHOT_BYTES / (1024 * 1024)
+        )));
+    }
+    let (width, height) = png_dimensions(bytes).ok_or_else(|| {
+        ToolError::Other("browser screenshot was not a valid PNG image".to_string())
+    })?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(ToolError::Io)?;
+    }
+    std::fs::write(target, bytes).map_err(ToolError::Io)?;
+    Ok(serde_json::json!({
+        "path": target.display().to_string(),
+        "bytes": bytes.len(),
+        "width": width,
+        "height": height,
+        "format": "png",
+        "full_page": true,
+    }))
+}
+
+/// Pixel dimensions from a PNG's IHDR chunk (width/height are
+/// big-endian u32 at fixed offsets 16/20). None for anything
+/// that is not a PNG with a well-formed IHDR.
+fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some((width, height))
+}
+
+/// `screenshots/` file name for one capture: the URL's host,
+/// sanitized to filename-safe characters, plus a unix timestamp
+/// so repeated captures of the same page never overwrite.
+fn screenshot_file_name(url: &str, ts: u64) -> String {
+    let after_scheme = url.split("://").nth(1).unwrap_or(url);
+    let host = after_scheme.split(['/', '?', '#', ':']).next().unwrap_or("").trim();
+    let mut clean: String = host
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if clean.is_empty() {
+        clean = "page".to_string();
+    }
+    format!("{clean}-{ts}.png")
+}
+
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Run summarization over one finished scrape result and attach
+/// the `summary` + provenance fields. Same content sourcing and
+/// honesty rules as [`apply_extraction`]: a challenge result has
+/// no page content, a result with neither markdown nor text
+/// cannot feed the model, and no configured provider is an error
+/// from `provider_caller` — never a fabricated summary.
+async fn apply_summarize(result: &mut Value) -> Result<(), ToolError> {
+    let caller = super::extract::provider_caller()?;
+    apply_summarize_with(result, &caller).await
+}
+
+async fn apply_summarize_with(
+    result: &mut Value,
+    caller: &dyn super::extract::ExtractionCaller,
+) -> Result<(), ToolError> {
+    if result.get("challenge").and_then(Value::as_bool) == Some(true) {
+        return Err(ToolError::Other(
+            "summarize is not possible: the page is behind a human check \
+             (challenge), so there is no page content to summarize"
+                .to_string(),
+        ));
+    }
+    let content = result
+        .get("markdown")
+        .and_then(Value::as_str)
+        .or_else(|| result.get("text").and_then(Value::as_str))
+        .ok_or_else(|| {
+            ToolError::InvalidArgs(
+                "summarize needs page content: include \"markdown\" or \"text\" \
+                 in `formats`"
+                    .to_string(),
+            )
+        })?;
+    if content.trim().is_empty() {
+        return Err(ToolError::Other(
+            "summarize is not possible: the scrape returned no content".to_string(),
+        ));
+    }
+    let url = result
+        .get("final_url")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let content = content.to_string();
+    let outcome = super::extract::summarize_text(&url, &content, caller).await?;
+    result["summary"] = Value::String(outcome.summary);
+    result["summary_model"] = Value::String(outcome.model);
+    result["summary_input_truncated"] = Value::Bool(outcome.input_truncated);
     Ok(())
 }
 

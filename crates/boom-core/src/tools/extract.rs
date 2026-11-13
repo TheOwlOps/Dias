@@ -157,6 +157,54 @@ pub(crate) async fn extract_json(
     })
 }
 
+#[derive(Debug)]
+pub(crate) struct SummaryOutcome {
+    pub summary: String,
+    pub model: String,
+    pub input_truncated: bool,
+}
+
+const SUMMARY_SYSTEM_PROMPT: &str = "You summarize web page content faithfully and concisely.\n\
+Write a short summary (at most five sentences) of what the page actually says, in the \
+page's own language. Cover the main points only: no commentary, no preamble like \"This \
+page is about\", no information that is not in the content. If the content is a product \
+or listing page, name the item, its price and its key terms when present.";
+
+fn summary_user_prompt(url: &str, content: &str) -> String {
+    format!("URL: {url}\n\nPage content:\n{content}\n\nSummarize this page.")
+}
+
+/// Run one summarization: a single model call over the scraped
+/// content, through the same caller as [`extract_json`] (and
+/// therefore the same configured-provider path). An empty model
+/// answer is an honest error, never an empty "summary". The input
+/// cap and its disclosure match extraction's.
+pub(crate) async fn summarize_text(
+    url: &str,
+    content: &str,
+    caller: &dyn ExtractionCaller,
+) -> Result<SummaryOutcome, ToolError> {
+    let input_truncated = content.chars().count() > MAX_EXTRACTION_INPUT_CHARS;
+    let content: String = content.chars().take(MAX_EXTRACTION_INPUT_CHARS).collect();
+
+    let raw = caller
+        .complete(SUMMARY_SYSTEM_PROMPT, &summary_user_prompt(url, &content))
+        .await?;
+    let summary = raw.trim().to_string();
+    if summary.is_empty() {
+        return Err(ToolError::Other(format!(
+            "web_scrape summarize failed: the model ({}) returned an empty summary. \
+             No summary was attached rather than an empty one.",
+            caller.model_label()
+        )));
+    }
+    Ok(SummaryOutcome {
+        summary,
+        model: caller.model_label(),
+        input_truncated,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Production caller: the Auto Review model path
 // ---------------------------------------------------------------------------
