@@ -89,6 +89,7 @@ import {
   QUICK_EMOJIS,
   MentionDropdown,
   GroupMessageBody,
+  GroupVoiceMemos,
   GroupMessageStreamExtras,
   getMentionQuery,
   filterMentionMembers,
@@ -1694,6 +1695,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                         </span>
                       </button>
                     )}
+                    <GroupVoiceMemos attachments={m.attachments} />
                     <GroupMessageBody text={m.text} members={members} markdown={!isYou} />
                     {m.stopped && (
                       <div className="gc-incomplete">

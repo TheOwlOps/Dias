@@ -17,7 +17,7 @@
  * shapes throw instead of rendering garbage.
  */
 import { API_BASE, AgentBusyError, apiAuthHeaders } from "./api";
-import type { PlanStep } from "./types";
+import type { MessageAttachment, PlanStep } from "./types";
 
 /** Every core call carries the per-install token (global gate, auth-tighten). */
 async function authedInit(init: RequestInit = {}): Promise<RequestInit> {
@@ -68,6 +68,8 @@ export interface GroupMessage {
   reactions: MessageReaction[];
   /** Attached images as data URLs (local echo of a just-sent message). */
   images?: string[];
+  /** Non-image attachments carried with this message (voice memos). */
+  attachments?: MessageAttachment[];
   /** Plan steps of the turn that produced this message (persisted). */
   plan?: PlanStep[];
   /** Tail of the bot's reasoning for this turn (persisted). */
@@ -242,6 +244,23 @@ function parseReaction(v: unknown): MessageReaction {
   };
 }
 
+/**
+ * Attachments on a group message (voice memos): records with a
+ * string `dataUrl` survive; anything malformed is dropped rather
+ * than failing the whole message. Absent/empty → undefined.
+ */
+function parseMessageAttachments(v: unknown): MessageAttachment[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: MessageAttachment[] = [];
+  for (const x of v) {
+    if (!isRecord(x)) continue;
+    const dataUrl = optString(x.dataUrl);
+    if (!dataUrl) continue;
+    out.push({ name: optString(x.name), mime: optString(x.mime), dataUrl });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 export function parseGroupMessage(v: unknown): GroupMessage {
   if (!isRecord(v)) throw new Error("malformed response: group message entry");
   return {
@@ -254,6 +273,7 @@ export function parseGroupMessage(v: unknown): GroupMessage {
     images: Array.isArray(v.images)
       ? v.images.filter((x): x is string => typeof x === "string")
       : undefined,
+    attachments: parseMessageAttachments(v.attachments),
     plan: parsePlanSteps(v.plan),
     thought: optNonEmptyString(v.thought),
     narration: optNonEmptyString(v.narration),

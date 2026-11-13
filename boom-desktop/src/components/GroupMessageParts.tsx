@@ -12,10 +12,11 @@ import { Check } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { BotRef, GroupMessage } from "../lib/botGroups";
-import type { PlanStep } from "../lib/types";
+import type { MessageAttachment, PlanStep } from "../lib/types";
 import { BotAvatar } from "./BotAvatar";
 import { PageLinkCards } from "./PageCard";
 import { mdComponents } from "./MessageParts";
+import { isAudioAttachment, VoiceMemoPlayer } from "./VoiceMemoPlayer";
 import { useLanguage } from "../lib/language";
 
 /** Quick-pick emojis for message reactions (Grok/Discord style). */
@@ -247,6 +248,29 @@ function mentionRemarkPlugin(members: BotRef[]) {
     };
     walk(tree as { children?: unknown[] });
   };
+}
+
+/**
+ * Voice memos attached to a group message, rendered as inline
+ * players above the message body — the group counterpart of the
+ * players the 1:1 bubble renders in MessageParts. Only audio
+ * attachments render here; images ride the message's `images`
+ * field and other files are not group-renderable yet.
+ */
+export function GroupVoiceMemos({
+  attachments,
+}: {
+  attachments?: MessageAttachment[];
+}) {
+  const audio = (attachments ?? []).filter(isAudioAttachment);
+  if (audio.length === 0) return null;
+  return (
+    <>
+      {audio.map((att, i) => (
+        <VoiceMemoPlayer key={`${att.name}-${i}`} attachment={att} />
+      ))}
+    </>
+  );
 }
 
 export const GroupMessageBody = memo(function GroupMessageBody({

@@ -608,6 +608,44 @@ describe("lib/botGroups parseGroupMessage stream fields — full meta", () => {
   });
 });
 
+describe("lib/botGroups parseGroupMessage attachments (voice memos)", () => {
+  it("keeps well-formed attachments and drops malformed entries", () => {
+    const msg = parseGroupMessage(
+      baseMessage({
+        attachments: [
+          {
+            name: "voice-memo-1.webm",
+            mime: "audio/webm",
+            dataUrl: "data:audio/webm;base64,AAAA",
+          },
+          { name: "broken", mime: "audio/webm" },
+          "not-a-record",
+          { dataUrl: "data:audio/ogg;base64,BBBB" },
+        ],
+      }),
+    );
+    expect(msg.attachments).toEqual([
+      {
+        name: "voice-memo-1.webm",
+        mime: "audio/webm",
+        dataUrl: "data:audio/webm;base64,AAAA",
+      },
+      { name: "", mime: "", dataUrl: "data:audio/ogg;base64,BBBB" },
+    ]);
+  });
+
+  it("absent or empty attachments parse as undefined", () => {
+    expect(parseGroupMessage(baseMessage({})).attachments).toBeUndefined();
+    expect(
+      parseGroupMessage(baseMessage({ attachments: [] })).attachments,
+    ).toBeUndefined();
+    expect(
+      parseGroupMessage(baseMessage({ attachments: [{ name: "x" }] }))
+        .attachments,
+    ).toBeUndefined();
+  });
+});
+
 describe("lib/botGroups parseGroupMessage created_at", () => {
   it("converts a numeric (epoch-seconds) created_at to ISO", () => {
     expect(parseGroupMessage(baseMessage({ created_at: 1761145200 })).created_at).toBe(
