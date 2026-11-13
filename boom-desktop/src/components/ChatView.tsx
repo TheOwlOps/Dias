@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SendHorizonal, RotateCcw, Copy, Check, ChevronDown, ChevronLeft, ChevronRight, KeyRound, Mic, Monitor, Pencil, X, Square } from "lucide-react";
+import { SendHorizonal, RotateCcw, Copy, Check, ChevronDown, ChevronLeft, ChevronRight, Mic, Monitor, Pencil, Square } from "lucide-react";
 import { listBots, listBotTemplates, postChat, setActiveBot, isProviderNotConfiguredError, isAgentBusyError, isApiHttpError, isBackendUnreachableError, getTurnStatus, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus, cancelTurn, apiAuthHeaders } from "../lib/api";
 import { humanizeTurnError } from "../lib/turnErrors";
 import { TurnRevalidator, reconcilePolledMessages } from "../lib/turnRevalidation";
@@ -29,7 +29,7 @@ import { specialtyPlaceholderKey } from "../lib/specialtyPlaceholder";
 import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
 import { parseSlashCommand, SLASH_COMMANDS } from "../lib/slashCommands";
 import type { Bot as BotInfo, BotTemplate, ChatMessage, ChatRequest, Strategy, ThoughtStep } from "../lib/types";
-import { formatSmartTime, formatFullTime } from "../lib/formatTime";
+import { formatSmartTime, formatFullTime, sameLocalDay } from "../lib/formatTime";
 import { MessageBubble } from "./MessageParts";
 import { BoomiAvatar } from "./BoomiAvatar";
 import { BotAvatar } from "./BotAvatar";
@@ -54,6 +54,8 @@ import {
 import { BrowserViewPanel } from "./BrowserViewPanel";
 import { BoomiEmptyState } from "./BoomiEmptyState";
 import { OnboardingCards } from "./OnboardingCards";
+import { DaySeparator } from "./DaySeparator";
+import { NoProviderBanner, NoProviderCard } from "./NoProviderGate";
 import { Thoughts } from "./Thoughts";
 import { deriveWhisper, type Whisper } from "./statusWhisper";
 import { StatusWhisperLine } from "./StatusWhisper";
@@ -1087,8 +1089,11 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           ok = !!prov?.has_key;
         }
         if (!ok) {
+          // W1 (Maus census): the no-provider gate is ONE surface —
+          // the NoProviderCard + slim banner keyed off this state.
+          // Setting the generic error too used to stack a second,
+          // near-identical card under it.
           setNoProvider(true);
-          setError(t("chat.noProvider"));
           return;
         }
       } catch { /* fall through — backend will report the real error */ }
@@ -1839,13 +1844,19 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           </div>
         )}
 
-        {messages.map((msg) => {
+        {messages.map((msg, msgIdx) => {
           const isTyping = msg.id === typingId;
           const isLive = msg.id === liveStreamId;
           const copied = copiedId === msg.id;
           const isUser = msg.role === "user";
           const ts = formatSmartTime(msg.ts);
           const fullTs = formatFullTime(msg.ts);
+          // W1 (Maus census): centered day stamp when the local
+          // calendar day changes between consecutive messages.
+          const showDaySep =
+            Number.isFinite(msg.ts) &&
+            msg.ts > 0 &&
+            (msgIdx === 0 || !sameLocalDay(messages[msgIdx - 1].ts, msg.ts));
           const typingSegs = isTyping
             ? allSegments(msg.text).slice(0, revealedSegCount)
             : null;
@@ -1860,6 +1871,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           }
           return (
             <Fragment key={msg.id}>
+            {showDaySep && <DaySeparator ts={msg.ts} />}
             <div data-mid={msg.id} className={`gc-row ${isUser ? "gc-row-user" : "gc-row-bot"}`}>
               {/* Bot avatar on the left (iMessage/Grok style). */}
               {!isUser && (
@@ -2114,29 +2126,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             spins gently and its eyes track the text (Grok style). */}
 
         {noProvider && (
-          <div className="gc-card" role="status">
-            <KeyRound size={16} aria-hidden="true" style={{ color: "var(--muted)", flexShrink: 0 }} />
-            <p className="gc-card-text">
-              {t("chat.noProviderDesc")}
-            </p>
-            {onOpenSettings && (
-              <button
-                type="button"
-                className="gc-card-btn"
-                onClick={onOpenSettings}
-              >
-                {t("chat.openSettings")}
-              </button>
-            )}
-            <button
-              type="button"
-              className="gc-card-dismiss"
-              onClick={() => setNoProvider(false)}
-              aria-label={t("chat.dismissNotification")}
-            >
-              <X size={14} />
-            </button>
-          </div>
+          <NoProviderCard
+            onOpenSettings={onOpenSettings}
+            onDismiss={() => setNoProvider(false)}
+          />
         )}
 
         {error && (
@@ -2275,6 +2268,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
 
       <div className="gc-composer-wrap">
         <div className="gc-composer-inner">
+          {noProvider && <NoProviderBanner onOpenSettings={onOpenSettings} />}
           {attachments.length > 0 && (
             <div className="gc-attachments">
               {attachments.map((a) => (

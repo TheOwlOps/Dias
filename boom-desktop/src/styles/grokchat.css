@@ -490,6 +490,87 @@
   border-color: color-mix(in srgb, var(--danger) 40%, transparent);
 }
 
+/* W1 (Maus census): the no-provider gate — one card (title + collapsed
+   Details + primary action) plus one slim banner above the composer. */
+.gc-card-provider {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.gc-provider-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.gc-provider-title {
+  flex: 1;
+  margin: 0;
+  color: var(--text);
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.gc-provider-details summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: var(--text-caption-size);
+  line-height: 1.5;
+}
+
+.gc-provider-details p {
+  margin: 6px 0 2px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.gc-provider-actions {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.gc-provider-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 7px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: var(--text-caption-size);
+  line-height: 1.4;
+}
+
+.gc-provider-banner-text { flex: 1; }
+
+.gc-provider-banner-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: underline;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* W1 (Maus census): centered day stamp between transcript days. */
+.gc-day-sep {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0 2px;
+}
+
+.gc-day-sep span {
+  color: var(--muted);
+  font-size: var(--text-caption-size);
+  line-height: 1.4;
+}
+
 .gc-card-text { flex: 1; color: var(--text); line-height: 1.5; }
 
 .gc-card-btn {

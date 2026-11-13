@@ -48,6 +48,54 @@ export function formatSmartTime(date: Date | string | number): string {
   });
 }
 
+/** True when two instants fall on the same local calendar day. */
+export function sameLocalDay(
+  a: Date | string | number,
+  b: Date | string | number,
+): boolean {
+  const da = toDate(a);
+  const db = toDate(b);
+  if (!da || !db) return false;
+  return (
+    da.getFullYear() === db.getFullYear() &&
+    da.getMonth() === db.getMonth() &&
+    da.getDate() === db.getDate()
+  );
+}
+
+/**
+ * Whole local calendar days from `date` to `now` (0 = today,
+ * 1 = yesterday, ≥2 = older). Null when either input is invalid.
+ */
+export function localDayDiff(
+  date: Date | string | number,
+  now: Date | string | number = new Date(),
+): number | null {
+  const d = toDate(date);
+  const n = toDate(now);
+  if (!d || !n) return null;
+  const a = new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime();
+  const b = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  return Math.round((a - b) / 86_400_000);
+}
+
+/** Date-only label for a transcript day separator (no time part). */
+export function formatDayLabel(date: Date | string | number): string {
+  const d = toDate(date);
+  if (!d) return "";
+  const now = new Date();
+  try {
+    return d.toLocaleDateString([], {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      year: d.getFullYear() !== now.getFullYear() ? "numeric" : undefined,
+    });
+  } catch {
+    return "";
+  }
+}
+
 /** Full locale date-time for hover/title tooltips. */
 export function formatFullTime(date: Date | string | number): string {
   const d = toDate(date);

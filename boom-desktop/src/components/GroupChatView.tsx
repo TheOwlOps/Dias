@@ -30,7 +30,7 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
-import { formatFullTime, formatSmartTime } from "../lib/formatTime";
+import { formatFullTime, formatSmartTime, sameLocalDay } from "../lib/formatTime";
 import { GroupDecisionPointer } from "./GroupDecisionPointer";
 import { BrowserViewPanel } from "./BrowserViewPanel";
 import { getBrowserStatus, cancelTurn, getTurnStatus, isAgentBusyError } from "../lib/api";
@@ -76,6 +76,7 @@ import {
 import { GroupOnboardingEmpty } from "./GroupOnboardingEmpty";
 import { DeleteGroupModal, MemberAvatarStack } from "./BotGroupManager";
 import { DmHandoffCard } from "./DmHandoffCard";
+import { DaySeparator } from "./DaySeparator";
 import { GroupMenuSelect } from "./GroupMenuSelect";
 import { HeaderModelPill } from "./ComposerMenu";
 import type { ThoughtStep } from "../lib/types";
@@ -1448,6 +1449,17 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
         )}
 
         {!loading && !error && visibleMessages.map((m, msgIdx) => {
+          // W1 (Maus census): centered day stamp when the local
+          // calendar day changes between consecutive visible messages.
+          // Rendered as the row's first child in every branch below.
+          const msgTs = Date.parse(m.created_at);
+          const prevMsgTs =
+            msgIdx > 0 ? Date.parse(visibleMessages[msgIdx - 1].created_at) : Number.NaN;
+          const showDaySep =
+            Number.isFinite(msgTs) &&
+            msgTs > 0 &&
+            (msgIdx === 0 || !sameLocalDay(prevMsgTs, msgTs));
+          const daySep = showDaySep ? <DaySeparator ts={msgTs} /> : null;
           // DM handoff events render as a collapsed card, not a chat
           // bubble. Discriminator: the persisted `dm_id` field, or the
           // legacy "__dm__" marker row (persist-design §5). The card is
@@ -1468,6 +1480,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                     </div>
                   )
                 )}
+                {daySep}
                 <DmHandoffCard
                   groupId={groupId}
                   message={
@@ -1497,6 +1510,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                     </div>
                   )
                 )}
+                {daySep}
                 {handoff ? (
                   <div className="group-coord-row" role="note">
                     <MessagesSquare size={13} aria-hidden="true" />
@@ -1530,6 +1544,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
           const prevMsg = msgIdx > 0 ? visibleMessages[msgIdx - 1] : undefined;
           const stacked =
             !!prevMsg &&
+            !showDaySep &&
             prevMsg.bot_id === m.bot_id &&
             prevMsg.bot_id !== "__dm__" &&
             !prevMsg.dm_id &&
@@ -1542,6 +1557,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                   {t("chat.unreadDivider")}
                 </div>
               )}
+              {daySep}
               {/* Hover actions: reply + quick reactions (Grok style). */}
               <div className="msg-actions" role="toolbar" aria-label={t("group.messageActions")}>
                 <button
