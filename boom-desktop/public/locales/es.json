@@ -223,6 +223,7 @@
     "apiKey": "Clave API",
     "baseUrl": "URL base",
     "connected": "Conectado",
+    "manageAccounts": "Gestionar cuentas de IA",
     "enterKey": "Introduce la clave API",
     "failed": "Falló",
     "model": "Modelo",

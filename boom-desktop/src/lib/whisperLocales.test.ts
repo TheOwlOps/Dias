@@ -38,7 +38,7 @@ describe("whisper locale guard", () => {
     }
   });
 
-  it("flattened key sets are identical across all 8 locale files (1757 keys)", () => {
+  it("flattened key sets are identical across all 8 locale files (1758 keys)", () => {
     const sets = LOCALES.map((loc) => flatten(load(loc)));
     // 1488 at the Wave 1 mark; +28 in the 2026-11-05 bughunt (3 app.*
     // aria labels, 15 approvals.ticket*, 10 botPanel.admission.reason.*);
@@ -93,7 +93,10 @@ describe("whisper locale guard", () => {
     // stepWelcome/stepDone/step/back/getStarted/doneTitle/doneDesc/
     // startUsingBoom removed with the wizard).
     // Count re-anchored by measurement at 1757.
-    expect(sets[0].length).toBe(1757);
+    // +1 in Maus census W7 (providers.manageAccounts — the model
+    // pill dropdown's footer).
+    // Count re-anchored by measurement at 1758.
+    expect(sets[0].length).toBe(1758);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

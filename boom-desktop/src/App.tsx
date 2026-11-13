@@ -616,6 +616,15 @@ function AppContent() {
     setSettingsSection(undefined);
     setSettingsOpen(true);
   }, []);
+  // Chat surfaces may name a section (W7: the model pill's "Manage AI
+  // accounts" footer wants Providers); no section = the plain open.
+  const handleOpenSettingsFromChat = useCallback(
+    (section?: SettingsSection) => {
+      if (section) openSettingsSection(section);
+      else handleOpenSettings();
+    },
+    [openSettingsSection, handleOpenSettings],
+  );
   // F5: stable GroupChatView callbacks (loadGroups is already stable).
   const handleGroupDeleted = useCallback(
     (id: string) => {
@@ -734,12 +743,13 @@ function AppContent() {
               onDeleted={handleGroupDeleted}
               onChanged={handleGroupChanged}
               onOpenBot={handleOpenBotDm}
+              onOpenSettingsSection={openSettingsSection}
             />
           ) : (
             <ChatView
               sessionId={activeSession}
               onTogglePanel={handleToggleBotPanel}
-              onOpenSettings={handleOpenSettings}
+              onOpenSettings={handleOpenSettingsFromChat}
               onBotApi={handleBotApi}
               bots={bots}
               onTurnActive={handleTurnActive}

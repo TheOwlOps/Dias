@@ -223,6 +223,7 @@
     "apiKey": "API 키",
     "baseUrl": "기본 URL",
     "connected": "연결됨",
+    "manageAccounts": "AI 계정 관리",
     "enterKey": "API 키 입력",
     "failed": "실패",
     "model": "모델",

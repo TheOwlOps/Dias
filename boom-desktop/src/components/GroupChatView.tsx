@@ -80,6 +80,7 @@ import { DmHandoffCard } from "./DmHandoffCard";
 import { DaySeparator } from "./DaySeparator";
 import { GroupMenuSelect } from "./GroupMenuSelect";
 import { HeaderModelPill } from "./ComposerMenu";
+import type { SettingsSection } from "./SettingsModal";
 import type { ThoughtStep } from "../lib/types";
 import { deriveWhisper } from "./statusWhisper";
 import { StatusWhisperLine } from "./StatusWhisper";
@@ -109,6 +110,8 @@ type Props = {
   /** Open a member bot's DM — where its approval/consent decisions
    *  live (Wave 2, item 5: groups render no decision cards). */
   onOpenBot?(botId: string): void;
+  /** W7: the header model pill's "Manage AI accounts" footer. */
+  onOpenSettingsSection?(section: SettingsSection): void;
 };
 
 const MAX_INPUT_PX = 200;
@@ -140,7 +143,7 @@ function writeInspectorOpen(groupId: string, open: boolean): void {
   }
 }
 
-export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, onOpenBot }: Props) {
+export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, onOpenBot, onOpenSettingsSection }: Props) {
   const { t } = useLanguage();
   const [group, setGroup] = useState<BotGroup | null>(null);
   const [bots, setBots] = useState<BotRef[]>([]);
@@ -1353,7 +1356,9 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
           {/* UI Slim S3 (G14): the header model pill — the group's
               acting model is the active provider's (the group view's
               BotRef carries no per-bot pin), same switcher as the DM. */}
-          <HeaderModelPill />
+          <HeaderModelPill
+            onManageAccounts={() => onOpenSettingsSection?.("providers")}
+          />
           {/* UI Slim S3 (G11): the mission status pill is gone from the
               header — it duplicated the inspector's Live status
               verbatim. Live status now lives in the inspector (opened

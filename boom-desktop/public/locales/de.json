@@ -223,6 +223,7 @@
     "apiKey": "API-Schlüssel",
     "baseUrl": "Basis-URL",
     "connected": "Verbunden",
+    "manageAccounts": "KI-Konten verwalten",
     "enterKey": "API-Schlüssel eingeben",
     "failed": "Fehlgeschlagen",
     "model": "Modell",

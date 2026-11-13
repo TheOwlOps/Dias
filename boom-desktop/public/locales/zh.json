@@ -223,6 +223,7 @@
     "apiKey": "API 密钥",
     "baseUrl": "Base URL",
     "connected": "已连接",
+    "manageAccounts": "管理 AI 账户",
     "enterKey": "输入 API 密钥",
     "failed": "失败",
     "model": "模型",

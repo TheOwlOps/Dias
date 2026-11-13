@@ -223,6 +223,7 @@
     "apiKey": "API key",
     "baseUrl": "Base URL",
     "connected": "Connected",
+    "manageAccounts": "Manage AI accounts",
     "enterKey": "Enter API key",
     "failed": "Failed",
     "model": "Model",

@@ -65,6 +65,7 @@ import { notifyTaskComplete } from "../lib/notifications";
 import { useLanguage } from "../lib/language";
 import { useDraft } from "../lib/drafts";
 import { ComposerMenuWithPill, ComposerVoiceButton, ComposerVoiceMemoButton, HeaderModelPill, MessageSpeakButton } from "./ComposerMenu";
+import type { SettingsSection } from "./SettingsModal";
 import { isAudioAttachment } from "./VoiceMemoPlayer";
 import { Skeleton } from "./Skeleton";
 import "../styles/effects.css";
@@ -137,7 +138,7 @@ type Props = {
    * compiling — when absent, the provider prompt still renders, just
    * without the shortcut button.
    */
-  onOpenSettings?: () => void;
+  onOpenSettings?: (section?: SettingsSection) => void;
   /**
    * Optional hook for parents that own bot selection (e.g. a sidebar):
    * receives { bots, activeBotId, switchBot } whenever it changes, so the
@@ -1780,7 +1781,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {/* UI Slim S3 (G14): the header model pill — top-right, the
               one model switcher in the header (see ComposerMenu). */}
-          <HeaderModelPill bot={activeBot} />
+          <HeaderModelPill
+            bot={activeBot}
+            onManageAccounts={() => onOpenSettings?.("providers")}
+          />
           {activeBot && (
             <button
               type="button"

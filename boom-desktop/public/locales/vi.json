@@ -223,6 +223,7 @@
     "apiKey": "API key",
     "baseUrl": "Base URL",
     "connected": "Đã kết nối",
+    "manageAccounts": "Quản lý tài khoản AI",
     "enterKey": "Nhập API key",
     "failed": "Thất bại",
     "model": "Model",

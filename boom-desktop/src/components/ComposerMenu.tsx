@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, FileUp, FolderUp, Loader2, Mic, Plus, Square, Volume2, VolumeX } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, FileUp, FolderUp, Loader2, Mic, Plus, Square, Volume2, VolumeX } from "lucide-react";
 import {
   getProvidersState,
   setProviderEffort,
@@ -732,8 +732,15 @@ export function MessageSpeakButton({ text }: { text: string }) {
  */
 export function HeaderModelPill({
   bot,
+  onManageAccounts,
 }: {
   bot?: { provider_id?: string | null; model?: string | null } | null;
+  /**
+   * W7: the dropdown footer's "Manage AI accounts ›" — opens Settings
+   * at Providers. Optional: surfaces that cannot open Settings render
+   * the dropdown without the footer.
+   */
+  onManageAccounts?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
@@ -823,7 +830,18 @@ export function HeaderModelPill({
           <div className="max-h-48 overflow-y-auto p-1.5 pt-0">
             {providers.map((p) => (
               <div key={p.id}>
-                <div className="px-2.5 pb-0.5 pt-1 text-[11px] font-medium text-[var(--muted)]">{p.name}</div>
+                {/* W7 account row: logo + name + the truthful stored-
+                    credential state (the same 'Connected' label the
+                    Providers settings use for has_key). Boom's
+                    providers state carries no account email, so no
+                    identity is shown — never invented. */}
+                <div className="flex items-center gap-1.5 px-2.5 pb-0.5 pt-1">
+                  <ProviderLogo providerId={p.id} size={14} className="shrink-0 rounded-full" />
+                  <span className="flex-1 truncate text-[11px] font-medium text-[var(--muted)]">{p.name}</span>
+                  {p.has_key && (
+                    <span className="shrink-0 text-[11px] text-[var(--muted)]">{t("providers.connected")}</span>
+                  )}
+                </div>
                 {p.models.length === 0 ? (
                   <div className="px-2.5 py-1.5 text-sm text-[var(--muted)]">
                     {p.id === effectiveProviderId && effectiveModel ? <span className="font-mono text-[13px] text-[var(--text)]">{effectiveModel}</span> : t("composer.notConfigured")}
@@ -846,6 +864,18 @@ export function HeaderModelPill({
               </div>
             ))}
           </div>
+          {onManageAccounts && (
+            <div className="border-t border-[var(--border)] p-1.5">
+              <button
+                type="button"
+                onClick={() => { setOpen(false); onManageAccounts(); }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-[var(--text)] transition-colors hover:bg-[var(--surface-2)]"
+              >
+                <span className="flex-1">{t("providers.manageAccounts")}</span>
+                <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-[var(--muted)]" />
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

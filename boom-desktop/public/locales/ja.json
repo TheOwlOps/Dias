@@ -223,6 +223,7 @@
     "apiKey": "API キー",
     "baseUrl": "ベース URL",
     "connected": "接続済み",
+    "manageAccounts": "AIアカウントを管理",
     "enterKey": "API キーを入力",
     "failed": "失敗",
     "model": "モデル",
