@@ -374,3 +374,133 @@ fn store_round_trips_through_disk() {
     let empty_dir = tempfile::tempdir().unwrap();
     assert_eq!(load_data(empty_dir.path()), InitiativeData::default());
 }
+
+// ---------------------------------------------------------------------------
+// P5: unfinished-work signals
+// ---------------------------------------------------------------------------
+
+fn session_plan(steps: &[(&str, &str)], updated_at: i64) -> crate::tools::plan::SessionPlan {
+    crate::tools::plan::SessionPlan {
+        steps: steps
+            .iter()
+            .map(|(text, status)| crate::tools::plan::PlanStep {
+                text: text.to_string(),
+                status: status.to_string(),
+                error: None,
+            })
+            .collect(),
+        updated_at,
+    }
+}
+
+#[test]
+fn open_plan_signals_only_while_steps_are_open() {
+    let now = 1_000_000;
+    let plan = session_plan(&[("done step", "done"), ("open step", "pending")], now - 60);
+    let signals = signals_from_open_plan(&plan, "sess_x", now);
+    assert_eq!(signals.len(), 1);
+    let s = &signals[0];
+    assert_eq!(s.kind, SuggestionKind::PlanUnfinished);
+    assert_eq!(
+        s.dedupe_key,
+        format!("plan_unfinished:sess_x:{}", now - 60),
+        "the dedupe key pins the plan's own update time"
+    );
+    assert!(s.detail.contains("1/2 steps done"), "detail: {}", s.detail);
+    assert!(s.prompt.contains("open step"));
+
+    // All steps settled (done/blocked/failed): nothing is "left".
+    let settled = session_plan(
+        &[("a", "done"), ("b", "blocked"), ("c", "failed")],
+        now - 60,
+    );
+    assert!(signals_from_open_plan(&settled, "sess_x", now).is_empty());
+    // An empty plan never signals.
+    let empty = session_plan(&[], now - 60);
+    assert!(signals_from_open_plan(&empty, "sess_x", now).is_empty());
+    // A long-abandoned plan (past the shared max age) stays quiet.
+    let stale = session_plan(&[("x", "pending")], now - SIGNAL_MAX_AGE_S - 1);
+    assert!(signals_from_open_plan(&stale, "sess_x", now).is_empty());
+    // An in-progress step counts as open too.
+    let live = session_plan(&[("x", "in_progress")], now - 60);
+    assert_eq!(signals_from_open_plan(&live, "sess_x", now).len(), 1);
+}
+
+#[test]
+fn runner_pause_signals_only_in_the_canonical_dm() {
+    let now = 1_000_000;
+    let facts = vec![
+        (
+            "bot_a".to_string(),
+            RunnerPauseFact {
+                reason: "payment".to_string(),
+                since: now - 120,
+                goal_title: "Buy the domain".to_string(),
+            },
+        ),
+        (
+            "bot_b".to_string(),
+            RunnerPauseFact {
+                reason: "budget".to_string(),
+                since: now - 60,
+                goal_title: "Other bot's goal".to_string(),
+            },
+        ),
+    ];
+    // In bot_a's canonical DM: bot_a's payment pause cards.
+    let signals = signals_from_goal_runner_pauses(&facts, "bot_a", "botmsg_bot_a", now);
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].kind, SuggestionKind::GoalRunnerPaused);
+    assert!(signals[0].title.contains("payment"), "title: {}", signals[0].title);
+    assert_eq!(
+        signals[0].dedupe_key,
+        format!("goal_runner_paused:bot_a:payment:{}", now - 120)
+    );
+    // Any other conversation of the same bot: quiet (bot-level
+    // signals live in the canonical DM only).
+    assert!(signals_from_goal_runner_pauses(&facts, "bot_a", "sess_other", now).is_empty());
+    // bot_b sees its own budget pause, with the budget wording.
+    let signals = signals_from_goal_runner_pauses(&facts, "bot_b", "botmsg_bot_b", now);
+    assert_eq!(signals.len(), 1);
+    assert!(signals[0].title.contains("budget"), "title: {}", signals[0].title);
+    // A stale episode (past the max age) stays quiet.
+    let stale = vec![(
+        "bot_a".to_string(),
+        RunnerPauseFact {
+            reason: "payment".to_string(),
+            since: now - SIGNAL_MAX_AGE_S - 1,
+            goal_title: "Old".to_string(),
+        },
+    )];
+    assert!(signals_from_goal_runner_pauses(&stale, "bot_a", "botmsg_bot_a", now).is_empty());
+}
+
+#[test]
+fn new_kinds_ride_the_planner_and_stay_decided() {
+    // Both new signals flow through the same planner discipline:
+    // one card materializes, and once dismissed the same durable
+    // event never resurfaces.
+    let now = 1_000_000;
+    let mut data = InitiativeData::default();
+    let open_plan = session_plan(&[("open step", "pending")], now - 60);
+    let signals = signals_from_open_plan(&open_plan, "sess_x", now);
+    let created = match plan(&data, "bot_a", "sess_x", &signals, now) {
+        Plan::Create(s, mark) => {
+            data.suggestions.push(s.clone());
+            data.surfaced.push(mark);
+            s
+        }
+        _ => panic!("the open-plan signal must materialize a card"),
+    };
+    assert_eq!(created.kind, SuggestionKind::PlanUnfinished);
+    let decided = decide(&mut data, "bot_a", &created.id, false, now + 10)
+        .expect("the card must be decidable");
+    assert_eq!(decided.status, SuggestionStatus::Dismissed);
+    match plan(&data, "bot_a", "sess_x", &signals, now + 20) {
+        Plan::None => {}
+        _ => panic!("a dismissed plan event must never resurface"),
+    }
+    // The kind serializes snake_case like the existing kinds.
+    let view = created.view();
+    assert_eq!(view["kind"], "plan_unfinished");
+}

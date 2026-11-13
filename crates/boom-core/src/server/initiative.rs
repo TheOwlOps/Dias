@@ -133,6 +133,11 @@ pub enum SuggestionKind {
     /// A routine's latest recorded run errored (or the routine
     /// auto-disabled after consecutive failures).
     RoutineFailing,
+    /// P5: this conversation's durable plan still has open steps.
+    PlanUnfinished,
+    /// P5: the bot's Goal Runner is paused (payment park or the
+    /// daily budget ran out).
+    GoalRunnerPaused,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -435,6 +440,141 @@ pub fn signals_from_cron_jobs(
                 job.id
             ),
             at,
+        });
+    }
+    out
+}
+
+/// P5 — "plan left unfinished": the signal fires when a
+/// conversation is (re)opened and its durable session plan still
+/// has open steps. The plan's own `updated_at` is the event time
+/// and part of the dedupe key: work the plan again (a new
+/// `updated_at`) and a new card may surface; leave it untouched
+/// and the decided event never resurfaces. Stale plans (older
+/// than the shared max age) stay quiet.
+pub fn signals_from_open_plan(
+    plan: &crate::tools::plan::SessionPlan,
+    session_id: &str,
+    now: i64,
+) -> Vec<Signal> {
+    let open: Vec<&crate::tools::plan::PlanStep> = plan
+        .steps
+        .iter()
+        .filter(|s| s.status == "pending" || s.status == "in_progress")
+        .collect();
+    if open.is_empty() || plan.steps.is_empty() {
+        return Vec::new();
+    }
+    let at = plan.updated_at;
+    if now - at > SIGNAL_MAX_AGE_S || at > now {
+        return Vec::new();
+    }
+    let done = plan.steps.iter().filter(|s| s.status == "done").count();
+    let open_list = open
+        .iter()
+        .map(|s| format!("- {}", excerpt(&s.text, 80)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    vec![Signal {
+        kind: SuggestionKind::PlanUnfinished,
+        dedupe_key: format!("plan_unfinished:{session_id}:{at}"),
+        title: "Plan left unfinished".to_string(),
+        detail: format!(
+            "{done}/{} steps done — {} still open. Next: {}",
+            plan.steps.len(),
+            open.len(),
+            excerpt(&open[0].text, EXCERPT_CHARS),
+        ),
+        prompt: format!(
+            "Continue the unfinished plan in this conversation and finish its \
+             remaining steps:\n{open_list}\nKeep the plan current with \
+             update_plan as you work, and finish with a summary of what was \
+             completed."
+        ),
+        at,
+    }]
+}
+
+/// One Goal Runner pause episode, in the plain shape the signal
+/// fn consumes (the runner's store type stays the runner's —
+/// the Initiative route maps between the two).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunnerPauseFact {
+    /// payment | budget
+    pub reason: String,
+    pub since: i64,
+    pub goal_title: String,
+}
+
+/// P5 — "Goal Runner paused": the bot's continuation engine is
+/// holding for the owner — a payment approval is parked, or the
+/// daily budget ran out. A bot-level signal: it attaches only to
+/// the bot's canonical DM conversation, like the routine-failure
+/// signal. The episode's start is part of the dedupe key: the
+/// same pause never re-cards after a decision; a NEW pause (a
+/// later episode) may.
+pub fn signals_from_goal_runner_pauses(
+    facts: &[(String, RunnerPauseFact)],
+    bot_id: &str,
+    session_id: &str,
+    now: i64,
+) -> Vec<Signal> {
+    if session_id != format!("botmsg_{bot_id}") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (fact_bot, fact) in facts {
+        if fact_bot != bot_id {
+            continue;
+        }
+        if now - fact.since > SIGNAL_MAX_AGE_S || fact.since > now {
+            continue;
+        }
+        let (title, detail, prompt) = if fact.reason == "payment" {
+            (
+                "Goal Runner paused — payment waiting".to_string(),
+                format!(
+                    "While pursuing \"{}\", the Goal Runner hit a payment that \
+                     needs your approval. The engine stays paused until you \
+                     allow or deny it — it never proceeds past a payment on \
+                     its own.",
+                    excerpt(&fact.goal_title, 80),
+                ),
+                format!(
+                    "The Goal Runner paused on my goal \"{}\" because a payment \
+                     approval is waiting. Tell me exactly what payment is \
+                     waiting, what it is for, and what happens after I decide \
+                     it in the Activity panel.",
+                    fact.goal_title
+                ),
+            )
+        } else {
+            (
+                "Goal Runner paused — daily budget reached".to_string(),
+                format!(
+                    "The Goal Runner used up its daily budget while pursuing \
+                     \"{}\". It resumes tomorrow, or sooner if you raise the \
+                     budget in this bot's Goal panel.",
+                    excerpt(&fact.goal_title, 80),
+                ),
+                format!(
+                    "The Goal Runner hit its daily budget while pursuing my \
+                     goal \"{}\". Summarize what is done and what remains, \
+                     and what budget change you would recommend.",
+                    fact.goal_title
+                ),
+            )
+        };
+        out.push(Signal {
+            kind: SuggestionKind::GoalRunnerPaused,
+            dedupe_key: format!(
+                "goal_runner_paused:{bot_id}:{}:{}",
+                fact.reason, fact.since
+            ),
+            title,
+            detail,
+            prompt,
+            at: fact.since,
         });
     }
     out

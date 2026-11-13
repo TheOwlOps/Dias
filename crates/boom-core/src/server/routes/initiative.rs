@@ -91,6 +91,28 @@ pub async fn get_bot_initiative(
         let crons = crate::tools::cron::list_jobs_at(&home, Some(&bot_id));
         let mut signals = ini::signals_from_subagent_jobs(&jobs, &session_id, now);
         signals.extend(ini::signals_from_cron_jobs(&crons, &bot_id, &session_id, now));
+        // P5: unfinished work — this conversation's open plan, and
+        // the bot's Goal Runner pause episodes.
+        if let Some(plan) = crate::tools::plan::load_plan(&session_id) {
+            signals.extend(ini::signals_from_open_plan(&plan, &session_id, now));
+        }
+        let pauses: Vec<(String, ini::RunnerPauseFact)> =
+            crate::server::goal_runner::pause_facts()
+                .into_iter()
+                .map(|(bot, pause)| {
+                    (
+                        bot,
+                        ini::RunnerPauseFact {
+                            reason: pause.reason,
+                            since: pause.since,
+                            goal_title: pause.goal_title,
+                        },
+                    )
+                })
+                .collect();
+        signals.extend(ini::signals_from_goal_runner_pauses(
+            &pauses, &bot_id, &session_id, now,
+        ));
         match ini::plan(&data, &bot_id, &session_id, &signals, now) {
             ini::Plan::Existing(existing) => Some(existing.view()),
             ini::Plan::Create(created, mark) => {
