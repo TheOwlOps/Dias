@@ -112,6 +112,8 @@ const baseInput = (over: Partial<RoutineCreateInput>): RoutineCreateInput => ({
   emailAccount: "",
   emailFrom: "",
   emailSubject: "",
+  webUrl: "",
+  webOnlyMain: true,
   allowBotMessages: false,
   ...over,
 });
@@ -271,6 +273,46 @@ describe("trigger view helpers", () => {
     expect(routineHistorySourceLabel({ at: 1, status: "ok", trigger_source: "email" }, enT)).toBe(
       "Email",
     );
+  });
+
+  it("RT-10: web_change body carries BOTH the trigger and the schedule (check interval)", () => {
+    const body = buildRoutineCreateBody(
+      baseInput({
+        triggerKind: "web_change",
+        preset: "every",
+        minutes: 45,
+        webUrl: " https://example.com/prices ",
+        webOnlyMain: false,
+      }),
+    );
+    expect(body.trigger).toEqual({
+      kind: "web_change",
+      url: "https://example.com/prices",
+      only_main_content: false,
+    });
+    // Unlike every other trigger kind, the schedule DOES ride
+    // along: it is the check interval.
+    expect(body.schedule).toEqual({ kind: "every_minutes", minutes: 45 });
+    expect(
+      buildRoutineCreateBody(baseInput({ triggerKind: "web_change", acceptMode: "observe" })),
+    ).toMatchObject({ accept_mode: "observe" });
+  });
+
+  it("RT-11: web_change summary shows the watched URL; history labels web runs", () => {
+    const job: CronJobView = {
+      ...CHANNEL_JOB,
+      trigger: {
+        kind: "web_change",
+        url: "https://example.com/prices",
+        only_main_content: true,
+      },
+    };
+    expect(routineTriggerSummary(job, enT)).toBe(
+      "Web watch · https://example.com/prices",
+    );
+    expect(
+      routineHistorySourceLabel({ at: 1, status: "ok", trigger_source: "web_change" }, enT),
+    ).toBe("Web page changed");
   });
 
   it("RT-07: rate-limit text comes from the view's rate_limit", () => {
@@ -694,6 +736,22 @@ describe("routineHistorySourceLabel + routineDraftToForm (Wave 3)", () => {
       triggerKind: "email", emailAccount: "me@gmail.com",
       emailFrom: "@github.com", emailSubject: "invoice",
       allowBotMessages: true, unmapped: false,
+    });
+  });
+
+  it("W3-D4: web_change draft maps onto the web fields and keeps its interval", () => {
+    const base: RoutineDraft = { id: "d", bot_id: "bot-1", prompt: "P" };
+    const form = routineDraftToForm({
+      ...base,
+      schedule: { kind: "every_minutes", minutes: 45 },
+      trigger: {
+        kind: "web_change", url: "https://example.com/prices",
+        only_main_content: false,
+      },
+    });
+    expect(form).toMatchObject({
+      triggerKind: "web_change", webUrl: "https://example.com/prices",
+      webOnlyMain: false, preset: "every", minutes: 45, unmapped: false,
     });
   });
 });

@@ -1153,6 +1153,7 @@ function parseBotPackageExport(v: unknown): BotPackageExport {
       ssh_hosts_stripped: typeof r.ssh_hosts_stripped === 'number' ? r.ssh_hosts_stripped : 0,
       webhook_routines_skipped: isStringArray(r.webhook_routines_skipped) ? r.webhook_routines_skipped : [],
       email_routines_skipped: isStringArray(r.email_routines_skipped) ? r.email_routines_skipped : [],
+      web_change_routines_skipped: isStringArray(r.web_change_routines_skipped) ? r.web_change_routines_skipped : [],
       routine_delivery_dropped: typeof r.routine_delivery_dropped === 'number' ? r.routine_delivery_dropped : 0,
       source_bot_missing: r.source_bot_missing === true,
     },

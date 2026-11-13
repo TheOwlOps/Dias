@@ -107,7 +107,9 @@ function Chip({ label }: { label: string }) {
  */
 /** Trigger shapes (event-triggered routines contract): a job carries
  *  EITHER a schedule OR a trigger. Triggered jobs have `schedule: null`
- *  and `next_run_at: 0`. */
+ *  and `next_run_at: 0`. The one exception is `web_change`: its job
+ *  carries a schedule TOO — the schedule is the page-check interval
+ *  and `next_run_at` is the next check, never a timed prompt fire. */
 export type RoutineTrigger =
   | {
       kind: "channel_message";
@@ -124,7 +126,8 @@ export type RoutineTrigger =
       from_contains?: string;
       subject_contains?: string;
       allow_bot_messages: boolean;
-    };
+    }
+  | { kind: "web_change"; url: string; only_main_content: boolean };
 
 export interface RoutineRateLimit {
   min_interval_secs: number;
@@ -247,6 +250,7 @@ export function routineHistorySourceLabel(
   if (src === "schedule") return t("botPanel.routine.sourceSchedule");
   if (src === "webhook") return t("botPanel.routine.sourceWebhook");
   if (src === "email") return t("botPanel.routine.sourceEmail");
+  if (src === "web_change") return t("botPanel.routine.sourceWebChange");
   if (src === "test") return t("botPanel.routine.sourceTest");
   if (src.startsWith("channel_message:")) {
     return t("botPanel.routine.sourceChannel", {
@@ -263,7 +267,7 @@ type RoutineSchedule =
   | { kind: "every_minutes"; minutes: number }
   | { kind: "weekly_at"; weekdays: number[]; time: string };
 
-export type RoutineTriggerKind = "schedule" | "channel" | "webhook" | "email";
+export type RoutineTriggerKind = "schedule" | "channel" | "webhook" | "email" | "web_change";
 
 /** Admission accept mode for triggered routines (IDEA 2). */
 export type AcceptMode = "auto" | "observe" | "off";
@@ -286,6 +290,11 @@ export interface RoutineCreateInput {
   emailAccount: string;
   emailFrom: string;
   emailSubject: string;
+  /** Web-change trigger (kind=web_change): the watched page URL and
+   *  whether only its main content is compared. The check interval
+   *  rides the schedule fields above (preset/time/weekdays/minutes). */
+  webUrl: string;
+  webOnlyMain: boolean;
   allowBotMessages: boolean;
   /** Admission accept mode (IDEA 2); only sent when not the "auto" default. */
   acceptMode?: AcceptMode;
@@ -296,12 +305,15 @@ export interface RoutineCreateInput {
 export type RoutineCreateTrigger =
   | Extract<RoutineTrigger, { kind: "channel_message" }>
   | Extract<RoutineTrigger, { kind: "email" }>
+  | Extract<RoutineTrigger, { kind: "web_change" }>
   | { kind: "webhook" };
 
 /** Build the POST /api/bots/{id}/crons body. Schedule jobs send
  *  `schedule` and no `trigger`; triggered jobs send `trigger` and NO
- *  schedule key at all (core treats schedule as null for them).
- *  Optional channel filters are omitted when blank. Exported for tests. */
+ *  schedule key at all (core treats schedule as null for them) —
+ *  except web_change, which sends BOTH: its schedule is the
+ *  page-check interval. Optional channel filters are omitted when
+ *  blank. Exported for tests. */
 export function buildRoutineCreateBody(input: RoutineCreateInput): {
   name?: string;
   prompt: string;
@@ -340,6 +352,12 @@ export function buildRoutineCreateBody(input: RoutineCreateInput): {
     // The core mints the token (and secret) — the client sends only
     // the kind, exactly as the core's create handler documents.
     body.trigger = { kind: "webhook" };
+  } else if (input.triggerKind === "web_change") {
+    body.trigger = {
+      kind: "web_change",
+      url: input.webUrl.trim(),
+      only_main_content: input.webOnlyMain,
+    };
   }
   // IDEA 2: accept mode rides along for triggered kinds only, and
   // only when it differs from the "auto" default (the core defaults
@@ -347,17 +365,19 @@ export function buildRoutineCreateBody(input: RoutineCreateInput): {
   if (input.triggerKind !== "schedule" && input.acceptMode && input.acceptMode !== "auto") {
     body.accept_mode = input.acceptMode;
   }
-  if (input.triggerKind === "schedule" && input.preset === "daily") {
+  // web_change carries a schedule too: it is the page-check interval.
+  const withSchedule = input.triggerKind === "schedule" || input.triggerKind === "web_change";
+  if (withSchedule && input.preset === "daily") {
     body.schedule = { kind: "daily_at", time: input.time };
-  } else if (input.triggerKind === "schedule" && input.preset === "weekdays") {
+  } else if (withSchedule && input.preset === "weekdays") {
     body.schedule = { kind: "weekly_at", weekdays: [1, 2, 3, 4, 5], time: input.time };
-  } else if (input.triggerKind === "schedule" && input.preset === "weekly") {
+  } else if (withSchedule && input.preset === "weekly") {
     body.schedule = {
       kind: "weekly_at",
       weekdays: [...input.weekdays].sort((a, b) => a - b),
       time: input.time,
     };
-  } else if (input.triggerKind === "schedule") {
+  } else if (withSchedule) {
     body.schedule = { kind: "every_minutes", minutes: input.minutes };
   }
   return body;
@@ -383,6 +403,8 @@ export interface RoutineDraftFormState {
   emailAccount: string;
   emailFrom: string;
   emailSubject: string;
+  webUrl: string;
+  webOnlyMain: boolean;
   allowBotMessages: boolean;
   acceptMode: AcceptMode;
   unmapped: boolean;
@@ -410,6 +432,8 @@ export function routineDraftToForm(draft: RoutineDraft): RoutineDraftFormState {
     emailAccount: "",
     emailFrom: "",
     emailSubject: "",
+    webUrl: "",
+    webOnlyMain: true,
     allowBotMessages: false,
     acceptMode: "auto",
     unmapped: false,
@@ -464,6 +488,13 @@ export function routineDraftToForm(draft: RoutineDraft): RoutineDraftFormState {
       out.emailFrom = em.from_contains ?? "";
       out.emailSubject = em.subject_contains ?? "";
       out.allowBotMessages = em.allow_bot_messages === true;
+    } else if (trigger.kind === "web_change") {
+      const wc = trigger as Extract<RoutineTrigger, { kind: "web_change" }>;
+      out.triggerKind = "web_change";
+      out.webUrl = wc.url ?? "";
+      out.webOnlyMain = wc.only_main_content !== false;
+      // The draft's schedule (its check interval) is mapped by the
+      // schedule block above, like any scheduled draft.
     } else {
       out.unmapped = true;
     }
@@ -486,6 +517,9 @@ export function routineTriggerSummary(job: CronJobView, t: TranslateFn): string 
     if (trigger.from_contains) parts.push(t("botPanel.routine.badgeEmailFrom", { value: trigger.from_contains }));
     if (trigger.subject_contains) parts.push(t("botPanel.routine.badgeEmailSubject", { value: trigger.subject_contains }));
     return parts.join(" · ");
+  }
+  if (trigger.kind === "web_change") {
+    return [t("botPanel.routine.badgeWebChange"), trigger.url].join(" · ");
   }
   const parts = [t("botPanel.routine.badgeChannel", { channel: trigger.channel })];
   if (trigger.chat_id) parts.push(t("botPanel.routine.badgeChat", { id: trigger.chat_id }));
@@ -977,6 +1011,8 @@ export function BotRoutines({
   const [emailAccount, setEmailAccount] = useState("");
   const [emailFrom, setEmailFrom] = useState("");
   const [emailSubject, setEmailSubject] = useState("");
+  const [webUrl, setWebUrl] = useState("");
+  const [webOnlyMain, setWebOnlyMain] = useState(true);
   const [allowBotMessages, setAllowBotMessages] = useState(false);
   const [acceptMode, setAcceptMode] = useState<AcceptMode>("auto");
   /** One-time webhook reveal from the CREATE response (URL + plaintext
@@ -1099,6 +1135,8 @@ export function BotRoutines({
     setEmailAccount("");
     setEmailFrom("");
     setEmailSubject("");
+    setWebUrl("");
+    setWebOnlyMain(true);
     setAllowBotMessages(false);
     setAcceptMode("auto");
     setFormError(null);
@@ -1130,6 +1168,8 @@ export function BotRoutines({
       setEmailAccount(form.emailAccount);
       setEmailFrom(form.emailFrom);
       setEmailSubject(form.emailSubject);
+      setWebUrl(form.webUrl);
+      setWebOnlyMain(form.webOnlyMain);
       setAllowBotMessages(form.allowBotMessages);
       setAcceptMode(form.acceptMode);
       setLoadedDraft(draft);
@@ -1180,6 +1220,10 @@ export function BotRoutines({
   // Channel defaults to the bot's first bound channel when the user
   // never touched the field (the select is seeded from the same value).
   const channelValue = channel || channels[0] || "";
+  const scheduleValid =
+    preset === "every"
+      ? Number.isFinite(minutesNum) && minutesNum >= 5
+      : time !== "" && (preset !== "weekly" || weekdaySel.length > 0);
   const canSubmit =
     !busy &&
     prompt.trim().length > 0 &&
@@ -1187,9 +1231,9 @@ export function BotRoutines({
       ? channelValue.trim().length > 0
       : triggerKind === "webhook" || triggerKind === "email"
         ? true
-        : preset === "every"
-          ? Number.isFinite(minutesNum) && minutesNum >= 5
-          : time !== "" && (preset !== "weekly" || weekdaySel.length > 0));
+        : triggerKind === "web_change"
+          ? webUrl.trim().length > 0 && scheduleValid
+          : scheduleValid);
 
   const toggleDay = (d: number) =>
     setWeekdaySel((prev) =>
@@ -1212,6 +1256,8 @@ export function BotRoutines({
       emailAccount,
       emailFrom,
       emailSubject,
+      webUrl,
+      webOnlyMain,
       allowBotMessages,
       acceptMode,
     });
@@ -1816,6 +1862,7 @@ export function BotRoutines({
                   ["channel", "botPanel.routine.triggerChannel"],
                   ["webhook", "botPanel.routine.triggerWebhook"],
                   ["email", "botPanel.routine.triggerEmail"],
+                  ["web_change", "botPanel.routine.triggerWebChange"],
                 ] as Array<[RoutineTriggerKind, string]>
               ).map(([kind, key]) => (
                 <button
@@ -1950,6 +1997,31 @@ export function BotRoutines({
             </>
           )}
 
+          {triggerKind === "web_change" && (
+            <>
+              <p className="botpanel-note">{t("botPanel.routine.webChangeExplainer")}</p>
+              <label className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.webUrlLabel")}</span>
+                <input
+                  className="botpanel-routine-input"
+                  value={webUrl}
+                  onChange={(e) => setWebUrl(e.target.value)}
+                  placeholder={t("botPanel.routine.webUrlPlaceholder")}
+                  disabled={busy}
+                />
+              </label>
+              <label className="botpanel-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={webOnlyMain}
+                  onChange={(e) => setWebOnlyMain(e.target.checked)}
+                  disabled={busy}
+                />
+                <span>{t("botPanel.routine.webOnlyMainLabel")}</span>
+              </label>
+            </>
+          )}
+
           {triggerKind !== "schedule" && (
             <div className="botpanel-field">
               <span className="botpanel-field-label">{t("botPanel.admission.modeLabel")}</span>
@@ -1958,9 +2030,9 @@ export function BotRoutines({
             </div>
           )}
 
-          {triggerKind === "schedule" && (
+          {(triggerKind === "schedule" || triggerKind === "web_change") && (
           <div className="botpanel-field">
-            <span className="botpanel-field-label">{t("botPanel.routine.scheduleLabel")}</span>
+            <span className="botpanel-field-label">{t(triggerKind === "web_change" ? "botPanel.routine.checkIntervalLabel" : "botPanel.routine.scheduleLabel")}</span>
             <div className="botpanel-preset-row" role="group" aria-label={t("botPanel.routine.scheduleLabel")}>
               {(
                 [

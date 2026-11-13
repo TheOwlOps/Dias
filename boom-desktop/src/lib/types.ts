@@ -215,6 +215,7 @@ export interface BotPackageExportReport {
   ssh_hosts_stripped: number;
   webhook_routines_skipped: string[];
   email_routines_skipped: string[];
+  web_change_routines_skipped: string[];
   routine_delivery_dropped: number;
   source_bot_missing: boolean;
 }
