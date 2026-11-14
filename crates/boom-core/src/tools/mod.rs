@@ -54,6 +54,7 @@ pub mod session_search;
 pub mod speech;
 pub mod vision;
 pub mod web;
+pub mod usage;
 pub mod youtube;
 
 use crate::harness::council::RunCouncil;
@@ -237,6 +238,9 @@ impl ToolRegistry {
         reg.register("system", system::DateNow);
         reg.register("system", system::UuidNew);
         reg.register("system", system::MachineInfo);
+        // The bot reads its OWN usage (Grok Bot parity, Q1): identity
+        // comes from the turn context, never from a tool argument.
+        reg.register("system", usage::MyUsage);
         // Shared workspace (multi-agent groups)
         reg.register("shared", shared::SharedWrite);
         reg.register("shared", shared::SharedRead);
@@ -684,7 +688,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 142); // +2 learning-loop tools (record_lesson, list_lessons)
+        assert_eq!(reg.tool_names().len(), 143); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -776,14 +780,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 142); // +2 learning-loop tools
+        assert_eq!(defs.len(), 143); // +2 learning-loop tools, +1 my_usage
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 142); // +2 learning-loop tools (record_lesson, list_lessons)
+        assert_eq!(reg.tool_names().len(), 143); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");
