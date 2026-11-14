@@ -302,3 +302,77 @@ fn goals_file_drives_open_step_count() {
     assert!(active_goal_at(&goals_file, "bot_b").is_none());
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// Serialize the BOOM_HOME-touching race test (the env var is
+// process-wide; the mutators under test resolve the store through
+// it, exactly as production calls them).
+static RACE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn concurrent_finish_and_config_never_lose_records() {
+    // Store-race repro (audit V6): goal_runner.json has three
+    // unlocked writers — the cron tick's run-start records,
+    // finish_run (called from each continuation task on
+    // completion), and the owner's config updates. A run finishing
+    // for bot A ∥ the owner toggling bot B's config load the same
+    // snapshot and the last save drops one side. Distinct bot ids
+    // per writer.
+    let _g = RACE_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = temp_home("race");
+    let mut store = GoalRunnerStore::default();
+    for i in 0..16 {
+        store.runs.push(RunnerRun {
+            id: format!("grun_race_{i}"),
+            bot_id: format!("bot_race_{i}"),
+            goal_id: format!("goal_race_{i}"),
+            goal_title: format!("goal{i}alpha title{i}bravo"),
+            session_id: format!("botmsg_bot_race_{i}"),
+            status: "running".to_string(),
+            started_at: 100,
+            ended_at: None,
+            outcome: None,
+        });
+    }
+    save_store_at(&home, &store).unwrap();
+    let prev = std::env::var("BOOM_HOME").ok();
+    unsafe { std::env::set_var("BOOM_HOME", &home) };
+    std::thread::scope(|scope| {
+        for i in 0..16 {
+            scope.spawn(move || {
+                finish_run(
+                    &format!("grun_race_{i}"),
+                    Err(BotTurnError::NotConfigured),
+                );
+            });
+        }
+        for i in 0..8 {
+            scope.spawn(move || {
+                update_config(
+                    &format!("bot_cfg_{i}"),
+                    RunnerConfigPatch {
+                        enabled: Some(true),
+                        ..Default::default()
+                    },
+                );
+            });
+        }
+    });
+    match prev {
+        Some(v) => unsafe { std::env::set_var("BOOM_HOME", v) },
+        None => unsafe { std::env::remove_var("BOOM_HOME") },
+    }
+    let loaded = load_store_at(&home);
+    assert_eq!(loaded.runs.len(), 16, "no run record may vanish");
+    for run in &loaded.runs {
+        assert_eq!(run.status, "failed", "run {} must be settled", run.id);
+    }
+    for i in 0..8 {
+        let enabled = loaded
+            .configs
+            .get(&format!("bot_cfg_{i}"))
+            .map(|c| c.enabled)
+            .unwrap_or(false);
+        assert!(enabled, "config for bot_cfg_{i} must persist");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}

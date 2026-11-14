@@ -176,8 +176,40 @@ pub fn load_store() -> GoalRunnerStore {
     load_store_at(&boom_home_dir())
 }
 
-fn save_store(store: &GoalRunnerStore) -> Result<(), String> {
-    save_store_at(&boom_home_dir(), store)
+/// Serializes every load→mutate→save cycle on the goal-runner
+/// store (store-race audit V6). `goal_runner.json` has three
+/// concurrent writers — the cron tick's run-start records,
+/// `finish_run` from each continuation task, and the owner's
+/// config updates from the Goal panel — and unlocked writers each
+/// loaded the same snapshot, so the last save silently dropped a
+/// run journal entry or an owner toggle. Every mutation now runs
+/// through [`mutate_store_at`]: lock → load → mutate → save (only
+/// when the mutation reports itself dirty, preserving the
+/// save-on-change behavior the writers had). The closure must
+/// touch ONLY this store — no other store's mutator is called
+/// while the guard is held, so no cross-store lock cycle exists.
+static STORE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn store_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One serialized read-modify-write on the store at `home`. The
+/// closure returns `(dirty, out)`; the store is persisted only
+/// when `dirty` is true.
+fn mutate_store_at<T>(
+    home: &Path,
+    f: impl FnOnce(&mut GoalRunnerStore) -> (bool, T),
+) -> T {
+    let _guard = store_write_lock();
+    let mut store = load_store_at(home);
+    let (dirty, out) = f(&mut store);
+    if dirty {
+        if let Err(e) = save_store_at(home, &store) {
+            eprintln!("[boom-core] goal runner store save failed: {e}");
+        }
+    }
+    out
 }
 
 /// Boot reconciliation: runs the previous process left `running`
@@ -185,25 +217,21 @@ fn save_store(store: &GoalRunnerStore) -> Result<(), String> {
 /// process; the GOAL is untouched and the next tick may start a
 /// fresh continuation). Returns true when anything changed.
 pub fn reconcile_at(home: &Path) -> bool {
-    let mut store = load_store_at(home);
     let now = now_epoch();
-    let mut changed = false;
-    for run in store.runs.iter_mut() {
-        if run.status == "running" {
-            run.status = "interrupted".to_string();
-            run.ended_at = Some(now);
-            run.outcome = Some(
-                "Boom restarted while this continuation turn was running.".to_string(),
-            );
-            changed = true;
+    mutate_store_at(home, |store| {
+        let mut changed = false;
+        for run in store.runs.iter_mut() {
+            if run.status == "running" {
+                run.status = "interrupted".to_string();
+                run.ended_at = Some(now);
+                run.outcome = Some(
+                    "Boom restarted while this continuation turn was running.".to_string(),
+                );
+                changed = true;
+            }
         }
-    }
-    if changed {
-        if let Err(e) = save_store_at(home, &store) {
-            eprintln!("[boom-core] goal runner reconcile save failed: {e}");
-        }
-    }
-    changed
+        (changed, changed)
+    })
 }
 
 pub fn reconcile_goal_runner() {
@@ -246,31 +274,36 @@ pub struct RunnerConfigPatch {
 /// are clamped to sane floors; quiet-hour labels that do not
 /// parse as HH:MM are cleared rather than stored as a trap.
 pub fn update_config(bot_id: &str, patch: RunnerConfigPatch) {
-    let mut store = load_store();
-    let config = store.configs.entry(bot_id.to_string()).or_default();
-    if let Some(enabled) = patch.enabled {
-        config.enabled = enabled;
-        if !enabled {
-            // Switching the engine off ends any pause episode —
-            // there is nothing left to be paused from.
-            store.pauses.remove(bot_id);
+    update_config_at(&boom_home_dir(), bot_id, patch);
+}
+
+/// [`update_config`] against the store at `home`, serialized
+/// through [`mutate_store_at`].
+pub fn update_config_at(home: &Path, bot_id: &str, patch: RunnerConfigPatch) {
+    mutate_store_at(home, |store| {
+        let config = store.configs.entry(bot_id.to_string()).or_default();
+        if let Some(enabled) = patch.enabled {
+            config.enabled = enabled;
+            if !enabled {
+                // Switching the engine off ends any pause episode —
+                // there is nothing left to be paused from.
+                store.pauses.remove(bot_id);
+            }
         }
-    }
-    if let Some(turns) = patch.daily_turn_budget {
-        config.daily_turn_budget = turns.max(1);
-    }
-    if let Some(tokens) = patch.daily_token_budget {
-        config.daily_token_budget = tokens.max(1_000);
-    }
-    if let Some(start) = patch.quiet_start {
-        config.quiet_start = start.filter(|s| parse_hhmm(s).is_some());
-    }
-    if let Some(end) = patch.quiet_end {
-        config.quiet_end = end.filter(|s| parse_hhmm(s).is_some());
-    }
-    if let Err(e) = save_store(&store) {
-        eprintln!("[boom-core] goal runner config save failed: {e}");
-    }
+        if let Some(turns) = patch.daily_turn_budget {
+            config.daily_turn_budget = turns.max(1);
+        }
+        if let Some(tokens) = patch.daily_token_budget {
+            config.daily_token_budget = tokens.max(1_000);
+        }
+        if let Some(start) = patch.quiet_start {
+            config.quiet_start = start.filter(|s| parse_hhmm(s).is_some());
+        }
+        if let Some(end) = patch.quiet_end {
+            config.quiet_end = end.filter(|s| parse_hhmm(s).is_some());
+        }
+        (true, ())
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -477,10 +510,15 @@ pub async fn poll_goal_runner(state: &AppState) {
     let now = now_epoch();
     let day_start = local_day_start(now);
     let now_mins = local_minutes_now();
-    let mut store = load_store_at(&home);
-    let mut dirty = false;
 
     for bot in state.storage.list_bots() {
+        // Facts come from a FRESH load per bot: this store is
+        // shared with finish_run and the owner's config updates,
+        // and a snapshot held across the whole tick would clobber
+        // their writes when the tick saves (store-race audit V6).
+        // The tick's own writes go through mutate_store_at, one
+        // serialized cycle per bot.
+        let store = load_store_at(&home);
         let config = store.config_for(&bot.id);
         let goal = active_goal_at(&goals_file, &bot.id);
         let facts = RunnerFacts {
@@ -511,15 +549,12 @@ pub async fn poll_goal_runner(state: &AppState) {
                     ended_at: None,
                     outcome: None,
                 };
-                store.runs.push(run.clone());
-                store.prune();
-                if store.pauses.remove(&bot.id).is_some() {
-                    // (marked dirty below by the journal push)
-                }
-                dirty = true;
-                if let Err(e) = save_store_at(&home, &store) {
-                    eprintln!("[boom-core] goal runner journal save failed: {e}");
-                }
+                mutate_store_at(&home, |store| {
+                    store.runs.push(run.clone());
+                    store.prune();
+                    store.pauses.remove(&bot.id);
+                    (true, ())
+                });
                 spawn_continuation(state.clone(), bot, goal, run);
             }
             RunnerDecision::Skip(reason) => {
@@ -537,33 +572,33 @@ pub async fn poll_goal_runner(state: &AppState) {
                             .as_ref()
                             .map(|g| g.title.clone())
                             .unwrap_or_default();
-                        match store.pauses.get(&bot.id) {
-                            Some(existing) if existing.reason == reason => {}
-                            _ => {
-                                store.pauses.insert(
-                                    bot.id.clone(),
-                                    RunnerPause {
-                                        reason: reason.to_string(),
-                                        since: now,
-                                        goal_title: title,
-                                    },
-                                );
-                                dirty = true;
+                        mutate_store_at(&home, |store| {
+                            match store.pauses.get(&bot.id) {
+                                // The episode keeps its ORIGINAL
+                                // `since` while the same reason
+                                // continues — no write at all.
+                                Some(existing) if existing.reason == reason => (false, ()),
+                                _ => {
+                                    store.pauses.insert(
+                                        bot.id.clone(),
+                                        RunnerPause {
+                                            reason: reason.to_string(),
+                                            since: now,
+                                            goal_title: title.clone(),
+                                        },
+                                    );
+                                    (true, ())
+                                }
                             }
-                        }
+                        });
                     }
                     None => {
-                        if store.pauses.remove(&bot.id).is_some() {
-                            dirty = true;
-                        }
+                        mutate_store_at(&home, |store| {
+                            (store.pauses.remove(&bot.id).is_some(), ())
+                        });
                     }
                 }
             }
-        }
-    }
-    if dirty {
-        if let Err(e) = save_store_at(&home, &store) {
-            eprintln!("[boom-core] goal runner store save failed: {e}");
         }
     }
 }
@@ -594,12 +629,6 @@ fn finish_run(
     run_id: &str,
     outcome: Result<super::routes::bots::BotTurnOutcome, BotTurnError>,
 ) {
-    let home = boom_home_dir();
-    let mut store = load_store_at(&home);
-    let Some(run) = store.runs.iter_mut().find(|r| r.id == run_id) else {
-        return;
-    };
-    run.ended_at = Some(now_epoch());
     let (status, excerpt): (&str, Option<String>) = match &outcome {
         Ok(out) => {
             let text: String = out.reply.chars().take(OUTCOME_CHARS).collect();
@@ -630,11 +659,22 @@ fn finish_run(
             ("failed", Some(msg.chars().take(OUTCOME_CHARS).collect()))
         }
     };
-    run.status = status.to_string();
-    run.outcome = excerpt;
-    if let Err(e) = save_store_at(&home, &store) {
-        eprintln!("[boom-core] goal runner finish save failed: {e}");
-    }
+    finish_run_at(&boom_home_dir(), run_id, status, excerpt);
+}
+
+/// Settle one journaled run in the store at `home`, serialized
+/// through [`mutate_store_at`]. Unknown run ids settle nothing
+/// (and save nothing), exactly as the unlocked code did.
+fn finish_run_at(home: &Path, run_id: &str, status: &str, excerpt: Option<String>) {
+    mutate_store_at(home, |store| {
+        let Some(run) = store.runs.iter_mut().find(|r| r.id == run_id) else {
+            return (false, ());
+        };
+        run.ended_at = Some(now_epoch());
+        run.status = status.to_string();
+        run.outcome = excerpt;
+        (true, ())
+    });
 }
 
 /// Cancel a running continuation through the existing turn-cancel
