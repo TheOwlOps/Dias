@@ -346,3 +346,54 @@ fn parse_extract_arg_validates() {
     assert!(parse_extract_arg(&serde_json::json!({"a": "div >> span"})).is_err());
     assert!(parse_extract_arg(&serde_json::json!(["span"])).is_err());
 }
+
+#[test]
+fn concurrent_extraction_cycles_never_lose_fingerprints() {
+    // Store-race repro (audit V4): scrape.rs's apply_selector_
+    // extraction composes FingerprintStore::load → extract_fields
+    // → save with NO lock, and same-turn parallel web_scrape calls
+    // with `extract` (plus subagent children sharing the parent
+    // bot's workspace) run that cycle concurrently — each writer
+    // loads the same snapshot and the last save drops the others'
+    // learned fingerprints. Writers go through the production
+    // composition (extract_fields_persisting — the call scrape.rs
+    // makes), one distinct origin per writer so no two writers
+    // share a key. On the pre-fix composition (an unlocked
+    // load → extract → save in scrape.rs) this lost fingerprints.
+    let dir = std::env::temp_dir().join(format!(
+        "boom-adaptive-race-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("scrape_fingerprints.json");
+    const THREADS: usize = 8;
+    std::thread::scope(|scope| {
+        for t in 0..THREADS {
+            let path = &path;
+            scope.spawn(move || {
+                let origin = format!("https://shop{t}.example");
+                let tree = parse_html(V1);
+                let (_, save_error) = extract_fields_persisting(
+                    &tree,
+                    &origin,
+                    &spec(),
+                    Some(path),
+                    1_700_000_000,
+                );
+                assert!(save_error.is_none(), "fingerprint save must succeed");
+            });
+        }
+    });
+    let store = FingerprintStore::load(&path);
+    for t in 0..THREADS {
+        let origin = format!("https://shop{t}.example");
+        for field in ["price", "title", "sku"] {
+            assert!(
+                store.get(&origin, field).is_some(),
+                "fingerprint for {origin}/{field} must persist"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

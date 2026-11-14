@@ -934,6 +934,47 @@ impl FingerprintStore {
     }
 }
 
+/// Serializes load→extract→save cycles on a fingerprint store
+/// file (store-race audit V4). Same-turn parallel `web_scrape`
+/// calls with `extract` — and subagent children sharing the parent
+/// bot's workspace — each loaded the same snapshot, learned their
+/// own fingerprints into it, and the last save silently dropped
+/// the others' learned entries. The whole cycle runs under this
+/// guard in [`extract_fields_persisting`], the one composition
+/// production uses.
+static STORE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn store_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The production extraction cycle, serialized: load the store at
+/// `store_path` (when a workspace is active), extract (learning
+/// new fingerprints), and persist when anything was learned.
+/// Returns the extracted fields plus the save error, if any —
+/// a failed save never fails the extraction itself (the caller
+/// discloses it, exactly as the unlocked composition did).
+pub(crate) fn extract_fields_persisting(
+    root: &Node,
+    origin: &str,
+    spec: &ExtractSpec,
+    store_path: Option<&Path>,
+    now_secs: u64,
+) -> (Value, Option<String>) {
+    let _guard = store_path.map(|_| store_write_lock());
+    let mut store = store_path.map(FingerprintStore::load);
+    let (fields, dirty) = extract_fields(root, origin, spec, store.as_mut(), now_secs);
+    let mut save_error = None;
+    if dirty {
+        if let (Some(s), Some(p)) = (&store, store_path) {
+            if let Err(e) = s.save(p) {
+                save_error = Some(e);
+            }
+        }
+    }
+    (fields, save_error)
+}
+
 // ---------------------------------------------------------------------------
 // The extraction driver
 // ---------------------------------------------------------------------------

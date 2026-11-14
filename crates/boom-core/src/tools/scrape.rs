@@ -964,27 +964,24 @@ fn apply_selector_extraction(
     let origin = super::crawl::origin_of(final_url).unwrap_or_else(|| final_url.to_string());
     let tree = parse_html(html);
     let store_path = super::fs::resolve_safe(FINGERPRINT_FILE).ok();
-    let mut store = store_path
-        .as_ref()
-        .map(|p| super::adaptive::FingerprintStore::load(p));
-    let (fields, dirty) = super::adaptive::extract_fields(
+    // The load→extract→save cycle runs serialized inside
+    // extract_fields_persisting (store-race audit V4): parallel
+    // scrape calls in one step used to drop each other's learned
+    // fingerprints at the whole-file level.
+    let (fields, save_error) = super::adaptive::extract_fields_persisting(
         &tree,
         &origin,
         spec,
-        store.as_mut(),
+        store_path.as_deref(),
         unix_now_secs(),
     );
     out["extracted"] = fields;
     out["extraction_memory"] = Value::Bool(store_path.is_some());
-    if dirty {
-        if let (Some(s), Some(p)) = (&store, &store_path) {
-            if let Err(e) = s.save(p) {
-                out["extraction_store_error"] = Value::String(format!(
-                    "selector extraction worked, but its fingerprints could not \
-                     be saved ({e}); a future redesign of this page may not heal"
-                ));
-            }
-        }
+    if let Some(e) = save_error {
+        out["extraction_store_error"] = Value::String(format!(
+            "selector extraction worked, but its fingerprints could not \
+             be saved ({e}); a future redesign of this page may not heal"
+        ));
     }
 }
 
