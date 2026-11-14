@@ -1165,7 +1165,16 @@
     "approve": "Genehmigen",
     "reject": "Ablehnen",
     "routineDraft": "Routinen-Entwurf",
-    "reviewInRoutines": "Im Routinen-Panel dieses Bots prüfen und speichern."
+    "reviewInRoutines": "Im Routinen-Panel dieses Bots prüfen und speichern.",
+    "lessonsTitle": "Gelernte Lektionen",
+    "lessonsEmpty": "Noch keine Lektionen. Wenn ein Bot korrigiert oder belehrt wird oder sich von einem Fehler erholt, erscheinen seine Lektionen hier.",
+    "lessonDraft": "Entwurf — wartet auf Genehmigung",
+    "lessonActive": "Aktiv",
+    "lessonArchived": "Archiviert",
+    "lessonDelete": "Löschen",
+    "lessonUses": "Verwendet",
+    "learningOn": "Lernen an",
+    "learningOff": "Lernen aus"
   },
   "tasks": {
     "title": "Aufgaben",

@@ -1165,7 +1165,16 @@
     "approve": "승인",
     "reject": "거부",
     "routineDraft": "루틴 초안",
-    "reviewInRoutines": "해당 봇의 루틴 패널에서 검토하고 저장하세요."
+    "reviewInRoutines": "해당 봇의 루틴 패널에서 검토하고 저장하세요.",
+    "lessonsTitle": "학습한 교훈",
+    "lessonsEmpty": "아직 교훈이 없습니다. 봇이 교정받거나, 가르침을 받거나, 실패에서 회복하면 교훈이 여기에 표시됩니다.",
+    "lessonDraft": "초안 — 승인 대기 중",
+    "lessonActive": "활성",
+    "lessonArchived": "보관됨",
+    "lessonDelete": "삭제",
+    "lessonUses": "사용",
+    "learningOn": "학습 켜짐",
+    "learningOff": "학습 꺼짐"
   },
   "tasks": {
     "title": "작업",

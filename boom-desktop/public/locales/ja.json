@@ -1165,7 +1165,16 @@
     "approve": "承認",
     "reject": "却下",
     "routineDraft": "ルーチンの下書き",
-    "reviewInRoutines": "そのボットのルーチンパネルで確認して保存してください。"
+    "reviewInRoutines": "そのボットのルーチンパネルで確認して保存してください。",
+    "lessonsTitle": "学習したレッスン",
+    "lessonsEmpty": "まだレッスンはありません。ボットが訂正されたり、教えられたり、失敗から回復したりすると、レッスンがここに表示されます。",
+    "lessonDraft": "下書き — 承認待ち",
+    "lessonActive": "有効",
+    "lessonArchived": "アーカイブ済み",
+    "lessonDelete": "削除",
+    "lessonUses": "使用",
+    "learningOn": "学習オン",
+    "learningOff": "学習オフ"
   },
   "tasks": {
     "title": "タスク",

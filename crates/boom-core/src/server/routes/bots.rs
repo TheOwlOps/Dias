@@ -150,6 +150,104 @@ pub async fn get_bot_memory(
     })))
 }
 
+/// GET /api/bots/{id}/lessons — the bot's learned lessons (all
+/// statuses) plus its learning on/off state, for the Learnings
+/// queue. Drafts are the machine-generated lessons waiting for the
+/// owner's decision; only ACTIVE lessons are ever injected.
+pub async fn get_bot_lessons(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if state.storage.get_bot(&id).is_none() {
+        return Err(ApiError::not_found(format!("unknown bot: {id}")));
+    }
+    let lessons: Vec<Value> = crate::tools::lessons::list_lessons(&id)
+        .iter()
+        .map(crate::tools::lessons::lesson_json)
+        .collect();
+    Ok(Json(serde_json::json!({
+        "bot_id": id,
+        "count": lessons.len(),
+        "learning_enabled": crate::tools::lessons::learning_enabled(&id),
+        "lessons": lessons,
+    })))
+}
+
+fn lesson_store_error(e: crate::tools::ToolError) -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        e.to_string(),
+    )
+}
+
+/// POST /api/bots/{id}/lessons/{lesson_id}/approve — a draft lesson
+/// becomes active (injectable). Approving an already-active lesson
+/// is a no-op success; an unknown id is a 404.
+pub async fn approve_bot_lesson(
+    State(state): State<AppState>,
+    Path((id, lesson_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    if state.storage.get_bot(&id).is_none() {
+        return Err(ApiError::not_found(format!("unknown bot: {id}")));
+    }
+    match crate::tools::lessons::approve_lesson(&id, &lesson_id) {
+        Ok(Some(lesson)) => Ok(Json(serde_json::json!({
+            "ok": true,
+            "lesson": crate::tools::lessons::lesson_json(&lesson),
+        }))),
+        Ok(None) => Err(ApiError::not_found(format!("unknown lesson: {lesson_id}"))),
+        Err(e) => Err(lesson_store_error(e)),
+    }
+}
+
+/// POST /api/bots/{id}/lessons/{lesson_id}/reject — the owner's
+/// "no" for a drafted lesson: it is deleted and can never become
+/// injectable. (DELETE on the same path is the general delete.)
+pub async fn reject_bot_lesson(
+    State(state): State<AppState>,
+    Path((id, lesson_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    delete_bot_lesson(State(state), Path((id, lesson_id))).await
+}
+
+/// DELETE /api/bots/{id}/lessons/{lesson_id} — remove one lesson.
+pub async fn delete_bot_lesson(
+    State(state): State<AppState>,
+    Path((id, lesson_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    if state.storage.get_bot(&id).is_none() {
+        return Err(ApiError::not_found(format!("unknown bot: {id}")));
+    }
+    match crate::tools::lessons::delete_lesson(&id, &lesson_id) {
+        Ok(true) => Ok(Json(serde_json::json!({ "ok": true, "removed": true }))),
+        Ok(false) => Err(ApiError::not_found(format!("unknown lesson: {lesson_id}"))),
+        Err(e) => Err(lesson_store_error(e)),
+    }
+}
+
+/// POST /api/bots/{id}/learning — body `{enabled: bool}`: the
+/// per-bot learning switch. Off stops injection AND machine
+/// drafting; stored lessons are kept.
+pub async fn set_bot_learning(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    if state.storage.get_bot(&id).is_none() {
+        return Err(ApiError::not_found(format!("unknown bot: {id}")));
+    }
+    let enabled = body
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| ApiError::bad_request("enabled (bool) is required"))?;
+    crate::tools::lessons::set_learning_enabled(&id, enabled).map_err(lesson_store_error)?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "bot_id": id,
+        "learning_enabled": enabled,
+    })))
+}
+
 /// DELETE /api/bots/{id}/memory/{fact_id} — forget one fact.
 pub async fn delete_bot_memory_fact(
     State(state): State<AppState>,

@@ -634,6 +634,20 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/bots/{id}/memory/{fact_id}",
             axum::routing::delete(bots::delete_bot_memory_fact),
         )
+        .route("/api/bots/{id}/lessons", get(bots::get_bot_lessons))
+        .route(
+            "/api/bots/{id}/lessons/{lesson_id}/approve",
+            post(bots::approve_bot_lesson),
+        )
+        .route(
+            "/api/bots/{id}/lessons/{lesson_id}/reject",
+            post(bots::reject_bot_lesson),
+        )
+        .route(
+            "/api/bots/{id}/lessons/{lesson_id}",
+            axum::routing::delete(bots::delete_bot_lesson),
+        )
+        .route("/api/bots/{id}/learning", post(bots::set_bot_learning))
         .route(
             "/api/bot-templates",
             get(bot_templates::list_bot_templates),

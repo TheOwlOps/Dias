@@ -1165,7 +1165,16 @@
     "approve": "Duyệt",
     "reject": "Từ chối",
     "routineDraft": "Bản nháp routine",
-    "reviewInRoutines": "Duyệt và lưu trong panel Routines của bot đó."
+    "reviewInRoutines": "Duyệt và lưu trong panel Routines của bot đó.",
+    "lessonsTitle": "Bài học đã học",
+    "lessonsEmpty": "Chưa có bài học nào. Khi bot được sửa, được dạy, hoặc tự rút kinh nghiệm sau một lần hỏng rồi làm lại được, bài học sẽ hiện ở đây.",
+    "lessonDraft": "Bản nháp — chờ duyệt",
+    "lessonActive": "Đang áp dụng",
+    "lessonArchived": "Đã lưu trữ",
+    "lessonDelete": "Xoá",
+    "lessonUses": "Đã dùng",
+    "learningOn": "Đang học",
+    "learningOff": "Đã tắt học"
   },
   "tasks": {
     "title": "Tác vụ",

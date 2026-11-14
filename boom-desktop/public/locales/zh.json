@@ -1165,7 +1165,16 @@
     "approve": "批准",
     "reject": "拒绝",
     "routineDraft": "例程草稿",
-    "reviewInRoutines": "请在该机器人的例程面板中审核并保存。"
+    "reviewInRoutines": "请在该机器人的例程面板中审核并保存。",
+    "lessonsTitle": "已学习的经验",
+    "lessonsEmpty": "暂时还没有经验。当机器人被纠正、被教授，或从失败中恢复时，它的经验会出现在这里。",
+    "lessonDraft": "草稿 — 等待批准",
+    "lessonActive": "生效中",
+    "lessonArchived": "已归档",
+    "lessonDelete": "删除",
+    "lessonUses": "已使用",
+    "learningOn": "学习开启",
+    "learningOff": "学习关闭"
   },
   "tasks": {
     "title": "任务",

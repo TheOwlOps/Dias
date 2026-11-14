@@ -1165,7 +1165,16 @@
     "approve": "Approve",
     "reject": "Reject",
     "routineDraft": "Routine draft",
-    "reviewInRoutines": "Review and save it in that bot's Routines panel."
+    "reviewInRoutines": "Review and save it in that bot's Routines panel.",
+    "lessonsTitle": "Lessons learned",
+    "lessonsEmpty": "No lessons yet. When a bot is corrected, taught, or recovers from a failure, its lessons will appear here.",
+    "lessonDraft": "Draft — waiting for approval",
+    "lessonActive": "Active",
+    "lessonArchived": "Archived",
+    "lessonDelete": "Delete",
+    "lessonUses": "Used",
+    "learningOn": "Learning on",
+    "learningOff": "Learning off"
   },
   "tasks": {
     "title": "Tasks",

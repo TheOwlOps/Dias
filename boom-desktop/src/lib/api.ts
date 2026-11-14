@@ -2203,6 +2203,84 @@ export function rejectStagedSkill(name: string): Promise<void> {
   }, {});
 }
 
+/* ---------------- Learned lessons (closed learning loop) ---------------- */
+
+/** One durable per-bot lesson, as served by GET /api/bots/{id}/lessons. */
+export interface BotLesson {
+  id: string;
+  text: string;
+  kind: string;
+  status: 'draft' | 'active' | 'archived' | string;
+  source: string;
+  tags: string[];
+  created_at: number;
+  updated_at: number;
+  last_used_at: number;
+  use_count: number;
+  confidence: number;
+}
+
+/** A bot's lessons plus its learning on/off state. */
+export interface BotLessonsResult {
+  bot_id: string;
+  learning_enabled: boolean;
+  lessons: BotLesson[];
+}
+
+function parseBotLessons(v: unknown): BotLessonsResult {
+  if (!isRecord(v) || !Array.isArray(v.lessons)) throw new Error('malformed response: /api/bots/{id}/lessons');
+  return {
+    bot_id: typeof v.bot_id === 'string' ? v.bot_id : '',
+    learning_enabled: v.learning_enabled !== false,
+    lessons: v.lessons.filter(isRecord).map((l) => ({
+      id: reqString(l.id, 'lessons.id'),
+      text: typeof l.text === 'string' ? l.text : '',
+      kind: typeof l.kind === 'string' ? l.kind : '',
+      status: typeof l.status === 'string' ? l.status : '',
+      source: typeof l.source === 'string' ? l.source : '',
+      tags: Array.isArray(l.tags) ? l.tags.filter((t): t is string => typeof t === 'string') : [],
+      created_at: typeof l.created_at === 'number' ? l.created_at : 0,
+      updated_at: typeof l.updated_at === 'number' ? l.updated_at : 0,
+      last_used_at: typeof l.last_used_at === 'number' ? l.last_used_at : 0,
+      use_count: typeof l.use_count === 'number' ? l.use_count : 0,
+      confidence: typeof l.confidence === 'number' ? l.confidence : 0,
+    })),
+  };
+}
+
+/** GET /api/bots/{id}/lessons — every lesson this bot has learned, plus its learning switch. */
+export function getBotLessons(botId: string): Promise<BotLessonsResult> {
+  return getJson(`/api/bots/${encodeURIComponent(botId)}/lessons`, parseBotLessons);
+}
+
+/** Approve a draft lesson so it can be injected into future turns. */
+export function approveBotLesson(botId: string, lessonId: string): Promise<void> {
+  return sendJson('POST', `/api/bots/${encodeURIComponent(botId)}/lessons/${encodeURIComponent(lessonId)}/approve`, (v) => {
+    if (!isRecord(v)) throw new Error('malformed response: lesson approve');
+  }, {});
+}
+
+/** Reject a draft lesson (deletes it; it can never be injected). */
+export function rejectBotLesson(botId: string, lessonId: string): Promise<void> {
+  return sendJson('POST', `/api/bots/${encodeURIComponent(botId)}/lessons/${encodeURIComponent(lessonId)}/reject`, (v) => {
+    if (!isRecord(v)) throw new Error('malformed response: lesson reject');
+  }, {});
+}
+
+/** Delete one lesson of any status. */
+export function deleteBotLesson(botId: string, lessonId: string): Promise<void> {
+  return sendJson('DELETE', `/api/bots/${encodeURIComponent(botId)}/lessons/${encodeURIComponent(lessonId)}`, (v) => {
+    if (!isRecord(v)) throw new Error('malformed response: lesson delete');
+  });
+}
+
+/** Switch learning on/off for one bot (POST /api/bots/{id}/learning). */
+export function setBotLearning(botId: string, enabled: boolean): Promise<void> {
+  return sendJson('POST', `/api/bots/${encodeURIComponent(botId)}/learning`, (v) => {
+    if (!isRecord(v)) throw new Error('malformed response: bot learning');
+  }, { enabled });
+}
+
 /** One row of the unified Tasks view (GET /api/tasks). */
 export interface TaskEntry {
   kind: 'subagent' | 'mcp_task' | 'routine' | 'shell' | 'meeting' | string;

@@ -1165,7 +1165,16 @@
     "approve": "Aprobar",
     "reject": "Rechazar",
     "routineDraft": "Borrador de rutina",
-    "reviewInRoutines": "Revísalo y guárdalo en el panel de Rutinas de ese bot."
+    "reviewInRoutines": "Revísalo y guárdalo en el panel de Rutinas de ese bot.",
+    "lessonsTitle": "Lecciones aprendidas",
+    "lessonsEmpty": "Aún no hay lecciones. Cuando un bot sea corregido, enseñado o se recupere de un fallo, sus lecciones aparecerán aquí.",
+    "lessonDraft": "Borrador — en espera de aprobación",
+    "lessonActive": "Activa",
+    "lessonArchived": "Archivada",
+    "lessonDelete": "Eliminar",
+    "lessonUses": "Usada",
+    "learningOn": "Aprendizaje activado",
+    "learningOff": "Aprendizaje desactivado"
   },
   "tasks": {
     "title": "Tareas",

@@ -1165,7 +1165,16 @@
     "approve": "Approuver",
     "reject": "Rejeter",
     "routineDraft": "Brouillon de routine",
-    "reviewInRoutines": "Examinez-le et enregistrez-le dans le panneau Routines de ce bot."
+    "reviewInRoutines": "Examinez-le et enregistrez-le dans le panneau Routines de ce bot.",
+    "lessonsTitle": "Leçons apprises",
+    "lessonsEmpty": "Aucune leçon pour le moment. Quand un bot est corrigé, instruit ou se remet d'un échec, ses leçons apparaîtront ici.",
+    "lessonDraft": "Brouillon — en attente d'approbation",
+    "lessonActive": "Active",
+    "lessonArchived": "Archivée",
+    "lessonDelete": "Supprimer",
+    "lessonUses": "Utilisée",
+    "learningOn": "Apprentissage activé",
+    "learningOff": "Apprentissage désactivé"
   },
   "tasks": {
     "title": "Tâches",
