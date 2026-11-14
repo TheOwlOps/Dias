@@ -1135,7 +1135,12 @@ impl WiredHarness {
                 // the third bounded wait: the recipient's turn is
                 // leashed and the exchange resolves visibly, so a
                 // bot blocked on a teammate's reply is waiting, not
-                // wedged (groups::dm DM-wait registry).
+                // wedged (groups::dm DM-wait registry). The fourth
+                // is the challenge-help wait (CAPTCHA Direction 1):
+                // a fetch parked while the owner clears a human
+                // check in the bot's live browser view is an owner
+                // wait with the same 900s bound, not a stall
+                // (tools::challenge_help wait registry).
                 crate::server::approvals::pending_session_ids()
                     .iter()
                     .any(|s| s == &park_session)
@@ -1145,6 +1150,9 @@ impl WiredHarness {
                     || park_bot
                         .as_deref()
                         .is_some_and(|b| crate::groups::dm::is_waiting_on_dm(b))
+                    || park_bot.as_deref().is_some_and(|b| {
+                        crate::tools::challenge_help::is_waiting_on_challenge_help(b)
+                    })
             }));
         // Deferred tool loading (ToolDeck) session retention: seed
         // the deck with what earlier turns of this conversation
