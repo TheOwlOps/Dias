@@ -150,7 +150,16 @@ fn score(tool: &CatalogTool, query_norm: &str, query_tokens: &[String]) -> u32 {
     for token in query_tokens {
         if name_tokens.iter().any(|t| t == token) {
             score += 100;
-        } else if name.contains(token.as_str()) {
+        } else if token.len() >= 3
+            && name_tokens.iter().any(|t| t.starts_with(token.as_str()))
+        {
+            // Partial-name bonus, prefix only: the way a searcher
+            // actually truncates a name ("play" → "playwright",
+            // "down" → "download"). A raw substring test also fired
+            // on suffix accidents — "load" inside "download"/"upload"
+            // handed unrelated tools a flat 60 with zero description
+            // signal, swamping the tool those words belong to.
+            // Mirrors the deck.rs fix (FIX4, commit 17542fef).
             score += 60;
         }
         if toolset == *token {
@@ -280,5 +289,44 @@ mod tests {
         // description mention.
         let hits = rank_tools(&catalog, "memory", 10);
         assert_eq!(hits[0].name, "remember_fact");
+    }
+
+    #[test]
+    fn search_tools_suffix_substring_earns_no_name_bonus() {
+        // Regression mirror of the deck.rs FIX4 case (17542fef): the
+        // query token "load" is a suffix substring of "download"/
+        // "upload" but a prefix of NOTHING — it must earn no name
+        // bonus, or five unrelated file-transfer tools (flat 60 each,
+        // zero description signal) outrank the tool whose own
+        // description the query words belong to.
+        let catalog = vec![
+            entry("browser_upload", "web", "Send a file through the browser"),
+            entry("gdrive_download", "drive", "Fetch a file from Drive"),
+            entry("gdrive_upload", "drive", "Store a file in Drive"),
+            entry("ssh_download", "ssh", "Fetch a file from a remote host"),
+            entry("ssh_upload", "ssh", "Send a file to a remote host"),
+            entry(
+                "ingest_knowledge",
+                "knowledge",
+                "Ingest contributed files into the knowledge base; contributes csv and notes, load them for later recall",
+            ),
+        ];
+        let hits = rank_tools(&catalog, "contributes csv load", 10);
+        assert_eq!(names(&hits), vec!["ingest_knowledge"]);
+    }
+
+    #[test]
+    fn search_tools_prefix_of_name_token_still_earns_bonus() {
+        // The prefix path is deliberate and stays: "down" truncates
+        // "download" the way a searcher types it, and must outrank a
+        // mere description mention. Tokens under 3 chars earn nothing.
+        let catalog = vec![
+            entry("ssh_download", "ssh", "Fetch a file from a remote host"),
+            entry("notes", "misc", "Things to do and write down later"),
+        ];
+        let hits = rank_tools(&catalog, "down", 10);
+        assert_eq!(hits[0].name, "ssh_download");
+        let hits = rank_tools(&catalog, "do", 10);
+        assert_eq!(names(&hits), vec!["notes"]);
     }
 }
