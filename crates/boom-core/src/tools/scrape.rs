@@ -121,7 +121,7 @@ pub(crate) fn extract_links(html: &str, base: &str) -> Vec<(String, String)> {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-enum Node {
+pub(crate) enum Node {
     Text(String),
     Elem {
         tag: String,
@@ -149,14 +149,14 @@ const DROP_TAGS: &[&str] = &[
     "textarea", "input", "form", "nav", "aside",
 ];
 
-fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+pub(crate) fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
 }
 
 /// Parse HTML into a Node tree. Tolerant by design: unmatched close
 /// tags are ignored, unclosed tags close at EOF, `p`/`li`/`tr`/`td`
 /// auto-close when a sibling of the same kind opens.
-fn parse_html(html: &str) -> Node {
+pub(crate) fn parse_html(html: &str) -> Node {
     let bytes = html.as_bytes();
     // Stack of open elements; the bottom is always #root.
     let mut stack: Vec<Node> = vec![Node::Elem {
@@ -297,14 +297,14 @@ struct RenderCtx<'a> {
     base: &'a str,
 }
 
-fn text_content(node: &Node) -> String {
+pub(crate) fn text_content(node: &Node) -> String {
     match node {
         Node::Text(t) => unescape_entities(t),
         Node::Elem { children, .. } => children.iter().map(text_content).collect(),
     }
 }
 
-fn collapse_ws(s: &str) -> String {
+pub(crate) fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

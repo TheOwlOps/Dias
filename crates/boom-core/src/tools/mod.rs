@@ -11,6 +11,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 
+pub mod adaptive;
 pub mod browser;
 pub mod channels;
 pub mod data;
