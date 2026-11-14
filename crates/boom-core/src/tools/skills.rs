@@ -1109,6 +1109,21 @@ fn registry_path() -> PathBuf {
     boom_home_dir().join("skill-index.json")
 }
 
+/// Serializes every load→mutate→save cycle on the skill registry
+/// (store-race audit V5). `skill-index.json` is ONE global file;
+/// two bots installing different registry skills in parallel turns
+/// (each bumping its own counter), or the owner publishing ∥ a bot
+/// installing, each load the same snapshot — the last save
+/// silently drops the other write (a bump, or a whole published
+/// entry). Every mutator below takes the guard for its whole
+/// read-modify-write; mutators never call each other, so a plain
+/// Mutex cannot deadlock here.
+static REGISTRY_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn registry_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    REGISTRY_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn load_registry() -> Vec<RegistryEntry> {
     let text = match std::fs::read_to_string(registry_path()) {
         Ok(t) => t,
@@ -1158,6 +1173,7 @@ pub fn publish_to_registry(
             "source_url must be a git URL (https://… or git@…)".to_string(),
         ));
     }
+    let _guard = registry_write_lock();
     let mut entries = load_registry();
     // Preserve social signals on re-publish.
     let (installs, rating_sum, rating_count) = entries
@@ -1213,6 +1229,7 @@ pub fn rate_registry_skill(name: &str, rating: u64) -> Result<RegistryEntry, Too
         return Err(ToolError::InvalidArgs("rating must be 1–5".to_string()));
     }
     let name = sanitize_skill_name(name)?;
+    let _guard = registry_write_lock();
     let mut entries = load_registry();
     let entry = entries
         .iter_mut()
@@ -1227,6 +1244,7 @@ pub fn rate_registry_skill(name: &str, rating: u64) -> Result<RegistryEntry, Too
 
 /// Bump the install counter after a successful registry install.
 pub fn bump_registry_installs(name: &str) {
+    let _guard = registry_write_lock();
     let mut entries = load_registry();
     if let Some(entry) = entries.iter_mut().find(|e| e.name == name) {
         entry.installs += 1;

@@ -701,3 +701,42 @@ fn assemble_guides_empty_input_and_all_empty_are_none() {
     ];
     assert!(assemble_skill_guides(&all_empty).is_none());
 }
+
+#[test]
+fn registry_concurrent_bumps_never_lose_counts() {
+    // Store-race repro (audit V5): skill-index.json is ONE global
+    // file mutated by unlocked load→mutate→save. Two bots
+    // installing different registry skills in parallel turns each
+    // bump their own skill's counter from the same snapshot — the
+    // last save drops the other bump. Distinct skill names per
+    // writer (token-dissimilar records).
+    let _g = TEST_LOCK.lock().unwrap();
+    let _home = setup_boom_home("regrace");
+    let user = user_skills_dir();
+    const SKILLS: usize = 12;
+    const BUMPS: u64 = 5;
+    for i in 0..SKILLS {
+        let name = format!("race-skill-{i}");
+        write_skill(&user, &name, "Race seed.");
+        publish_to_registry(&name, "tester", "https://example.com/skill.git").unwrap();
+    }
+    std::thread::scope(|scope| {
+        for i in 0..SKILLS {
+            scope.spawn(move || {
+                let name = format!("race-skill-{i}");
+                for _ in 0..BUMPS {
+                    bump_registry_installs(&name);
+                }
+            });
+        }
+    });
+    let results = search_registry("");
+    assert_eq!(results.len(), SKILLS, "every published skill must persist");
+    for e in &results {
+        assert_eq!(
+            e.installs, BUMPS,
+            "every concurrent install bump for {} must persist",
+            e.name
+        );
+    }
+}
