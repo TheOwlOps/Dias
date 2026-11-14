@@ -5068,3 +5068,393 @@ fn group_history_digest_line_collapses_and_marks_omission() {
     let line = group_history_digest_line("User", "@Coder please fix the parser bug in module x");
     assert!(line.contains("@Coder"));
 }
+
+// ---------------------------------------------------------------------------
+// Closed learning loop in GROUP turns. Group turns used to resolve
+// their context with no query, so a bot's learned lessons never
+// reached a group prompt (the learning wave's documented follow-up).
+// These tests pin the wiring per flow: each responding bot's OWN
+// active lessons, ranked against that turn's text, ride in the
+// volatile tail of its base prompt — never a teammate's lessons,
+// never an irrelevant one, always within the inject caps.
+// ---------------------------------------------------------------------------
+
+/// RAII temp `$BOOM_HOME`: the lessons store is file-backed under
+/// BOOM_HOME, so route-level lesson tests point it at a scratch dir
+/// for the whole test and restore the previous value on drop. BOTH
+/// env locks are held for the whole test: `SHIELD_ENV_LOCK` is this
+/// module's own serialization for BOOM_HOME mutators (the images
+/// test and the F2 shield test flip the var under it — holding only
+/// the connectors' lock let them yank the home mid-flight, which
+/// made these tests fail in batch while passing isolated), and
+/// `TEST_ENV_LOCK` covers the connectors family on full-suite runs.
+struct LessonsHome {
+    _shield_guard: std::sync::MutexGuard<'static, ()>,
+    _env_guard: tokio::sync::MutexGuard<'static, ()>,
+    dir: tempfile::TempDir,
+    prev_home: Option<String>,
+}
+
+impl LessonsHome {
+    async fn new() -> Self {
+        let shield_guard = crate::security::secret_shield::SHIELD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let env_guard = crate::connectors::TEST_ENV_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", dir.path());
+        Self {
+            _shield_guard: shield_guard,
+            _env_guard: env_guard,
+            dir,
+            prev_home,
+        }
+    }
+
+    fn lessons_path(&self) -> std::path::PathBuf {
+        self.dir.path().join("bot_lessons.json")
+    }
+
+    /// Seed one ACTIVE owner-correction lesson for `bot_id`.
+    fn seed(&self, bot_id: &str, text: &str, tags: &[&str]) {
+        let new = crate::tools::lessons::NewLesson {
+            text: text.to_string(),
+            kind: crate::tools::lessons::LessonKind::OwnerCorrection,
+            source: "session:test".to_string(),
+            tags: tags.iter().map(|s| s.to_string()).collect(),
+        };
+        crate::tools::lessons::add_lesson_at(
+            &self.lessons_path(),
+            bot_id,
+            &new,
+            &crate::security::secret_shield::SecretShield::empty(),
+        )
+        .unwrap();
+    }
+}
+
+impl Drop for LessonsHome {
+    fn drop(&mut self) {
+        match &self.prev_home {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
+    }
+}
+
+/// Harness double that records every turn's (bot_id, prompt,
+/// system_prompt) so tests can prove exactly what each bot was
+/// shown, then answers with a canned reply. When `triage_reply` is
+/// set, a chief triage turn (prompt marker "Triage this now") gets
+/// that reply instead — used to drive a handoff.
+struct PromptCaptureHarness {
+    seen: Arc<Mutex<Vec<(Option<String>, String, String)>>>,
+    triage_reply: Option<String>,
+}
+
+impl Harness for PromptCaptureHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        let seen = self.seen.clone();
+        let reply = if req.prompt.contains("Triage this now") {
+            self.triage_reply
+                .clone()
+                .unwrap_or_else(|| "captured reply".to_string())
+        } else {
+            "captured reply".to_string()
+        };
+        Box::pin(async move {
+            seen.lock().unwrap().push((
+                req.bot_id.clone(),
+                req.prompt.clone(),
+                req.system_prompt.clone().unwrap_or_default(),
+            ));
+            Ok(TurnResult {
+                reply,
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+fn capture_harness(
+    triage_reply: Option<String>,
+) -> (Arc<dyn Harness>, Arc<Mutex<Vec<(Option<String>, String, String)>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let harness: Arc<dyn Harness> = Arc::new(PromptCaptureHarness {
+        seen: seen.clone(),
+        triage_reply,
+    });
+    (harness, seen)
+}
+
+/// The system prompt of the captured turn run as `bot_id` whose user
+/// prompt contains `prompt_marker`.
+fn captured_sys<'a>(
+    seen: &'a [(Option<String>, String, String)],
+    bot_id: &str,
+    prompt_marker: &str,
+) -> &'a str {
+    seen.iter()
+        .find(|(b, p, _)| b.as_deref() == Some(bot_id) && p.contains(prompt_marker))
+        .map(|(_, _, s)| s.as_str())
+        .unwrap_or_else(|| {
+            panic!("no captured turn for bot {bot_id} with prompt marker {prompt_marker:?}")
+        })
+}
+
+/// The injected lessons block inside a captured system prompt: from
+/// its header to the blank line that ends it in the composed prompt.
+fn lessons_block_of(sys: &str) -> &str {
+    let start = sys
+        .find("## Lessons you have learned")
+        .expect("lessons block present in the group-turn prompt");
+    let rest = &sys[start..];
+    let end = rest.find("\n\n").unwrap_or(rest.len());
+    &rest[..end]
+}
+
+const GROUP_INVOICE_LESSON: &str =
+    "For invoice PDF tasks, extract the line items into a CSV file before summarizing the totals";
+
+#[tokio::test]
+async fn group_mentioned_turns_inject_each_bots_own_relevant_lessons_only() {
+    let home = LessonsHome::new().await;
+    let (harness, seen) = capture_harness(None);
+    let (state, b1, b2, gid) = state_with_group(harness);
+    // One: a lesson relevant to the ask + one on an unrelated topic.
+    home.seed(&b1, GROUP_INVOICE_LESSON, &["invoice", "pdf", "csv"]);
+    home.seed(
+        &b1,
+        "Water the office fern every Friday and rotate the pot toward the window",
+        &["fern", "office"],
+    );
+    // Two: its own lesson on the SAME topic, differently worded.
+    home.seed(
+        &b2,
+        "For invoice PDF work, always convert the totals into a spreadsheet workbook first",
+        &["invoice", "pdf"],
+    );
+
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[(
+            "text",
+            json!("@One @Two please process this invoice pdf and summarize it"),
+        )]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    assert_eq!(resp["replies"].as_array().unwrap().len(), 2);
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2, "exactly the two mentioned turns ran");
+    // One's group prompt: its relevant lesson rides; its irrelevant
+    // lesson and Two's lesson do not.
+    let sys1 = captured_sys(&seen, &b1, "mentioned you directly");
+    assert!(sys1.contains("## Lessons you have learned"), "sys1: {sys1}");
+    assert!(
+        sys1.contains("extract the line items into a CSV file"),
+        "own relevant lesson missing: {sys1}"
+    );
+    assert!(
+        !sys1.contains("office fern"),
+        "irrelevant lesson leaked into the group prompt: {sys1}"
+    );
+    assert!(
+        !sys1.contains("spreadsheet workbook"),
+        "teammate's lesson leaked into One's group prompt: {sys1}"
+    );
+    // Two's group prompt: only its own lesson.
+    let sys2 = captured_sys(&seen, &b2, "mentioned you directly");
+    assert!(
+        sys2.contains("spreadsheet workbook"),
+        "own relevant lesson missing: {sys2}"
+    );
+    assert!(
+        !sys2.contains("extract the line items"),
+        "teammate's lesson leaked into Two's group prompt: {sys2}"
+    );
+    drop(seen);
+
+    // Usage was recorded per bot by the group-turn injection — and
+    // only for the lessons actually injected.
+    let stored1 = crate::tools::lessons::list_lessons_at(&home.lessons_path(), &b1);
+    let inv = stored1
+        .iter()
+        .find(|l| l.text.contains("extract the line items"))
+        .unwrap();
+    assert_eq!(inv.use_count, 1, "group injection records use");
+    let fern = stored1
+        .iter()
+        .find(|l| l.text.contains("office fern"))
+        .unwrap();
+    assert_eq!(fern.use_count, 0, "uninjected lesson records no use");
+    let stored2 = crate::tools::lessons::list_lessons_at(&home.lessons_path(), &b2);
+    assert_eq!(stored2[0].use_count, 1);
+}
+
+#[tokio::test]
+async fn group_turn_lessons_block_respects_inject_caps() {
+    let home = LessonsHome::new().await;
+    let (harness, seen) = capture_harness(None);
+    let (state, b1, _b2, gid) = state_with_group(harness);
+    // Six long, mutually-relevant lessons (the lessons suite's
+    // proven budget fixture): together they overflow the block
+    // budget, so the cap must cut some of them.
+    let texts = [
+        "For invoice pdf work, extract every line item into the csv export and verify the totals against the invoice pdf header before summarizing; keep the currency column exactly as printed on the invoice itself",
+        "When an invoice pdf total looks suspicious, compare the csv extract row by row against the scanned invoice pdf pages, especially discounts, shipping fees and tax lines near the bottom of the document",
+        "Invoice pdf batches arriving by email should be saved into the invoices folder first, then extracted to csv with the invoice pdf filename as the csv name so the audit trail stays obvious later",
+        "Never summarize an invoice pdf from memory or from the email subject; open the invoice pdf, build the csv extract, and only then describe totals, dates and the seller details you actually saw inside",
+        "For credit notes that reference an invoice pdf, extract the negative line items into a separate csv section and mark them clearly, because mixing them into the invoice pdf totals corrupts the monthly sum",
+        "An invoice pdf written in another language still goes through the same pipeline: extract to csv first, translate the csv headers afterwards, and keep the original invoice pdf wording in a notes column",
+    ];
+    for text in texts {
+        home.seed(&b1, text, &["invoice", "pdf", "csv"]);
+    }
+    assert_eq!(
+        crate::tools::lessons::list_lessons_at(&home.lessons_path(), &b1).len(),
+        6,
+        "fixture lessons must not merge"
+    );
+
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("@One invoice pdf csv extract line items totals"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+
+    let seen = seen.lock().unwrap();
+    let sys = captured_sys(&seen, &b1, "mentioned you directly");
+    let block = lessons_block_of(sys);
+    assert!(
+        block.chars().count() <= crate::tools::lessons::INJECT_BLOCK_CHARS,
+        "group lessons block is {} chars, cap {}",
+        block.chars().count(),
+        crate::tools::lessons::INJECT_BLOCK_CHARS
+    );
+    let lines = block.lines().filter(|l| l.starts_with("- [")).count();
+    assert!(
+        lines <= crate::tools::lessons::INJECT_MAX_LESSONS,
+        "injected {lines} lessons in group shape"
+    );
+    assert!(lines >= 2, "retrieval must actually fire: {block}");
+    // The cap cut something: not all six seeded lessons fit.
+    let markers = [
+        "keep the currency column exactly as printed",
+        "compare the csv extract row by row",
+        "audit trail stays obvious",
+        "Never summarize an invoice pdf from memory",
+        "corrupts the monthly sum",
+        "translate the csv headers afterwards",
+    ];
+    let present = markers.iter().filter(|m| block.contains(**m)).count();
+    assert!(
+        present < markers.len(),
+        "all six lessons fit — the cap did not bind: {block}"
+    );
+}
+
+#[tokio::test]
+async fn group_chief_and_handoff_turns_carry_lessons_keyed_to_their_own_text() {
+    let home = LessonsHome::new().await;
+    // The chief delegates the invoice work to Two with a handoff
+    // task whose wording shares NOTHING with the group message —
+    // so the specialist's invoice lesson can only surface if the
+    // handoff turn ranks lessons against the TASK text.
+    let (harness, seen) = capture_harness(Some(
+        "I'll have Two handle it.\n[HANDOFF:@Two] process this invoice pdf and extract the line items into a csv summary"
+            .to_string(),
+    ));
+    let (state, b1, b2, gid) = state_with_group(harness);
+    // The chief's own lesson matches the OWNER's message wording.
+    home.seed(
+        &b1,
+        "For paperwork backlog tasks, sort the paperwork backlog by due date before processing any item in the queue",
+        &["paperwork", "backlog"],
+    );
+    home.seed(&b2, GROUP_INVOICE_LESSON, &["invoice", "pdf", "csv"]);
+
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("please handle the paperwork backlog today"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    assert_eq!(resp["delegated"], json!(true));
+
+    let seen = seen.lock().unwrap();
+    // Triage turn (chief, query = the owner's message): the chief's
+    // paperwork lesson rides.
+    let triage_sys = captured_sys(&seen, &b1, "Triage this now");
+    assert!(
+        triage_sys.contains("sort the paperwork backlog by due date"),
+        "chief's lesson missing from its triage prompt: {triage_sys}"
+    );
+    assert!(
+        !triage_sys.contains("extract the line items"),
+        "specialist's lesson leaked into the chief's prompt: {triage_sys}"
+    );
+    // Handoff turn (specialist, query = the delegated task): the
+    // invoice lesson rides even though the group message never
+    // mentioned invoices.
+    let spec_sys = captured_sys(&seen, &b2, "via chief delegation");
+    assert!(
+        spec_sys.contains("extract the line items into a CSV file"),
+        "specialist's lesson missing from its handoff prompt: {spec_sys}"
+    );
+    assert!(
+        !spec_sys.contains("paperwork backlog by due date"),
+        "chief's lesson leaked into the specialist's prompt: {spec_sys}"
+    );
+    // Synthesis turn (chief again, query still the owner's ask):
+    // the chief's lesson rides there too.
+    let synth_sys = captured_sys(&seen, &b1, "consolidated final answer");
+    assert!(
+        synth_sys.contains("sort the paperwork backlog by due date"),
+        "chief's lesson missing from its synthesis prompt: {synth_sys}"
+    );
+}
+
+#[tokio::test]
+async fn group_fanout_turn_injects_the_repliers_own_lessons() {
+    let home = LessonsHome::new().await;
+    let (harness, seen) = capture_harness(None);
+    let (state, b1, b2, gid) = state_with_group(harness);
+    home.seed(&b2, GROUP_INVOICE_LESSON, &["invoice", "pdf", "csv"]);
+
+    // A member bot posts; the OTHER member replies via fan-out.
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[
+            ("text", json!("please process this invoice pdf and summarize it")),
+            ("from_bot_id", json!(b1)),
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    assert_eq!(resp["replies"].as_array().unwrap().len(), 1);
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1, "only the replier ran a turn");
+    let sys = captured_sys(&seen, &b2, "says:");
+    assert!(
+        sys.contains("extract the line items into a CSV file"),
+        "replier's lesson missing from its fan-out prompt: {sys}"
+    );
+}

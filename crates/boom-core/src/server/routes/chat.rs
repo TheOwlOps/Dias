@@ -387,11 +387,14 @@ pub(crate) fn resolve_bot_context(
     };
     // Learned lessons (closed learning loop, tools/lessons.rs): the
     // bot's ACTIVE lessons ranked against THIS turn's incoming
-    // request — only callers that supplied a query (chat, bot DM,
-    // channel turns) get the block; group turns resolve with no
-    // query and skip it (their assembly lives in bot_groups.rs).
-    // Seated in the volatile tail by compose_system_prompt, so the
-    // stable prefix — and provider prompt caches — are untouched.
+    // request. Every turn shape supplies a query — chat, bot DM and
+    // channel turns pass the incoming message; group turns
+    // (bot_groups.rs) pass the triggering group message, a handoff
+    // passes its delegated task, a DM passes its task — always
+    // resolved for the TURN'S OWN bot, so a lesson can never cross
+    // into a teammate's prompt. Seated in the volatile tail by
+    // compose_system_prompt, so the stable prefix — and provider
+    // prompt caches — are untouched.
     let lessons_block = query
         .filter(|q| !q.trim().is_empty())
         .and_then(|q| crate::tools::lessons::lessons_section(bot_id, q));

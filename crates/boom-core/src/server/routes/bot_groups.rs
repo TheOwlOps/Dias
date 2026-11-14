@@ -1659,7 +1659,10 @@ impl GroupDmExecutor {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        let (base_prompt, _) = resolve_bot_context(&self.state, Some(&to_bot_id), None)
+        // The DM task is this turn's query: the recipient's own
+        // learned lessons ranked against it ride in the base prompt
+        // (closed learning loop — same seam as 1:1 turns).
+        let (base_prompt, _) = resolve_bot_context(&self.state, Some(&to_bot_id), Some(task))
             .map_err(|e| format!("cannot start the DM: {}", e.message()))?;
         let dm_system = format!(
             "{}\n\n---\nTEAM ROSTER (for dm_bot, if you must delegate further):\n{}\n\n{}",
@@ -2093,7 +2096,9 @@ async fn invoke_handoff(
         .get_bot(target_bot_id)
         .ok_or_else(|| ApiError::not_found(format!("unknown bot_id: '{target_bot_id}'")))?;
     let roster = build_roster(state, group, chief_id);
-    let (base_prompt, _) = resolve_bot_context(state, Some(&bot.id), None)?;
+    // The delegated task is this turn's query: the target's own
+    // learned lessons ranked against it ride in the base prompt.
+    let (base_prompt, _) = resolve_bot_context(state, Some(&bot.id), Some(task))?;
     // A handoff turn is delegated work by construction: it carries
     // the work framing (it never carried the social
     // PERSONALITY_RULE, so nothing social is removed here) — EXCEPT
@@ -2513,7 +2518,7 @@ async fn dispatch_group_message_inner(
                 continue;
             }
         };
-        let (base_prompt, _) = match resolve_bot_context(&state, Some(bot_id), None) {
+        let (base_prompt, _) = match resolve_bot_context(&state, Some(bot_id), Some(text)) {
             Ok(v) => v,
             Err(e) => {
                 replies.push(failed_reply(&bot.id, &bot.name, &e));
@@ -2650,7 +2655,7 @@ async fn mentioned_flow(
                 continue;
             }
         };
-        let (base_prompt, _) = match resolve_bot_context(state, Some(&bot.id), None) {
+        let (base_prompt, _) = match resolve_bot_context(state, Some(&bot.id), Some(text)) {
             Ok(v) => v,
             Err(e) => {
                 replies.push(failed_reply(&bot.id, &bot.name, &e));
@@ -2787,7 +2792,7 @@ async fn chief_triage_flow(
         .collect();
 
     // 1. Chief triage turn.
-    let (base_prompt, _) = resolve_bot_context(state, Some(&chief.id), None)?;
+    let (base_prompt, _) = resolve_bot_context(state, Some(&chief.id), Some(text))?;
     let mut chief_prompt = chief_system_prompt(
         &chief.name,
         &group.name,
@@ -3073,7 +3078,10 @@ async fn chief_triage_flow(
             .join("\n\n");
         // Synthesis failure falls back to the chief's triage visible
         // text (A2-W3-06) instead of aborting the whole dispatch.
-        match resolve_bot_context(state, Some(&chief.id), None) {
+        // The owner's original request stays the query here too:
+        // the synthesis turn is still the chief answering THAT ask,
+        // so its lessons rank against the ask, not the results dump.
+        match resolve_bot_context(state, Some(&chief.id), Some(text)) {
             Err(_) => (chief_visible.clone(), triage_trace.finish()),
             Ok((base_prompt, _)) => {
                 let shape = synthesis_shape(&specialist_results, has_failure, explicit_ask);
