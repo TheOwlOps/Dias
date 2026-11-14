@@ -47,6 +47,13 @@ pub struct HarnessConfig {
     pub smart_exit: bool,
     /// Fixed role prompt; replaces any environment-built system prompt.
     pub system_prompt: Option<String>,
+    /// Byte offset in `system_prompt` where its stable region ends:
+    /// the ReAct loop seats the ToolDeck index there (inside the
+    /// cross-turn cached prefix) instead of appending it after the
+    /// prompt's volatile tail. `None` → append at the end, the
+    /// historical seating. Only composers that know their prompt's
+    /// layout set this (see `compose_system_prompt` in the server).
+    pub tool_index_at: Option<usize>,
     /// Platform channel the tone is tuned for (e.g. `"tui"`, `"telegram"`).
     pub channel: String,
     /// Session this harness instance is serving.
@@ -74,6 +81,7 @@ impl Default for HarnessConfig {
             parallel_tools: true,
             smart_exit: true,
             system_prompt: None,
+            tool_index_at: None,
             channel: "tui".to_string(),
             session_id: "default".to_string(),
             progress: None,

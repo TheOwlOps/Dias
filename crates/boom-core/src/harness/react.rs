@@ -1707,8 +1707,39 @@ impl ReActLoop {
             if let Some(index) = self.shared.deck.index_block(&self.shared.tool_schemas) {
                 match self.messages.last_mut() {
                     Some(last) if last.role == "system" => {
-                        last.content.push_str("\n\n");
-                        last.content.push_str(&index);
+                        // Seat the index at the end of the system
+                        // prompt's stable region when the composer
+                        // marked one (`tool_index_at`): the index is
+                        // byte-identical across a bot's turns, so
+                        // inside the stable region it joins the
+                        // prefix provider caches can reuse on later
+                        // turns. Appended after the volatile tail
+                        // (the fallback below, and the only option
+                        // for prompts whose layout the composer did
+                        // not mark) it could never be part of that
+                        // shared prefix. An offset that does not
+                        // land on a char boundary of THIS message
+                        // (a caller paired it with a different
+                        // prompt) falls back to appending — the
+                        // index is never lost, only seated late.
+                        let at = self.shared.config.tool_index_at.filter(|&at| {
+                            at <= last.content.len() && last.content.is_char_boundary(at)
+                        });
+                        match at {
+                            Some(at) => {
+                                let mut seated =
+                                    String::with_capacity(last.content.len() + index.len() + 2);
+                                seated.push_str(&last.content[..at]);
+                                seated.push_str("\n\n");
+                                seated.push_str(&index);
+                                seated.push_str(&last.content[at..]);
+                                last.content = seated;
+                            }
+                            None => {
+                                last.content.push_str("\n\n");
+                                last.content.push_str(&index);
+                            }
+                        }
                     }
                     _ => self.messages.insert(0, Message::system(index)),
                 }

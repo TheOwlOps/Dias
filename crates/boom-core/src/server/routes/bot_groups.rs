@@ -435,11 +435,12 @@ async fn run_group_bot_turn(
     bot: &Bot,
     prompt: String,
     system_prompt: Option<String>,
+    tool_index_at: Option<usize>,
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
     mode: Option<&str>,
 ) -> Result<(String, BotTurnTrace), ApiError> {
-    let (_, tools) = resolve_bot_context(state, Some(&bot.id), None)?;
+    let tools = resolve_bot_context(state, Some(&bot.id), None)?.tools;
     let session_id = format!("botmsg_{group_id}_{}", bot.id);
     state.storage.touch_session(&session_id);
     let trace = Arc::new(std::sync::Mutex::new(BotTurnTrace::default()));
@@ -509,6 +510,7 @@ async fn run_group_bot_turn(
         strategy: "auto".to_string(),
         session_id,
         system_prompt,
+        tool_index_at,
         tools,
         progress: Some(tx),
         provider_override: bot_provider_override(bot),
@@ -1180,14 +1182,16 @@ async fn run_dm_bot_turn(
     bot: &Bot,
     prompt: String,
     system_prompt: Option<String>,
+    tool_index_at: Option<usize>,
 ) -> Result<String, ApiError> {
-    let (_, tools) = resolve_bot_context(state, Some(&bot.id), None)?;
+    let tools = resolve_bot_context(state, Some(&bot.id), None)?.tools;
     state.storage.touch_session(session_id);
     let req = TurnRequest {
         prompt,
         strategy: "auto".to_string(),
         session_id: session_id.to_string(),
         system_prompt,
+        tool_index_at,
         tools,
         progress: None,
         provider_override: bot_provider_override(bot),
@@ -1460,6 +1464,10 @@ struct PreparedDm {
     to_bot_name: String,
     prompt: String,
     dm_system: String,
+    /// Stable-region end of the recipient's base prompt (the
+    /// ToolDeck index seat) — the DM system appends after the base,
+    /// so the offset carries over unchanged.
+    tool_index_at: Option<usize>,
     session_id: String,
     nested_ctx: DmContext,
     dm_group_id: Option<String>,
@@ -1662,8 +1670,9 @@ impl GroupDmExecutor {
         // The DM task is this turn's query: the recipient's own
         // learned lessons ranked against it ride in the base prompt
         // (closed learning loop — same seam as 1:1 turns).
-        let (base_prompt, _) = resolve_bot_context(&self.state, Some(&to_bot_id), Some(task))
+        let dm_ctx = resolve_bot_context(&self.state, Some(&to_bot_id), Some(task))
             .map_err(|e| format!("cannot start the DM: {}", e.message()))?;
+        let base_prompt = dm_ctx.system_prompt;
         let dm_system = format!(
             "{}\n\n---\nTEAM ROSTER (for dm_bot, if you must delegate further):\n{}\n\n{}",
             base_prompt.as_deref().unwrap_or(""),
@@ -1719,6 +1728,7 @@ impl GroupDmExecutor {
             to_bot_name: to_bot_name_real,
             prompt,
             dm_system,
+            tool_index_at: dm_ctx.tool_index_at,
             session_id,
             nested_ctx,
             dm_group_id,
@@ -1737,6 +1747,7 @@ impl GroupDmExecutor {
                     &prepared.to_bot,
                     prepared.prompt.clone(),
                     Some(prepared.dm_system.clone()),
+                    prepared.tool_index_at,
                 ),
             )
             .await;
@@ -2098,7 +2109,8 @@ async fn invoke_handoff(
     let roster = build_roster(state, group, chief_id);
     // The delegated task is this turn's query: the target's own
     // learned lessons ranked against it ride in the base prompt.
-    let (base_prompt, _) = resolve_bot_context(state, Some(&bot.id), Some(task))?;
+    let handoff_ctx = resolve_bot_context(state, Some(&bot.id), Some(task))?;
+    let base_prompt = handoff_ctx.system_prompt;
     // A handoff turn is delegated work by construction: it carries
     // the work framing (it never carried the social
     // PERSONALITY_RULE, so nothing social is removed here) — EXCEPT
@@ -2123,7 +2135,7 @@ async fn invoke_handoff(
         "{context}{sender_name} (via chief delegation) asks you to do this task:\n\n{task}\n\nDo it now, then report back to the group as a chat message in your own words — never paste raw tool output. If the task truly belongs to a teammate's expertise, you may hand it off with [HANDOFF:@name] at the end."
     );
     let (raw, trace) = with_dm_scope(state, group, &bot.id, &bot.name, None, async {
-        run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, progress, images, mode).await
+        run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, handoff_ctx.tool_index_at, progress, images, mode).await
     })
     .await?;
     let nested = parse_handoffs(&raw);
@@ -2518,13 +2530,14 @@ async fn dispatch_group_message_inner(
                 continue;
             }
         };
-        let (base_prompt, _) = match resolve_bot_context(&state, Some(bot_id), Some(text)) {
+        let fan_ctx = match resolve_bot_context(&state, Some(bot_id), Some(text)) {
             Ok(v) => v,
             Err(e) => {
                 replies.push(failed_reply(&bot.id, &bot.name, &e));
                 continue;
             }
         };
+        let base_prompt = fan_ctx.system_prompt;
         let mut system = specialist_group_prompt(
             &bot.name,
             &group.name,
@@ -2549,7 +2562,7 @@ async fn dispatch_group_message_inner(
         );
         ran.insert(bot.id.clone());
         let (raw, trace) = match with_dm_scope(&state, &group, &bot.id, &bot.name, None, async {
-            run_group_bot_turn(&state, &group.id, &bot, prompt, system_prompt, progress.clone(), images, mode).await
+            run_group_bot_turn(&state, &group.id, &bot, prompt, system_prompt, fan_ctx.tool_index_at, progress.clone(), images, mode).await
         })
         .await
         {
@@ -2655,13 +2668,14 @@ async fn mentioned_flow(
                 continue;
             }
         };
-        let (base_prompt, _) = match resolve_bot_context(state, Some(&bot.id), Some(text)) {
+        let mention_ctx = match resolve_bot_context(state, Some(&bot.id), Some(text)) {
             Ok(v) => v,
             Err(e) => {
                 replies.push(failed_reply(&bot.id, &bot.name, &e));
                 continue;
             }
         };
+        let base_prompt = mention_ctx.system_prompt;
         let mut system = crate::groups::specialist_group_prompt(
             &bot.name,
             &group.name,
@@ -2698,7 +2712,7 @@ async fn mentioned_flow(
             )
         };
         let (raw, trace) = match with_dm_scope(state, group, &bot.id, &bot.name, None, async {
-            run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, progress.clone(), images, mode).await
+            run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, mention_ctx.tool_index_at, progress.clone(), images, mode).await
         })
         .await
         {
@@ -2792,7 +2806,8 @@ async fn chief_triage_flow(
         .collect();
 
     // 1. Chief triage turn.
-    let (base_prompt, _) = resolve_bot_context(state, Some(&chief.id), Some(text))?;
+    let chief_ctx = resolve_bot_context(state, Some(&chief.id), Some(text))?;
+    let base_prompt = chief_ctx.system_prompt;
     let mut chief_prompt = chief_system_prompt(
         &chief.name,
         &group.name,
@@ -2833,6 +2848,7 @@ async fn chief_triage_flow(
             &chief,
             format!("{chief_context}The user says in group \"{}\":\n\n{}\n\nTriage this now.", group.name, text),
             Some(chief_prompt),
+            chief_ctx.tool_index_at,
             progress.clone(),
             images,
             mode,
@@ -3083,7 +3099,8 @@ async fn chief_triage_flow(
         // so its lessons rank against the ask, not the results dump.
         match resolve_bot_context(state, Some(&chief.id), Some(text)) {
             Err(_) => (chief_visible.clone(), triage_trace.finish()),
-            Ok((base_prompt, _)) => {
+            Ok(synth_ctx) => {
+                let base_prompt = synth_ctx.system_prompt;
                 let shape = synthesis_shape(&specialist_results, has_failure, explicit_ask);
                 let synth_prompt =
                     synthesis_prompt(&group.name, text, &results_text, shape);
@@ -3094,6 +3111,7 @@ async fn chief_triage_flow(
                         &chief,
                         synth_prompt,
                         base_prompt,
+                        synth_ctx.tool_index_at,
                         progress.clone(),
                         images,
                         mode,

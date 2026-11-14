@@ -1092,6 +1092,7 @@ impl WiredHarness {
                 .unwrap_or_else(|| effective_max_turns(self.max_turns, active.effort)),
             session_id: req.session_id.clone(),
             system_prompt: react_system_prompt(&req),
+            tool_index_at: req.tool_index_at,
             progress: req.progress.clone(),
             initial_images: req.images.clone(),
             watchdog: turn_budget

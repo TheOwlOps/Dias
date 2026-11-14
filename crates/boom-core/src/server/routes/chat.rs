@@ -267,11 +267,24 @@ fn bot_skill_guides(bot_id: &str, skill_names: &[String]) -> Option<String> {
     Some(assembled.text)
 }
 
+/// A resolved turn context: the composed system prompt, the bot's
+/// tool scope, and the byte offset at which the prompt's stable
+/// region ends — the seat for the ToolDeck index (see
+/// [`compose_system_prompt`]). Turn builders thread the offset into
+/// `TurnRequest::tool_index_at`; augmented prompts (group chief /
+/// specialist wrappers) append AFTER the composed base, so the
+/// offset stays valid for them unchanged.
+pub(crate) struct BotContext {
+    pub system_prompt: Option<String>,
+    pub tools: BotTools,
+    pub tool_index_at: Option<usize>,
+}
+
 pub(crate) fn resolve_bot_context(
     state: &AppState,
     bot_id: Option<&str>,
     query: Option<&str>,
-) -> Result<(Option<String>, BotTools), ApiError> {
+) -> Result<BotContext, ApiError> {
     // Auto-detection toggle gate — the SINGLE prompt-injection point
     // for the stored auto record (every turn shape, bot and bot-less,
     // assembles its location block below from this one value). While
@@ -303,13 +316,18 @@ pub(crate) fn resolve_bot_context(
                 state.storage.user_location().as_deref(),
                 auto_for_prompt,
             );
-            return Ok((
-                Some(format!(
+            return Ok(BotContext {
+                system_prompt: Some(format!(
                     "{NO_BOT_BASE_PROMPT}\n\n{SHARED_TURN_POLICY}\n\n{location_block}\n\n{}",
                     now_context_line()
                 )),
-                BotTools::All,
-            ));
+                tools: BotTools::All,
+                // Stable head of the bot-less prompt: base + policy.
+                // The location block and the clock line trail it.
+                tool_index_at: Some(
+                    NO_BOT_BASE_PROMPT.len() + 2 + SHARED_TURN_POLICY.len(),
+                ),
+            });
         }
     };
     let bot = state
@@ -402,7 +420,7 @@ pub(crate) fn resolve_bot_context(
     // `now_line_at`) so clock questions are answerable from context
     // with zero tool calls.
     let now_line = now_context_line();
-    let system_prompt = compose_system_prompt(&SystemPromptSections {
+    let (system_prompt, stable_len) = compose_system_prompt(&SystemPromptSections {
         bot_prompt,
         skill_catalog,
         skill_guides,
@@ -415,7 +433,11 @@ pub(crate) fn resolve_bot_context(
         lessons: lessons_block,
         now_line,
     });
-    Ok((Some(system_prompt), tools))
+    Ok(BotContext {
+        system_prompt: Some(system_prompt),
+        tools,
+        tool_index_at: Some(stable_len),
+    })
 }
 
 /// The sections of a bot turn's system prompt, grouped by how often
@@ -461,25 +483,41 @@ pub(crate) struct SystemPromptSections {
 /// or the minute rolling over invalidated everything behind it,
 /// including the shared policy, which is byte-identical for every
 /// bot and now sits right behind the bot's own prompt.
-pub(crate) fn compose_system_prompt(s: &SystemPromptSections) -> String {
-    let mut parts: Vec<&str> = Vec::with_capacity(11);
+///
+/// Returns the prompt AND the byte length of its stable region
+/// (the joined stable sections, before the separator that leads
+/// into the volatile tail). The harness seats the ToolDeck index
+/// at exactly that offset: the index is byte-identical for every
+/// turn of a bot, so inside the stable region it joins the shared
+/// cached prefix; appended at the very end of the prompt (the
+/// historical seating) it sat behind the per-turn volatile tail
+/// and no two turns of the same bot ever shared it — the
+/// group-diet measurement (2026-11-15) found a chief's synthesis
+/// turn re-billing the full ~6.7k-token index its triage turn had
+/// already paid for seconds earlier, with zero cache reads.
+pub(crate) fn compose_system_prompt(s: &SystemPromptSections) -> (String, usize) {
+    let mut stable: Vec<&str> = Vec::with_capacity(6);
     // — Stable region —
     if let Some(p) = &s.bot_prompt {
-        parts.push(p);
+        stable.push(p);
     }
-    parts.push(SHARED_TURN_POLICY);
+    stable.push(SHARED_TURN_POLICY);
     if let Some(c) = &s.skill_catalog {
-        parts.push(c);
+        stable.push(c);
     }
     if let Some(g) = &s.skill_guides {
-        parts.push(g);
+        stable.push(g);
     }
     if let Some(b) = &s.brief {
-        parts.push(b);
+        stable.push(b);
     }
     if let Some(k) = &s.knowledge {
-        parts.push(k);
+        stable.push(k);
     }
+    let stable_len: usize =
+        stable.iter().map(|p| p.len()).sum::<usize>() + 2 * stable.len().saturating_sub(1);
+    let mut parts: Vec<&str> = Vec::with_capacity(11);
+    parts.extend(stable);
     // — Volatile region —
     parts.push(&s.memory);
     parts.push(&s.location);
@@ -493,7 +531,7 @@ pub(crate) fn compose_system_prompt(s: &SystemPromptSections) -> String {
         parts.push(l);
     }
     parts.push(&s.now_line);
-    parts.join("\n\n")
+    (parts.join("\n\n"), stable_len)
 }
 
 /// The storage session id for one `/api/chat` conversation
@@ -664,8 +702,8 @@ pub async fn chat(
     // anything (image save/load, history/plan injection, persistence)
     // and before the provider-configured 503 check.
     validate_chat_session(&client_session_id, bot_id.as_deref())?;
-    let (bot_system_prompt, bot_tools) =
-        resolve_bot_context(&state, bot_id.as_deref(), Some(&prompt))?;
+    let bot_ctx = resolve_bot_context(&state, bot_id.as_deref(), Some(&prompt))?;
+    let (bot_system_prompt, bot_tools) = (bot_ctx.system_prompt, bot_ctx.tools);
     // Vision input: images attached to this turn. New images are
     // persisted for the session; a turn without images re-attaches
     // the session's latest batch so follow-ups still see the picture.
@@ -791,6 +829,7 @@ pub async fn chat(
         strategy: strategy.clone(),
         session_id: session_id.clone(),
         system_prompt: bot_system_prompt,
+        tool_index_at: bot_ctx.tool_index_at,
         tools: bot_tools,
         progress: None,
             provider_override: None,
@@ -1350,7 +1389,7 @@ mod tests {
         // Default bot, no profile on disk yet: the block rides the
         // assembled prompt and truthfully says "not used yet".
         let bot = new_computer_test_bot(&state, "Surfer", None);
-        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let (prompt, _tools) = { let c = resolve_bot_context(&state, Some(&bot.id), None).unwrap(); (c.system_prompt, c.tools) };
         let prompt = prompt.expect("assembled prompt");
         assert!(prompt.contains("## Your virtual computer"), "got: {prompt}");
         assert!(
@@ -1366,7 +1405,7 @@ mod tests {
             r#"{"cookies":[{"domain":".example.com"}]}"#,
         )
         .unwrap();
-        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let (prompt, _tools) = { let c = resolve_bot_context(&state, Some(&bot.id), None).unwrap(); (c.system_prompt, c.tools) };
         let prompt = prompt.expect("assembled prompt");
         assert!(
             prompt.contains("You have used this computer before"),
@@ -1379,7 +1418,7 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         let bot2 = new_computer_test_bot(&state, "NoBrowser", Some(denied_all));
-        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot2.id), None).unwrap();
+        let (prompt, _tools) = { let c = resolve_bot_context(&state, Some(&bot2.id), None).unwrap(); (c.system_prompt, c.tools) };
         let prompt = prompt.unwrap_or_default();
         assert!(
             !prompt.contains("## Your virtual computer"),
@@ -1432,7 +1471,7 @@ mod tests {
             Some(vec!["web_search".to_string()]),
             None,
         );
-        let (_prompt, tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let (_prompt, tools) = { let c = resolve_bot_context(&state, Some(&bot.id), None).unwrap(); (c.system_prompt, c.tools) };
         assert!(
             matches!(tools, BotTools::All),
             "legacy allowlist must not gate, got {tools:?}"
@@ -1468,7 +1507,7 @@ mod tests {
             Some(vec!["web_search".to_string()]),
             Some(vec!["shell_run".to_string()]),
         );
-        let (_prompt, tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let (_prompt, tools) = { let c = resolve_bot_context(&state, Some(&bot.id), None).unwrap(); (c.system_prompt, c.tools) };
         match &tools {
             BotTools::DenyOnly(list) => {
                 assert_eq!(list, &vec!["shell_run".to_string()]);
@@ -1496,7 +1535,7 @@ mod tests {
         // this path returned None and the turn ran with no system
         // context at all.
         for bot_id in [None, Some("")] {
-            let (prompt, tools) = resolve_bot_context(&state, bot_id, None).unwrap();
+            let (prompt, tools) = { let c = resolve_bot_context(&state, bot_id, None).unwrap(); (c.system_prompt, c.tools) };
             assert!(matches!(tools, BotTools::All), "no-bot tools stay All");
             let prompt = prompt.expect("no-bot turn must have a system prompt");
             assert!(prompt.contains(NO_BOT_BASE_PROMPT), "got: {prompt}");
@@ -1589,7 +1628,7 @@ mod tests {
         }));
         let bot = new_computer_test_bot(&state, "Locator", None);
         // Unset: the block instructs ask-once + save + proceed.
-        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let (prompt, _tools) = { let c = resolve_bot_context(&state, Some(&bot.id), None).unwrap(); (c.system_prompt, c.tools) };
         let prompt = prompt.expect("assembled prompt");
         assert!(prompt.contains("NOT set yet"), "got: {prompt}");
         assert!(prompt.contains("set_user_location"), "got: {prompt}");
@@ -1599,20 +1638,20 @@ mod tests {
             .storage
             .set_user_location(Some("123 Nguyễn Huệ, Quận 1, TP.HCM"))
             .unwrap();
-        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let (prompt, _tools) = { let c = resolve_bot_context(&state, Some(&bot.id), None).unwrap(); (c.system_prompt, c.tools) };
         let prompt = prompt.expect("assembled prompt");
         assert!(prompt.contains("123 Nguyễn Huệ, Quận 1, TP.HCM"), "got: {prompt}");
         assert!(
             prompt.contains("do NOT ask for their location again"),
             "got: {prompt}"
         );
-        let (prompt, _tools) = resolve_bot_context(&state, None, None).unwrap();
+        let (prompt, _tools) = { let c = resolve_bot_context(&state, None, None).unwrap(); (c.system_prompt, c.tools) };
         let prompt = prompt.expect("no-bot prompt");
         assert!(prompt.contains("123 Nguyễn Huệ, Quận 1, TP.HCM"), "got: {prompt}");
         // Clearing returns to the ask-once instruction.
         state.storage.set_user_location(None).unwrap();
         assert!(state.storage.user_location().is_none());
-        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let (prompt, _tools) = { let c = resolve_bot_context(&state, Some(&bot.id), None).unwrap(); (c.system_prompt, c.tools) };
         assert!(prompt.unwrap().contains("NOT set yet"));
         // Auto-detected record (no stated location): the block carries
         // it WITH source + accuracy labels, for bot and bot-less turns.
@@ -1628,7 +1667,7 @@ mod tests {
                 detected_at: crate::server::state::now_epoch(),
             }))
             .unwrap();
-        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let (prompt, _tools) = { let c = resolve_bot_context(&state, Some(&bot.id), None).unwrap(); (c.system_prompt, c.tools) };
         let prompt = prompt.expect("assembled prompt");
         assert!(prompt.contains("auto-detected"), "got: {prompt}");
         assert!(prompt.contains("Ho Chi Minh City, Vietnam"), "got: {prompt}");
@@ -1637,7 +1676,7 @@ mod tests {
             prompt.contains("coarse (city-level, from IP — not a street address)"),
             "got: {prompt}"
         );
-        let (prompt, _tools) = resolve_bot_context(&state, None, None).unwrap();
+        let (prompt, _tools) = { let c = resolve_bot_context(&state, None, None).unwrap(); (c.system_prompt, c.tools) };
         let prompt = prompt.expect("no-bot prompt");
         assert!(prompt.contains("auto-detected"), "got: {prompt}");
         assert!(prompt.contains("Ho Chi Minh City, Vietnam"), "got: {prompt}");
@@ -1646,7 +1685,7 @@ mod tests {
             .storage
             .set_user_location(Some("45 Lê Lợi, Quận 1"))
             .unwrap();
-        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let (prompt, _tools) = { let c = resolve_bot_context(&state, Some(&bot.id), None).unwrap(); (c.system_prompt, c.tools) };
         let prompt = prompt.expect("assembled prompt");
         assert!(prompt.contains("45 Lê Lợi, Quận 1"), "got: {prompt}");
         assert!(!prompt.contains("auto-detected"), "got: {prompt}");
@@ -1695,7 +1734,7 @@ mod tests {
         // bot-less turn must fall back to the not-set branch — no
         // auto label, no source, no coordinates anywhere.
         for bot_arg in [Some(bot.id.as_str()), None] {
-            let (prompt, _tools) = resolve_bot_context(&state, bot_arg, None).unwrap();
+            let (prompt, _tools) = { let c = resolve_bot_context(&state, bot_arg, None).unwrap(); (c.system_prompt, c.tools) };
             let prompt = prompt.expect("assembled prompt");
             assert!(prompt.contains("NOT set yet"), "got: {prompt}");
             assert!(
@@ -1732,7 +1771,7 @@ mod tests {
             .storage
             .set_user_location(Some("123 Nguyễn Huệ, Quận 1, TP.HCM"))
             .unwrap();
-        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let (prompt, _tools) = { let c = resolve_bot_context(&state, Some(&bot.id), None).unwrap(); (c.system_prompt, c.tools) };
         let prompt = prompt.expect("assembled prompt");
         assert!(prompt.contains("123 Nguyễn Huệ, Quận 1, TP.HCM"), "got: {prompt}");
         assert!(
@@ -1748,7 +1787,7 @@ mod tests {
             .set_user_location_auto_enabled(true)
             .unwrap();
         for bot_arg in [Some(bot.id.as_str()), None] {
-            let (prompt, _tools) = resolve_bot_context(&state, bot_arg, None).unwrap();
+            let (prompt, _tools) = { let c = resolve_bot_context(&state, bot_arg, None).unwrap(); (c.system_prompt, c.tools) };
             let prompt = prompt.expect("assembled prompt");
             assert!(prompt.contains("auto-detected"), "got: {prompt}");
             assert!(prompt.contains("Bến Nghé"), "got: {prompt}");
@@ -1790,7 +1829,7 @@ mod tests {
             )))
             .unwrap();
         for bot_arg in [Some(bot.id.as_str()), None] {
-            let (prompt, _tools) = resolve_bot_context(&state, bot_arg, None).unwrap();
+            let (prompt, _tools) = { let c = resolve_bot_context(&state, bot_arg, None).unwrap(); (c.system_prompt, c.tools) };
             let prompt = prompt.expect("assembled prompt");
             assert!(prompt.contains("auto-detected"), "got: {prompt}");
             assert!(prompt.contains("Bến Nghé"), "got: {prompt}");
@@ -1810,7 +1849,7 @@ mod tests {
             .set_user_location_auto(Some(&seed(crate::server::state::now_epoch())))
             .unwrap();
         for bot_arg in [Some(bot.id.as_str()), None] {
-            let (prompt, _tools) = resolve_bot_context(&state, bot_arg, None).unwrap();
+            let (prompt, _tools) = { let c = resolve_bot_context(&state, bot_arg, None).unwrap(); (c.system_prompt, c.tools) };
             let prompt = prompt.expect("assembled prompt");
             assert!(prompt.contains("auto-detected"), "got: {prompt}");
             assert!(prompt.contains("Bến Nghé"), "got: {prompt}");
@@ -1826,7 +1865,7 @@ mod tests {
             prompts: Arc::new(StdMutex::new(Vec::new())),
         }));
         let bot = new_computer_test_bot(&state, "Policy", None);
-        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let (prompt, _tools) = { let c = resolve_bot_context(&state, Some(&bot.id), None).unwrap(); (c.system_prompt, c.tools) };
         let prompt = prompt.expect("assembled prompt");
         // Bot structure: the bot's own prompt still leads and its
         // blocks still ride along — the base no-bot prompt must NOT
@@ -1869,13 +1908,13 @@ mod tests {
     fn compose_system_prompt_two_turns_share_the_whole_stable_prefix() {
         // Turn 1 and turn 2 of one session: stable sections identical;
         // memory gained a fact, the goal advanced, the minute rolled.
-        let turn1 = compose_system_prompt(&sample_sections());
+        let (turn1, _) = compose_system_prompt(&sample_sections());
         let mut s2 = sample_sections();
         s2.memory = "UPDATED MEMORY (a fact was saved)".to_string();
         s2.goal = Some("GOAL-V2 (a step completed)".to_string());
         s2.now_line =
             "CURRENT LOCAL DATE AND TIME (stated fresh for this turn): Monday, 10:01".to_string();
-        let turn2 = compose_system_prompt(&s2);
+        let (turn2, _) = compose_system_prompt(&s2);
 
         // The shared prefix must cover the ENTIRE stable region —
         // the first differing byte is exactly where the volatile
@@ -1908,12 +1947,37 @@ mod tests {
     }
 
     #[test]
+    fn compose_system_prompt_reports_the_stable_region_boundary() {
+        // The ToolDeck index seat: the reported offset must split
+        // the prompt exactly between the last stable section and
+        // the first volatile one, so an index inserted there joins
+        // the cacheable prefix instead of trailing the volatile
+        // tail (group-diet measurement, 2026-11-15).
+        let (prompt, stable_len) = compose_system_prompt(&sample_sections());
+        let (head, tail) = prompt.split_at(stable_len);
+        assert!(head.ends_with("KB-BLOCK"), "stable head: {head}");
+        assert!(tail.starts_with("\n\nMEMORY-V1"), "volatile tail: {tail}");
+        let mut seated = prompt.clone();
+        seated.insert_str(stable_len, "\n\nINDEX-MARKER");
+        let marker = seated.find("INDEX-MARKER").unwrap();
+        assert!(marker < seated.find("MEMORY-V1").unwrap());
+        // The clock line itself is the LAST occurrence of its label
+        // (the shared policy mentions the label earlier, in the
+        // stable region) and must stay behind the seat.
+        assert!(marker < seated.rfind("CURRENT LOCAL DATE AND TIME").unwrap());
+        // Content is otherwise untouched: removing the marker
+        // restores the composed prompt byte-for-byte.
+        seated.replace_range(marker - 2..marker + "INDEX-MARKER".len(), "");
+        assert_eq!(seated, prompt);
+    }
+
+    #[test]
     fn compose_system_prompt_keeps_every_section_verbatim() {
         // Content parity: with no volatility between two composes
         // the output is byte-identical, and every section rides
         // verbatim — reordering never rewrites a section's text.
-        let a = compose_system_prompt(&sample_sections());
-        let b = compose_system_prompt(&sample_sections());
+        let (a, _) = compose_system_prompt(&sample_sections());
+        let (b, _) = compose_system_prompt(&sample_sections());
         assert_eq!(a, b);
         for section in [
             "You are CacheBot.",
@@ -1938,7 +2002,7 @@ mod tests {
         bare.knowledge = None;
         bare.goal = None;
         bare.computer = None;
-        let bare = compose_system_prompt(&bare);
+        let (bare, _) = compose_system_prompt(&bare);
         assert!(!bare.contains("\n\n\n\n"), "no double gaps: {bare}");
         assert!(bare.starts_with("You are CacheBot."));
     }
@@ -1976,7 +2040,7 @@ mod tests {
         // or minute-boundary crossing mid-assertion).
         for bot_arg in [Some(bot.id.as_str()), None] {
             let before = chrono::Local::now();
-            let (prompt, _tools) = resolve_bot_context(&state, bot_arg, None).unwrap();
+            let (prompt, _tools) = { let c = resolve_bot_context(&state, bot_arg, None).unwrap(); (c.system_prompt, c.tools) };
             let after = chrono::Local::now();
             let prompt = prompt.expect("assembled prompt");
             assert!(

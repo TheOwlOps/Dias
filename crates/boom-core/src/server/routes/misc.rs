@@ -331,6 +331,7 @@ pub(crate) async fn compact_session_history(
         system_prompt: Some(
             "You are a conversation summarizer. Output only the summary, no preamble.".to_string(),
         ),
+        tool_index_at: None,
         tools: BotTools::Allow(vec![]),
         progress: None,
             provider_override: None,
@@ -541,6 +542,7 @@ async fn extract_memory_facts_after_compact(
             "You are a memory extraction engine. Output only a JSON array of strings, no preamble."
                 .to_string(),
         ),
+        tool_index_at: None,
         tools: BotTools::Allow(vec![]),
         progress: None,
         provider_override,

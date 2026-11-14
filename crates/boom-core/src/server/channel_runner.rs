@@ -1410,8 +1410,9 @@ async fn dispatch_turn(
     }
     let _guard = guard.ok_or_else(|| "agent busy".to_string())?;
 
-    let (system_prompt, tools) = resolve_bot_context(state, Some(&bot.id), Some(&msg.text))
+    let bot_ctx = resolve_bot_context(state, Some(&bot.id), Some(&msg.text))
         .map_err(|e| e.message().to_string())?;
+    let (system_prompt, tools) = (bot_ctx.system_prompt, bot_ctx.tools);
     state.storage.touch_session(&session_id);
     // Auto-compact, same as the bot message route: summarize an
     // overgrown history in place before this turn. Best-effort.
@@ -1452,6 +1453,7 @@ async fn dispatch_turn(
         strategy: "auto".to_string(),
         session_id: session_id.clone(),
         system_prompt,
+        tool_index_at: bot_ctx.tool_index_at,
         tools,
         progress: None,
         provider_override,

@@ -82,6 +82,13 @@ pub struct TurnRequest {
     pub strategy: String,
     pub session_id: String,
     pub system_prompt: Option<String>,
+    /// Byte offset in `system_prompt` where its stable region ends
+    /// (see `compose_system_prompt` in routes::chat): the harness
+    /// seats the ToolDeck index there instead of appending it after
+    /// the volatile tail, so the index joins the cross-turn cached
+    /// prefix. `None` → the index is appended at the end, the
+    /// historical seating.
+    pub tool_index_at: Option<usize>,
     pub tools: BotTools,
     /// Optional sink for real-time turn progress. The chat route wires this
     /// to the SSE stream so the UI's Thoughts timeline shows each real step

@@ -622,6 +622,7 @@ fn turn_request() -> sstate::TurnRequest {
         strategy: "auto".into(),
         session_id: "s1".into(),
         system_prompt: None,
+        tool_index_at: None,
         tools: sstate::BotTools::All,
         progress: None,
         provider_override: None,

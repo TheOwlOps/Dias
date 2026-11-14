@@ -543,8 +543,9 @@ async fn run_bot_message_turn_inner(
         .try_acquire(&crate::server::state::bot_turn_key(&bot.id))
         .ok_or_else(|| BotTurnError::Busy)?;
 
-    let (system_prompt, tools) = resolve_bot_context(state, Some(&bot.id), Some(text))
+    let bot_ctx = resolve_bot_context(state, Some(&bot.id), Some(text))
         .map_err(|e| BotTurnError::Failed(e.message().to_string()))?;
+    let (system_prompt, tools) = (bot_ctx.system_prompt, bot_ctx.tools);
     state.storage.touch_session(session_id);
     // Auto-compact (Hermes-style): if the stored history outgrew the
     // budget, summarize it in place first so the injected window keeps
@@ -586,6 +587,7 @@ async fn run_bot_message_turn_inner(
         strategy: "auto".to_string(),
         session_id: session_id.to_string(),
         system_prompt,
+        tool_index_at: bot_ctx.tool_index_at,
         tools,
         progress: None,
         provider_override,

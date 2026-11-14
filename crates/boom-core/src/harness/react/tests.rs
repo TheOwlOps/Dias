@@ -5564,3 +5564,94 @@ async fn plan_gate_on_approve_executes_the_plan() {
     assert!(r.final_answer.contains("approved plan was executed"));
     crate::server::plan_gate::set_enabled(&bot_id, false).unwrap();
 }
+
+// -- ToolDeck index seating (group-diet, 2026-11-15) ------------------
+
+/// LLM that records the system message of every call it receives.
+struct SystemCaptureLlm {
+    systems: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl LlmClient for SystemCaptureLlm {
+    async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {
+        Ok(String::new())
+    }
+
+    async fn complete_with_tools(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolSchema],
+    ) -> Result<LlmResponse, AgentError> {
+        self.systems.lock().unwrap().push(
+            messages
+                .first()
+                .map(|m| m.content.clone())
+                .unwrap_or_default(),
+        );
+        Ok(resp("done", vec![]))
+    }
+}
+
+fn seating_loop(tool_index_at: Option<usize>, system: String) -> (ReActLoop, Arc<SystemCaptureLlm>) {
+    let llm = Arc::new(SystemCaptureLlm { systems: Mutex::new(vec![]) });
+    let config = HarnessConfig {
+        system_prompt: Some(system),
+        tool_index_at,
+        ..HarnessConfig::default()
+    };
+    let h = ReActLoop::new(
+        llm.clone(),
+        Arc::new(MapTools { outputs: tools_map(&[]), delay_ms: 0 }),
+        config,
+        deck_catalog(),
+    );
+    (h, llm)
+}
+
+#[tokio::test]
+async fn tool_index_seats_at_the_stable_boundary_when_offset_given() {
+    // A composed-style prompt: stable head, then a volatile tail.
+    // With the composer's offset the ToolDeck index must land
+    // BETWEEN them — inside the provider-cacheable prefix — not
+    // appended after the volatile tail as before.
+    let stable = "STABLE-HEAD-MARKER";
+    let system = format!("{stable}\n\nVOLATILE-TAIL-MARKER");
+    let (mut h, llm) = seating_loop(Some(stable.len()), system.clone());
+    let r = h.run_turn("do the task").await.unwrap();
+    assert!(r.success);
+    let systems = llm.systems.lock().unwrap();
+    let sent = &systems[0];
+    assert_eq!(sent.matches("TOOL LOADING").count(), 1, "index exactly once: {sent}");
+    let idx = sent.find("TOOL LOADING").unwrap();
+    let tail = sent.find("VOLATILE-TAIL-MARKER").unwrap();
+    assert!(idx < tail, "index must precede the volatile tail: {sent}");
+    assert_eq!(&sent[..stable.len()], stable, "stable head verbatim: {sent}");
+    assert_eq!(&sent[stable.len()..idx], "\n\n", "one separator before the index: {sent}");
+    // Nothing was added or lost besides the index block itself:
+    // stripping it (plus its joining separator) restores the input.
+    let end = sent[idx..].find("\n\nVOLATILE-TAIL-MARKER").map(|e| idx + e).unwrap();
+    let stripped = format!("{}{}", &sent[..idx - 2], &sent[end..]);
+    assert_eq!(stripped, system);
+}
+
+#[tokio::test]
+async fn tool_index_falls_back_to_append_without_a_valid_offset() {
+    // No offset (direct turns, hand-built prompts): the index keeps
+    // its historical seat at the very end of the system message.
+    let (mut h, llm) = seating_loop(None, "PLAIN-SYSTEM".to_string());
+    h.run_turn("hi").await.unwrap();
+    let systems = llm.systems.lock().unwrap();
+    let sent = &systems[0];
+    assert!(sent.starts_with("PLAIN-SYSTEM"), "{sent}");
+    assert!(sent.find("TOOL LOADING").unwrap() > 0, "{sent}");
+
+    // An out-of-range offset must never lose the index or panic:
+    // it falls back to the same append.
+    let (mut h2, llm2) = seating_loop(Some(usize::MAX), "PLAIN-SYSTEM".to_string());
+    h2.run_turn("hi").await.unwrap();
+    let systems2 = llm2.systems.lock().unwrap();
+    let sent2 = &systems2[0];
+    assert!(sent2.contains("TOOL LOADING"), "{sent2}");
+    assert!(sent2.find("TOOL LOADING").unwrap() > "PLAIN-SYSTEM".len(), "{sent2}");
+}
