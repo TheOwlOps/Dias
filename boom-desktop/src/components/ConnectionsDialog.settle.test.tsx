@@ -1,22 +1,50 @@
 /** @vitest-environment jsdom */
 /**
- * Install-dialog stale-row fix, end to end at the Marketplace level:
+ * Install settle wiring, end to end at the ConnectionsDialog level:
  * installing a catalog server must hand the server's NAME to the
  * installed list (McpServers) so it polls until the row settles.
+ *
+ * Host history: this contract was first driven through the
+ * Marketplace dialog, back when its "Connections" tab hosted the
+ * MCP section. Son's OP-1 redesign shrank that tab to a button
+ * that hands over to the standalone ConnectionsDialog, and the MCP
+ * section — catalog, mandatory review, installed list — moved
+ * there with the wiring intact (McpInstallReview still names this
+ * test as the pinner of the timing). The tab this file used to
+ * click through no longer exists BY DESIGN, so the test now
+ * renders the dialog the way ConnectionsDialog.test.tsx does
+ * (initialFocus="mcp") and drives the same flow. Every settle
+ * assertion is the original one, unchanged.
  *
  * The mocked backend reproduces the real timing: POST /api/mcp/install
  * succeeds immediately, but the first GET /api/mcp/servers afterwards
  * still serves the transient row (stopped · 0 tools · unapproved —
  * the backend's background connect has not landed); only the NEXT
  * fetch serves the settled row (running · 9 tools · approved).
- * Before the fix the dialog fetched exactly once after install and
+ * Before the fix the list fetched exactly once after install and
  * stranded the transient row; the row below must converge on its own
  * and then stop fetching.
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Marketplace } from "./Marketplace";
+
+// The dialog's ambient summary line also reads /api/mcp/servers
+// (on a 15s poll) in the real app. That second consumer did not
+// exist in the old host; stubbing the summary leg keeps
+// totalServerGets a pure measure of the installed list's own
+// fetches — the quantity the "polling stops" assertion is about.
+vi.mock("../lib/connectionStatus", () => ({
+  fetchConnectionStatus: vi.fn(async () => ({
+    connectedConnectorIds: [],
+    connectedChannelIds: [],
+    connectorTotal: 0,
+    channelTotal: 0,
+    mcpEnabled: 0,
+  })),
+}));
+
+import { ConnectionsDialog } from "./ConnectionsDialog";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
@@ -80,7 +108,6 @@ let totalServerGets = 0;
 
 const fetchMock = vi.fn(async (input: unknown) => {
   const url = String(input);
-  if (url.includes("/api/bot-templates")) return jsonRes({ templates: [] });
   if (url.includes("/api/mcp/catalog")) return jsonRes(CATALOG);
   if (url.includes("/api/mcp/install")) {
     installed = true;
@@ -127,43 +154,57 @@ function buttonWithText(text: string): HTMLButtonElement {
   return el;
 }
 
+function hasButtonWithText(text: string): boolean {
+  return [...container.querySelectorAll<HTMLButtonElement>("button")].some(
+    (b) => b.textContent?.includes(text),
+  );
+}
+
 const text = () => container.textContent ?? "";
 
-describe("Marketplace install settle wiring", () => {
+/**
+ * Wait for a REAL condition under fake timers: advance the fake
+ * clock in small steps (each step also yields to the real event
+ * loop, which is what the load chain's dynamic-import hop needs)
+ * until the condition holds. Fixed act() flushes cannot do this —
+ * the chain includes a macrotask, so no number of microtask rounds
+ * settles it. Fails loudly if the condition never arrives.
+ */
+async function until(cond: () => boolean, what: string) {
+  for (let i = 0; i < 200; i++) {
+    if (cond()) return;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+  }
+  throw new Error(`condition never met: ${what}`);
+}
+
+describe("ConnectionsDialog install settle wiring", () => {
   it("the installed row converges to the settled state on its own after install", async () => {
+    // Land directly on the MCP section, the dialog's own focus
+    // mechanism — where the catalog and the installed list live now.
     await act(async () => {
-      root.render(<Marketplace onClose={() => {}} onBotAdded={() => {}} onOpenConnections={() => {}} />);
+      root.render(<ConnectionsDialog onClose={() => {}} initialFocus="mcp" />);
     });
-    await act(async () => {});
-    // MCP now lives as a segment of the Connections tab:
-    // Connections tab → MCP segment.
-    const connTab = [...container.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(
-      (b) => b.textContent?.includes("settings.sections.connections"),
+    await until(
+      () => text().includes("Memory") && hasButtonWithText("mcp.catalog.install"),
+      "catalog entry rendered",
     );
-    if (!connTab) throw new Error("Connections tab not found");
-    await act(async () => {
-      connTab.click();
-    });
-    await act(async () => {});
-    const seg = [...container.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(
-      (b) => b.textContent?.includes("mcp.title"),
-    );
-    if (!seg) throw new Error("MCP segment not found");
-    await act(async () => {
-      seg.click();
-    });
-    await act(async () => {});
     expect(text()).toContain("Memory");
 
     // Open the mandatory review and confirm the install.
     await act(async () => {
       buttonWithText("mcp.catalog.install").click();
     });
-    await act(async () => {});
+    await until(() => hasButtonWithText("mcp.review.install"), "install review open");
     await act(async () => {
       buttonWithText("mcp.review.install").click();
     });
-    await act(async () => {});
+    await until(
+      () => text().includes("mcp.stopped") && text().includes("mcp.approval.unapproved"),
+      "transient row rendered after install",
+    );
 
     // The review closed and the installed list did its first reload —
     // which still serves the transient row (the bug's stale render).
