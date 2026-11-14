@@ -2368,7 +2368,12 @@ impl ReActLoop {
                     Some(call.arguments.clone()),
                     Some(observation.clone()),
                 );
-                self.messages.push(Message::tool(&call.id, &observation));
+                // Only the model's copy is capped (see
+                // `cap_tool_result`): the trace, trajectory, source
+                // ledger and goal-evidence tracker above all keep
+                // the full observation.
+                self.messages
+                    .push(Message::tool(&call.id, &cap_tool_result(&observation)));
             }
 
             // Watchdog cut (BITE 1): the batch just recorded was
@@ -4113,6 +4118,37 @@ fn spawn_subagent_background(
 // ---------------------------------------------------------------------------
 // Microcompaction: keep old tool outputs from flooding the context
 // ---------------------------------------------------------------------------
+
+/// Per-result ceiling (chars) for ONE tool result entering the live
+/// context. Individual tools cap their own output generously and
+/// inconsistently (shell 100 KB, file_read 100k chars, web_scrape up
+/// to 200k), and the aggregate microcompaction below protects the
+/// newest tool messages — so without this cap a single fresh result
+/// could add ~200k chars (~50k tokens) to every remaining step of a
+/// turn. The cap keeps the head and the tail (results usually carry
+/// their payload at one of the two ends) with an omission notice in
+/// the middle, mirroring the stale-output truncation style below.
+const MAX_TOOL_RESULT_CHARS: usize = 32_000;
+const TOOL_RESULT_HEAD_CHARS: usize = 24_000;
+const TOOL_RESULT_TAIL_CHARS: usize = 6_000;
+
+/// Cap one tool observation for the model's context. At or under
+/// [`MAX_TOOL_RESULT_CHARS`] the text passes through untouched.
+fn cap_tool_result(observation: &str) -> String {
+    let len = observation.chars().count();
+    if len <= MAX_TOOL_RESULT_CHARS {
+        return observation.to_string();
+    }
+    let head: String = observation.chars().take(TOOL_RESULT_HEAD_CHARS).collect();
+    let tail: String = observation
+        .chars()
+        .skip(len - TOOL_RESULT_TAIL_CHARS)
+        .collect();
+    let omitted = len - TOOL_RESULT_HEAD_CHARS - TOOL_RESULT_TAIL_CHARS;
+    format!(
+        "{head}\n…[tool output truncated: {omitted} chars omitted from the middle to save context]\n{tail}"
+    )
+}
 
 /// Budget (chars) for tool-role messages in the live context. Past this,
 /// the oldest tool outputs are truncated to a head snippet — the model

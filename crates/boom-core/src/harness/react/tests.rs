@@ -2960,6 +2960,41 @@ fn microcompaction_leaves_small_histories_alone() {
     compact_stale_tool_outputs(&mut messages);
     assert_eq!(messages[1].content, "small");
 }
+
+// -- per-result cap ----------------------------------------------------
+
+#[test]
+fn cap_tool_result_passes_small_results_through() {
+    let small = "x".repeat(MAX_TOOL_RESULT_CHARS);
+    assert_eq!(cap_tool_result(&small), small);
+    assert_eq!(cap_tool_result("tiny"), "tiny");
+}
+
+#[test]
+fn cap_tool_result_keeps_head_and_tail_with_notice() {
+    // Distinct head/tail markers prove both ends survive verbatim.
+    let head = "H".repeat(TOOL_RESULT_HEAD_CHARS);
+    let middle = "m".repeat(50_000);
+    let tail = "T".repeat(TOOL_RESULT_TAIL_CHARS);
+    let big = format!("{head}{middle}{tail}");
+    let capped = cap_tool_result(&big);
+    assert!(capped.starts_with(&head), "head preserved");
+    assert!(capped.ends_with(&tail), "tail preserved");
+    assert!(
+        capped.contains("50000 chars omitted from the middle"),
+        "omission notice names the cut: {capped:.80}…"
+    );
+    // Total stays at the ceiling plus the short notice line.
+    assert!(
+        capped.chars().count() <= MAX_TOOL_RESULT_CHARS + 120,
+        "capped size {}",
+        capped.chars().count()
+    );
+    // Multibyte text is cut on char boundaries, never mid-codepoint.
+    let vi = "tiếng Việt ".repeat(10_000);
+    let capped = cap_tool_result(&vi);
+    assert!(capped.chars().count() <= MAX_TOOL_RESULT_CHARS + 120);
+}
 // -- streaming ------------------------------------------------------
 
 /// Script LLM that streams: forwards its scripted content as token
