@@ -4431,6 +4431,136 @@ fn dm_coordination_stays_out_of_the_history_block() {
     assert!(!block.contains("replied to"), "marker text stays out too: {block}");
 }
 
+// ---------------------------------------------------------------------------
+// DM results reach the SENDER's own next group context: an async (or
+// late) DM completes after the sender's turn ended; on its next group
+// turn the result is in front of it — and ONLY it (a DM stays between
+// the pair; the shared history block above still excludes
+// coordination rows).
+// ---------------------------------------------------------------------------
+
+fn sample_dm(
+    from_id: &str,
+    to_name: &str,
+    status: DmStatus,
+    reply: Option<&str>,
+    created_at: i64,
+) -> BotDM {
+    BotDM {
+        id: format!("dm-{from_id}-{created_at}"),
+        group_id: Some("g1".to_string()),
+        from_bot_id: from_id.to_string(),
+        from_bot_name: "One".to_string(),
+        to_bot_id: "b-two".to_string(),
+        to_bot_name: to_name.to_string(),
+        task: "Do the thing".to_string(),
+        context: String::new(),
+        reply: reply.map(str::to_string),
+        status,
+        depth: 1,
+        reply_to_msg_id: None,
+        created_at,
+    }
+}
+
+#[test]
+fn dm_results_block_delivers_terminal_results_to_the_sender_only() {
+    let now = 1_800_000_000;
+    let dms = vec![
+        sample_dm("b-one", "Two", DmStatus::Replied, Some("the endpoint is https://api.example.com"), now - 60),
+        sample_dm("b-one", "Two", DmStatus::Pending, None, now - 30),
+        sample_dm("b-two", "One", DmStatus::Replied, Some("not yours"), now - 10),
+    ];
+    let block = dm_results_block(&dms, "b-one", now);
+    assert!(block.contains("Two replied to you: the endpoint is https://api.example.com"), "{block}");
+    assert!(!block.contains("not yours"), "another bot's DM result stays out: {block}");
+    // The recipient's own block carries ITS sent DMs, not One's.
+    let other = dm_results_block(&dms, "b-two", now);
+    assert!(other.contains("One replied to you: not yours"), "{other}");
+    assert!(!other.contains("the endpoint is"), "{other}");
+    // A bot with no completed DMs gets an empty block.
+    assert!(dm_results_block(&dms, "b-three", now).is_empty());
+}
+
+#[test]
+fn dm_results_block_states_failures_and_bounds_the_set() {
+    let now = 1_800_000_000;
+    let mut dms = vec![
+        sample_dm("b-one", "Two", DmStatus::Failed, Some("internal reason"), now - 50),
+        sample_dm("b-one", "Tre", DmStatus::Timeout, None, now - 40),
+    ];
+    // Failed/timeout state the outcome, never the stored reason.
+    let block = dm_results_block(&dms, "b-one", now);
+    assert!(block.contains("Two gave you no result (failed)"), "{block}");
+    assert!(block.contains("Tre gave you no result (timed out)"), "{block}");
+    assert!(!block.contains("internal reason"), "failure reason stays out: {block}");
+    // Stale results (older than the window) fall away.
+    dms.push(sample_dm(
+        "b-one",
+        "Old",
+        DmStatus::Replied,
+        Some("stale result"),
+        now - DM_RESULTS_WINDOW_SECS - 1,
+    ));
+    let block = dm_results_block(&dms, "b-one", now);
+    assert!(!block.contains("stale result"), "{block}");
+    // Only the most recent few ride, oldest dropped first.
+    let many: Vec<BotDM> = (0..DM_RESULTS_IN_CONTEXT + 2)
+        .map(|i| {
+            sample_dm(
+                "b-one",
+                "Two",
+                DmStatus::Replied,
+                Some(&format!("result {i}")),
+                now - 100 + i as i64,
+            )
+        })
+        .collect();
+    let block = dm_results_block(&many, "b-one", now);
+    assert!(!block.contains("result 0"), "oldest dropped: {block}");
+    assert!(!block.contains("result 1"), "second-oldest dropped: {block}");
+    assert!(block.contains("result 2"), "{block}");
+    assert!(
+        block.contains(&format!("result {}", DM_RESULTS_IN_CONTEXT + 1)),
+        "newest kept: {block}"
+    );
+}
+
+#[test]
+fn dm_results_reach_the_sender_via_group_context_prefix() {
+    let (state, b1, b2, gid) = state_with_group(Arc::new(NoHarness));
+    let dm = state
+        .storage
+        .create_bot_dm(
+            Some(&gid),
+            &b1,
+            "One",
+            &b2,
+            "Two",
+            "Find the free USD/VND API endpoint",
+            "",
+            1,
+            None,
+        )
+        .unwrap();
+    state
+        .storage
+        .resolve_bot_dm(&dm.id, Some("https://open.er-api.com/v6/latest/USD"), DmStatus::Replied)
+        .unwrap();
+    // The sender's next group turn sees the result in its prefix…
+    let prefix = group_context_prefix(&state, &gid, &b1, None);
+    assert!(
+        prefix.contains("Two replied to you: https://open.er-api.com/v6/latest/USD"),
+        "sender prefix carries its DM result: {prefix}"
+    );
+    // …and no other member's prefix does.
+    let other = group_context_prefix(&state, &gid, &b2, None);
+    assert!(
+        !other.contains("open.er-api.com"),
+        "DM result stays between the pair: {other}"
+    );
+}
+
 #[tokio::test]
 async fn dm_without_group_context_gets_no_group_entry() {
     use crate::tools::dm::DmBot;

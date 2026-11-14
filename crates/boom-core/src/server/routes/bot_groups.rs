@@ -984,13 +984,87 @@ fn format_group_history_block(
     out
 }
 
+/// How many of a bot's own completed DM results its group context
+/// prefix carries (see [`dm_results_block`]).
+const DM_RESULTS_IN_CONTEXT: usize = 3;
+/// How far back (seconds) a completed DM result still rides the
+/// sender's group context: a result is integration material for the
+/// work that prompted it, not permanent memory.
+const DM_RESULTS_WINDOW_SECS: i64 = 24 * 60 * 60;
+
+/// The sender-side delivery of bot-to-bot DM results in a group.
+///
+/// A synchronous DM returns its reply inside the sender's turn —
+/// but an ASYNC DM (fire-and-forget) completes after that turn has
+/// ended, and a sync DM whose reply lands after the sender stopped
+/// waiting (caller drop, boundary race) has the same shape: the
+/// result exists (the DM record, the enriched transcript marker) yet
+/// no bot ever sees it, so the delegation's product silently never
+/// reaches the bot that asked for it. Grok Bot's async model has the
+/// reply land in the conversation the bots share; the Boom analogue
+/// is this block: the results of DMs THIS bot sent in THIS group,
+/// rendered into ITS OWN context prefix on its next group turn —
+/// never into other members' context (a DM stays between the pair;
+/// the shared history block keeps excluding coordination rows
+/// exactly as before) and never the failure reason (same rule as
+/// the transcript segment). Only terminal outcomes ride: a pending
+/// DM has no result to deliver.
+fn dm_results_block(dms: &[BotDM], bot_id: &str, now: i64) -> String {
+    let mut mine: Vec<&BotDM> = dms
+        .iter()
+        .filter(|d| d.from_bot_id == bot_id)
+        .filter(|d| !matches!(d.status, DmStatus::Pending))
+        .filter(|d| now.saturating_sub(d.created_at) <= DM_RESULTS_WINDOW_SECS)
+        .collect();
+    if mine.len() > DM_RESULTS_IN_CONTEXT {
+        mine = mine.split_off(mine.len() - DM_RESULTS_IN_CONTEXT);
+    }
+    if mine.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "Results of your recent bot-to-bot DMs in this group (already delivered — \
+         background for this turn, not new requests):\n",
+    );
+    for d in mine {
+        match d.status {
+            DmStatus::Replied => {
+                match d.reply.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                    Some(reply) => out.push_str(&format!(
+                        "- {} replied to you: {}\n",
+                        d.to_bot_name,
+                        dm_reply_excerpt(reply)
+                    )),
+                    None => out.push_str(&format!(
+                        "- {} replied to you with no content — no result.\n",
+                        d.to_bot_name
+                    )),
+                }
+            }
+            DmStatus::Timeout => out.push_str(&format!(
+                "- {} gave you no result (timed out).\n",
+                d.to_bot_name
+            )),
+            DmStatus::Failed => out.push_str(&format!(
+                "- {} gave you no result (failed).\n",
+                d.to_bot_name
+            )),
+            DmStatus::Pending => {}
+        }
+    }
+    out.push_str("\n---\n\n");
+    out
+}
+
 /// The context prefix prepended to a group turn's prompt: the acting
 /// bot's still-open plan for its per-group session (the same
 /// `open_plan_block` helper the 1:1 route uses — group turns run
 /// under session `botmsg_<group>_<bot>`, and `update_plan` persists
 /// against the turn's session, so a plan opened in an earlier group
-/// turn re-opens here), followed by the recent-conversation history
-/// block. Empty when neither exists.
+/// turn re-opens here), then the results of the bot's own recent
+/// bot-to-bot DMs in this group ([`dm_results_block`] — how async
+/// and late DM results reach the bot that asked for them), followed
+/// by the recent-conversation history block. Empty when none exist.
 fn group_context_prefix(
     state: &AppState,
     group_id: &str,
@@ -999,10 +1073,13 @@ fn group_context_prefix(
 ) -> String {
     let session_id = format!("botmsg_{group_id}_{bot_id}");
     let plan_block = crate::tools::plan::open_plan_block(&session_id);
+    let dms = state.storage.list_bot_dms(group_id);
+    let dm_block = dm_results_block(&dms, bot_id, crate::server::state::now_epoch());
     let messages = state.storage.list_bot_group_messages(group_id);
     format!(
-        "{}{}",
+        "{}{}{}",
         plan_block,
+        dm_block,
         format_group_history_block(&messages, exclude_id)
     )
 }
@@ -1280,6 +1357,19 @@ const DM_RESULT_SEGMENT_OPENER: &str = " ⮕ ";
 /// already shows, it costs no extra transcript noise. The failure
 /// REASON is not rendered (it is an internal error string; it stays
 /// in the DM record where the card's detail view already shows it).
+/// A DM reply bounded for rendering outside the DM record itself:
+/// verbatim up to [`DM_RESULT_MAX_CHARS`], beyond it a verbatim
+/// excerpt of exactly that length plus an explicit truncation note
+/// (never a paraphrase — the full reply stays in the DM record).
+fn dm_reply_excerpt(reply: &str) -> String {
+    if reply.chars().count() <= DM_RESULT_MAX_CHARS {
+        reply.to_string()
+    } else {
+        let excerpt: String = reply.chars().take(DM_RESULT_MAX_CHARS).collect();
+        format!("{excerpt}…[truncated — full reply in the DM record]")
+    }
+}
+
 fn dm_coordination_segment(
     from_bot_name: &str,
     to_bot_name: &str,
@@ -1288,18 +1378,10 @@ fn dm_coordination_segment(
 ) -> String {
     match status {
         DmStatus::Replied => match reply.map(str::trim).filter(|r| !r.is_empty()) {
-            Some(reply) => {
-                if reply.chars().count() <= DM_RESULT_MAX_CHARS {
-                    format!(
-                        "{DM_RESULT_SEGMENT_OPENER}{to_bot_name} replied to {from_bot_name}: {reply}"
-                    )
-                } else {
-                    let excerpt: String = reply.chars().take(DM_RESULT_MAX_CHARS).collect();
-                    format!(
-                        "{DM_RESULT_SEGMENT_OPENER}{to_bot_name} replied to {from_bot_name}: {excerpt}…[truncated — full reply in the DM record]"
-                    )
-                }
-            }
+            Some(reply) => format!(
+                "{DM_RESULT_SEGMENT_OPENER}{to_bot_name} replied to {from_bot_name}: {}",
+                dm_reply_excerpt(reply)
+            ),
             None => format!(
                 "{DM_RESULT_SEGMENT_OPENER}{to_bot_name} replied to {from_bot_name} with no content — no result."
             ),
