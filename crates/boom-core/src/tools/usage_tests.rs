@@ -139,9 +139,11 @@ async fn bot_sees_only_its_own_usage_with_priced_breakdown() {
     assert_eq!(out["input_tokens"], 1977);
     assert_eq!(out["output_tokens"], 1077);
     assert_eq!(out["cache_read_tokens"], 650);
-    // Cache share: claude denom 200+400=600, gemini denom 1000 →
-    // 650/1600 = 40.6%.
-    assert_eq!(out["cache_read_share_pct"], 40.6);
+    // Cache share: the 30d window includes the 10-day-old claude
+    // record (777 in, 0 cache reads), so the claude prompt
+    // denominator is 977+400=1377 and gemini's is 1000 →
+    // 650/2377 = 27.3%.
+    assert_eq!(out["cache_read_share_pct"], 27.3);
     // Cost is labeled an estimate, and fully priced here.
     assert_eq!(out["cost"]["basis"], "estimate");
     let usd = out["cost"]["usd"].as_f64().expect("priced total");
@@ -151,8 +153,9 @@ async fn bot_sees_only_its_own_usage_with_priced_breakdown() {
     // Biggest total first in 30d: claude (977+877) over gemini (1200).
     assert_eq!(rows[0]["model"], "claude-test-1");
     assert_eq!(rows[0]["turns"], 3);
-    // Anthropic accounting: 400 read of (200 in + 400 read) prompt.
-    assert_eq!(rows[0]["cache_read_share_pct"], 66.7);
+    // Anthropic accounting: 400 read of (977 in + 400 read) prompt —
+    // the old record's uncached input dilutes the share.
+    assert_eq!(rows[0]["cache_read_share_pct"], 29.0);
     assert_eq!(rows[1]["model"], "gemini-test-1");
     assert_eq!(rows[1]["cache_read_share_pct"], 25.0);
     // Isolation: nothing of botB (or the owner's unattributed turn)
