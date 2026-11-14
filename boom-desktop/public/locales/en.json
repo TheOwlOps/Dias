@@ -1259,6 +1259,20 @@
     "createFailed": "Failed to create bot."
   },
   "mcp": {
+    "oauth": {
+      "connect": "Connect",
+      "reconnect": "Reconnect",
+      "connected": "Signed in",
+      "needsConnect": "Waiting for its vendor sign-in — choose Connect to continue.",
+      "needsReconnect": "The saved sign-in was rejected or has expired — choose Reconnect.",
+      "needsClient": "This vendor needs a client app registered first — add its client credentials to continue.",
+      "waiting": "Waiting for you to finish signing in in the browser…",
+      "addClient": "Add client credentials",
+      "clientId": "Client ID",
+      "clientSecret": "Client secret",
+      "clientHint": "Register an OAuth app with the vendor using this redirect URI, then paste the credentials it gives you:",
+      "saveClient": "Save credentials"
+    },
     "title": "MCP servers",
     "subtitle": "Plug in tools from standard MCP servers (stdio). Each tool appears as mcp_<server>_<tool> and bots can call it directly.",
     "add": "Add server",

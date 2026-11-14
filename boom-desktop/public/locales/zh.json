@@ -1259,6 +1259,20 @@
     "createFailed": "创建机器人失败。"
   },
   "mcp": {
+    "oauth": {
+      "connect": "连接",
+      "reconnect": "重新连接",
+      "connected": "已登录",
+      "needsConnect": "正在等待在供应商处登录 — 选择“连接”以继续。",
+      "needsReconnect": "保存的登录已被拒绝或已过期 — 请选择“重新连接”。",
+      "needsClient": "该供应商需要先注册客户端应用 — 添加其客户端凭据以继续。",
+      "waiting": "正在等待你在浏览器中完成登录…",
+      "addClient": "添加客户端凭据",
+      "clientId": "客户端 ID",
+      "clientSecret": "客户端密钥",
+      "clientHint": "使用此重定向 URI 在供应商处注册 OAuth 应用，然后将获得的凭据粘贴到此处：",
+      "saveClient": "保存凭据"
+    },
     "title": "MCP 服务器",
     "subtitle": "接入标准 MCP 服务器（stdio）的工具。每个工具显示为 mcp_<server>_<tool>，机器人可直接调用。",
     "add": "添加服务器",

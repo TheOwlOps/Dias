@@ -1259,6 +1259,20 @@
     "createFailed": "Échec de la création du bot."
   },
   "mcp": {
+    "oauth": {
+      "connect": "Connecter",
+      "reconnect": "Reconnecter",
+      "connected": "Connecté",
+      "needsConnect": "En attente de la connexion chez le fournisseur — choisissez Connecter pour continuer.",
+      "needsReconnect": "La connexion enregistrée a été refusée ou a expiré — choisissez Reconnecter.",
+      "needsClient": "Ce fournisseur exige d'abord une application cliente enregistrée — ajoutez ses identifiants client pour continuer.",
+      "waiting": "En attente de la fin de votre connexion dans le navigateur…",
+      "addClient": "Ajouter les identifiants client",
+      "clientId": "ID client",
+      "clientSecret": "Secret client",
+      "clientHint": "Enregistrez une application OAuth chez le fournisseur avec cet URI de redirection, puis collez ici les identifiants fournis :",
+      "saveClient": "Enregistrer les identifiants"
+    },
     "title": "Serveurs MCP",
     "subtitle": "Branchez les outils de serveurs MCP standard (stdio). Chaque outil apparaît sous la forme mcp_<server>_<tool> et les bots peuvent l'appeler directement.",
     "add": "Ajouter un serveur",

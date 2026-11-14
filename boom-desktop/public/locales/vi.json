@@ -1259,6 +1259,20 @@
     "createFailed": "Tạo bot thất bại."
   },
   "mcp": {
+    "oauth": {
+      "connect": "Kết nối",
+      "reconnect": "Kết nối lại",
+      "connected": "Đã đăng nhập",
+      "needsConnect": "Đang chờ đăng nhập với nhà cung cấp — chọn Kết nối để tiếp tục.",
+      "needsReconnect": "Lượt đăng nhập đã lưu bị từ chối hoặc đã hết hạn — chọn Kết nối lại.",
+      "needsClient": "Nhà cung cấp này cần đăng ký một ứng dụng client trước — thêm thông tin client để tiếp tục.",
+      "waiting": "Đang chờ bạn hoàn tất đăng nhập trong trình duyệt…",
+      "addClient": "Thêm thông tin client",
+      "clientId": "Client ID",
+      "clientSecret": "Client secret",
+      "clientHint": "Đăng ký một ứng dụng OAuth với nhà cung cấp bằng URI chuyển hướng này, rồi dán thông tin được cấp vào đây:",
+      "saveClient": "Lưu thông tin"
+    },
     "title": "MCP servers",
     "subtitle": "Cắm thêm công cụ từ các MCP server chuẩn (stdio). Mỗi tool sẽ hiện dưới tên mcp_<server>_<tool> và bot có thể gọi trực tiếp.",
     "add": "Thêm server",

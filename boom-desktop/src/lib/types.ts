@@ -308,6 +308,22 @@ export interface McpServerStatus {
    * "pending_changes" until the user reviews and approves the diff.
    */
   approval_state: string;
+  /**
+   * OAuth connection state for hosted remote servers. Absent for
+   * every server OAuth does not apply to (stdio, or a remote with
+   * a pasted Authorization header). Never carries token material.
+   */
+  auth?: McpAuthStatus;
+}
+
+/** OAuth state of one hosted MCP server (no secret material). */
+export interface McpAuthStatus {
+  /** Always "oauth". */
+  kind: string;
+  /** "connected" | "needs_connect" | "needs_reconnect" | "needs_client". */
+  state: string;
+  /** A client identity is stored (registered by Boom or pasted). */
+  client_configured: boolean;
 }
 
 /** Writable MCP server config for `PUT /api/mcp/servers`. */

@@ -1259,6 +1259,20 @@
     "createFailed": "No se pudo crear el bot."
   },
   "mcp": {
+    "oauth": {
+      "connect": "Conectar",
+      "reconnect": "Reconectar",
+      "connected": "Sesión iniciada",
+      "needsConnect": "Esperando el inicio de sesión del proveedor: elige Conectar para continuar.",
+      "needsReconnect": "El inicio de sesión guardado fue rechazado o caducó: elige Reconectar.",
+      "needsClient": "Este proveedor necesita primero una aplicación cliente registrada: agrega sus credenciales de cliente para continuar.",
+      "waiting": "Esperando a que termines de iniciar sesión en el navegador…",
+      "addClient": "Agregar credenciales de cliente",
+      "clientId": "ID de cliente",
+      "clientSecret": "Secreto de cliente",
+      "clientHint": "Registra una aplicación OAuth con el proveedor usando esta URI de redirección y pega aquí las credenciales que te entregue:",
+      "saveClient": "Guardar credenciales"
+    },
     "title": "Servidores MCP",
     "subtitle": "Conecta herramientas de servidores MCP estándar (stdio). Cada herramienta aparece como mcp_<server>_<tool> y los bots pueden llamarla directamente.",
     "add": "Añadir servidor",

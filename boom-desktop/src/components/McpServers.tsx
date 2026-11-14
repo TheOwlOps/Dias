@@ -31,11 +31,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Eye } from "lucide-react";
 import {
+  API_BASE,
   approveMcpServer,
   deleteMcpServer,
   getMcpApproval,
+  getMcpOAuthUrl,
   getMcpServerTools,
   listMcpServers,
+  postMcpOAuthClient,
   refreshMcpServer,
   saveMcpServer,
 } from "../lib/api";
@@ -84,6 +87,17 @@ export function McpServers({
   const [confirmingRemove, setConfirmingRemove] = useState<ReadonlySet<string>>(new Set());
   /** Servers whose log viewer is open. */
   const [logOpen, setLogOpen] = useState<ReadonlySet<string>>(new Set());
+  /** Hosted servers whose OAuth sign-in is open in the browser:
+   *  the row shows the quiet waiting line and the list polls
+   *  until the backend reports the connection (GoogleOAuthConnect
+   *  pattern). */
+  const [oauthWaiting, setOauthWaiting] = useState<ReadonlySet<string>>(new Set());
+  /** Hosted servers whose client-credentials form is open
+   *  (vendors without dynamic registration). */
+  const [clientFormOpen, setClientFormOpen] = useState<ReadonlySet<string>>(new Set());
+  /** Client-credential drafts per server (never persisted here;
+   *  the secret goes to the backend store on save and is dropped). */
+  const [clientDraft, setClientDraft] = useState<Record<string, { id: string; secret: string }>>({});
 
   /** Latest rendered rows, mirrored for the settle poll's
    *  check-before-fetch (avoids a redundant fetch when the initial
@@ -302,6 +316,90 @@ export function McpServers({
       return next;
     });
 
+  /** Open a URL in the system browser (Tauri) or a new tab (web
+   *  dev) — the GoogleOAuthConnect pattern. */
+  const openExternal = async (url: string): Promise<void> => {
+    try {
+      const { openUrl } = await import("@tauri-apps/plugin-opener");
+      await openUrl(url);
+    } catch {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  };
+
+  /** Connect / Reconnect: ask the backend for the vendor
+   *  authorize URL, open it in the browser, and mark the row
+   *  waiting (the poll below watches for the connection). */
+  const connectOAuth = async (server: McpServerStatus) => {
+    setBusyFor(server.name, true);
+    setRowError((prev) => ({ ...prev, [server.name]: "" }));
+    try {
+      const url = await getMcpOAuthUrl(server.name);
+      await openExternal(url);
+      setOauthWaiting((prev) => new Set(prev).add(server.name));
+    } catch (e) {
+      setRowError((prev) => ({
+        ...prev,
+        [server.name]: e instanceof Error ? e.message : String(e),
+      }));
+      // The failure may be the needs-client verdict landing:
+      // re-read the rows so the credentials form appears.
+      await reload();
+    } finally {
+      setBusyFor(server.name, false);
+    }
+  };
+
+  /** Save owner-supplied client credentials for a vendor without
+   *  dynamic registration; the row then offers Connect. */
+  const saveOAuthClient = (server: McpServerStatus) =>
+    rowAction(server, async () => {
+      const draft = clientDraft[server.name] ?? { id: "", secret: "" };
+      await postMcpOAuthClient(server.name, draft.id.trim(), draft.secret.trim());
+      setClientDraft((prev) => {
+        const next = { ...prev };
+        delete next[server.name];
+        return next;
+      });
+      setClientFormOpen((prev) => {
+        const next = new Set(prev);
+        next.delete(server.name);
+        return next;
+      });
+      await reload();
+    });
+
+  // While any row waits on a browser sign-in, poll the list on
+  // the GoogleOAuthConnect cadence until each waiting server
+  // reports connected (or the 5-minute window closes).
+  const anyOAuthWaiting = oauthWaiting.size > 0;
+  useEffect(() => {
+    if (!anyOAuthWaiting) return;
+    const startedAt = Date.now();
+    const iv = window.setInterval(() => {
+      if (Date.now() - startedAt > 5 * 60 * 1000) {
+        window.clearInterval(iv);
+        setOauthWaiting(new Set());
+        return;
+      }
+      if (typeof document !== "undefined" && document.hidden) return;
+      void (async () => {
+        const list = await reload();
+        if (list === null) return;
+        setOauthWaiting((prev) => {
+          if (prev.size === 0) return prev;
+          const next = new Set<string>();
+          for (const name of prev) {
+            const srv = list.find((s) => s.name === name);
+            if (srv?.auth?.state !== "connected") next.add(name);
+          }
+          return next.size === prev.size ? prev : next;
+        });
+      })();
+    }, 3000);
+    return () => window.clearInterval(iv);
+  }, [anyOAuthWaiting, reload]);
+
   if (servers === null) {
     return <p className="py-6 text-sm text-[var(--muted)]">{t("mcp.installed.loading")}</p>;
   }
@@ -358,6 +456,11 @@ export function McpServers({
                   {t("mcp.approval.approved")}
                 </span>
               )}
+              {server.auth?.state === "connected" && (
+                <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
+                  {t("mcp.oauth.connected")}
+                </span>
+              )}
               <span className="ml-auto flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -385,6 +488,37 @@ export function McpServers({
                   >
                     <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                     {t("mcp.approval.reviewChanges")}
+                  </button>
+                )}
+                {(server.auth?.state === "needs_connect" ||
+                  server.auth?.state === "needs_reconnect") && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void connectOAuth(server)}
+                    className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-[var(--accent-fg)] transition hover:opacity-90 disabled:opacity-50"
+                  >
+                    {server.auth.state === "needs_reconnect"
+                      ? t("mcp.oauth.reconnect")
+                      : t("mcp.oauth.connect")}
+                  </button>
+                )}
+                {server.auth?.state === "needs_client" && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() =>
+                      setClientFormOpen((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(server.name)) next.delete(server.name);
+                        else next.add(server.name);
+                        return next;
+                      })
+                    }
+                    aria-expanded={clientFormOpen.has(server.name)}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--text)] transition hover:bg-[var(--surface-2)] disabled:opacity-50"
+                  >
+                    {t("mcp.oauth.addClient")}
                   </button>
                 )}
                 <button
@@ -467,11 +601,98 @@ export function McpServers({
               </div>
             )}
 
-            {server.error && (
-              <p className="mt-2 text-[13px] text-red-300">{server.error}</p>
+            {server.auth && server.auth.state !== "connected" ? (
+              oauthWaiting.has(server.name) ? (
+                <p className="mt-2 text-[13px] text-[var(--muted)]">
+                  {t("mcp.oauth.waiting")}
+                </p>
+              ) : (
+                <p className="mt-2 text-[13px] text-[var(--muted)]">
+                  {t(
+                    server.auth.state === "needs_reconnect"
+                      ? "mcp.oauth.needsReconnect"
+                      : server.auth.state === "needs_client"
+                        ? "mcp.oauth.needsClient"
+                        : "mcp.oauth.needsConnect",
+                  )}
+                </p>
+              )
+            ) : (
+              server.error && (
+                <p className="mt-2 text-[13px] text-red-300">{server.error}</p>
+              )
             )}
             {rowError[server.name] && (
               <p className="mt-2 text-[13px] text-red-300">{rowError[server.name]}</p>
+            )}
+
+            {server.auth?.state === "needs_client" && clientFormOpen.has(server.name) && (
+              <div className="mt-3 rounded-xl border border-[var(--border)] p-3.5">
+                <p className="text-[13px] text-[var(--muted)]">
+                  {t("mcp.oauth.clientHint")}
+                </p>
+                <p className="mt-1.5 break-all font-mono text-xs text-[var(--text)]">
+                  {`${API_BASE}/api/mcp/oauth/callback`}
+                </p>
+                <label className="mt-4 block text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                  {t("mcp.oauth.clientId")}
+                  <input
+                    value={clientDraft[server.name]?.id ?? ""}
+                    onChange={(e) =>
+                      setClientDraft((prev) => ({
+                        ...prev,
+                        [server.name]: {
+                          id: e.target.value,
+                          secret: prev[server.name]?.secret ?? "",
+                        },
+                      }))
+                    }
+                    autoComplete="off"
+                    className="mt-1.5 w-full rounded-xl bg-[var(--surface-2)] px-3 py-2 font-mono text-[13px] normal-case tracking-normal text-[var(--text)] outline-none placeholder:text-[var(--muted)]"
+                  />
+                </label>
+                <label className="mt-4 block text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                  {t("mcp.oauth.clientSecret")}
+                  <input
+                    type="password"
+                    value={clientDraft[server.name]?.secret ?? ""}
+                    onChange={(e) =>
+                      setClientDraft((prev) => ({
+                        ...prev,
+                        [server.name]: {
+                          id: prev[server.name]?.id ?? "",
+                          secret: e.target.value,
+                        },
+                      }))
+                    }
+                    autoComplete="off"
+                    className="mt-1.5 w-full rounded-xl bg-[var(--surface-2)] px-3 py-2 font-mono text-[13px] normal-case tracking-normal text-[var(--text)] outline-none placeholder:text-[var(--muted)]"
+                  />
+                </label>
+                <div className="mt-4 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setClientFormOpen((prev) => {
+                        const next = new Set(prev);
+                        next.delete(server.name);
+                        return next;
+                      })
+                    }
+                    className="rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--text)] transition hover:bg-[var(--surface-2)]"
+                  >
+                    {t("common.cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy || !(clientDraft[server.name]?.id ?? "").trim()}
+                    onClick={() => void saveOAuthClient(server)}
+                    className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-[13px] font-semibold text-[var(--accent-fg)] transition hover:opacity-90 disabled:opacity-50"
+                  >
+                    {t("mcp.oauth.saveClient")}
+                  </button>
+                </div>
+              </div>
             )}
 
             {isReviewing && approval?.diff && (

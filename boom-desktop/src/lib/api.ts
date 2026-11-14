@@ -1306,6 +1306,17 @@ function parseMcpServerStatus(v: unknown): McpServerStatus {
     // implicitly approved, so default to "approved", never to a state
     // that would nag the user over nothing.
     approval_state: typeof v.approval_state === 'string' ? v.approval_state : 'approved',
+    // OAuth: absent unless the server is a hosted remote in the
+    // OAuth flow; older backends omit it entirely.
+    ...(isRecord(v.auth) && typeof v.auth.state === 'string'
+      ? {
+          auth: {
+            kind: typeof v.auth.kind === 'string' ? v.auth.kind : 'oauth',
+            state: v.auth.state,
+            client_configured: v.auth.client_configured === true,
+          },
+        }
+      : {}),
   };
 }
 
@@ -1595,6 +1606,33 @@ export function saveMcpServers(servers: Record<string, McpServerConfig>): Promis
 
 export function deleteMcpServer(name: string): Promise<void> {
   return sendJson('DELETE', `/api/mcp/servers/${encodeURIComponent(name)}`, () => undefined);
+}
+
+/**
+ * Start the OAuth connect flow for a hosted MCP server:
+ * GET /api/mcp/oauth/url → the vendor authorize URL to open in the
+ * system browser. Rejects with the backend's message when the
+ * vendor offers no dynamic registration and no client credentials
+ * are stored yet (the row then shows the credentials form).
+ */
+export function getMcpOAuthUrl(name: string): Promise<string> {
+  return getJson(`/api/mcp/oauth/url?server=${encodeURIComponent(name)}`, (v) => {
+    if (!isRecord(v) || typeof v.url !== 'string') throw new Error('malformed response: mcp oauth url');
+    return v.url;
+  });
+}
+
+/** Store owner-supplied OAuth client credentials for a hosted server. */
+export function postMcpOAuthClient(
+  name: string,
+  clientId: string,
+  clientSecret: string,
+): Promise<void> {
+  return sendJson('POST', '/api/mcp/oauth/client', () => undefined, {
+    server: name,
+    client_id: clientId,
+    client_secret: clientSecret,
+  });
 }
 
 export function refreshMcpServer(name: string): Promise<number> {

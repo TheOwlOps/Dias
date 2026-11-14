@@ -1259,6 +1259,20 @@
     "createFailed": "봇 만들기에 실패했습니다."
   },
   "mcp": {
+    "oauth": {
+      "connect": "연결",
+      "reconnect": "다시 연결",
+      "connected": "로그인됨",
+      "needsConnect": "공급업체 로그인을 기다리는 중입니다 — 계속하려면 연결을 선택하세요.",
+      "needsReconnect": "저장된 로그인이 거부되었거나 만료되었습니다 — 다시 연결을 선택하세요.",
+      "needsClient": "이 공급업체는 먼저 클라이언트 앱 등록이 필요합니다 — 계속하려면 클라이언트 자격 증명을 추가하세요.",
+      "waiting": "브라우저에서 로그인을 마칠 때까지 기다리는 중…",
+      "addClient": "클라이언트 자격 증명 추가",
+      "clientId": "클라이언트 ID",
+      "clientSecret": "클라이언트 시크릿",
+      "clientHint": "이 리디렉션 URI로 공급업체에 OAuth 앱을 등록한 뒤, 발급된 자격 증명을 여기에 붙여넣으세요:",
+      "saveClient": "자격 증명 저장"
+    },
     "title": "MCP 서버",
     "subtitle": "표준 MCP 서버(stdio)의 도구를 연결하세요. 각 도구는 mcp_<server>_<tool> 형태로 표시되며 봇이 직접 호출할 수 있습니다.",
     "add": "서버 추가",
