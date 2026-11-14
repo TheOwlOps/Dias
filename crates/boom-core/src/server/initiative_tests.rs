@@ -476,6 +476,86 @@ fn runner_pause_signals_only_in_the_canonical_dm() {
 }
 
 #[test]
+fn runner_challenge_pause_cards_with_challenge_wording() {
+    let now = 1_000_000;
+    let facts = vec![(
+        "bot_a".to_string(),
+        RunnerPauseFact {
+            reason: "challenge".to_string(),
+            since: now - 90,
+            goal_title: "Research the market".to_string(),
+        },
+    )];
+    let signals = signals_from_goal_runner_pauses(&facts, "bot_a", "botmsg_bot_a", now);
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].kind, SuggestionKind::GoalRunnerPaused);
+    assert!(
+        signals[0].title.contains("human check"),
+        "title: {}",
+        signals[0].title
+    );
+    assert!(
+        signals[0].detail.contains("CAPTCHA"),
+        "detail: {}",
+        signals[0].detail
+    );
+    assert_eq!(
+        signals[0].dedupe_key,
+        format!("goal_runner_paused:bot_a:challenge:{}", now - 90)
+    );
+    // Not in any other conversation, not for any other bot.
+    assert!(signals_from_goal_runner_pauses(&facts, "bot_a", "sess_other", now).is_empty());
+    assert!(signals_from_goal_runner_pauses(&facts, "bot_b", "botmsg_bot_b", now).is_empty());
+}
+
+#[test]
+fn long_run_challenge_block_cards_once_per_run() {
+    let now = 1_000_000;
+    let facts = vec![
+        (
+            "bot_a".to_string(),
+            LongRunChallengeFact {
+                run_id: "lrun_1".to_string(),
+                task: "Reorganize the downloads folder".to_string(),
+                ended_at: now - 300,
+            },
+        ),
+        (
+            "bot_b".to_string(),
+            LongRunChallengeFact {
+                run_id: "lrun_2".to_string(),
+                task: "Other bot's task".to_string(),
+                ended_at: now - 300,
+            },
+        ),
+    ];
+    let signals =
+        signals_from_long_run_challenge_blocks(&facts, "bot_a", "botmsg_bot_a", now);
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].kind, SuggestionKind::RunBlockedOnChallenge);
+    assert_eq!(
+        signals[0].dedupe_key,
+        "long_run_challenge_blocked:bot_a:lrun_1"
+    );
+    assert!(signals[0].detail.contains("unfinished"), "detail: {}", signals[0].detail);
+    // Canonical DM only; the other bot's run never leaks in.
+    assert!(signals_from_long_run_challenge_blocks(&facts, "bot_a", "sess_x", now).is_empty());
+    // Past the recency window the block is history, not a card.
+    let stale = vec![(
+        "bot_a".to_string(),
+        LongRunChallengeFact {
+            run_id: "lrun_old".to_string(),
+            task: "Ancient task".to_string(),
+            ended_at: now - SIGNAL_MAX_AGE_S - 1,
+        },
+    )];
+    assert!(
+        signals_from_long_run_challenge_blocks(&stale, "bot_a", "botmsg_bot_a", now)
+            .is_empty()
+    );
+}
+
+#[test]
 fn new_kinds_ride_the_planner_and_stay_decided() {
     // Both new signals flow through the same planner discipline:
     // one card materializes, and once dismissed the same durable

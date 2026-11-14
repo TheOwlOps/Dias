@@ -135,9 +135,14 @@ pub enum SuggestionKind {
     RoutineFailing,
     /// P5: this conversation's durable plan still has open steps.
     PlanUnfinished,
-    /// P5: the bot's Goal Runner is paused (payment park or the
-    /// daily budget ran out).
+    /// P5: the bot's Goal Runner is paused (payment park, the
+    /// daily budget ran out, or a human check is waiting for the
+    /// owner in the bot's browser).
     GoalRunnerPaused,
+    /// A work-until-done long run ended blocked on a human check
+    /// (CAPTCHA) the owner has not cleared — the task is
+    /// unfinished and the unblocking step is the owner's.
+    RunBlockedOnChallenge,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -500,15 +505,16 @@ pub fn signals_from_open_plan(
 /// the Initiative route maps between the two).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunnerPauseFact {
-    /// payment | budget
+    /// payment | budget | challenge
     pub reason: String,
     pub since: i64,
     pub goal_title: String,
 }
 
 /// P5 — "Goal Runner paused": the bot's continuation engine is
-/// holding for the owner — a payment approval is parked, or the
-/// daily budget ran out. A bot-level signal: it attaches only to
+/// holding for the owner — a payment approval is parked, the
+/// daily budget ran out, or a human check is waiting in the
+/// bot's browser. A bot-level signal: it attaches only to
 /// the bot's canonical DM conversation, like the routine-failure
 /// signal. The episode's start is part of the dedupe key: the
 /// same pause never re-cards after a decision; a NEW pause (a
@@ -548,6 +554,25 @@ pub fn signals_from_goal_runner_pauses(
                     fact.goal_title
                 ),
             )
+        } else if fact.reason == "challenge" {
+            (
+                "Goal Runner paused — human check waiting".to_string(),
+                format!(
+                    "While pursuing \"{}\", the bot hit a human check (CAPTCHA) \
+                     in its browser and flagged you for help. The engine stays \
+                     paused until you clear the check in the bot's live browser \
+                     view and release control — it never solves or works around \
+                     a human check.",
+                    excerpt(&fact.goal_title, 80),
+                ),
+                format!(
+                    "The Goal Runner paused on my goal \"{}\" because a human \
+                     check (CAPTCHA) is waiting for me in the bot's browser. \
+                     Tell me which site is challenging the bot and exactly what \
+                     I need to do in the live browser view to unblock it.",
+                    fact.goal_title
+                ),
+            )
         } else {
             (
                 "Goal Runner paused — daily budget reached".to_string(),
@@ -575,6 +600,66 @@ pub fn signals_from_goal_runner_pauses(
             detail,
             prompt,
             at: fact.since,
+        });
+    }
+    out
+}
+
+/// One long run that ended blocked on a human check, in the
+/// plain shape the signal fn consumes (the long-run journal
+/// stays the long_runs module's — the Initiative route maps
+/// between the two).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LongRunChallengeFact {
+    pub run_id: String,
+    pub task: String,
+    pub ended_at: i64,
+}
+
+/// "Long run blocked on a human check": a work-until-done run
+/// stopped on a CAPTCHA the owner has not cleared, so its task
+/// is unfinished and the unblocking step is the owner's (clear
+/// the check in the bot's live browser view). A bot-level
+/// signal, canonical DM conversation only, like the runner
+/// pause. The run id is the dedupe key: one card per blocked
+/// run, never a re-card after a decision.
+pub fn signals_from_long_run_challenge_blocks(
+    facts: &[(String, LongRunChallengeFact)],
+    bot_id: &str,
+    session_id: &str,
+    now: i64,
+) -> Vec<Signal> {
+    if session_id != format!("botmsg_{bot_id}") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (fact_bot, fact) in facts {
+        if fact_bot != bot_id {
+            continue;
+        }
+        if now - fact.ended_at > SIGNAL_MAX_AGE_S || fact.ended_at > now {
+            continue;
+        }
+        out.push(Signal {
+            kind: SuggestionKind::RunBlockedOnChallenge,
+            dedupe_key: format!("long_run_challenge_blocked:{bot_id}:{}", fact.run_id),
+            title: "Long run blocked — human check waiting".to_string(),
+            detail: format!(
+                "The work-until-done run \"{}\" stopped on a human check \
+                 (CAPTCHA) in the bot's browser and the task is unfinished. \
+                 The bot stays flagged in its live browser view — clearing \
+                 the check there unblocks the work.",
+                excerpt(&fact.task, 80),
+            ),
+            prompt: format!(
+                "My work-until-done run \"{}\" stopped because a human check \
+                 (CAPTCHA) is waiting for me in the bot's browser. Tell me \
+                 which site is challenging the bot, what is left of the \
+                 task, and exactly what I need to do in the live browser \
+                 view to unblock it.",
+                fact.task
+            ),
+            at: fact.ended_at,
         });
     }
     out

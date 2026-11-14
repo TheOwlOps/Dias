@@ -113,6 +113,27 @@ pub async fn get_bot_initiative(
         signals.extend(ini::signals_from_goal_runner_pauses(
             &pauses, &bot_id, &session_id, now,
         ));
+        // Long runs that ended blocked on a human check: the
+        // journal's durable marker is the fact source.
+        let blocked_runs: Vec<(String, ini::LongRunChallengeFact)> =
+            crate::server::long_runs::load_store()
+                .runs
+                .into_iter()
+                .filter(|r| r.blocked_on_challenge)
+                .map(|r| {
+                    (
+                        r.bot_id.clone(),
+                        ini::LongRunChallengeFact {
+                            run_id: r.id,
+                            task: r.task,
+                            ended_at: r.ended_at.unwrap_or(r.started_at),
+                        },
+                    )
+                })
+                .collect();
+        signals.extend(ini::signals_from_long_run_challenge_blocks(
+            &blocked_runs, &bot_id, &session_id, now,
+        ));
         match ini::plan(&data, &bot_id, &session_id, &signals, now) {
             ini::Plan::Existing(existing) => Some(existing.view()),
             ini::Plan::Create(created, mark) => {
