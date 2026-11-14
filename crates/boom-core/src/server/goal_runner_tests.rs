@@ -71,6 +71,23 @@ fn evaluate_walks_the_hard_stops_in_order() {
         evaluate(&config, &f),
         RunnerDecision::Skip("turn_running")
     );
+    // A challenge park beats a running turn too (the running
+    // turn may BE the parked one — "challenge" is the truth the
+    // owner needs) but never outranks a parked payment.
+    let mut f = ready_facts();
+    f.challenge_parked = true;
+    f.turn_running = true;
+    assert_eq!(
+        evaluate(&config, &f),
+        RunnerDecision::Skip("challenge_parked")
+    );
+    let mut f = ready_facts();
+    f.challenge_parked = true;
+    f.payment_parked = true;
+    assert_eq!(
+        evaluate(&config, &f),
+        RunnerDecision::Skip("payment_parked")
+    );
     // Quiet hours.
     let mut f = ready_facts();
     f.in_quiet_hours = true;
@@ -99,6 +116,48 @@ fn evaluate_walks_the_hard_stops_in_order() {
         evaluate(&config, &f),
         RunnerDecision::Skip("quota_exhausted")
     );
+}
+
+fn turn_outcome(reply: &str, failure: Option<&str>) -> Result<
+    crate::server::routes::bots::BotTurnOutcome,
+    crate::server::routes::bots::BotTurnError,
+> {
+    Ok(crate::server::routes::bots::BotTurnOutcome {
+        reply: reply.to_string(),
+        watchdog_cut: None,
+        failure: failure.map(str::to_string),
+    })
+}
+
+#[test]
+fn verdict_names_an_unresolved_challenge_as_the_blocker() {
+    // A clean turn that ended with the challenge still standing:
+    // stopped, blocker named — never "done".
+    let (status, excerpt) = run_verdict(
+        &turn_outcome("I could not get past the site's check.", None),
+        true,
+    );
+    assert_eq!(status, "stopped");
+    let excerpt = excerpt.unwrap();
+    assert!(excerpt.contains("human check"), "excerpt: {excerpt}");
+    assert!(excerpt.contains("goal stays open"), "excerpt: {excerpt}");
+    // The same clean turn WITHOUT a standing challenge is a
+    // normal done (regression: the challenge reading changes
+    // nothing when no challenge stands).
+    let (status, _) = run_verdict(&turn_outcome("Step finished.", None), false);
+    assert_eq!(status, "done");
+    // A real failure keeps its own verdict even when a challenge
+    // also stands — the failure is the truth that matters.
+    let (status, _) = run_verdict(&turn_outcome("boom", Some("provider down")), true);
+    assert_eq!(status, "failed");
+    // A watchdog cut likewise stays failed.
+    let cut = Ok(crate::server::routes::bots::BotTurnOutcome {
+        reply: "partial".to_string(),
+        watchdog_cut: Some("no progress".to_string()),
+        failure: None,
+    });
+    let (status, _) = run_verdict(&cut, true);
+    assert_eq!(status, "failed");
 }
 
 #[test]
@@ -342,6 +401,7 @@ fn concurrent_finish_and_config_never_lose_records() {
                 finish_run(
                     &format!("grun_race_{i}"),
                     Err(BotTurnError::NotConfigured),
+                    false,
                 );
             });
         }
@@ -374,5 +434,56 @@ fn concurrent_finish_and_config_never_lose_records() {
             .unwrap_or(false);
         assert!(enabled, "config for bot_cfg_{i} must persist");
     }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn challenge_pause_episode_and_run_journal_round_trip() {
+    // The store carries a challenge pause episode per bot
+    // (serde round-trip through the real store file), and a run
+    // finished with the challenge verdict journals as stopped —
+    // the exact records the Initiative surface and the Tasks
+    // feed read.
+    let home = temp_home("challenge-pause");
+    let mut store = GoalRunnerStore::default();
+    store.pauses.insert(
+        "bot_a".to_string(),
+        RunnerPause {
+            reason: "challenge".to_string(),
+            since: 4242,
+            goal_title: "Research the market".to_string(),
+        },
+    );
+    store.runs.push(RunnerRun {
+        id: "grun_challenge_1".to_string(),
+        bot_id: "bot_a".to_string(),
+        goal_id: "goal_1".to_string(),
+        goal_title: "Research the market".to_string(),
+        session_id: "botmsg_bot_a".to_string(),
+        status: "running".to_string(),
+        started_at: 4242,
+        ended_at: None,
+        outcome: None,
+    });
+    save_store_at(&home, &store).unwrap();
+
+    let reloaded = load_store_at(&home);
+    assert_eq!(reloaded.pauses.len(), 1);
+    assert_eq!(reloaded.pauses["bot_a"].reason, "challenge");
+    assert_eq!(reloaded.pauses["bot_a"].since, 4242);
+
+    let (status, excerpt) = run_verdict(&turn_outcome("blocked at the check", None), true);
+    finish_run_at(&home, "grun_challenge_1", status, excerpt);
+    let loaded = load_store_at(&home);
+    let run = &loaded.runs[0];
+    assert_eq!(run.status, "stopped");
+    assert!(run.ended_at.is_some());
+    assert!(
+        run.outcome.as_deref().unwrap().contains("human check"),
+        "outcome: {:?}",
+        run.outcome
+    );
+    // Bot B has no episode and no runs — nothing leaks across.
+    assert!(loaded.pauses.get("bot_b").is_none());
     let _ = std::fs::remove_dir_all(&home);
 }

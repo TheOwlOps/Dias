@@ -16,6 +16,11 @@
 //! - no PAYMENT approval is parked for the bot — a parked payment
 //!   PAUSES the engine until the owner decides; the runner never
 //!   proceeds past a payment on its own;
+//! - the bot is not blocked on a human check — a challenge-help
+//!   wait in flight, or the challenge help flag still standing in
+//!   its browser after an unreleased wait, PAUSES the engine the
+//!   same way (the owner clears the check in the live view; the
+//!   engine never burns ticks against the wall);
 //! - the bot is inside its configured quiet hours — no, it must
 //!   be OUTSIDE them;
 //! - today's budgets (continuation turns + ledger tokens) are
@@ -108,7 +113,7 @@ pub struct RunnerRun {
 /// it; re-stamping every tick would mint a new event each 30s).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RunnerPause {
-    /// "payment" | "budget"
+    /// "payment" | "budget" | "challenge"
     pub reason: String,
     pub since: i64,
     pub goal_title: String,
@@ -316,6 +321,12 @@ pub struct RunnerFacts {
     pub goal_active: bool,
     pub goal_open_steps: u32,
     pub payment_parked: bool,
+    /// The bot is blocked on a human check: a challenge-help wait
+    /// is in flight on this bot, or its challenge help flag is
+    /// still standing in the browser (a wait expired unreleased —
+    /// the owner can still clear it, and until they do the engine
+    /// must not burn ticks against the wall).
+    pub challenge_parked: bool,
     pub turn_running: bool,
     pub in_quiet_hours: bool,
     pub turns_today: u32,
@@ -332,7 +343,11 @@ pub enum RunnerDecision {
 }
 
 /// The hard stops, in order. A parked payment outranks even a
-/// running turn: the pause is the fact the owner must see.
+/// running turn: the pause is the fact the owner must see. A
+/// challenge park ranks just below payment and above a running
+/// turn for the same reason — when the bot's own continuation
+/// turn is the one parked on a human check, "challenge" is the
+/// truth the owner needs, not "turn running".
 pub fn evaluate(config: &RunnerConfig, facts: &RunnerFacts) -> RunnerDecision {
     if !config.enabled {
         return RunnerDecision::Skip("disabled");
@@ -345,6 +360,9 @@ pub fn evaluate(config: &RunnerConfig, facts: &RunnerFacts) -> RunnerDecision {
     }
     if facts.payment_parked {
         return RunnerDecision::Skip("payment_parked");
+    }
+    if facts.challenge_parked {
+        return RunnerDecision::Skip("challenge_parked");
     }
     if facts.turn_running {
         return RunnerDecision::Skip("turn_running");
@@ -471,7 +489,11 @@ pub fn continuation_prompt(goal: &BotGoal) -> String {
         "Work on the next open step now. Mark a step done only with an evidence pointer \
          (a file path, URL, or tool result you produced this run) via goal_progress. \
          If the work needs a payment, request the payment approval and stop there — \
-         never work around a payment. If everything open is finished, close the goal \
+         never work around a payment. If a page shows a human check (CAPTCHA), \
+         web_fetch/web_scrape already flag the owner and wait for them to clear it in \
+         the live browser view; if such a result comes back with an unresolved \
+         \"help_wait\", stop there and report the human check as the blocker — do not \
+         retry around the wall. If everything open is finished, close the goal \
          with goal_progress and summarize what was delivered.",
     );
     out
@@ -510,6 +532,11 @@ pub async fn poll_goal_runner(state: &AppState) {
     let now = now_epoch();
     let day_start = local_day_start(now);
     let now_mins = local_minutes_now();
+    // Challenge state for the whole tick, fetched ONCE: the
+    // sidecar's pool status when a sidecar is running at all
+    // (the peek never spawns one — bots that never browsed
+    // cannot be challenge-blocked).
+    let challenge_status = crate::tools::challenge_help::challenge_status().await;
 
     for bot in state.storage.list_bots() {
         // Facts come from a FRESH load per bot: this store is
@@ -528,6 +555,11 @@ pub async fn poll_goal_runner(state: &AppState) {
                 .map(|g| g.steps.iter().filter(|s| !s.done).count() as u32)
                 .unwrap_or(0),
             payment_parked: super::approvals::bot_has_parked_payment(&bot.id),
+            challenge_parked: crate::tools::challenge_help::is_waiting_on_challenge_help(
+                &bot.id,
+            ) || challenge_status.as_ref().is_some_and(|status| {
+                crate::tools::challenge_help::standing_challenge_help_in(status, &bot.id)
+            }),
             turn_running: state.turn.is_running(&bot_turn_key(&bot.id)),
             in_quiet_hours: in_quiet_hours(&config, now_mins),
             turns_today: store.turns_today(&bot.id, day_start),
@@ -558,11 +590,12 @@ pub async fn poll_goal_runner(state: &AppState) {
                 spawn_continuation(state.clone(), bot, goal, run);
             }
             RunnerDecision::Skip(reason) => {
-                // Pause episodes exist for the two owner-actionable
+                // Pause episodes exist for the owner-actionable
                 // stops. The episode keeps its ORIGINAL `since`
                 // while the same reason continues.
                 let pause_reason = match reason {
                     "payment_parked" => Some("payment"),
+                    "challenge_parked" => Some("challenge"),
                     "budget_turns" | "budget_tokens" | "quota_exhausted" => Some("budget"),
                     _ => None,
                 };
@@ -621,15 +654,50 @@ fn spawn_continuation(state: AppState, bot: Bot, goal: BotGoal, run: RunnerRun) 
         )
         .await;
         crate::tools::plan::settle_plan(&session_id);
-        finish_run(&run_id, outcome);
+        // Did the turn end with the bot still blocked on a human
+        // check? The challenge help flag stays standing after an
+        // unreleased wait, so this reads the truth at finish
+        // time: the run did not complete its step — the owner
+        // clearing the check is what unblocks the goal.
+        let challenge_blocked =
+            crate::tools::challenge_help::standing_challenge_help(&bot.id).await;
+        finish_run(&run_id, outcome, challenge_blocked);
     });
 }
 
-fn finish_run(
-    run_id: &str,
-    outcome: Result<super::routes::bots::BotTurnOutcome, BotTurnError>,
-) {
-    let (status, excerpt): (&str, Option<String>) = match &outcome {
+/// The verdict a finished continuation run is journaled with,
+/// given the turn outcome and whether the bot is still blocked
+/// on a human check. A clean turn that ended on an unresolved
+/// challenge is `stopped` with the blocker named — never `done`
+/// (the step did not complete) and never `failed` (nothing
+/// broke; the owner simply has not cleared the check yet). Any
+/// real failure keeps its own verdict.
+fn run_verdict(
+    outcome: &Result<super::routes::bots::BotTurnOutcome, BotTurnError>,
+    challenge_blocked: bool,
+) -> (&'static str, Option<String>) {
+    if challenge_blocked {
+        if let Ok(out) = outcome {
+            if out.failure.is_none() && out.watchdog_cut.is_none() {
+                let text: String = format!(
+                    "Blocked on a human check (CAPTCHA) the owner has not cleared \
+                     yet — the goal stays open. The bot's closing message: {}",
+                    out.reply.trim()
+                )
+                .chars()
+                .take(OUTCOME_CHARS)
+                .collect();
+                return ("stopped", Some(text));
+            }
+        }
+    }
+    verdict_for_outcome(outcome)
+}
+
+fn verdict_for_outcome(
+    outcome: &Result<super::routes::bots::BotTurnOutcome, BotTurnError>,
+) -> (&'static str, Option<String>) {
+    let (status, excerpt): (&str, Option<String>) = match outcome {
         Ok(out) => {
             let text: String = out.reply.chars().take(OUTCOME_CHARS).collect();
             if out.failure.as_deref() == Some("cancelled") {
@@ -659,6 +727,15 @@ fn finish_run(
             ("failed", Some(msg.chars().take(OUTCOME_CHARS).collect()))
         }
     };
+    (status, excerpt)
+}
+
+fn finish_run(
+    run_id: &str,
+    outcome: Result<super::routes::bots::BotTurnOutcome, BotTurnError>,
+    challenge_blocked: bool,
+) {
+    let (status, excerpt) = run_verdict(&outcome, challenge_blocked);
     finish_run_at(&boom_home_dir(), run_id, status, excerpt);
 }
 
