@@ -11,6 +11,7 @@ pub mod bot_catalog;
 pub mod bot_templates;
 pub mod bot_template_store;
 pub mod mcp;
+pub mod mcp_oauth;
 pub mod channels;
 pub mod login;
 pub mod connectors;

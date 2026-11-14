@@ -719,6 +719,12 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         // MCP Phase 1: catalog / import / install / tools / approval
         .route("/api/mcp/catalog", get(mcp::get_mcp_catalog))
         .route("/api/mcp/catalog/refresh", post(mcp::refresh_mcp_catalog))
+        // MCP OAuth (hosted servers): connect flow — the callback
+        // is auth-exempt (a vendor browser redirect carries no
+        // local credential); see server/auth.rs::auth_exempt_path.
+        .route("/api/mcp/oauth/url", get(mcp_oauth::mcp_oauth_url))
+        .route("/api/mcp/oauth/callback", get(mcp_oauth::mcp_oauth_callback))
+        .route("/api/mcp/oauth/client", post(mcp_oauth::mcp_oauth_client))
         .route("/api/mcp/import/preview", post(mcp::preview_mcp_import))
         .route("/api/mcp/validate", post(mcp::validate_mcp_server))
         .route("/api/mcp/install", post(mcp::install_mcp_server))

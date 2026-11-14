@@ -77,7 +77,8 @@
 //! * OAuth callbacks (`/api/connectors/{id}/oauth/callback`,
 //!   `/api/channels/{id}/oauth/callback`,
 //!   `/api/oauth/{provider}/callback`,
-//!   `/api/providers/antigravity/callback`): the *user's browser* is
+//!   `/api/providers/antigravity/callback`,
+//!   `/api/mcp/oauth/callback`): the *user's browser* is
 //!   redirected here by Google/Facebook and cannot attach a custom
 //!   header; the provider `code`/`state` pair is the credential and
 //!   is verified by the handler.
@@ -256,6 +257,11 @@ pub(crate) fn auth_exempt_path(path: &str) -> bool {
         }
         // Provider OAuth callbacks (Google redirects here, not the Tauri app).
         (Some("api"), Some("oauth"), Some(_), Some("callback"), None) => true,
+        // MCP OAuth callback: the vendor redirects the owner's
+        // browser here with only `code` + the single-use `state`
+        // (validated in the handler) — exactly four segments;
+        // /api/mcp/oauth/url and /api/mcp/oauth/client stay gated.
+        (Some("api"), Some("mcp"), Some("oauth"), Some("callback"), None) => true,
         (Some("api"), Some("providers"), Some("antigravity"), Some("callback"), None) => true,
         // …/webhook (verify GET + receive POST) — exactly four
         // segments. The owner route …/webhook/verify-token (five
@@ -484,6 +490,7 @@ mod tests {
             "/api/channels/line/webhook",
             "/api/channels/zalo/webhook",
             "/api/routines/webhook/abc123",
+            "/api/mcp/oauth/callback",
         ];
         for p in open {
             assert!(auth_exempt_path(p), "{p} must be auth-exempt");
@@ -498,6 +505,12 @@ mod tests {
             "/api/connectors/gmail/oauth/config",
             "/api/channels/messenger/oauth/start",
             "/api/connectors/gmail/oauth/callback/extra",
+            // MCP OAuth: only the callback is ingress; the flow
+            // starter and the client-credential paste are owner
+            // routes and stay gated.
+            "/api/mcp/oauth/url",
+            "/api/mcp/oauth/client",
+            "/api/mcp/oauth/callback/extra",
             "/api/channels",
             "/not-an-api/route",
         ];
