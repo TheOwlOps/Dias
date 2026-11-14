@@ -2062,6 +2062,21 @@
       "status": "상태: {status}",
       "stop": "중지",
       "report": "종료 보고서"
+    },
+    "usage": {
+      "title": "사용량",
+      "windowToday": "오늘",
+      "window7d": "7일",
+      "window30d": "30일",
+      "turns": "턴",
+      "input": "입력",
+      "output": "출력",
+      "cacheRead": "캐시 읽기",
+      "estCost": "예상 비용",
+      "estimateNote": "공개 정가 기준 추정치이며 청구서가 아닙니다.",
+      "priceUnknown": "가격 없음",
+      "empty": "이 기간에 이 봇의 사용 기록이 아직 없습니다.",
+      "perModel": "모델별"
     }
   },
   "onboarding": {

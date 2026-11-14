@@ -2062,6 +2062,21 @@
       "status": "Trạng thái: {status}",
       "stop": "Dừng",
       "report": "Báo cáo cuối lượt"
+    },
+    "usage": {
+      "title": "Mức dùng",
+      "windowToday": "Hôm nay",
+      "window7d": "7 ngày",
+      "window30d": "30 ngày",
+      "turns": "Lượt",
+      "input": "Đầu vào",
+      "output": "Đầu ra",
+      "cacheRead": "Đọc cache",
+      "estCost": "Chi phí ước tính",
+      "estimateNote": "Ước tính theo giá niêm yết công khai — không phải hoá đơn.",
+      "priceUnknown": "chưa có giá",
+      "empty": "Bot này chưa có lượt dùng nào được ghi trong khoảng này.",
+      "perModel": "Theo model"
     }
   },
   "onboarding": {

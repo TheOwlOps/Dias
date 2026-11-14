@@ -2062,6 +2062,21 @@
       "status": "状態: {status}",
       "stop": "停止",
       "report": "終了レポート"
+    },
+    "usage": {
+      "title": "使用量",
+      "windowToday": "今日",
+      "window7d": "7日間",
+      "window30d": "30日間",
+      "turns": "ターン",
+      "input": "入力",
+      "output": "出力",
+      "cacheRead": "キャッシュ読取",
+      "estCost": "推定コスト",
+      "estimateNote": "公開リスト価格による推定です。請求額ではありません。",
+      "priceUnknown": "価格不明",
+      "empty": "この期間にこのボットの使用記録はまだありません。",
+      "perModel": "モデル別"
     }
   },
   "onboarding": {

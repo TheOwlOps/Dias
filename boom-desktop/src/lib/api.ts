@@ -3653,6 +3653,92 @@ export function getBotGoalRunner(botId: string): Promise<GoalRunnerView> {
   return getJson(`/api/bots/${encodeURIComponent(botId)}/goal-runner`, parseGoalRunnerView);
 }
 
+// ---------------------------------------------------------------------------
+// Per-bot usage (Q1): GET /api/usage/bot — the same ledger aggregation
+// the bot's own my_usage tool reads, so the owner's per-bot view and
+// the bot's self-view never drift apart.
+// ---------------------------------------------------------------------------
+
+export type BotUsageWindow = "today" | "7d" | "30d";
+
+export interface BotModelUsage {
+  provider: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  turns: number;
+  /** 0..1 — share of prompt tokens served from the prompt cache. */
+  cache_read_share: number;
+  /** Null when the model has no known price — never a guess. */
+  cost_usd: number | null;
+}
+
+export interface BotUsageDetail {
+  bot_id: string;
+  bot_name: string | null;
+  window: string;
+  since: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  turns: number;
+  cache_read_share: number;
+  /** Null unless every model row is priced (or the window is empty). */
+  total_cost_usd: number | null;
+  /** Always true server-side: list-price estimates, not a bill. */
+  cost_is_estimate: boolean;
+  by_model: BotModelUsage[];
+  pricing_as_of: number | null;
+}
+
+function parseBotModelUsage(v: unknown): BotModelUsage | null {
+  if (!isRecord(v)) return null;
+  return {
+    provider: typeof v.provider === "string" ? v.provider : "",
+    model: typeof v.model === "string" ? v.model : "",
+    input_tokens: typeof v.input_tokens === "number" ? v.input_tokens : 0,
+    output_tokens: typeof v.output_tokens === "number" ? v.output_tokens : 0,
+    cache_read_tokens: typeof v.cache_read_tokens === "number" ? v.cache_read_tokens : 0,
+    cache_write_tokens: typeof v.cache_write_tokens === "number" ? v.cache_write_tokens : 0,
+    turns: typeof v.turns === "number" ? v.turns : 0,
+    cache_read_share: typeof v.cache_read_share === "number" ? v.cache_read_share : 0,
+    cost_usd: typeof v.cost_usd === "number" ? v.cost_usd : null,
+  };
+}
+
+export function parseBotUsageDetail(v: unknown): BotUsageDetail {
+  if (!isRecord(v)) throw new Error("malformed response: /api/usage/bot");
+  return {
+    bot_id: typeof v.bot_id === "string" ? v.bot_id : "",
+    bot_name: typeof v.bot_name === "string" ? v.bot_name : null,
+    window: typeof v.window === "string" ? v.window : "7d",
+    since: typeof v.since === "number" ? v.since : 0,
+    input_tokens: typeof v.input_tokens === "number" ? v.input_tokens : 0,
+    output_tokens: typeof v.output_tokens === "number" ? v.output_tokens : 0,
+    cache_read_tokens: typeof v.cache_read_tokens === "number" ? v.cache_read_tokens : 0,
+    cache_write_tokens: typeof v.cache_write_tokens === "number" ? v.cache_write_tokens : 0,
+    turns: typeof v.turns === "number" ? v.turns : 0,
+    cache_read_share: typeof v.cache_read_share === "number" ? v.cache_read_share : 0,
+    total_cost_usd: typeof v.total_cost_usd === "number" ? v.total_cost_usd : null,
+    cost_is_estimate: v.cost_is_estimate === true,
+    by_model: (Array.isArray(v.by_model) ? v.by_model : [])
+      .map(parseBotModelUsage)
+      .filter((m): m is BotModelUsage => m !== null),
+    pricing_as_of: typeof v.pricing_as_of === "number" ? v.pricing_as_of : null,
+  };
+}
+
+/** GET /api/usage/bot?bot_id=..&window=.. — one bot's usage detail. */
+export function getBotUsage(botId: string, window: BotUsageWindow): Promise<BotUsageDetail> {
+  return getJson(
+    `/api/usage/bot?bot_id=${encodeURIComponent(botId)}&window=${window}`,
+    parseBotUsageDetail,
+  );
+}
+
 /** A partial Goal Runner config update; absent fields keep their values. */
 export interface GoalRunnerPatch {
   enabled?: boolean;

@@ -2062,6 +2062,21 @@
       "status": "Statut : {status}",
       "stop": "Arrêter",
       "report": "Rapport de fin"
+    },
+    "usage": {
+      "title": "Utilisation",
+      "windowToday": "Aujourd'hui",
+      "window7d": "7 jours",
+      "window30d": "30 jours",
+      "turns": "Tours",
+      "input": "Entrée",
+      "output": "Sortie",
+      "cacheRead": "Lecture du cache",
+      "estCost": "Coût est.",
+      "estimateNote": "Estimation d'après les prix publics — pas une facture.",
+      "priceUnknown": "prix inconnu",
+      "empty": "Aucun usage enregistré pour ce bot sur cette période.",
+      "perModel": "Par modèle"
     }
   },
   "onboarding": {

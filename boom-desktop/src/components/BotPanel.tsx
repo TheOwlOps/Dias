@@ -40,6 +40,7 @@ import { formatReadableUrl, tierLocaleKey } from "../lib/browserDisplay";
 import BotMarketplaceCard from "./BotMarketplaceCard";
 import { BotInitiative } from "./BotInitiative";
 import { BotGoalPanel } from "./BotGoalPanel";
+import { BotUsageSection } from "./BotUsageSection";
 import ShareTemplateDialog from "./ShareTemplateDialog";
 import { BrowserViewPanel, type BrowserViewMode } from "./BrowserViewPanel";
 import { BotAvatar } from "./BotAvatar";
@@ -3059,6 +3060,10 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
                 whose failures feed the suggestions. */}
             <BotInitiative botId={bot.id} initialOverride={bot.initiative_enabled ?? null} />
             <BotGoalPanel botId={bot.id} />
+
+            {/* Q1: the bot's own usage — same ledger its my_usage
+                tool reads; per-bot detail lives with the bot. */}
+            <BotUsageSection botId={bot.id} />
 
             {/* Marketplace Đường A W5: provenance / withdrawal /
                 update card — renders only for catalog installs. */}

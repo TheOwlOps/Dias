@@ -2062,6 +2062,21 @@
       "status": "状态：{status}",
       "stop": "停止",
       "report": "运行结束报告"
+    },
+    "usage": {
+      "title": "用量",
+      "windowToday": "今天",
+      "window7d": "7 天",
+      "window30d": "30 天",
+      "turns": "轮次",
+      "input": "输入",
+      "output": "输出",
+      "cacheRead": "缓存读取",
+      "estCost": "预估费用",
+      "estimateNote": "按公开标价估算,不是账单。",
+      "priceUnknown": "无价格",
+      "empty": "该时段内尚无此机器人的用量记录。",
+      "perModel": "按模型"
     }
   },
   "onboarding": {

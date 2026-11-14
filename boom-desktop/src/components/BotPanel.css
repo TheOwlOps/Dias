@@ -1677,3 +1677,142 @@
 .botpanel-goal-steps li {
   margin: 3px 0;
 }
+
+/* ---- Usage section (Q1): window switch, totals, cache bar, models ---- */
+
+.botpanel-usage-windows {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.botpanel-usage-window {
+  padding: 4px 10px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--text-2);
+  font-size: var(--text-caption-size);
+  cursor: pointer;
+}
+
+.botpanel-usage-window.active {
+  background: var(--surface-3);
+  color: var(--text);
+  box-shadow: none;
+}
+
+.botpanel-usage-empty {
+  margin: 2px 0;
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+}
+
+.botpanel-usage-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.botpanel-usage-stat-value {
+  font-size: var(--text-subhead-size);
+  color: var(--text);
+}
+
+.botpanel-usage-stat-label {
+  font-size: var(--text-micro-size);
+  color: var(--text-2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.botpanel-usage-cache {
+  margin-top: 12px;
+}
+
+.botpanel-usage-cache-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.botpanel-usage-cache-value {
+  font-size: var(--text-caption-size);
+  color: var(--text);
+}
+
+.botpanel-usage-bar {
+  margin-top: 6px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.botpanel-usage-bar-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--text-2);
+  transform-origin: left center;
+  transition: transform 0.3s ease;
+}
+
+.botpanel-usage-cost {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-top: 12px;
+}
+
+.botpanel-usage-cost-value {
+  font-size: var(--text-subhead-size);
+  color: var(--text);
+}
+
+.botpanel-usage-note {
+  margin: 4px 0 0;
+  font-size: var(--text-micro-size);
+  color: var(--text-2);
+}
+
+.botpanel-usage-models {
+  margin-top: 12px;
+}
+
+.botpanel-usage-model {
+  padding: 8px 0 2px;
+  margin-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.botpanel-usage-model-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.botpanel-usage-model-name {
+  font-size: var(--text-caption-size);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.botpanel-usage-model-provider {
+  color: var(--text-2);
+}
+
+.botpanel-usage-model-cost {
+  font-size: var(--text-caption-size);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.botpanel-usage-model-sub {
+  margin-top: 2px;
+  font-size: var(--text-micro-size);
+  color: var(--text-2);
+}
