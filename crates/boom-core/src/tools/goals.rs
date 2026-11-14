@@ -99,6 +99,21 @@ fn save_all_at(path: &Path, data: &GoalFile) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// Serializes every load→mutate→save cycle on the goals store
+/// (store-race audit V2). `goals.json` is ONE global file keyed by
+/// bot_id; a Goal Runner continuation for bot A, an owner turn of
+/// bot B, and the owner clicking pause/notes in the Goal panel are
+/// concurrent writers on it, and unlocked writers each load the
+/// same snapshot — the last save silently drops another bot's goal
+/// or progress record. Every mutator below takes the guard for its
+/// whole read-modify-write; mutators never call each other, so a
+/// plain Mutex cannot deadlock here.
+static STORE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn store_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 static GOAL_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn now_secs() -> i64 {
@@ -178,6 +193,7 @@ pub(crate) fn set_goal_at(
         .take(MAX_GOAL_DETAIL_CHARS)
         .collect();
     let steps = normalize_step_texts(step_texts)?;
+    let _guard = store_write_lock();
     let mut all = load_all_at(path);
     let goals = all.entry(bot_id.to_string()).or_default();
     if let Some(active) = goals.iter().find(|g| g.status == "active") {
@@ -266,6 +282,7 @@ pub(crate) fn progress_at(
                 .to_string(),
         ));
     }
+    let _guard = store_write_lock();
     let mut all = load_all_at(path);
     let goals = all.entry(bot_id.to_string()).or_default();
     let Some(goal) = goals.iter_mut().find(|g| g.status == "active") else {
@@ -431,6 +448,7 @@ pub(crate) fn set_goal_paused_at(
     bot_id: &str,
     paused: bool,
 ) -> Result<BotGoal, ToolError> {
+    let _guard = store_write_lock();
     let mut all = load_all_at(path);
     let goals = all.entry(bot_id.to_string()).or_default();
     if !paused {
@@ -456,6 +474,7 @@ pub(crate) fn set_goal_paused_at(
 /// `dropped` status the tool path uses, so the record stays in
 /// history with its steps and notes.
 pub(crate) fn drop_goal_at(path: &Path, bot_id: &str) -> Result<BotGoal, ToolError> {
+    let _guard = store_write_lock();
     let mut all = load_all_at(path);
     let goals = all.entry(bot_id.to_string()).or_default();
     let Some(goal) = live_goal_mut(goals) else {
@@ -476,6 +495,7 @@ pub(crate) fn set_goal_notes_at(
     bot_id: &str,
     notes: &[String],
 ) -> Result<BotGoal, ToolError> {
+    let _guard = store_write_lock();
     let mut all = load_all_at(path);
     let goals = all.entry(bot_id.to_string()).or_default();
     let Some(goal) = live_goal_mut(goals) else {

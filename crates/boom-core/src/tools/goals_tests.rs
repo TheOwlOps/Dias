@@ -469,3 +469,36 @@ fn owner_notes_are_capped_like_tool_notes() {
     assert_eq!(goal.notes[0].text, "real");
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn concurrent_set_goal_never_loses_bots() {
+    // Store-race repro (audit V2): goals.json is ONE global file
+    // keyed by bot_id, mutated by unlocked load→mutate→save. A
+    // Goal Runner continuation for bot A ∥ an owner turn of bot B
+    // (different keys, same file) still drops one bot's goal when
+    // the saves interleave. Distinct bot ids AND distinct titles
+    // per writer so no dedupe/merge path can mask the race.
+    let path = temp_path("concurrent-set");
+    let _ = std::fs::remove_file(&path);
+    const THREADS: usize = 16;
+    std::thread::scope(|scope| {
+        for t in 0..THREADS {
+            let path = &path;
+            scope.spawn(move || {
+                set_goal_at(
+                    path,
+                    &format!("bot_race_{t}"),
+                    &format!("goal{t}alpha objective word{t}bravo marker{t}charlie"),
+                    "",
+                    &texts(&[&format!("step{t}delta unique{t}echo")]),
+                )
+                .unwrap();
+            });
+        }
+    });
+    for t in 0..THREADS {
+        let goals = goals_at(&path, &format!("bot_race_{t}"));
+        assert_eq!(goals.len(), 1, "bot_race_{t}'s goal must persist");
+    }
+    let _ = std::fs::remove_file(&path);
+}
