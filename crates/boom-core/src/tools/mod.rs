@@ -13,6 +13,7 @@ use serde_json::Value;
 
 pub mod adaptive;
 pub mod browser;
+pub mod challenge_help;
 pub mod channels;
 pub mod data;
 pub mod discovery;
