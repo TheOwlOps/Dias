@@ -436,11 +436,21 @@ impl ToolDeck {
 
 /// First line of a description, whitespace-collapsed, capped for the
 /// index (the full text is one search away).
+/// Cap for one index line's description text. The index rides in
+/// EVERY step's system prompt (191-tool production catalog: 174
+/// lines); the 2026-11-15 group-diet measurement put the block at
+/// 26,723 chars with the old 140-char cap, the single largest
+/// block in a group turn's input. 110 chars still carries the
+/// verb + object a `search_tools` match needs — the tool NAME is
+/// the primary findability signal — and trims ~4k chars (~1k
+/// tokens) from every step of every turn.
+const INDEX_DESC_CHARS: usize = 110;
+
 fn one_line(description: &str) -> String {
     let first = description.lines().next().unwrap_or("");
     let collapsed = first.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() > 140 {
-        let mut out: String = collapsed.chars().take(140).collect();
+    if collapsed.chars().count() > INDEX_DESC_CHARS {
+        let mut out: String = collapsed.chars().take(INDEX_DESC_CHARS).collect();
         out.push('\u{2026}');
         out
     } else {
@@ -451,6 +461,23 @@ fn one_line(description: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_line_caps_index_descriptions_at_the_diet_cap() {
+        // The cap is a measured budget (see INDEX_DESC_CHARS): a
+        // long description truncates to exactly the cap + ellipsis,
+        // a short one rides verbatim, and only the first line is
+        // used with whitespace collapsed.
+        let long = "x".repeat(300);
+        let out = one_line(&long);
+        assert_eq!(out.chars().count(), INDEX_DESC_CHARS + 1);
+        assert!(out.ends_with('\u{2026}'));
+        assert_eq!(one_line("Short and sweet"), "Short and sweet");
+        assert_eq!(
+            one_line("First  line\nsecond line is dropped"),
+            "First line"
+        );
+    }
 
     fn ts(name: &str, description: &str) -> ToolSchema {
         ToolSchema {
@@ -773,3 +800,4 @@ mod tests {
         assert!(after_total < before_total);
     }
 }
+
