@@ -134,7 +134,10 @@ const CONNECTIONS_STRIP_MAX_MARKS = 5;
  * Connected-services status for the footer Connections entry.
  * Fetches on mount, refetches when the dialog closes (connects and
  * disconnects happen in there), and polls slowly while the window
- * is visible. Best-effort: failures keep the previous status.
+ * is visible. Best-effort: a rejected status read degrades to the
+ * empty state instead of surfacing as an unhandled rejection (the
+ * legs inside fetchConnectionStatus catch their own failures, but
+ * its post-Promise.all mapping is not protected).
  */
 function useConnectionStatus(connectionsOpen?: boolean): ConnectionStatus | null {
   const [status, setStatus] = useState<ConnectionStatus | null>(null);
@@ -142,9 +145,13 @@ function useConnectionStatus(connectionsOpen?: boolean): ConnectionStatus | null
   useEffect(() => {
     let cancelled = false;
     const load = () => {
-      void fetchConnectionStatus().then((s) => {
-        if (!cancelled) setStatus(s);
-      });
+      void fetchConnectionStatus()
+        .then((s) => {
+          if (!cancelled) setStatus(s);
+        })
+        .catch(() => {
+          if (!cancelled) setStatus(null);
+        });
     };
     load();
     const id = setInterval(() => {
@@ -157,7 +164,9 @@ function useConnectionStatus(connectionsOpen?: boolean): ConnectionStatus | null
   }, []);
   useEffect(() => {
     if (wasOpenRef.current && !connectionsOpen) {
-      void fetchConnectionStatus().then((s) => setStatus(s));
+      void fetchConnectionStatus()
+        .then((s) => setStatus(s))
+        .catch(() => setStatus(null));
     }
     wasOpenRef.current = !!connectionsOpen;
   }, [connectionsOpen]);
