@@ -12,7 +12,13 @@
 //   shape   -> engine silhouette radii (BLOUB_SHAPE_FR)
 //   face    -> engine expression on the idle state (BLOUB_FACE_FR),
 //              the bot's resting personality
-//   status  -> the live work phase. Motion is FULLY AUTOMATIC
+//   status  -> the live work phase, and (Rogue port, 2026-11-14)
+//              its borrowed FACE from CHAT_PHASE_EXPRESSIONS:
+//              thinking wears penseur, working determine,
+//              streaming attentif, listening curieux, speaking and
+//              happy heureux, blocked degoute — while presence
+//              phases wear the bot's own resting face (see
+//              effectiveAvatarExpression). Motion is FULLY AUTOMATIC
 //              and RANDOMISED (Son, 2026-10-26): there is no
 //              avatar picker and no fixed animation sequence —
 //              each phase draws states at random from its own
@@ -53,6 +59,10 @@ import {
   ACCESSORY_IDS as BLOUB_ACCESSORY_IDS,
   type AccessoryId as BloubAccessoryId,
 } from "./bloub/accessories";
+import {
+  chatPhaseExpression,
+  type ChatPhase,
+} from "./bloub/chatPhases";
 import "./BotAvatar.css";
 
 export type BotAvatarStatus =
@@ -294,6 +304,40 @@ function bloubRadii(shape: BotAvatarShape): number[] | null {
 
 function bloubExpression(face: BotAvatarFace): BloubExpression | null {
   return BLOUB_EXPRESSION_BY_ID.get(BLOUB_FACE_FR[face]) ?? null;
+}
+
+/** Boom status -> Rogue chat phase, for the phase-face layer
+ *  (CHAT_PHASE_EXPRESSIONS, ported from Rogue affdee0): while a
+ *  work phase holds, the bot BORROWS the phase's face; presence
+ *  phases (idle / online / waiting / offline) borrow nothing and
+ *  keep the bot's own resting face. Boom has no separate
+ *  "celebrating" or "sleeping" status — its happy status takes
+ *  the happy row, its offline keeps the bot's own face (the
+ *  sleep STATE still plays; only the face is unborrowed). */
+const STATUS_PHASE: Record<BotAvatarStatus, ChatPhase> = {
+  idle: "idle",
+  online: "idle",
+  waiting: "idle",
+  offline: "offline",
+  thinking: "thinking",
+  working: "working",
+  streaming: "typing",
+  listening: "listening",
+  speaking: "speaking",
+  happy: "happy",
+  blocked: "error",
+};
+
+/** The expression a bot wears right now: the phase's borrowed
+ *  face while a work phase holds, otherwise ITS OWN resting face
+ *  from its stored look — never a global default, never another
+ *  bot's. Borrow-and-return is just this function re-evaluating
+ *  when the status changes. */
+export function effectiveAvatarExpression(
+  look: AvatarLook,
+  status: BotAvatarStatus,
+): BloubExpression | null {
+  return chatPhaseExpression(STATUS_PHASE[status]) ?? bloubExpression(look.face);
 }
 
 
@@ -653,7 +697,7 @@ export const BotAvatar = memo(function BotAvatar({
           size={size}
           state={bloubState}
           shapeRadii={bloubRadii(look.shape)}
-          expression={bloubExpression(look.face)}
+          expression={effectiveAvatarExpression(look, status)}
           accessory={look.accessory}
           frozenAt={frozenAt}
           followGaze={follow}

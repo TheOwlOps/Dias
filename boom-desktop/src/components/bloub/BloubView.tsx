@@ -263,6 +263,22 @@ export const BloubView = memo(function BloubView({
     engineRef.current!.setState(state, clockRef.current);
   }, [state, frozen]);
 
+  /* Expression changes drive the engine the same way: a chat
+     phase borrows a face and hands it back (BotAvatar resolves
+     phase-face ?? the bot's own resting face), so the prop is a
+     live input, not a birth property. The engine morphs from the
+     current clock; on baseFace states the new face shows, on
+     animation states it waits — upstream semantics. */
+  const firstExpression = useRef(true);
+  useEffect(() => {
+    if (frozen) return;
+    if (firstExpression.current) {
+      firstExpression.current = false;
+      return;
+    }
+    engineRef.current!.setExpression(expression ?? null, clockRef.current);
+  }, [expression, frozen]);
+
   /* Pointer gaze (heroes only; engine ignores it off baseFace). */
   useEffect(() => {
     if (frozen || !followGaze) return;
