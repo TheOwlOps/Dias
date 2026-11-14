@@ -1581,13 +1581,23 @@ impl GroupDmExecutor {
         // Multilingual: reply in the task's language.
         let lang = crate::server::language::resolve_language(task, None);
         let lang_rule = crate::server::language::language_directive(lang.as_deref());
+        // A group DM is attributed to its group in the recipient's
+        // prompt: the recipient may sit in several groups, and the
+        // prompt itself must say which group's work this is.
+        let dm_group_name = dm_group_id.as_ref().and_then(|gid| {
+            self.state
+                .storage
+                .get_bot_group(gid)
+                .map(|g| g.name)
+        });
         let prompt = format!(
             "{}\n\n{}",
             dm_recipient_prompt(
                 &ctx.from_bot_name,
                 task.trim(),
                 &context_capped,
-                dm_depth
+                dm_depth,
+                dm_group_name.as_deref(),
             ),
             lang_rule,
         );

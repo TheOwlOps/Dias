@@ -399,19 +399,34 @@ pub fn check_cold_dm_caps(sent_today: i64, pair_today: i64) -> Result<(), String
 
 /// System prompt for the bot RECEIVING a DM. Strict and narrow: do the
 /// task, be concise, reply to the sender (not the user), never invent.
+///
+/// `group_name` attributes the exchange when the DM belongs to a
+/// group both bots share: a bot can sit in several groups, and the
+/// prompt — not just the session it happens to run in — must say
+/// which group's work this is and where the reply goes back to.
 pub fn dm_recipient_prompt(
     from_bot_name: &str,
     task: &str,
     context: &str,
     depth: u8,
+    group_name: Option<&str>,
 ) -> String {
     let context_block = if context.trim().is_empty() {
         "(no extra context)".to_string()
     } else {
         context.trim().to_string()
     };
+    let origin_line = match group_name {
+        Some(g) => format!(
+            "Đây là tin nhắn RIÊNG từ bot \"{from_bot_name}\" trong group \"{g}\" (không phải từ user).\n\
+             Việc này thuộc công việc của group \"{g}\" — trả lời của bạn quay về cho {from_bot_name} để họ tổng hợp cho group."
+        ),
+        None => format!(
+            "Đây là tin nhắn RIÊNG từ bot \"{from_bot_name}\" (không phải từ user)."
+        ),
+    };
     format!(
-        "Đây là tin nhắn RIÊNG từ bot \"{from_bot_name}\" (không phải từ user).\n\
+        "{origin_line}\n\
          {from_bot_name} cần bạn: {task}\n\
          Bối cảnh: {context_block}\n\
          ---\n\
@@ -585,16 +600,36 @@ mod tests {
 
     #[test]
     fn recipient_prompt_has_strict_rules() {
-        let p = dm_recipient_prompt("Coder", "Write the parser", "some ctx", 1);
+        let p = dm_recipient_prompt("Coder", "Write the parser", "some ctx", 1, None);
         assert!(p.contains("RIÊNG"));
         assert!(p.contains("Coder"));
         assert!(p.contains("Write the parser"));
         assert!(p.contains("NGẮN GỌN"));
         assert!(p.contains("KHÔNG chat với user"));
         assert!(p.contains("đừng bịa"));
+        // No group attribution on a global DM.
+        assert!(!p.contains("trong group"));
         // At max depth the prompt forbids further DMs.
-        let p3 = dm_recipient_prompt("Coder", "Write the parser", "", MAX_DM_DEPTH);
+        let p3 = dm_recipient_prompt("Coder", "Write the parser", "", MAX_DM_DEPTH, None);
         assert!(p3.contains("KHÔNG được DM tiếp"));
+    }
+
+    #[test]
+    fn recipient_prompt_names_the_group_for_group_dms() {
+        // A bot in several groups must be told WHICH group's work a
+        // group DM belongs to, and that its reply returns to the
+        // sender for synthesis into that group.
+        let p = dm_recipient_prompt(
+            "Coder",
+            "Write the parser",
+            "",
+            1,
+            Some("Launch Team"),
+        );
+        assert!(p.contains("trong group \"Launch Team\""));
+        assert!(p.contains("tổng hợp cho group"));
+        assert!(p.contains("Coder"));
+        assert!(p.contains("Write the parser"));
     }
 
     #[test]
