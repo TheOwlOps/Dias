@@ -11,6 +11,9 @@ import { POSES, SEQUENCE, STATES } from './states'
  * (14 etats, 8 formes, 16 expressions, 12 couleurs). Ces tests verrouillent
  * les comptes et la sante de rendu des nouveaux etats : chemin fini, corps
  * dans le viewBox, decor borne — aux memes dates que le reste du depot.
+ *
+ * Synchro 2026-11-14 (port Rogue) : les packs de visages 2 + 3 ajoutent
+ * 24 expressions (catalogue : 52), donc 124 ajouts au total.
  */
 
 const NOUVEAUX_ETATS = SEQUENCE.filter(
@@ -22,16 +25,16 @@ const NOUVEAUX_ETATS = SEQUENCE.filter(
 )
 
 describe('comptes du pack', () => {
-  it('ajoute exactement 100 entrees aux catalogues', () => {
+  it('ajoute exactement 124 entrees aux catalogues', () => {
     expect(NOUVEAUX_ETATS).toHaveLength(52)
     expect(STATES).toHaveLength(67) // 66 du catalogue + `swirl`, la transition
     expect(SEQUENCE).toHaveLength(66)
     expect(SHAPES).toHaveLength(20)
-    expect(EXPRESSIONS).toHaveLength(28)
+    expect(EXPRESSIONS).toHaveLength(52)
     expect(COLORS).toHaveLength(36)
     expect(
       NOUVEAUX_ETATS.length + (SHAPES.length - 8) + (EXPRESSIONS.length - 16) + (COLORS.length - 12)
-    ).toBe(100)
+    ).toBe(124)
   })
 
   it('donne a chaque nouvel etat une pose de vignette lisible', () => {
