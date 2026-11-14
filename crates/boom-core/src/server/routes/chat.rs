@@ -1830,7 +1830,7 @@ mod tests {
         // memory gained a fact, the goal advanced, the minute rolled.
         let turn1 = compose_system_prompt(&sample_sections());
         let mut s2 = sample_sections();
-        s2.memory = "MEMORY-V2 (a fact was saved)".to_string();
+        s2.memory = "UPDATED MEMORY (a fact was saved)".to_string();
         s2.goal = Some("GOAL-V2 (a step completed)".to_string());
         s2.now_line =
             "CURRENT LOCAL DATE AND TIME (stated fresh for this turn): Monday, 10:01".to_string();
@@ -1943,8 +1943,17 @@ mod tests {
                     || prompt.contains(&now_line_at(after)),
                 "turn context must state the current local date/time, got: {prompt}"
             );
-            // The policy still closes the prompt, after the time line.
-            assert!(prompt.ends_with(SHARED_TURN_POLICY), "got: {prompt}");
+            // Cache order (2026-11-14): the constant policy sits in the
+            // stable region near the top; the per-minute time line
+            // closes the prompt.
+            let policy_at = prompt.find(SHARED_TURN_POLICY).expect("policy present");
+            let time_at = prompt.rfind("CURRENT LOCAL DATE AND TIME").expect("time line present");
+            assert!(policy_at < time_at, "policy must precede the time line, got: {prompt}");
+            assert!(
+                prompt.trim_end().ends_with(&now_line_at(before))
+                    || prompt.trim_end().ends_with(&now_line_at(after)),
+                "the time line must close the prompt, got: {prompt}"
+            );
         }
     }
 
