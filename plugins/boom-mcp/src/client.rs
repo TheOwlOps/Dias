@@ -368,6 +368,27 @@ pub struct McpServerStatus {
     /// (server paused until [`McpManager::approve_server`]) or
     /// `"unapproved"` (in config but never connected).
     pub approval_state: String,
+    /// OAuth connection state for hosted remote servers (see
+    /// [`McpAuthStatus`]). `None` — field omitted — for every server
+    /// OAuth does not apply to, so their serialized shape is
+    /// byte-identical to before this feature.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth: Option<McpAuthStatus>,
+}
+
+/// OAuth state of one hosted remote server, for the Connections
+/// UI. Carries no secret material — only what the owner must do
+/// next (`state`) and whether a client identity exists at all.
+#[derive(Clone, Debug, Serialize)]
+pub struct McpAuthStatus {
+    /// Always `"oauth"` (the only remote-auth kind that exists).
+    pub kind: String,
+    /// `"connected"` | `"needs_connect"` | `"needs_reconnect"` |
+    /// `"needs_client"` (see [`crate::oauth::ServerAuthState`]).
+    pub state: String,
+    /// A client identity is stored (dynamically registered by
+    /// Boom, or pasted by the owner from their vendor app).
+    pub client_configured: bool,
 }
 
 /// Maximum length of a Boom tool name (SEP-986: tool names are
@@ -383,6 +404,38 @@ fn sha256_hex(data: &str) -> String {
     let mut hasher = sha2::Sha256::new();
     hasher.update(data.as_bytes());
     format!("{:x}", hasher.finalize())
+}
+
+/// Does this server's stored config carry an explicit
+/// `Authorization` header (the pasted-PAT path, e.g. the GitHub
+/// catalog entry)? Such servers never enter the OAuth flow: their
+/// credential is owner-managed in the config itself.
+fn has_static_authorization(cfg: &McpServerConfig) -> bool {
+    cfg.headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("authorization"))
+}
+
+/// The one actionable sentence a hosted server's OAuth state maps
+/// to on the status surface (the desktop renders its own localized
+/// text from the state; this is the API/log wording). No vendor
+/// error dumps, no token material — what happened + what to do.
+fn oauth_friendly_error(name: &str, state: crate::oauth::ServerAuthState) -> String {
+    use crate::oauth::ServerAuthState as S;
+    match state {
+        S::NeedsConnect => format!(
+            "mcp: server '{name}' is waiting for its vendor sign-in — \
+             open Connections → MCP servers and choose Connect"
+        ),
+        S::NeedsReconnect => format!(
+            "mcp: server '{name}': the saved vendor sign-in was rejected or has expired — \
+             open Connections → MCP servers and choose Reconnect"
+        ),
+        S::NeedsClient => format!(
+            "mcp: server '{name}' needs a client app registered with the vendor first — \
+             open Connections → MCP servers and add the client credentials"
+        ),
+    }
 }
 
 /// `mcp_<server>_<tool>`, lowercased, non-alphanumerics → `_`.
@@ -2720,6 +2773,16 @@ pub struct McpManager {
     /// state and approval diffs are derived from
     /// `approvals` × `last_seen`.
     last_seen: RwLock<HashMap<String, LastSeen>>,
+    /// OAuth token store (`mcp_oauth.json` next to the config).
+    /// Tokens are resolved from here at connect time and NEVER
+    /// written into the persisted server config (see
+    /// [`crate::oauth`]).
+    oauth: crate::oauth::OAuthStore,
+    /// Per-server OAuth requirement recorded by connect-failure
+    /// classification (memory only; the durable truth is the
+    /// store — a server with stored tokens reports `connected`
+    /// from the store alone).
+    auth_state: RwLock<HashMap<String, crate::oauth::ServerAuthState>>,
 }
 
 /// Path of the approvals file: same directory as the MCP config.
@@ -2733,7 +2796,7 @@ pub struct McpManager {
 /// persist) — a truncate-write torn by a crash must never corrupt
 /// either file: a torn approvals file loads as "no baselines", which
 /// silently re-grandfathers every MCP server.
-fn atomic_write_0600(path: &Path, text: &str) -> Result<(), McpError> {
+pub(crate) fn atomic_write_0600(path: &Path, text: &str) -> Result<(), McpError> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| {
@@ -2891,6 +2954,7 @@ impl McpManager {
         } else {
             None
         };
+        let oauth_store = crate::oauth::OAuthStore::for_config_path(&path);
         let mgr = Arc::new(Self {
             config_path: path,
             approvals_path,
@@ -2905,6 +2969,8 @@ impl McpManager {
             era_cache: RwLock::new(HashMap::new()),
             approvals: RwLock::new(approvals),
             last_seen: RwLock::new(HashMap::new()),
+            oauth: oauth_store,
+            auth_state: RwLock::new(HashMap::new()),
         });
         if let Some(snapshot) = &migrated_snapshot {
             if let Err(e) = mgr.persist_approvals(snapshot) {
@@ -3316,12 +3382,23 @@ impl McpManager {
     /// other server is untouched. Returns `false` when absent.
     pub async fn remove_server(self: &Arc<Self>, name: &str) -> Result<bool, McpError> {
         let mut cfg = self.config.read().await.clone();
-        if cfg.mcp_servers.remove(name).is_none() {
+        let removed = cfg.mcp_servers.remove(name);
+        if removed.is_none() {
             return Ok(false);
         }
         self.persist_config(&cfg)?;
         *self.config.write().await = cfg;
         self.stop_server(name).await;
+        // Removing the server also removes its OAuth connection:
+        // tokens for a server the owner deleted must not linger
+        // (a same-URL server re-added later starts from Connect,
+        // not from a dead grant).
+        if let Some(old) = removed {
+            if !old.url.is_empty() {
+                let _ = self.oauth.remove(&old.url);
+            }
+        }
+        self.auth_state.write().await.remove(name);
         Ok(true)
     }
 
@@ -3387,19 +3464,50 @@ impl McpManager {
         ) -> Result<ServerConnection, McpError> {
             connect_any(cfg, era_hint).await
         }
+        // OAuth (hosted remotes without a static Authorization
+        // header): connect with an effective config carrying the
+        // current access token from the OAuth store — refreshed
+        // first when expired. The stored config is never mutated
+        // (its canonical form feeds the approval hash; a rotating
+        // token must not change it).
+        let effective_cfg;
+        let connect_cfg: &McpServerConfig =
+            if cfg.is_remote() && !has_static_authorization(cfg) {
+                match self.oauth_effective_config(name, cfg).await {
+                    Some(eff) => {
+                        effective_cfg = eff;
+                        &effective_cfg
+                    }
+                    None => cfg,
+                }
+            } else {
+                cfg
+            };
         // The era cache's verdict rides the first attempt; if that
         // attempt fails, the retry drops the hint and re-probes —
         // a server replaced under the same name must not be stuck
         // with its predecessor's era.
         let hint = self.era_cache.read().await.get(name).cloned();
-        let started = match connect_once(cfg, hint.clone()).await {
+        let started = match connect_once(connect_cfg, hint.clone()).await {
             Ok(s) => Ok(s),
             Err(McpError::InvalidArgs(e)) => Err(McpError::InvalidArgs(e)),
-            Err(_) => connect_once(cfg, if hint.is_some() { None } else { hint }).await,
+            Err(_) => connect_once(connect_cfg, if hint.is_some() { None } else { hint }).await,
         };
-        let running = started.map_err(|e| {
-            McpError::Other(format!("mcp: server '{name}' failed to start: {e}"))
-        })?;
+        let running = match started {
+            Ok(r) => r,
+            Err(e) => {
+                // A hosted server failing to start is very often an
+                // OAuth wall, not a dead server: classify before the
+                // raw error reaches the UI (see
+                // [`Self::classify_connect_failure`]).
+                if let Some(friendly) = self.classify_connect_failure(name, cfg).await {
+                    return Err(McpError::Other(friendly));
+                }
+                return Err(McpError::Other(format!(
+                    "mcp: server '{name}' failed to start: {e}"
+                )));
+            }
+        };
         self.era_cache.write().await.insert(
             name.to_string(),
             (running.era(), running.server_capabilities()),
@@ -3419,6 +3527,200 @@ impl McpManager {
             }
         }
         Ok(arc)
+    }
+
+    /// The OAuth store (routes drive the connect flow through it).
+    pub fn oauth_store(&self) -> &crate::oauth::OAuthStore {
+        &self.oauth
+    }
+
+    /// Record (or clear, with `None`) a server's OAuth requirement,
+    /// e.g. after a completed connect flow.
+    pub async fn set_oauth_state(
+        &self,
+        name: &str,
+        state: Option<crate::oauth::ServerAuthState>,
+    ) {
+        let mut map = self.auth_state.write().await;
+        match state {
+            Some(s) => {
+                map.insert(name.to_string(), s);
+            }
+            None => {
+                map.remove(name);
+            }
+        }
+    }
+
+    /// Resolve the effective connect config for a hosted remote:
+    /// the stored config plus `Authorization: Bearer <token>` from
+    /// the OAuth store, refreshing first when the token is expired.
+    /// `None` when no usable token exists (the caller then connects
+    /// with the bare config and lets classification explain the
+    /// resulting 401).
+    async fn oauth_effective_config(
+        &self,
+        name: &str,
+        cfg: &McpServerConfig,
+    ) -> Option<McpServerConfig> {
+        let mut rec = self.oauth.get(&cfg.url)?;
+        rec.access_token.as_ref()?;
+        if !rec.access_token_usable() {
+            match self.oauth_refresh(name, &rec).await {
+                Some(fresh) => rec = fresh,
+                None => return None,
+            }
+        }
+        let token = rec.access_token.clone()?;
+        let mut eff = cfg.clone();
+        eff.headers
+            .insert("Authorization".to_string(), format!("Bearer {token}"));
+        Some(eff)
+    }
+
+    /// Refresh `rec`'s grant. Returns the updated record on
+    /// success; `None` when refresh is impossible (no refresh
+    /// token/client), the grant is dead (`invalid_grant` → tokens
+    /// cleared, state = needs_reconnect), or the AS call failed
+    /// transiently (tokens kept; the connect attempt's own result
+    /// decides what happens next).
+    async fn oauth_refresh(
+        &self,
+        name: &str,
+        rec: &crate::oauth::OAuthRecord,
+    ) -> Option<crate::oauth::OAuthRecord> {
+        let creds = rec.client.clone()?;
+        let refresh = rec.refresh_token.clone()?;
+        if rec.token_endpoint.is_empty() {
+            return None;
+        }
+        match crate::oauth::refresh_tokens(
+            &crate::oauth::http_client(),
+            &rec.token_endpoint,
+            &rec.resource,
+            &creds,
+            &refresh,
+        )
+        .await
+        {
+            Ok(set) => {
+                if self
+                    .oauth
+                    .apply_token_set(&rec.resource, &rec.issuer, &rec.token_endpoint, &set)
+                    .is_err()
+                {
+                    return None;
+                }
+                self.oauth.get(&rec.resource)
+            }
+            Err(crate::oauth::TokenError::InvalidGrant(_)) => {
+                let _ = self.oauth.clear_tokens(&rec.resource);
+                self.auth_state
+                    .write()
+                    .await
+                    .insert(name.to_string(), crate::oauth::ServerAuthState::NeedsReconnect);
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// Record a server's OAuth requirement and return the
+    /// actionable sentence for the status surface.
+    async fn note_auth_failure(
+        &self,
+        name: &str,
+        state: crate::oauth::ServerAuthState,
+    ) -> String {
+        self.auth_state
+            .write()
+            .await
+            .insert(name.to_string(), state);
+        oauth_friendly_error(name, state)
+    }
+
+    /// Classify a failed connect for a hosted remote: is this an
+    /// OAuth wall, and what must the owner do? Returns one
+    /// actionable sentence for the status surface when the server
+    /// is OAuth-protected; `None` leaves the raw error in place
+    /// (a genuinely unreachable/broken server keeps its honest
+    /// error). The verdict comes from a live discovery probe of
+    /// the resource — never from parsing the connect error string.
+    async fn classify_connect_failure(
+        &self,
+        name: &str,
+        cfg: &McpServerConfig,
+    ) -> Option<String> {
+        use crate::oauth::ServerAuthState as S;
+        if !cfg.is_remote() || has_static_authorization(cfg) {
+            return None;
+        }
+        let rec = self.oauth.get(&cfg.url);
+        let client_configured = rec.as_ref().and_then(|r| r.client.as_ref()).is_some();
+        let has_tokens = rec
+            .as_ref()
+            .and_then(|r| r.access_token.as_ref())
+            .is_some();
+        if has_tokens {
+            // Tokens were sent (or just refreshed) and the server
+            // still refused: the grant is no longer accepted.
+            return Some(self.note_auth_failure(name, S::NeedsReconnect).await);
+        }
+        if let Some(state) = self.auth_state.read().await.get(name).copied() {
+            return Some(oauth_friendly_error(name, state));
+        }
+        match crate::oauth::discover(&crate::oauth::http_client(), &cfg.url).await {
+            Ok(disc) => {
+                let state = if disc.registration_endpoint.is_none() && !client_configured {
+                    S::NeedsClient
+                } else {
+                    S::NeedsConnect
+                };
+                Some(self.note_auth_failure(name, state).await)
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// The `auth` field of [`McpServerStatus`] for one server:
+    /// `None` whenever OAuth does not apply (stdio, or a remote
+    /// with a static Authorization header — the pasted-PAT path).
+    fn auth_status_for(
+        &self,
+        name: &str,
+        cfg: &McpServerConfig,
+        running: bool,
+    ) -> Option<McpAuthStatus> {
+        if !cfg.is_remote() || has_static_authorization(cfg) {
+            return None;
+        }
+        let rec = self.oauth.get(&cfg.url);
+        let client_configured = rec.as_ref().and_then(|r| r.client.as_ref()).is_some();
+        let has_tokens = rec
+            .as_ref()
+            .and_then(|r| r.access_token.as_ref())
+            .is_some();
+        let state = if running && has_tokens {
+            "connected".to_string()
+        } else if let Ok(map) = self.auth_state.try_read() {
+            match map.get(name) {
+                Some(s) => s.as_str().to_string(),
+                None if has_tokens => "needs_reconnect".to_string(),
+                None if client_configured => "needs_connect".to_string(),
+                None => return None,
+            }
+        } else if has_tokens {
+            "needs_reconnect".to_string()
+        } else if client_configured {
+            "needs_connect".to_string()
+        } else {
+            return None;
+        };
+        Some(McpAuthStatus {
+            kind: "oauth".to_string(),
+            state,
+            client_configured,
+        })
     }
 
     /// Ensure `name` is running and build its tool defs from a fresh
@@ -4059,6 +4361,7 @@ impl McpManager {
                 }
             };
             let approval_state = self.approval_state_for(name).await;
+            let auth = self.auth_status_for(name, srv_cfg, running);
             out.push(McpServerStatus {
                 name: name.clone(),
                 command: srv_cfg.command.clone(),
@@ -4085,6 +4388,7 @@ impl McpManager {
                 tools_dirty,
                 recent_log,
                 approval_state,
+                auth,
             });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -5170,6 +5474,284 @@ for line in sys.stdin:
             .into_iter()
             .collect(),
         }
+    }
+
+    // --- OAuth wall fixture ----------------------------------------
+    //
+    // A hosted remote in miniature: POST / answers 401 with a
+    // WWW-Authenticate pointer unless the request carries
+    // `Authorization: Bearer at-1`; the two well-known documents
+    // describe a standard RFC 9728/8414/7591 authorization server.
+
+    struct OAuthWallMock {
+        url: String,
+        _handle: tokio::task::JoinHandle<()>,
+    }
+
+    async fn start_oauth_wall_mock() -> OAuthWallMock {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind oauth wall mock");
+        let addr = listener.local_addr().expect("local addr");
+        let base = format!("http://{addr}");
+        let base2 = base.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = match listener.accept().await {
+                    Ok(p) => p,
+                    Err(_) => break,
+                };
+                let mut raw: Vec<u8> = Vec::new();
+                let mut buf = vec![0u8; 8192];
+                let header_end = loop {
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => break None,
+                        Ok(n) => {
+                            raw.extend_from_slice(&buf[..n]);
+                            if let Some(p) =
+                                raw.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
+                            {
+                                break Some(p);
+                            }
+                        }
+                    }
+                };
+                let Some(hend) = header_end else { continue };
+                let head = String::from_utf8_lossy(&raw[..hend]).into_owned();
+                let content_len = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while raw.len() < hend + content_len {
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let first = head.lines().next().unwrap_or("").to_string();
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("").to_string();
+                let authorized = head
+                    .to_lowercase()
+                    .contains("authorization: bearer at-1");
+                let (status, extra, ctype, body): (u16, String, &str, String) =
+                    match (method.as_str(), path.as_str()) {
+                        ("GET", "/.well-known/oauth-protected-resource") => (
+                            200,
+                            String::new(),
+                            "application/json",
+                            json!({
+                                "resource": base2,
+                                "authorization_servers": [base2],
+                                "scopes_supported": ["read"]
+                            })
+                            .to_string(),
+                        ),
+                        ("GET", "/.well-known/oauth-authorization-server") => (
+                            200,
+                            String::new(),
+                            "application/json",
+                            json!({
+                                "issuer": base2,
+                                "authorization_endpoint": format!("{base2}/authorize"),
+                                "token_endpoint": format!("{base2}/token"),
+                                "registration_endpoint": format!("{base2}/register"),
+                                "code_challenge_methods_supported": ["S256"],
+                                "token_endpoint_auth_methods_supported": ["none"]
+                            })
+                            .to_string(),
+                        ),
+                        ("POST", "/") if !authorized => (
+                            401,
+                            format!(
+                                "WWW-Authenticate: Bearer resource_metadata=\"{base2}/.well-known/oauth-protected-resource\"\r\n"
+                            ),
+                            "application/json",
+                            json!({"error": "unauthorized"}).to_string(),
+                        ),
+                        ("POST", "/") => {
+                            let req: Value = serde_json::from_str(
+                                &String::from_utf8_lossy(&raw[hend..]),
+                            )
+                            .unwrap_or(Value::Null);
+                            let m = req.get("method").and_then(Value::as_str).unwrap_or("");
+                            let id = req.get("id").cloned().unwrap_or(json!(1));
+                            match m {
+                                "initialize" => (
+                                    200,
+                                    String::new(),
+                                    "application/json",
+                                    json!({
+                                        "jsonrpc": "2.0", "id": id,
+                                        "result": {
+                                            "protocolVersion": "2025-03-26",
+                                            "capabilities": {},
+                                            "serverInfo": {"name": "wall", "version": "1"}
+                                        }
+                                    })
+                                    .to_string(),
+                                ),
+                                "tools/list" => (
+                                    200,
+                                    String::new(),
+                                    "application/json",
+                                    json!({
+                                        "jsonrpc": "2.0", "id": id,
+                                        "result": {"tools": [{
+                                            "name": "ping",
+                                            "description": "Ping",
+                                            "inputSchema": {"type": "object"}
+                                        }]}
+                                    })
+                                    .to_string(),
+                                ),
+                                _ if m.starts_with("notifications/") => {
+                                    (202, String::new(), "application/json", String::new())
+                                }
+                                _ => (
+                                    200,
+                                    String::new(),
+                                    "application/json",
+                                    json!({
+                                        "jsonrpc": "2.0", "id": id,
+                                        "result": {"content": [{"type": "text", "text": "pong"}]}
+                                    })
+                                    .to_string(),
+                                ),
+                            }
+                        }
+                        ("GET", "/") => (
+                            405,
+                            String::new(),
+                            "text/plain",
+                            "method not allowed".to_string(),
+                        ),
+                        _ => (
+                            404,
+                            String::new(),
+                            "application/json",
+                            json!({"error": "not_found"}).to_string(),
+                        ),
+                    };
+                let reason = match status {
+                    200 => "OK",
+                    202 => "Accepted",
+                    401 => "Unauthorized",
+                    404 => "Not Found",
+                    405 => "Method Not Allowed",
+                    _ => "Error",
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        OAuthWallMock {
+            url: base,
+            _handle: handle,
+        }
+    }
+
+    fn hosted_cfg(mock: &OAuthWallMock) -> McpConfig {
+        McpConfig {
+            mcp_servers: [(
+                "hosted".to_string(),
+                McpServerConfig {
+                    transport: Some("http".to_string()),
+                    url: mock.url.clone(),
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        }
+    }
+
+    /// The stored access token reaches the wire as a Bearer header
+    /// while the persisted config — and therefore the approval
+    /// hash — never sees it.
+    #[tokio::test]
+    async fn oauth_token_injected_without_touching_stored_config() {
+        let mock = start_oauth_wall_mock().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        mgr.set_config_for_test(hosted_cfg(&mock)).await;
+        let before = serde_json::to_string(&mgr.config().await).unwrap();
+        let store = mgr.oauth_store();
+        store
+            .set_client(
+                &mock.url,
+                &mock.url,
+                &format!("{}/token", mock.url),
+                crate::oauth::ClientCreds {
+                    client_id: "pub".to_string(),
+                    client_secret: None,
+                    source: "dcr".to_string(),
+                },
+            )
+            .unwrap();
+        let exp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + 3600;
+        store
+            .apply_token_set(
+                &mock.url,
+                &mock.url,
+                &format!("{}/token", mock.url),
+                &crate::oauth::TokenSet {
+                    access_token: "at-1".to_string(),
+                    refresh_token: Some("rt-1".to_string()),
+                    expires_at: Some(exp),
+                    scope: None,
+                },
+            )
+            .unwrap();
+
+        let n = mgr.refresh().await.expect("refresh connects via OAuth");
+        assert_eq!(n, 1, "the wall's one tool is served");
+        let after = serde_json::to_string(&mgr.config().await).unwrap();
+        assert_eq!(before, after, "stored config must not change");
+        assert!(!after.contains("at-1"), "token must never enter config");
+        let statuses = mgr.statuses().await;
+        let st = statuses.iter().find(|s| s.name == "hosted").expect("status");
+        assert!(st.running);
+        let auth = st.auth.as_ref().expect("oauth status present");
+        assert_eq!(auth.state, "connected");
+        assert!(auth.client_configured);
+    }
+
+    /// No tokens + an OAuth wall: the failure surfaces as the
+    /// actionable needs-connect state, not a raw 401 dump.
+    #[tokio::test]
+    async fn oauth_wall_without_tokens_classifies_needs_connect() {
+        let mock = start_oauth_wall_mock().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        mgr.set_config_for_test(hosted_cfg(&mock)).await;
+        let n = mgr.refresh().await.expect("refresh completes");
+        assert_eq!(n, 0, "no tools behind the wall");
+        let statuses = mgr.statuses().await;
+        let st = statuses.iter().find(|s| s.name == "hosted").expect("status");
+        assert!(!st.running);
+        let auth = st.auth.as_ref().expect("oauth status present");
+        assert_eq!(auth.state, "needs_connect");
+        let err = st.error.clone().unwrap_or_default();
+        assert!(
+            err.contains("waiting for its vendor sign-in"),
+            "friendly error expected, got: {err}"
+        );
     }
 
     // --- Legacy SSE transport fixture --------------------------------

@@ -17,10 +17,14 @@ thiserror = "2"
 async-trait = "0.1"
 # Same feature set as boom-core's reqwest — TLS/proxy behaviour of the HTTP
 # MCP transport and the Node download must not change.
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots", "system-proxy"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots", "system-proxy", "gzip", "brotli", "deflate", "zstd"] }
 dirs = "5"
 futures-util = "0.3"
 sha2 = "0.10"
+# MCP OAuth (src/oauth.rs): PKCE/DCR/token plumbing — same versions
+# boom-core already pins for its connector OAuth code.
+base64 = "0.22"
+getrandom = "0.2"
 zip = "2"
 flate2 = "1"
 tar = "0.4"

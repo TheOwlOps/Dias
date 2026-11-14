@@ -19,6 +19,7 @@ pub mod client;
 pub mod import;
 pub mod modern;
 pub mod node_runtime;
+pub mod oauth;
 pub mod uv_runtime;
 pub mod plugin_registry;
 pub mod protocol;
@@ -31,8 +32,8 @@ mod home;
 
 pub use client::{
     mcp_result_to_json, validate_config, ApprovalDiff, ApprovalInfo, ApprovalRecord,
-    ConfigChange, ListCacheHint, McpCallOutcome, McpConfig, McpInputAnswerer, McpManager,
-    McpServerConfig, McpServerStatus, McpToolDef, ValidationReport,
+    ConfigChange, ListCacheHint, McpAuthStatus, McpCallOutcome, McpConfig, McpInputAnswerer,
+    McpManager, McpServerConfig, McpServerStatus, McpToolDef, ValidationReport,
 };
 pub use modern::{CallResult, McpEra, McpTaskHandle, McpTaskSnapshot};
 pub use catalog::{
@@ -40,4 +41,9 @@ pub use catalog::{
 };
 pub use catalog_remote::RefreshReport;
 pub use error::McpError;
+pub use oauth::{
+    build_authorize_url, discover, exchange_code, generate_pkce, http_client as oauth_http_client,
+    refresh_tokens, register_client, ClientCreds, OAuthDiscovery, OAuthRecord, OAuthStore,
+    Pkce, ServerAuthState, TokenError, TokenSet,
+};
 pub use import::{BlockedHit, ImportPreview, ImportWarning, ImportedServer};
