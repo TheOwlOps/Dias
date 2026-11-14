@@ -42,6 +42,9 @@ impl Tool for DmBot {
          Use ONLY when you genuinely need a teammate's expertise to complete your task — \
          not for chit-chat. The teammate replies to YOU (not to the user); you then synthesize \
          their answer into your own reply. \
+         Waiting is normal: a synchronous DM waits for the teammate's WHOLE turn — real \
+         delegated work can take up to ~3 minutes — and the reply returns in THIS call. \
+         Do not abandon the wait and redo the delegated work yourself. \
          Task MUST be concrete: what to do, with what input, what output format (min 10 chars; \
          \"help me\" style vagueness is rejected). \
          Rules: never DM yourself; a DM chain is max 3 deep; you cannot DM a bot already in this chain; \
@@ -69,7 +72,7 @@ impl Tool for DmBot {
                 (
                     "async",
                     "boolean",
-                    "true = fire-and-forget: the teammate wakes in the background and their reply lands in the DM thread later; you do NOT get the reply in this call. Default false = wait for the reply.",
+                    "true = fire-and-forget: the teammate wakes in the background and their reply lands in the DM thread later (in a group it is also put in front of you on your next turn there); you do NOT get the reply in this call. Default false = wait for the reply in this call.",
                 ),
             ],
             &["to_bot_name", "task"],
@@ -90,6 +93,13 @@ impl Tool for DmBot {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         if fire_and_forget {
+            // The delivery note differs by surface: inside a group,
+            // the reply is also put in front of the sender on its
+            // next group turn (the group's DM-results context); a
+            // cold DM's reply lands in the DM thread only.
+            let in_group = DM_CONTEXT
+                .try_with(|ctx| ctx.group_id.is_some())
+                .unwrap_or(false);
             let fut = DM_CONTEXT
                 .try_with(|ctx| {
                     let ctx = ctx.clone();
@@ -110,7 +120,11 @@ impl Tool for DmBot {
                     "ok": true,
                     "async": true,
                     "dm_id": dm_id,
-                    "note": "Delivered. The teammate was woken in the background; their reply will appear in the DM thread when ready. Do not wait for it — continue your own work.",
+                    "note": if in_group {
+                        "Delivered. The teammate was woken in the background; their reply will appear in the DM thread when ready and will be put in front of you here in the group on your next turn. Do not wait for it — continue your own work."
+                    } else {
+                        "Delivered. The teammate was woken in the background; their reply will appear in the DM thread when ready. Do not wait for it — continue your own work."
+                    },
                 })),
                 Err(reason) => Ok(serde_json::json!({
                     "ok": false,

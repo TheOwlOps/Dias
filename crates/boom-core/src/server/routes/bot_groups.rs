@@ -1591,7 +1591,14 @@ impl GroupDmExecutor {
                 dm_depth,
                 ctx.reply_to_msg_id.as_deref(),
             )
-            .map_err(|e| format!("failed to persist DM: {e:?}"))?;
+            .map_err(|e| {
+                // The detail stays server-side; the sender bot gets
+                // an actionable sentence, not a storage Debug dump.
+                eprintln!("[boom-core] DM persist failed: {e:?}");
+                "the DM could not be saved, so it was not sent. Do the task yourself \
+                 or retry the DM once."
+                    .to_string()
+            })?;
 
         // 4.5. Routine-origin cold DM admitted: complete the
         //      admission record opened by the guards in step 2.5,
@@ -1653,7 +1660,7 @@ impl GroupDmExecutor {
                 .join("\n")
         };
         let (base_prompt, _) = resolve_bot_context(&self.state, Some(&to_bot_id), None)
-            .map_err(|e| format!("cannot resolve bot context: {e:?}"))?;
+            .map_err(|e| format!("cannot start the DM: {}", e.message()))?;
         let dm_system = format!(
             "{}\n\n---\nTEAM ROSTER (for dm_bot, if you must delegate further):\n{}\n\n{}",
             base_prompt.as_deref().unwrap_or(""),
@@ -1775,7 +1782,11 @@ impl GroupDmExecutor {
                 Ok(visible)
             }
             Err(e) => {
-                let reason = format!("{e:?}");
+                // The sender bot (and the DM record the owner reads)
+                // gets the error's human message — never the Debug
+                // dump of the API error struct (status codes, field
+                // names: mechanism jargon on a bot-to-bot surface).
+                let reason = e.message().to_string();
                 let _ = self.state.storage.resolve_bot_dm(
                     &prepared.dm_id,
                     Some(&reason),
