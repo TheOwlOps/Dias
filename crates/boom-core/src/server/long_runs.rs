@@ -26,6 +26,16 @@
 //! (or the park's own timeout denies that one call and the run
 //! continues) — the run is never killed by a payment.
 //!
+//! A challenge park (CAPTCHA Direction 1) is accounted just as
+//! honestly: while the bot waits for the owner to clear a human
+//! check in its live browser view, the watchdog's clocks freeze
+//! (the park oracle knows the challenge wait) AND this module's
+//! own budget timer accumulates only unparked time — parked
+//! minutes are the owner's, never billed as working time. If the
+//! wait expires unreleased, the run ends `stopped` with
+//! `blocked_on_challenge` set and the blocker named in its
+//! report; the task is unfinished, never reported done.
+//!
 //! Honest scope: like the Goal Runner, a long run lives only
 //! while Boom runs; a restart reconciles it to `interrupted`.
 
@@ -78,6 +88,12 @@ pub struct LongRun {
     pub ended_at: Option<i64>,
     #[serde(default)]
     pub report: Option<String>,
+    /// The run ended blocked on a human check the owner has not
+    /// cleared (CAPTCHA Direction 1). Durable so the Initiative
+    /// surface can project the unfinished-work signal from the
+    /// journal long after the run ended.
+    #[serde(default)]
+    pub blocked_on_challenge: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -222,9 +238,35 @@ pub fn long_run_prompt(task: &str, budget_mins: u32) -> String {
          in order, keeping the plan current as you go (mark steps done as they \
          finish; note blockers on the step instead of silently skipping). If a \
          step needs a payment, request the payment approval and wait for the \
-         owner — never work around it. Finish with a summary of what was \
+         owner — never work around it. If a page shows a human check (CAPTCHA), \
+         web_fetch/web_scrape already flag the owner and wait for them to clear \
+         it in the live browser view (that waiting time does not consume this \
+         budget); if such a result comes back with an unresolved \"help_wait\", \
+         stop there and report the human check as the blocker — do not retry \
+         around the wall. Finish with a summary of what was \
          accomplished and what remains, if anything."
     )
+}
+
+/// Await until `budget` of UNPARKED time has accumulated,
+/// sampling the park probe every `tick`. Time the bot spends
+/// parked on a challenge-help wait is the owner's time, not
+/// working time, so it never counts against a work-until-done
+/// budget (budget honesty, CAPTCHA Direction 1). The probe is
+/// injected so the accounting is unit-testable at millisecond
+/// scale; production passes the challenge-wait registry.
+async fn budget_deadline(
+    budget: std::time::Duration,
+    tick: std::time::Duration,
+    parked: impl Fn() -> bool,
+) {
+    let mut consumed = std::time::Duration::ZERO;
+    while consumed < budget {
+        tokio::time::sleep(tick).await;
+        if !parked() {
+            consumed += tick;
+        }
+    }
 }
 
 /// Start a long run for one bot. The caller (the route) has
@@ -248,6 +290,7 @@ pub fn start_long_run(
         started_at: now_epoch(),
         ended_at: None,
         report: None,
+        blocked_on_challenge: false,
     };
     let home = boom_home_dir();
     mutate_store_at(&home, |store| {
@@ -264,15 +307,25 @@ pub fn start_long_run(
     tokio::spawn(async move {
         // Budget deadline: when it fires, cancel through the SAME
         // signal the owner's Stop uses, so the turn ends politely
-        // at a step boundary and can report itself.
+        // at a step boundary and can report itself. The deadline
+        // accumulates only UNPARKED time: minutes spent waiting
+        // for the owner to clear a human check are not working
+        // time and never consume the budget.
         let budget_hit = Arc::new(AtomicBool::new(false));
         let timer = {
             let budget_hit = budget_hit.clone();
             let cancel_key = bot_turn_key(&bot.id);
+            let timer_bot = bot.id.clone();
             tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(
-                    budget_mins as u64 * 60,
-                ))
+                budget_deadline(
+                    std::time::Duration::from_secs(budget_mins as u64 * 60),
+                    std::time::Duration::from_secs(5),
+                    || {
+                        crate::tools::challenge_help::is_waiting_on_challenge_help(
+                            &timer_bot,
+                        )
+                    },
+                )
                 .await;
                 budget_hit.store(true, Ordering::SeqCst);
                 crate::harness::cancel::request_cancel(&cancel_key);
@@ -297,7 +350,19 @@ pub fn start_long_run(
         // for the report.
         crate::tools::plan::settle_plan(&session);
         let plan = crate::tools::plan::load_plan(&session);
-        finish_run(&run_id, outcome, budget_hit.load(Ordering::SeqCst), plan.as_ref());
+        // Did the run end with the bot still blocked on a human
+        // check? The challenge help flag stays standing after an
+        // unreleased wait, so this reads the truth at finish
+        // time.
+        let challenge_blocked =
+            crate::tools::challenge_help::standing_challenge_help(&bot.id).await;
+        finish_run(
+            &run_id,
+            outcome,
+            budget_hit.load(Ordering::SeqCst),
+            plan.as_ref(),
+            challenge_blocked,
+        );
     });
     run
 }
@@ -370,42 +435,74 @@ pub fn build_report(
     out.chars().take(REPORT_CHARS).collect()
 }
 
+/// The verdict a finished long run is journaled with:
+/// `(status, closing message, blocked_on_challenge)`. A clean
+/// turn that ended on an unresolved human check is `stopped`
+/// with the blocked marker — never `done` (the task is
+/// unfinished) and never `failed` (nothing broke). A budget
+/// cancel or any real failure keeps its own verdict: the blocked
+/// reading only ever replaces the `done` outcome.
+fn long_run_verdict<'a>(
+    outcome: &'a Result<super::routes::bots::BotTurnOutcome, BotTurnError>,
+    budget_hit: bool,
+    challenge_blocked: bool,
+) -> (&'static str, Option<&'a str>, bool) {
+    match outcome {
+        Ok(out) => {
+            if out.failure.as_deref() == Some("cancelled") {
+                if budget_hit {
+                    ("budget_exhausted", Some(out.reply.as_str()), false)
+                } else {
+                    ("stopped", Some(out.reply.as_str()), false)
+                }
+            } else if out.watchdog_cut.is_some() || out.failure.is_some() {
+                ("failed", Some(out.reply.as_str()), false)
+            } else if challenge_blocked {
+                ("stopped", Some(out.reply.as_str()), true)
+            } else {
+                ("done", Some(out.reply.as_str()), false)
+            }
+        }
+        Err(BotTurnError::Busy) => (
+            "failed",
+            Some("The bot already had a turn running."),
+            false,
+        ),
+        Err(BotTurnError::NotConfigured) => {
+            ("failed", Some("No LLM provider is configured."), false)
+        }
+        Err(BotTurnError::Failed(msg)) => ("failed", Some(msg.as_str()), false),
+        Err(BotTurnError::FailedWithLlm { msg, .. }) => ("failed", Some(msg.as_str()), false),
+    }
+}
+
 fn finish_run(
     run_id: &str,
     outcome: Result<super::routes::bots::BotTurnOutcome, BotTurnError>,
     budget_hit: bool,
     plan: Option<&SessionPlan>,
+    challenge_blocked: bool,
 ) {
     let home = boom_home_dir();
+    let (status, final_message, blocked) =
+        long_run_verdict(&outcome, budget_hit, challenge_blocked);
     mutate_store_at(&home, |store| {
         let Some(run) = store.runs.iter_mut().find(|r| r.id == run_id) else {
             return (false, ());
         };
         run.ended_at = Some(now_epoch());
-        let (status, final_message) = match &outcome {
-            Ok(out) => {
-                if out.failure.as_deref() == Some("cancelled") {
-                    if budget_hit {
-                        ("budget_exhausted", Some(out.reply.as_str()))
-                    } else {
-                        ("stopped", Some(out.reply.as_str()))
-                    }
-                } else if out.watchdog_cut.is_some() || out.failure.is_some() {
-                    ("failed", Some(out.reply.as_str()))
-                } else {
-                    ("done", Some(out.reply.as_str()))
-                }
-            }
-            Err(BotTurnError::Busy) => ("failed", Some("The bot already had a turn running.")),
-            Err(BotTurnError::NotConfigured) => {
-                ("failed", Some("No LLM provider is configured."))
-            }
-            Err(BotTurnError::Failed(msg)) => ("failed", Some(msg.as_str())),
-            Err(BotTurnError::FailedWithLlm { msg, .. }) => ("failed", Some(msg.as_str())),
-        };
         run.status = status.to_string();
-        let report = build_report(run, status, final_message, plan);
-        run.report = Some(report);
+        run.blocked_on_challenge = blocked;
+        let mut report = build_report(run, status, final_message, plan);
+        if blocked {
+            report.push_str(
+                "Blocker: a human check (CAPTCHA) on this bot's browser was not \
+                 cleared by the owner, so the run stopped there and the task \
+                 remains unfinished. The bot stays flagged in its live browser \
+                 view — clearing the check there unblocks the work.\n",
+            );
+        }
+        run.report = Some(report.chars().take(REPORT_CHARS).collect());
         (true, ())
     });
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::server::routes::bots::BotTurnOutcome;
 use crate::tools::plan::PlanStep;
 
 fn temp_home(tag: &str) -> PathBuf {
@@ -23,6 +24,7 @@ fn run_record(status: &str) -> LongRun {
         started_at: 100,
         ended_at: None,
         report: None,
+        blocked_on_challenge: false,
     }
 }
 
@@ -153,6 +155,7 @@ fn concurrent_finish_never_loses_completions() {
             started_at: 100,
             ended_at: None,
             report: None,
+            blocked_on_challenge: false,
         });
     }
     save_store_at(&home, &store).unwrap();
@@ -166,6 +169,7 @@ fn concurrent_finish_never_loses_completions() {
                     Err(BotTurnError::NotConfigured),
                     false,
                     None,
+                    false,
                 );
             });
         }
@@ -181,4 +185,75 @@ fn concurrent_finish_never_loses_completions() {
         assert!(run.report.is_some(), "run {} must keep its report", run.id);
     }
     let _ = std::fs::remove_dir_all(&home);
+}
+
+fn ok_outcome(reply: &str) -> Result<BotTurnOutcome, BotTurnError> {
+    Ok(BotTurnOutcome {
+        reply: reply.to_string(),
+        watchdog_cut: None,
+        failure: None,
+    })
+}
+
+#[test]
+fn verdict_marks_a_challenge_blocked_run_stopped_not_done() {
+    // Clean turn + challenge still standing: stopped + marker.
+    let (status, _msg, blocked) = long_run_verdict(&ok_outcome("stuck at the check"), false, true);
+    assert_eq!(status, "stopped");
+    assert!(blocked);
+    // Clean turn, no challenge: done, no marker (regression).
+    let (status, _msg, blocked) = long_run_verdict(&ok_outcome("all finished"), false, false);
+    assert_eq!(status, "done");
+    assert!(!blocked);
+    // A budget cancel outranks the challenge reading.
+    let cancelled = Ok(BotTurnOutcome {
+        reply: "partial".to_string(),
+        watchdog_cut: None,
+        failure: Some("cancelled".to_string()),
+    });
+    let (status, _msg, blocked) = long_run_verdict(&cancelled, true, true);
+    assert_eq!(status, "budget_exhausted");
+    assert!(!blocked);
+    // A real failure outranks it too.
+    let failed = Ok(BotTurnOutcome {
+        reply: "x".to_string(),
+        watchdog_cut: None,
+        failure: Some("provider down".to_string()),
+    });
+    let (status, _msg, blocked) = long_run_verdict(&failed, false, true);
+    assert_eq!(status, "failed");
+    assert!(!blocked);
+}
+
+#[tokio::test]
+async fn budget_deadline_counts_only_unparked_time() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    // Never parked: a 60ms budget lands at ~60ms.
+    let t0 = Instant::now();
+    budget_deadline(Duration::from_millis(60), Duration::from_millis(10), || false).await;
+    let plain = t0.elapsed();
+    assert!(plain >= Duration::from_millis(60), "elapsed: {plain:?}");
+    assert!(plain < Duration::from_millis(400), "elapsed: {plain:?}");
+    // Parked for the first ~120ms: the same budget must take
+    // roughly 120ms longer — parked time is not working time.
+    let parked = std::sync::Arc::new(AtomicBool::new(true));
+    let flipper = {
+        let parked = parked.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            parked.store(false, Ordering::SeqCst);
+        })
+    };
+    let t0 = Instant::now();
+    budget_deadline(Duration::from_millis(60), Duration::from_millis(10), || {
+        parked.load(Ordering::SeqCst)
+    })
+    .await;
+    let with_park = t0.elapsed();
+    flipper.abort();
+    assert!(
+        with_park >= Duration::from_millis(170),
+        "parked time leaked into the budget: {with_park:?}"
+    );
 }
