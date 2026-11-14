@@ -156,9 +156,32 @@ impl AnthropicClient {
         (system, out)
     }
 
+    /// Whether prompt caching may be requested for this client.
+    ///
+    /// Boom never sent `cache_control` before, so Anthropic's prompt
+    /// cache — the only caching the Messages API has — could never
+    /// engage, even though the usage parser has always read the
+    /// cache counters back. Breakpoints are only emitted for the
+    /// official endpoint: a custom `base_url` may front an
+    /// Anthropic-compatible gateway that rejects unknown block
+    /// fields, and those keep today's exact wire shape.
+    fn prompt_caching(&self) -> bool {
+        let host = self
+            .base_url
+            .split("://")
+            .nth(1)
+            .unwrap_or(&self.base_url)
+            .split('/')
+            .next()
+            .unwrap_or("");
+        host == "api.anthropic.com"
+    }
+
     /// Build the `/v1/messages` JSON body. `pub(crate)` for unit tests.
     pub(crate) fn build_body(&self, req: &ChatRequest, model: &str, stream: bool) -> Value {
         let (system, messages) = Self::convert_messages(&req.messages);
+        let caching = self.prompt_caching();
+        let cache_control = serde_json::json!({"type": "ephemeral"});
         // Per-provider effort → native `thinking.budget_tokens`. The API
         // requires max_tokens > budget_tokens, so the cap is raised when
         // thinking is enabled.
@@ -182,13 +205,26 @@ impl AnthropicClient {
             });
         }
         if let Some(system) = system {
-            body["system"] = Value::String(system);
+            if caching {
+                // Array form: the breakpoint on the system block
+                // caches tools + system as one prefix, so every
+                // later step of an agent turn (and any follow-up
+                // turn whose system is unchanged) reads it back at
+                // cache-read prices. Default ephemeral TTL (5 min).
+                body["system"] = serde_json::json!([{
+                    "type": "text",
+                    "text": system,
+                    "cache_control": cache_control,
+                }]);
+            } else {
+                body["system"] = Value::String(system);
+            }
         }
         if let Some(temperature) = req.temperature {
             body["temperature"] = serde_json::json!(temperature);
         }
         if let Some(tools) = req.tools.as_deref().filter(|t| !t.is_empty()) {
-            let mapped: Vec<Value> = tools
+            let mut mapped: Vec<Value> = tools
                 .iter()
                 .map(|t| {
                     serde_json::json!({
@@ -198,7 +234,33 @@ impl AnthropicClient {
                     })
                 })
                 .collect();
+            if caching {
+                // A breakpoint on the LAST tool caches the whole
+                // tool-definition block (it leads the prefix).
+                if let Some(last) = mapped.last_mut() {
+                    last["cache_control"] = cache_control.clone();
+                }
+            }
             body["tools"] = Value::Array(mapped);
+        }
+        if caching {
+            // Conversation-tail breakpoint: marks the end of the
+            // conversation so far. The next request of the turn
+            // (the conversation only grows) prefix-matches up to
+            // the previous tail via Anthropic's breakpoint
+            // look-back, so accumulated history is read from cache
+            // instead of reprocessed. Together with the system and
+            // tool breakpoints this uses 3 of the allowed 4.
+            if let Some(last_msg) = body["messages"].as_array_mut().and_then(|m| m.last_mut()) {
+                if let Some(blocks) = last_msg
+                    .get_mut("content")
+                    .and_then(|c| c.as_array_mut())
+                {
+                    if let Some(last_block) = blocks.last_mut() {
+                        last_block["cache_control"] = cache_control.clone();
+                    }
+                }
+            }
         }
         body
     }
@@ -547,9 +609,16 @@ mod tests {
         assert_eq!(body["model"], serde_json::json!("claude-sonnet-4-5"));
         assert_eq!(body["max_tokens"], serde_json::json!(4096));
         assert_eq!(body["stream"], serde_json::json!(false));
+        // Official endpoint: the system prompt goes out in array
+        // form carrying a prompt-cache breakpoint; the text itself
+        // is the same joined string as before.
         assert_eq!(
             body["system"],
-            serde_json::json!("Be concise.\n\nSecond line.")
+            serde_json::json!([{
+                "type": "text",
+                "text": "Be concise.\n\nSecond line.",
+                "cache_control": {"type": "ephemeral"},
+            }])
         );
         // user + tool_result merge into one user turn (alternation).
         assert_eq!(body["messages"].as_array().unwrap().len(), 1);
@@ -581,6 +650,103 @@ mod tests {
             serde_json::json!({"type": "object"})
         );
         assert_eq!(body["tools"][0]["name"], serde_json::json!("get_weather"));
+    }
+
+    /// Count `cache_control` breakpoints anywhere in a request body.
+    fn count_breakpoints(v: &Value) -> usize {
+        match v {
+            Value::Object(m) => {
+                m.iter()
+                    .map(|(k, val)| {
+                        (if k == "cache_control" { 1 } else { 0 }) + count_breakpoints(val)
+                    })
+                    .sum()
+            }
+            Value::Array(a) => a.iter().map(count_breakpoints).sum(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn build_body_places_three_cache_breakpoints_for_official_endpoint() {
+        let c = client();
+        let mut assistant = Message::assistant("");
+        assistant.tool_calls = vec![crate::providers::ToolCall {
+            id: "toolu_1".to_string(),
+            name: "get_weather".to_string(),
+            arguments: serde_json::json!({"city": "Hanoi"}),
+            args_error: None,
+            thought_signature: None,
+        }];
+        let mut req = ChatRequest::new(
+            "claude-sonnet-4-5",
+            vec![
+                Message::system("Be concise."),
+                Message::user("Weather?"),
+                assistant,
+                Message::tool_result("toolu_1", "{\"temp\": 22}"),
+            ],
+        );
+        req.tools = Some(vec![
+            crate::providers::ToolSpec {
+                name: "get_weather".to_string(),
+                description: Some("Get weather".to_string()),
+                parameters: serde_json::json!({"type": "object"}),
+            },
+            crate::providers::ToolSpec {
+                name: "get_time".to_string(),
+                description: Some("Get time".to_string()),
+                parameters: serde_json::json!({"type": "object"}),
+            },
+        ]);
+        let body = c.build_body(&req, "claude-sonnet-4-5", false);
+        // System block breakpoint.
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            serde_json::json!({"type": "ephemeral"})
+        );
+        // Only the LAST tool carries the tools breakpoint.
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(
+            body["tools"][1]["cache_control"],
+            serde_json::json!({"type": "ephemeral"})
+        );
+        // Conversation tail: the last block of the last message (the
+        // tool_result) carries the third breakpoint.
+        let msgs = body["messages"].as_array().unwrap();
+        let last = msgs.last().unwrap();
+        let blocks = last["content"].as_array().unwrap();
+        assert_eq!(
+            blocks.last().unwrap()["cache_control"],
+            serde_json::json!({"type": "ephemeral"})
+        );
+        // Never more than Anthropic's 4-breakpoint limit.
+        assert_eq!(count_breakpoints(&body), 3);
+    }
+
+    #[test]
+    fn build_body_keeps_legacy_shape_for_custom_base_url() {
+        let c = AnthropicClient::new(
+            "https://gateway.example.com/anthropic",
+            Some("sk-test".to_string()),
+            "claude-sonnet-4-5",
+            Duration::from_secs(120),
+        )
+        .unwrap();
+        let mut req = ChatRequest::new(
+            "claude-sonnet-4-5",
+            vec![Message::system("Be concise."), Message::user("hi")],
+        );
+        req.tools = Some(vec![crate::providers::ToolSpec {
+            name: "get_weather".to_string(),
+            description: Some("Get weather".to_string()),
+            parameters: serde_json::json!({"type": "object"}),
+        }]);
+        let body = c.build_body(&req, "claude-sonnet-4-5", false);
+        // String system, zero breakpoints anywhere — byte-for-byte
+        // the pre-caching wire shape for non-official endpoints.
+        assert_eq!(body["system"], serde_json::json!("Be concise."));
+        assert_eq!(count_breakpoints(&body), 0);
     }
 
     #[test]
