@@ -693,3 +693,43 @@ async fn cascade_empty_returns_not_found_with_tried_list() {
     assert_eq!(tried.len(), 2);
     assert!(fake.stored.lock().unwrap().is_empty());
 }
+
+#[test]
+fn concurrent_adds_never_lose_facts() {
+    // Store-race repro (audit V1): tool calls in one model step run
+    // concurrently (parallel_tools defaults on). remember_fact xN in
+    // one step — the exact shape that lost lessons live — must ALL
+    // land: add_fact_at is an unlocked load→mutate→save of the ONE
+    // shared bot_memory.json, so parallel writers each load the same
+    // snapshot and the last save drops the others.
+    let path = temp_path("concurrent");
+    let _ = std::fs::remove_file(&path);
+    const THREADS: usize = 8;
+    const PER_THREAD: usize = 5;
+    std::thread::scope(|scope| {
+        for t in 0..THREADS {
+            let path = &path;
+            scope.spawn(move || {
+                for i in 0..PER_THREAD {
+                    // Texts must be token-DISSIMILAR (unique vocabulary
+                    // per write) so no dedupe path can mask the race.
+                    add_fact_at(
+                        path,
+                        "bot_race",
+                        &format!(
+                            "fact{t}alpha word{t}bravo item{i}charlie token{t}delta case{i}echo marker{t}x{i}foxtrot detail"
+                        ),
+                    )
+                    .unwrap();
+                }
+            });
+        }
+    });
+    let facts = facts_at(&path, "bot_race");
+    assert_eq!(
+        facts.len(),
+        THREADS * PER_THREAD,
+        "every concurrent fact write must persist"
+    );
+    let _ = std::fs::remove_file(&path);
+}

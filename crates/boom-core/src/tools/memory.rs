@@ -62,6 +62,23 @@ fn save_all_at(path: &Path, data: &MemoryFile) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// Serializes every load→mutate→save cycle on the memory store.
+/// Tool calls in one model step run CONCURRENTLY (parallel_tools
+/// defaults on), turns serialize only per conversation, and
+/// subagent children write under the parent bot's identity — so
+/// parallel writers on the ONE shared `bot_memory.json` each load
+/// the same snapshot and the last save silently drops the others'
+/// facts (store-race audit V1; the lessons store lost records to
+/// exactly this, fixed `db239481`). The guard lives in the two
+/// innermost mutators (`add_fact_at` / `remove_fact_at`) only:
+/// `add_extracted_facts_at` re-enters `add_fact_at` per candidate
+/// and must not wrap the batch, or a plain Mutex would deadlock.
+static STORE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn store_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 static FACT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn now_secs() -> i64 {
@@ -76,6 +93,7 @@ pub(crate) fn facts_at(path: &Path, bot_id: &str) -> Vec<MemoryFact> {
 }
 
 pub(crate) fn add_fact_at(path: &Path, bot_id: &str, text: &str) -> Result<MemoryFact, ToolError> {
+    let _guard = store_write_lock();
     let text = text.trim();
     if text.is_empty() {
         return Err(ToolError::InvalidArgs("fact text is empty".to_string()));
@@ -201,6 +219,7 @@ pub(crate) fn add_extracted_facts(bot_id: &str, candidates: &[String], max: usiz
 }
 
 pub(crate) fn remove_fact_at(path: &Path, bot_id: &str, fact_id: &str) -> Result<bool, ToolError> {
+    let _guard = store_write_lock();
     let mut all = load_all_at(path);
     let Some(facts) = all.get_mut(bot_id) else {
         return Ok(false);
