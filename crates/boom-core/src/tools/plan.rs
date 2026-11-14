@@ -18,6 +18,15 @@
 //! [`PLAN_CONTEXT`] (set by the harness around every turn) — outside
 //! a turn the tool refuses rather than guessing where the plan
 //! belongs.
+//!
+//! Diagram convention (Q2): a plan of 3+ steps whose order or
+//! branching matters MAY be accompanied in the bot's reply by one
+//! compact ```mermaid flowchart of the same steps — the standing
+//! rule lives in `SHARED_TURN_POLICY` ("Process diagrams") and this
+//! tool's description points at it. The diagram is presentation
+//! only: the plan record stays the structured step list, diagrams
+//! are never stored in it, and a diagram is not evidence (the F2
+//! source discipline is unchanged).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -502,6 +511,10 @@ impl Tool for UpdatePlan {
          external dependency) and say why in your reply. Always send the FULL list of \
          steps with their current statuses. Keep step texts short (one line each). \
          Do not use it for single-step or purely conversational replies. \
+         When the plan has 3+ steps and the order or branching between them matters, \
+         you may accompany your reply with ONE compact ```mermaid flowchart of the \
+         same steps (the turn policy's process-diagram convention); skip it when the \
+         checklist alone already makes the flow obvious. \
          The plan outlives the turn: unfinished steps are shown to you again at the \
          start of the next turn, and before a final answer is accepted the harness \
          checks the plan — if steps are still open you will be asked to finish them \

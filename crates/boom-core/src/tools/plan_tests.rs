@@ -9,6 +9,17 @@ fn tmp_plan_path(tag: &str) -> PathBuf {
 }
 
 #[test]
+fn update_plan_description_points_at_the_diagram_convention() {
+    // Q2: the plan tool's own description carries the pointer to the
+    // turn policy's process-diagram convention (3+ steps, order or
+    // branching matters, checklist stays the default).
+    let desc = UpdatePlan.description();
+    assert!(desc.contains("```mermaid"), "{desc}");
+    assert!(desc.contains("3+ steps"), "{desc}");
+    assert!(desc.contains("checklist alone already makes the flow obvious"), "{desc}");
+}
+
+#[test]
 fn normalize_steps_validates_and_coerces() {
     let steps = normalize_steps(&json!([
         {"text": "  Research options ", "status": "in_progress"},
