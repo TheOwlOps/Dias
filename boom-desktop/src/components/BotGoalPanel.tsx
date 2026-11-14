@@ -356,7 +356,9 @@ export function BotGoalPanel({ botId }: { botId: string }) {
                 <p className="botpanel-note" role="status">
                   {runner.pause.reason === "payment"
                     ? t("botPanel.goalRunner.pausedPayment")
-                    : t("botPanel.goalRunner.pausedBudget")}
+                    : runner.pause.reason === "challenge"
+                      ? t("botPanel.goalRunner.pausedChallenge")
+                      : t("botPanel.goalRunner.pausedBudget")}
                 </p>
               )}
               {runner.last_run !== null && (

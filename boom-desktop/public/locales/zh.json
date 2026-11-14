@@ -2028,6 +2028,7 @@
       "today": "今天：{turns} 回合，{tokens} 令牌",
       "pausedPayment": "已暂停——有一笔付款正在等待您的决定。",
       "pausedBudget": "已暂停——今天的预算已用完。",
+      "pausedChallenge": "已暂停——等待您在机器人的实时视图中完成人机验证（CAPTCHA）。",
       "lastRun": "上次运行：{status}",
       "cancel": "取消运行"
     },

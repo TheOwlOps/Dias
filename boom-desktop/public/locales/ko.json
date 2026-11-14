@@ -2028,6 +2028,7 @@
       "today": "오늘: {turns}턴, {tokens}토큰",
       "pausedPayment": "일시 중지됨 — 결제가 사용자의 결정을 기다리고 있습니다.",
       "pausedBudget": "일시 중지됨 — 오늘 예산을 모두 사용했습니다.",
+      "pausedChallenge": "일시 중지됨 — 봇의 라이브 보기에서 사람 확인(CAPTCHA)을 풀어 주기를 기다리는 중입니다.",
       "lastRun": "마지막 실행: {status}",
       "cancel": "실행 취소"
     },

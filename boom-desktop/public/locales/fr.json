@@ -2028,6 +2028,7 @@
       "today": "Aujourd'hui : {turns} tours, {tokens} jetons",
       "pausedPayment": "En pause — un paiement attend votre décision.",
       "pausedBudget": "En pause — le budget du jour est épuisé.",
+      "pausedChallenge": "En pause — en attente que vous résolviez une vérification humaine (CAPTCHA) dans la vue en direct du bot.",
       "lastRun": "Dernier run : {status}",
       "cancel": "Annuler le run"
     },

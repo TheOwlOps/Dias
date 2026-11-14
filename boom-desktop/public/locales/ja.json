@@ -2028,6 +2028,7 @@
       "today": "今日: {turns} ターン、{tokens} トークン",
       "pausedPayment": "一時停止中 — 支払いがあなたの判断を待っています。",
       "pausedBudget": "一時停止中 — 今日の予算を使い切りました。",
+      "pausedChallenge": "一時停止中 — ボットのライブビューで人間確認（CAPTCHA）を解くのを待っています。",
       "lastRun": "前回の実行: {status}",
       "cancel": "実行をキャンセル"
     },

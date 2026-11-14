@@ -2028,6 +2028,7 @@
       "today": "Today: {turns} turns, {tokens} tokens",
       "pausedPayment": "Paused — a payment is waiting for your decision.",
       "pausedBudget": "Paused — today's budget is used up.",
+      "pausedChallenge": "Paused — waiting for you to clear a human check (CAPTCHA) in the bot's live browser view.",
       "lastRun": "Last run: {status}",
       "cancel": "Cancel run"
     },

@@ -2028,6 +2028,7 @@
       "today": "Hôm nay: {turns} lượt, {tokens} token",
       "pausedPayment": "Đang tạm dừng — có một thanh toán đang chờ anh quyết định.",
       "pausedBudget": "Đang tạm dừng — đã hết ngân sách hôm nay.",
+      "pausedChallenge": "Đang tạm dừng — chờ giải thử thách người thật (CAPTCHA) trong khung xem trực tiếp của bot.",
       "lastRun": "Lượt chạy gần nhất: {status}",
       "cancel": "Huỷ lượt chạy"
     },
