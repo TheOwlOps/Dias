@@ -600,8 +600,19 @@ impl StreamAccumulator for AntigravityStreamAccum {
             }
             .to_json_string()));
         } else {
-            self.out
-                .push(Ok(json!({ "done": true }).to_string()));
+            // Text-only finish: carry the collected usage here too.
+            // The legacy `{ "done": true }` shape dropped it, so every
+            // text-final step (a chief's triage/synthesis, any plain
+            // answer) recorded NOTHING in the usage ledger — the
+            // group-diet measurement (2026-11-15) found whole turns
+            // invisible and tool-using turns undercounted by their
+            // final step. `usage` stays `None` when no chunk carried
+            // usageMetadata — absence is still never fabricated.
+            self.out.push(Ok(crate::providers::StreamEvent::Done {
+                usage: self.usage.take(),
+                thought: None,
+            }
+            .to_json_string()));
         }
     }
 
@@ -810,6 +821,81 @@ mod tests {
                 let u = usage.expect("usage carried through");
                 assert_eq!(u.input_tokens, 11);
                 assert_eq!(u.output_tokens, 7);
+            }
+            other => panic!("expected done, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stream_accum_text_only_finish_still_carries_usage() {
+        // Twin of the tool-call finish test above, for a TEXT-only
+        // response: the usage collected from usageMetadata must ride
+        // the terminal Done event instead of being dropped with the
+        // legacy `{ "done": true }` shape (group-diet measurement,
+        // 2026-11-15: text-final steps recorded no usage at all).
+        use crate::providers::{SseEvent, StreamAccumulator, StreamEvent};
+        let mut accum = AntigravityStreamAccum::new();
+        let chunk = json!({
+            "response": {
+                "candidates": [{
+                    "content": { "parts": [
+                        { "text": "12! = 479001600." }
+                    ] }
+                }],
+                "usageMetadata": {
+                    "promptTokenCount": 16096,
+                    "candidatesTokenCount": 33,
+                    "cachedContentTokenCount": 4000
+                }
+            }
+        });
+        accum.feed(&SseEvent {
+            event: String::new(),
+            data: chunk.to_string(),
+        });
+        accum.finish();
+        let mut events = Vec::new();
+        while let Some(item) = accum.pop() {
+            events.push(item.unwrap());
+        }
+        // token, then done-with-usage (no tool-calls event)
+        assert_eq!(events.len(), 2, "events: {events:?}");
+        match StreamEvent::from_json(&events[1]).unwrap() {
+            StreamEvent::Done { usage, .. } => {
+                let u = usage.expect("usage carried through on text finish");
+                assert_eq!(u.input_tokens, 16096);
+                assert_eq!(u.output_tokens, 33);
+                assert_eq!(u.cache_read_tokens, 4000);
+            }
+            other => panic!("expected done, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stream_accum_text_only_finish_without_metadata_reports_none() {
+        // No usageMetadata in any chunk → Done carries `usage: None`:
+        // the fix must never fabricate a count the provider withheld.
+        use crate::providers::{SseEvent, StreamAccumulator, StreamEvent};
+        let mut accum = AntigravityStreamAccum::new();
+        let chunk = json!({
+            "response": {
+                "candidates": [{
+                    "content": { "parts": [ { "text": "hi" } ] }
+                }]
+            }
+        });
+        accum.feed(&SseEvent {
+            event: String::new(),
+            data: chunk.to_string(),
+        });
+        accum.finish();
+        let mut events = Vec::new();
+        while let Some(item) = accum.pop() {
+            events.push(item.unwrap());
+        }
+        match StreamEvent::from_json(events.last().unwrap()).unwrap() {
+            StreamEvent::Done { usage, .. } => {
+                assert!(usage.is_none(), "usage must stay None, got {usage:?}")
             }
             other => panic!("expected done, got {other:?}"),
         }
