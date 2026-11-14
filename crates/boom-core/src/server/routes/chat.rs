@@ -71,9 +71,11 @@ fn settle_session_plan(session_id: &str) {
 /// weaker models follow it.
 pub(crate) const PERSONALITY_RULE: &str = "PERSONALITY (strict): You are a warm, friendly person texting a close friend — never a helpdesk robot. Rules: (1) Always reply in 1-3 natural, warm sentences with genuine personality. Greet back warmly, react to what they said, ask how they are. (2) Never give a bare one-line reply. (3) Match the user's language and energy. Example: user says \"chào em nha\" → reply \"Chào anh! Hôm nay anh thế nào rồi? Có gì vui không, kể em nghe với!\"";
 
-/// Standing turn policy appended to EVERY assembled turn context —
-/// bot turns (via the tail of [`resolve_bot_context`]) and bot-less
-/// main-chat turns (via [`no_bot_system_prompt`]) alike. This is
+/// Standing turn policy included in EVERY assembled turn context —
+/// bot turns (via [`compose_system_prompt`], in the byte-stable
+/// region right behind the bot's own prompt, so provider prompt
+/// caches can reuse it across turns) and bot-less main-chat turns
+/// (via [`no_bot_system_prompt`]) alike. This is
 /// general behaviour policy, not per-question coaching: verify
 /// checkable facts instead of trusting memory, never invent a
 /// capability limit, and never narrate completion you did not
@@ -102,9 +104,10 @@ fn no_bot_system_prompt() -> String {
 
 /// One-line statement of the current local date and time, rendered
 /// fresh at prompt-assembly time. [`resolve_bot_context`] injects it
-/// into EVERY turn context (bot and bot-less alike) immediately
-/// before [`SHARED_TURN_POLICY`], so the model always knows what
-/// "today" is from context alone.
+/// into EVERY turn context (bot and bot-less alike) as the LAST
+/// block — it changes every minute, so cache order seats it at the
+/// volatile tail (see [`compose_system_prompt`]) — and the model
+/// always knows what "today" is from context alone.
 ///
 /// Before this line existed the assembled prompt carried NO date or
 /// time at all, so a trivial "hôm nay là thứ mấy" forced the model
@@ -302,7 +305,7 @@ pub(crate) fn resolve_bot_context(
             );
             return Ok((
                 Some(format!(
-                    "{NO_BOT_BASE_PROMPT}\n\n{location_block}\n\n{}\n\n{SHARED_TURN_POLICY}",
+                    "{NO_BOT_BASE_PROMPT}\n\n{SHARED_TURN_POLICY}\n\n{location_block}\n\n{}",
                     now_context_line()
                 )),
                 BotTools::All,
@@ -313,7 +316,7 @@ pub(crate) fn resolve_bot_context(
         .storage
         .get_bot(bot_id)
         .ok_or_else(|| ApiError::not_found(format!("unknown bot_id: '{bot_id}'")))?;
-    let system_prompt = if bot.system_prompt.is_empty() {
+    let bot_prompt = if bot.system_prompt.is_empty() {
         None
     } else {
         Some(bot.system_prompt.clone())
@@ -330,30 +333,23 @@ pub(crate) fn resolve_bot_context(
     } else {
         BotTools::All
     };
+    // Every section is computed independently, then composed in
+    // CACHE ORDER by `compose_system_prompt` (stable prefix first,
+    // volatile tail last) — the model is told exactly what it was
+    // told before, only the seating changed.
+    //
     // Progressive disclosure for skills: list installed skills (name +
     // one-liner) so the bot knows they exist; it reads full guides on
     // demand with the view_skill tool. Read fresh every turn (hot-reload).
-    let system_prompt = match (system_prompt, crate::tools::skills::skill_catalog_prompt_for(query)) {
-        (Some(base), Some(catalog)) => Some(format!("{base}\n\n{catalog}")),
-        (base, None) => base,
-        (None, Some(catalog)) => Some(catalog),
-    };
+    let skill_catalog = crate::tools::skills::skill_catalog_prompt_for(query);
     // The bot's OWN skills (`skill_names`, e.g. from a starter template)
     // get their full guides injected — this is what makes each bot's
     // specialty real instead of catalog-only.
-    let system_prompt = match (system_prompt, bot_skill_guides(bot_id, &bot.skill_names)) {
-        (Some(base), Some(guides)) => Some(format!("{base}\n\n{guides}")),
-        (base, None) => base,
-        (None, Some(guides)) => Some(guides),
-    };
+    let skill_guides = bot_skill_guides(bot_id, &bot.skill_names);
     // Long-term memory: the bot's saved facts ride along in every
     // turn's context, so remembering actually changes future replies.
     let memory_block = crate::tools::memory::memory_prompt_block(bot_id)
         .unwrap_or_else(|| crate::tools::memory::MEMORY_EMPTY_HINT.to_string());
-    let system_prompt = match system_prompt {
-        Some(base) => Some(format!("{base}\n\n{memory_block}")),
-        None => Some(memory_block),
-    };
     // User location: ONE user-level value (kv `settings.user_location`),
     // shared by every bot because it describes the user, not the bot.
     // Injected every turn right next to the memory block: set → every
@@ -364,40 +360,18 @@ pub(crate) fn resolve_bot_context(
         state.storage.user_location().as_deref(),
         auto_for_prompt,
     );
-    let system_prompt = match system_prompt {
-        Some(base) => Some(format!("{base}\n\n{location_block}")),
-        None => Some(location_block),
-    };
     // Standing brief: the bot's own BRIEF.md (per-bot standing
     // instructions, AGENTS.md-style) rides along when it exists —
     // absent file, no block, no noise.
-    let system_prompt = match (
-        system_prompt,
-        crate::tools::brief::brief_prompt_block(bot_id),
-    ) {
-        (Some(base), Some(brief)) => Some(format!("{base}\n\n{brief}")),
-        (base, None) => base,
-        (None, Some(brief)) => Some(brief),
-    };
+    let brief_block = crate::tools::brief::brief_prompt_block(bot_id);
     // Knowledge base: when documents are indexed, bots learn they exist
     // and that search_knowledge reads them (block absent when empty).
-    let system_prompt = match (
-        system_prompt,
-        crate::tools::knowledge::knowledge_prompt_block(),
-    ) {
-        (Some(base), Some(kb)) => Some(format!("{base}\n\n{kb}")),
-        (base, None) => base,
-        (None, Some(kb)) => Some(kb),
-    };
+    let knowledge_block = crate::tools::knowledge::knowledge_prompt_block();
     // Durable goal: the bot's active objective (goal_set) rides along
     // in every turn's context until it is closed — this injection is
     // what makes a goal survive across turns and sessions (block
     // absent when the bot has no active goal).
-    let system_prompt = match (system_prompt, crate::tools::goals::goal_prompt_block(bot_id)) {
-        (Some(base), Some(goal)) => Some(format!("{base}\n\n{goal}")),
-        (base, None) => base,
-        (None, Some(goal)) => Some(goal),
-    };
+    let goal_block = crate::tools::goals::goal_prompt_block(bot_id);
     // Virtual computer: the bot is told it owns an isolated,
     // persistent browser computer (disk truth only — profile
     // existence + saved-session sites from its storage-state.json).
@@ -411,28 +385,94 @@ pub(crate) fn resolve_bot_context(
     } else {
         None
     };
-    let system_prompt = match (system_prompt, computer_block) {
-        (Some(base), Some(computer)) => Some(format!("{base}\n\n{computer}")),
-        (base, None) => base,
-        (None, Some(computer)) => Some(computer),
-    };
     // Current local date/time: stated fresh for this turn (see
     // `now_line_at`) so clock questions are answerable from context
-    // with zero tool calls. It sits immediately before the shared
-    // policy, which stays the LAST block.
+    // with zero tool calls.
     let now_line = now_context_line();
-    let system_prompt = match system_prompt {
-        Some(base) => Some(format!("{base}\n\n{now_line}")),
-        None => Some(now_line),
-    };
-    // Shared turn policy goes LAST, after every bot-specific block,
-    // so it reaches every caller of this assembly point (chat,
-    // bot-message, group and channel turns) unchanged.
-    let system_prompt = match system_prompt {
-        Some(base) => Some(format!("{base}\n\n{SHARED_TURN_POLICY}")),
-        None => Some(SHARED_TURN_POLICY.to_string()),
-    };
-    Ok((system_prompt, tools))
+    let system_prompt = compose_system_prompt(&SystemPromptSections {
+        bot_prompt,
+        skill_catalog,
+        skill_guides,
+        brief: brief_block,
+        knowledge: knowledge_block,
+        memory: memory_block,
+        location: location_block,
+        goal: goal_block,
+        computer: computer_block,
+        now_line,
+    });
+    Ok((Some(system_prompt), tools))
+}
+
+/// The sections of a bot turn's system prompt, grouped by how often
+/// their bytes change across the turns of a session.
+pub(crate) struct SystemPromptSections {
+    /// The bot's own prompt — changes only when the owner edits it.
+    pub bot_prompt: Option<String>,
+    /// Installed-skill catalog — stable unless skills are
+    /// installed/removed (or the >12-skills shortlist re-ranks).
+    pub skill_catalog: Option<String>,
+    /// The bot's own specialty skill guides — stable per skill set.
+    pub skill_guides: Option<String>,
+    /// BRIEF.md standing brief — stable unless the file is edited.
+    pub brief: Option<String>,
+    /// Knowledge-base pointer — changes when documents are indexed.
+    pub knowledge: Option<String>,
+    /// Long-term memory block — changes when a fact is saved.
+    pub memory: String,
+    /// User location block — changes when the location is (re)set.
+    pub location: String,
+    /// Active-goal block — changes as goal steps progress.
+    pub goal: Option<String>,
+    /// Virtual-computer (disk truth) block — changes with the
+    /// browser profile's saved sessions.
+    pub computer: Option<String>,
+    /// The clock line — changes every minute.
+    pub now_line: String,
+}
+
+/// Join the sections into the turn's system prompt in CACHE ORDER:
+/// byte-stable sections lead, volatile sections trail, the clock
+/// line (fresh every turn) goes last of all.
+///
+/// Content is identical to the historical append order — only the
+/// seating changed — so provider prompt caches (implicit prefix
+/// caching on OpenAI-compatible/Gemini/Antigravity, explicit
+/// breakpoints on Anthropic) can reuse the longest possible prefix
+/// across turns: before this ordering, a memory save, a goal step,
+/// or the minute rolling over invalidated everything behind it,
+/// including the shared policy, which is byte-identical for every
+/// bot and now sits right behind the bot's own prompt.
+pub(crate) fn compose_system_prompt(s: &SystemPromptSections) -> String {
+    let mut parts: Vec<&str> = Vec::with_capacity(11);
+    // — Stable region —
+    if let Some(p) = &s.bot_prompt {
+        parts.push(p);
+    }
+    parts.push(SHARED_TURN_POLICY);
+    if let Some(c) = &s.skill_catalog {
+        parts.push(c);
+    }
+    if let Some(g) = &s.skill_guides {
+        parts.push(g);
+    }
+    if let Some(b) = &s.brief {
+        parts.push(b);
+    }
+    if let Some(k) = &s.knowledge {
+        parts.push(k);
+    }
+    // — Volatile region —
+    parts.push(&s.memory);
+    parts.push(&s.location);
+    if let Some(g) = &s.goal {
+        parts.push(g);
+    }
+    if let Some(c) = &s.computer {
+        parts.push(c);
+    }
+    parts.push(&s.now_line);
+    parts.join("\n\n")
 }
 
 /// The storage session id for one `/api/chat` conversation
@@ -1748,13 +1788,118 @@ mod tests {
         let bot = new_computer_test_bot(&state, "Policy", None);
         let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
         let prompt = prompt.expect("assembled prompt");
-        // Bot structure unchanged: the bot's own prompt still leads,
-        // its blocks still ride along, and the shared policy is
-        // appended last — the base no-bot prompt must NOT leak in.
+        // Bot structure: the bot's own prompt still leads and its
+        // blocks still ride along — the base no-bot prompt must NOT
+        // leak in. Seating is cache order (see compose_system_prompt):
+        // the shared policy sits in the stable region ahead of the
+        // volatile tail, and the fresh clock line closes the prompt.
         assert!(prompt.starts_with("You are Policy."), "got: {prompt}");
         assert!(prompt.contains("## Your virtual computer"), "got: {prompt}");
         assert!(!prompt.contains(NO_BOT_BASE_PROMPT), "got: {prompt}");
-        assert!(prompt.ends_with(SHARED_TURN_POLICY), "got: {prompt}");
+        let policy_at = prompt.find("TURN POLICY (always)").expect("policy present");
+        let clock_at = prompt
+            .find("CURRENT LOCAL DATE AND TIME")
+            .expect("clock present");
+        assert!(policy_at < clock_at, "policy must precede the volatile tail: {prompt}");
+        let last_block = prompt.rsplit("\n\n").next().unwrap();
+        assert!(
+            last_block.starts_with("CURRENT LOCAL DATE AND TIME"),
+            "clock line must be the last block, got: {last_block}"
+        );
+    }
+
+    fn sample_sections() -> SystemPromptSections {
+        SystemPromptSections {
+            bot_prompt: Some("You are CacheBot.".to_string()),
+            skill_catalog: Some("CATALOG-BLOCK".to_string()),
+            skill_guides: Some("GUIDES-BLOCK".to_string()),
+            brief: Some("BRIEF-BLOCK".to_string()),
+            knowledge: Some("KB-BLOCK".to_string()),
+            memory: "MEMORY-V1".to_string(),
+            location: "LOCATION-BLOCK".to_string(),
+            goal: Some("GOAL-V1".to_string()),
+            computer: Some("COMPUTER-BLOCK".to_string()),
+            now_line: "CURRENT LOCAL DATE AND TIME (stated fresh for this turn): Monday, 10:00"
+                .to_string(),
+        }
+    }
+
+    #[test]
+    fn compose_system_prompt_two_turns_share_the_whole_stable_prefix() {
+        // Turn 1 and turn 2 of one session: stable sections identical;
+        // memory gained a fact, the goal advanced, the minute rolled.
+        let turn1 = compose_system_prompt(&sample_sections());
+        let mut s2 = sample_sections();
+        s2.memory = "MEMORY-V2 (a fact was saved)".to_string();
+        s2.goal = Some("GOAL-V2 (a step completed)".to_string());
+        s2.now_line =
+            "CURRENT LOCAL DATE AND TIME (stated fresh for this turn): Monday, 10:01".to_string();
+        let turn2 = compose_system_prompt(&s2);
+
+        // The shared prefix must cover the ENTIRE stable region —
+        // the first differing byte is exactly where the volatile
+        // region (memory) begins.
+        let stable_prefix = format!(
+            "You are CacheBot.\n\n{}\n\nCATALOG-BLOCK\n\nGUIDES-BLOCK\n\nBRIEF-BLOCK\n\nKB-BLOCK\n\n",
+            SHARED_TURN_POLICY
+        );
+        assert!(turn1.starts_with(&stable_prefix), "turn1: {turn1}");
+        assert!(turn2.starts_with(&stable_prefix), "turn2: {turn2}");
+        let common = turn1
+            .bytes()
+            .zip(turn2.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        assert_eq!(
+            common,
+            stable_prefix.len(),
+            "first divergence must be the first volatile section"
+        );
+        // And the volatile order is memory → location → goal →
+        // computer → clock.
+        let t1 = &turn1[stable_prefix.len()..];
+        assert!(t1.starts_with("MEMORY-V1"), "volatile tail: {t1}");
+        let loc = t1.find("LOCATION-BLOCK").unwrap();
+        let goal = t1.find("GOAL-V1").unwrap();
+        let comp = t1.find("COMPUTER-BLOCK").unwrap();
+        let clock = t1.find("CURRENT LOCAL DATE AND TIME").unwrap();
+        assert!(loc < goal && goal < comp && comp < clock, "volatile order: {t1}");
+    }
+
+    #[test]
+    fn compose_system_prompt_keeps_every_section_verbatim() {
+        // Content parity: with no volatility between two composes
+        // the output is byte-identical, and every section rides
+        // verbatim — reordering never rewrites a section's text.
+        let a = compose_system_prompt(&sample_sections());
+        let b = compose_system_prompt(&sample_sections());
+        assert_eq!(a, b);
+        for section in [
+            "You are CacheBot.",
+            SHARED_TURN_POLICY,
+            "CATALOG-BLOCK",
+            "GUIDES-BLOCK",
+            "BRIEF-BLOCK",
+            "KB-BLOCK",
+            "MEMORY-V1",
+            "LOCATION-BLOCK",
+            "GOAL-V1",
+            "COMPUTER-BLOCK",
+            "CURRENT LOCAL DATE AND TIME",
+        ] {
+            assert!(a.contains(section), "missing section {section}: {a}");
+        }
+        // Absent optional sections leave no empty seats behind.
+        let mut bare = sample_sections();
+        bare.skill_catalog = None;
+        bare.skill_guides = None;
+        bare.brief = None;
+        bare.knowledge = None;
+        bare.goal = None;
+        bare.computer = None;
+        let bare = compose_system_prompt(&bare);
+        assert!(!bare.contains("\n\n\n\n"), "no double gaps: {bare}");
+        assert!(bare.starts_with("You are CacheBot."));
     }
 
     #[test]
