@@ -127,30 +127,58 @@ pub fn save_store(store: &LongRunStore) -> Result<(), String> {
     save_store_at(&boom_home_dir(), store)
 }
 
+/// Serializes every load→mutate→save cycle on the long-run store
+/// (store-race audit V7). `long_runs.json` is written by
+/// `start_long_run` (route task) and by `finish_run` from each
+/// run's own executor task; two runs finishing in the same moment
+/// each loaded the same snapshot, and the last save silently left
+/// the other run's completion unrecorded — it would read
+/// "running" until the next boot reconcile. Every mutation now
+/// runs through [`mutate_store_at`]: lock → load → mutate → save
+/// (only when the mutation reports itself dirty). The closure
+/// must touch ONLY this store, so no cross-store lock cycle
+/// exists.
+static STORE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn store_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One serialized read-modify-write on the store at `home`. The
+/// closure returns `(dirty, out)`; the store is persisted only
+/// when `dirty` is true.
+fn mutate_store_at<T>(home: &Path, f: impl FnOnce(&mut LongRunStore) -> (bool, T)) -> T {
+    let _guard = store_write_lock();
+    let mut store = load_store_at(home);
+    let (dirty, out) = f(&mut store);
+    if dirty {
+        if let Err(e) = save_store_at(home, &store) {
+            eprintln!("[boom-core] long run store save failed: {e}");
+        }
+    }
+    out
+}
+
 /// Boot reconciliation (same pattern as the subagent job store
 /// and the Goal Runner): a run the previous process left
 /// `running` becomes `interrupted`, with a report saying so.
 pub fn reconcile_at(home: &Path) -> bool {
-    let mut store = load_store_at(home);
     let now = now_epoch();
-    let mut changed = false;
-    for run in store.runs.iter_mut() {
-        if run.status == "running" {
-            run.status = "interrupted".to_string();
-            run.ended_at = Some(now);
-            run.report = Some(
-                "Boom restarted while this run was in progress; the run did not resume."
-                    .to_string(),
-            );
-            changed = true;
+    mutate_store_at(home, |store| {
+        let mut changed = false;
+        for run in store.runs.iter_mut() {
+            if run.status == "running" {
+                run.status = "interrupted".to_string();
+                run.ended_at = Some(now);
+                run.report = Some(
+                    "Boom restarted while this run was in progress; the run did not resume."
+                        .to_string(),
+                );
+                changed = true;
+            }
         }
-    }
-    if changed {
-        if let Err(e) = save_store_at(home, &store) {
-            eprintln!("[boom-core] long run reconcile save failed: {e}");
-        }
-    }
-    changed
+        (changed, changed)
+    })
 }
 
 pub fn reconcile_long_runs() {
@@ -222,12 +250,11 @@ pub fn start_long_run(
         report: None,
     };
     let home = boom_home_dir();
-    let mut store = load_store_at(&home);
-    store.runs.push(run.clone());
-    store.prune();
-    if let Err(e) = save_store_at(&home, &store) {
-        eprintln!("[boom-core] long run start save failed: {e}");
-    }
+    mutate_store_at(&home, |store| {
+        store.runs.push(run.clone());
+        store.prune();
+        (true, ())
+    });
 
     let state = state.clone();
     let bot = bot.clone();
@@ -350,37 +377,37 @@ fn finish_run(
     plan: Option<&SessionPlan>,
 ) {
     let home = boom_home_dir();
-    let mut store = load_store_at(&home);
-    let Some(run) = store.runs.iter_mut().find(|r| r.id == run_id) else {
-        return;
-    };
-    run.ended_at = Some(now_epoch());
-    let (status, final_message) = match &outcome {
-        Ok(out) => {
-            if out.failure.as_deref() == Some("cancelled") {
-                if budget_hit {
-                    ("budget_exhausted", Some(out.reply.as_str()))
+    mutate_store_at(&home, |store| {
+        let Some(run) = store.runs.iter_mut().find(|r| r.id == run_id) else {
+            return (false, ());
+        };
+        run.ended_at = Some(now_epoch());
+        let (status, final_message) = match &outcome {
+            Ok(out) => {
+                if out.failure.as_deref() == Some("cancelled") {
+                    if budget_hit {
+                        ("budget_exhausted", Some(out.reply.as_str()))
+                    } else {
+                        ("stopped", Some(out.reply.as_str()))
+                    }
+                } else if out.watchdog_cut.is_some() || out.failure.is_some() {
+                    ("failed", Some(out.reply.as_str()))
                 } else {
-                    ("stopped", Some(out.reply.as_str()))
+                    ("done", Some(out.reply.as_str()))
                 }
-            } else if out.watchdog_cut.is_some() || out.failure.is_some() {
-                ("failed", Some(out.reply.as_str()))
-            } else {
-                ("done", Some(out.reply.as_str()))
             }
-        }
-        Err(BotTurnError::Busy) => ("failed", Some("The bot already had a turn running.")),
-        Err(BotTurnError::NotConfigured) => {
-            ("failed", Some("No LLM provider is configured."))
-        }
-        Err(BotTurnError::Failed(msg)) => ("failed", Some(msg.as_str())),
-        Err(BotTurnError::FailedWithLlm { msg, .. }) => ("failed", Some(msg.as_str())),
-    };
-    run.status = status.to_string();
-    run.report = Some(build_report(run, status, final_message, plan));
-    if let Err(e) = save_store_at(&home, &store) {
-        eprintln!("[boom-core] long run finish save failed: {e}");
-    }
+            Err(BotTurnError::Busy) => ("failed", Some("The bot already had a turn running.")),
+            Err(BotTurnError::NotConfigured) => {
+                ("failed", Some("No LLM provider is configured."))
+            }
+            Err(BotTurnError::Failed(msg)) => ("failed", Some(msg.as_str())),
+            Err(BotTurnError::FailedWithLlm { msg, .. }) => ("failed", Some(msg.as_str())),
+        };
+        run.status = status.to_string();
+        let report = build_report(run, status, final_message, plan);
+        run.report = Some(report);
+        (true, ())
+    });
 }
 
 #[cfg(test)]

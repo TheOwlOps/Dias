@@ -125,3 +125,60 @@ fn prompt_frames_the_assignment() {
     assert!(prompt.contains("update_plan"));
     assert!(prompt.contains("payment approval"));
 }
+
+// Serialize the BOOM_HOME-touching race test (the env var is
+// process-wide; finish_run resolves the store through it, exactly
+// as production calls it).
+static RACE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn concurrent_finish_never_loses_completions() {
+    // Store-race repro (audit V7): long_runs.json is mutated by
+    // unlocked load→mutate→save in finish_run, invoked from each
+    // run's own task when its turn ends. Two bots' runs finishing
+    // in the same moment load the same snapshot — the last save
+    // leaves the other run reading "running" until the next boot
+    // reconcile. Distinct run/bot ids per writer.
+    let _g = RACE_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = temp_home("race");
+    let mut store = LongRunStore::default();
+    for i in 0..16 {
+        store.runs.push(LongRun {
+            id: format!("lrun_race_{i}"),
+            bot_id: format!("bot_race_{i}"),
+            session_id: format!("botmsg_bot_race_{i}"),
+            task: format!("task{i}alpha unique{i}bravo"),
+            budget_mins: 90,
+            status: "running".to_string(),
+            started_at: 100,
+            ended_at: None,
+            report: None,
+        });
+    }
+    save_store_at(&home, &store).unwrap();
+    let prev = std::env::var("BOOM_HOME").ok();
+    unsafe { std::env::set_var("BOOM_HOME", &home) };
+    std::thread::scope(|scope| {
+        for i in 0..16 {
+            scope.spawn(move || {
+                finish_run(
+                    &format!("lrun_race_{i}"),
+                    Err(BotTurnError::NotConfigured),
+                    false,
+                    None,
+                );
+            });
+        }
+    });
+    match prev {
+        Some(v) => unsafe { std::env::set_var("BOOM_HOME", v) },
+        None => unsafe { std::env::remove_var("BOOM_HOME") },
+    }
+    let loaded = load_store_at(&home);
+    assert_eq!(loaded.runs.len(), 16, "no run record may vanish");
+    for run in &loaded.runs {
+        assert_eq!(run.status, "failed", "run {} must be settled", run.id);
+        assert!(run.report.is_some(), "run {} must keep its report", run.id);
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
