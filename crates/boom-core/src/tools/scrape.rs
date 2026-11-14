@@ -27,6 +27,14 @@
 //! summary through the same configured-provider call extraction
 //! uses. Both browser/model-dependent extras fail honestly when
 //! their path is unavailable — never with fabricated output.
+//!
+//! Selector extraction (`extract`) is the deterministic sibling
+//! of the model-driven `json_schema` path: CSS-lite selectors
+//! pull field values straight from the DOM-lite tree, and the
+//! adaptive engine ([`super::adaptive`]) remembers each matched
+//! element's fingerprint in the bot's workspace so a site
+//! redesign that breaks a selector heals by similarity
+//! relocation — disclosed in the result, never silent.
 
 use std::collections::HashMap;
 
@@ -573,6 +581,18 @@ impl Tool for WebScrape {
          the model used. This costs one model call per URL — use it when you need fields, \
          not prose; it needs the markdown or text format present, and a configured \
          provider (Settings → Providers). \
+         SELECTOR EXTRACTION (deterministic, NO model call): pass `extract` — an object \
+         mapping field names to CSS-lite selectors (tag, .class, #id, [attr], \
+         [attr=\"value\"], space and `>` combinators, :nth-of-type(n)) or to \
+         {selector, attribute, multiple} objects — and the result gains an `extracted` \
+         field with each field's element text (or the named attribute's value; \
+         `multiple: true` collects every match). Boom remembers each matched element's \
+         fingerprint for the site; when a redesign later breaks a selector, the element \
+         is relocated by multi-signal similarity and the value comes back with \
+         \"relocated\": true, a similarity `score` and the `matched_selector` that \
+         actually matched. An element that is truly gone returns value null with the \
+         reason — never a guessed value. Prefer `extract` for stable fields you scrape \
+         repeatedly; prefer `json_schema` for one-off semantic extraction. \
          MORE FORMATS: `html` returns the page's raw HTML source (static fetch only, \
          capped at `max_chars`); `screenshot` renders the page in the bot's real browser, \
          saves a full-page PNG into the bot's workspace and returns its path plus pixel \
@@ -590,6 +610,7 @@ impl Tool for WebScrape {
                 ("urls", "array", "Batch: up to 10 URLs to scrape"),
                 ("formats", "array", "Any of: markdown (default), text, links, json (json requires `json_schema`), html, screenshot"),
                 ("json_schema", "object", "JSON Schema for structured extraction: the page is scraped, one model call extracts data, and the result's `json` field is validated against this schema in code"),
+                ("extract", "object", "Deterministic selector extraction (no model call): maps field names to CSS-lite selector strings or {selector, attribute, multiple} objects. Results land in `extracted`; Boom remembers matched elements per site and relocates them by similarity when a redesign breaks a selector (disclosed via relocated/score/matched_selector)"),
                 ("summarize", "boolean", "Also produce a short model-written summary of the page (default false; needs a configured provider)"),
                 ("only_main_content", "boolean", "Restrict to the main content region (default true)"),
                 ("max_chars", "integer", "Max characters per format (default 30000)"),
@@ -647,6 +668,15 @@ impl Tool for WebScrape {
                     .to_string(),
             ));
         }
+        // Selector extraction: the `extract` spec is parsed and
+        // its selectors syntax-checked here — before any fetch —
+        // so a malformed spec fails as an argument error.
+        let extract_spec: Option<super::adaptive::ExtractSpec> = match args.get("extract") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                super::adaptive::parse_extract_arg(v).map_err(ToolError::InvalidArgs)?,
+            ),
+        };
         let only_main = opt_bool(&args, "only_main_content", true);
         let max_chars = opt_u64(&args, "max_chars", 30_000).clamp(500, 200_000) as usize;
         let timeout = opt_u64(&args, "timeout", 20).clamp(3, 60);
@@ -655,7 +685,9 @@ impl Tool for WebScrape {
 
         let mut results = Vec::new();
         for url in &urls {
-            match scrape_one(url, &formats, only_main, max_chars, timeout).await {
+            match scrape_one(url, &formats, only_main, max_chars, timeout, extract_spec.as_ref())
+                .await
+            {
                 Ok(mut v) => {
                     if let Some(schema) = &json_schema {
                         match apply_extraction(&mut v, schema).await {
@@ -721,11 +753,14 @@ async fn scrape_one(
     only_main: bool,
     max_chars: usize,
     timeout: u64,
+    extract: Option<&super::adaptive::ExtractSpec>,
 ) -> Result<Value, ToolError> {
     // A `.pdf` URL is fetched as bytes from the start: the string
     // fetch would lossy-mangle the binary before the parser saw it.
     if url_path_looks_pdf(url) {
-        return scrape_pdf(url, formats, max_chars, timeout).await;
+        let mut v = scrape_pdf(url, formats, max_chars, timeout).await?;
+        note_extract_unavailable(&mut v, extract, "the page is a PDF");
+        return Ok(v);
     }
     let fetched = fetch_url("GET", url, &HashMap::new(), None, timeout).await?;
     // Bot wall (401/403): the static fetch was refused outright.
@@ -735,7 +770,15 @@ async fn scrape_one(
     // caller sees both refusals instead of only the first.
     if fetched.status == 401 || fetched.status == 403 {
         return match scrape_via_browser(url, formats, max_chars).await {
-            Ok(v) => Ok(v),
+            Ok(mut v) => {
+                note_extract_unavailable(
+                    &mut v,
+                    extract,
+                    "the content was rendered by the bot's browser, which provides \
+                     text only — there is no DOM to run selectors against",
+                );
+                Ok(v)
+            }
             Err(e) => Err(ToolError::Http(format!(
                 "scrape returned status {} (browser fallback also failed: {e})",
                 fetched.status
@@ -756,7 +799,9 @@ async fn scrape_one(
         .map(|s| s.to_lowercase())
         .unwrap_or_default();
     if content_type.contains("application/pdf") || fetched.body.starts_with("%PDF-") {
-        return scrape_pdf(url, formats, max_chars, timeout).await;
+        let mut v = scrape_pdf(url, formats, max_chars, timeout).await?;
+        note_extract_unavailable(&mut v, extract, "the page is a PDF");
+        return Ok(v);
     }
     let is_html = fetched
         .headers
@@ -850,6 +895,20 @@ async fn scrape_one(
             &visible_for_scan,
         ),
     );
+    // Selector extraction runs against the full document tree
+    // (field targets are not confined to the main region). On a
+    // non-HTML response there is no DOM: disclose, don't guess.
+    if let Some(spec) = extract {
+        if is_html {
+            apply_selector_extraction(&mut out, &fetched.body, &fetched.final_url, spec);
+        } else {
+            out["extract_note"] = Value::String(
+                "selector extraction (`extract`) needs an HTML page; this response \
+                 was not HTML"
+                    .to_string(),
+            );
+        }
+    }
     // JavaScript shell / wall interstitial on a 2xx: the static
     // conversion came back thin while the raw page is script-heavy
     // or carries a wall marker (the shared `web_fetch` heuristic).
@@ -860,7 +919,16 @@ async fn scrape_one(
         if let Some(len) = content_len {
             if fetch_looks_walled(fetched.status, &fetched.body, len) {
                 match scrape_via_browser(url, formats, max_chars).await {
-                    Ok(v) => return Ok(v),
+                    Ok(mut v) => {
+                        note_extract_unavailable(
+                            &mut v,
+                            extract,
+                            "the content was rendered by the bot's browser, which \
+                             provides text only — there is no DOM to run \
+                             selectors against",
+                        );
+                        return Ok(v);
+                    }
                     Err(e) => {
                         out["note"] = Value::String(format!(
                             "This page looks like a JavaScript shell or bot wall, so the \
@@ -874,6 +942,65 @@ async fn scrape_one(
     }
     out["truncated"] = Value::Bool(truncated);
     Ok(out)
+}
+
+/// Where a bot's selector-extraction fingerprints live: a JSON
+/// file in the bot's workspace (the bot's own persistent
+/// computer), next to its screenshots and files.
+const FINGERPRINT_FILE: &str = "scrape_fingerprints.json";
+
+/// Run `extract` selector extraction over one statically fetched
+/// HTML page and attach the `extracted` fields to the result.
+/// Fingerprints persist in the calling bot's workspace; when no
+/// workspace is active the extraction still runs — it just has
+/// no memory, which `extraction_memory: false` discloses (a miss
+/// then cannot relocate, and says so per field).
+fn apply_selector_extraction(
+    out: &mut Value,
+    html: &str,
+    final_url: &str,
+    spec: &super::adaptive::ExtractSpec,
+) {
+    let origin = super::crawl::origin_of(final_url).unwrap_or_else(|| final_url.to_string());
+    let tree = parse_html(html);
+    let store_path = super::fs::resolve_safe(FINGERPRINT_FILE).ok();
+    let mut store = store_path
+        .as_ref()
+        .map(|p| super::adaptive::FingerprintStore::load(p));
+    let (fields, dirty) = super::adaptive::extract_fields(
+        &tree,
+        &origin,
+        spec,
+        store.as_mut(),
+        unix_now_secs(),
+    );
+    out["extracted"] = fields;
+    out["extraction_memory"] = Value::Bool(store_path.is_some());
+    if dirty {
+        if let (Some(s), Some(p)) = (&store, &store_path) {
+            if let Err(e) = s.save(p) {
+                out["extraction_store_error"] = Value::String(format!(
+                    "selector extraction worked, but its fingerprints could not \
+                     be saved ({e}); a future redesign of this page may not heal"
+                ));
+            }
+        }
+    }
+}
+
+/// Attach an honest `extract_note` to a result that came from a
+/// path with no DOM (PDF, browser-rendered) when selector
+/// extraction was requested.
+fn note_extract_unavailable(
+    v: &mut Value,
+    extract: Option<&super::adaptive::ExtractSpec>,
+    why: &str,
+) {
+    if extract.is_some() {
+        v["extract_note"] = Value::String(format!(
+            "selector extraction (`extract`) was skipped: {why}"
+        ));
+    }
 }
 
 /// The outcome of one web-change watch fetch: either the page's

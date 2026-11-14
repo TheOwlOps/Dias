@@ -548,3 +548,54 @@ fn pdf_result_no_text_layer_is_an_honest_error() {
         .unwrap_err();
     assert!(err.to_string().contains("no extractable text"), "err: {err}");
 }
+
+#[test]
+fn schema_advertises_extract() {
+    let s = WebScrape.schema();
+    assert_eq!(s["properties"]["extract"]["type"], "object");
+    let desc = s["properties"]["extract"]["description"].as_str().unwrap();
+    assert!(desc.contains("relocates"), "extract desc: {desc}");
+    let tool_desc = WebScrape.description();
+    assert!(tool_desc.contains("SELECTOR EXTRACTION"), "tool desc should document extract");
+}
+
+/// The extract spec is validated before any network happens: a
+/// malformed selector against an unroutable URL must fail as an
+/// argument error naming the field, not as a fetch error.
+#[tokio::test]
+async fn extract_spec_is_validated_before_any_fetch() {
+    let err = WebScrape
+        .execute(serde_json::json!({
+            "url": "http://127.0.0.1:1/never",
+            "extract": {"price": "div >> span"},
+        }))
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("extract field 'price'"), "error: {msg}");
+    // A valid spec passes validation and fails later, at the
+    // fetch — proving the check above is the spec gate, not the
+    // network.
+    let err2 = WebScrape
+        .execute(serde_json::json!({
+            "url": "http://127.0.0.1:1/never",
+            "extract": {"price": "span.price"},
+        }))
+        .await
+        .unwrap_err();
+    assert!(
+        !err2.to_string().contains("extract field"),
+        "valid spec should reach the fetch: {err2}"
+    );
+}
+
+#[test]
+fn extract_note_only_when_requested() {
+    let spec = crate::tools::adaptive::parse_extract_arg(&serde_json::json!({"a": "span"})).unwrap();
+    let mut with = serde_json::json!({});
+    note_extract_unavailable(&mut with, Some(&spec), "the page is a PDF");
+    assert!(with["extract_note"].as_str().unwrap().contains("PDF"));
+    let mut without = serde_json::json!({});
+    note_extract_unavailable(&mut without, None, "the page is a PDF");
+    assert!(without.get("extract_note").is_none());
+}
