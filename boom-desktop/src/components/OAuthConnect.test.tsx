@@ -111,13 +111,21 @@ async function mount(providerId = "codex-oauth", providerName = "Codex (OAuth)")
   // mount in this file also pays the one-time dynamic
   // import("@tauri-apps/api/core") inside lib/api's getApiToken()
   // (its promise is module-level cached, so later mounts settle
-  // within render's own act flush) — a single act() flush does not
-  // drain that first probe, so the first test to run used to assert
-  // against a still-loading component. Bounded loop: if a probe
-  // never settled, the test's own assertions fail as before.
-  for (let i = 0; i < 50 && text().includes("common.loading"); i++) {
-    await flush();
-  }
+  // fast). That import is real wall-clock async work through the
+  // module loader: a bounded loop of microtask flushes races it and
+  // loses ~50% of the time under load (the first polling test then
+  // asserted against a still-`loading` component, and a test whose
+  // mount gave up early left the token promise pending for the
+  // NEXT test's mount to pay). Wait on the real settle condition
+  // instead — vi.waitFor polls on real time (and nudges fake time,
+  // harmless here: the probe runs no timers). If a probe never
+  // settled, waitFor times out and the test fails as before.
+  await vi.waitFor(
+    () => {
+      expect(text()).not.toContain("common.loading");
+    },
+    { timeout: 5_000, interval: 20 },
+  );
 }
 
 /** Flush pending microtasks (fetch resolutions) without moving time. */
