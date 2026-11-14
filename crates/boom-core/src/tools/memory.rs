@@ -118,7 +118,7 @@ fn fact_dedupe_key(text: &str) -> String {
 
 /// Jaccard similarity of two token sets (0.0 when either is empty —
 /// tokenless facts fall back to the exact-key check alone).
-fn token_jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+pub(crate) fn token_jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
@@ -657,13 +657,13 @@ fn fold_char(c: char) -> char {
     }
 }
 
-fn fold_text(text: &str) -> String {
+pub(crate) fn fold_text(text: &str) -> String {
     text.to_lowercase().chars().map(fold_char).collect()
 }
 
 /// Search tokens for `text`: folded, split on non-alphanumerics,
 /// tokens shorter than 2 chars dropped (initials, stray letters).
-fn tokenize(text: &str) -> Vec<String> {
+pub(crate) fn tokenize(text: &str) -> Vec<String> {
     fold_text(text)
         .split(|c: char| !c.is_alphanumeric())
         .filter(|t| t.chars().count() >= 2)

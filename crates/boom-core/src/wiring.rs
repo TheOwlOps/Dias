@@ -1223,6 +1223,30 @@ impl WiredHarness {
             digest.ticket_id =
                 crate::server::tickets::ticket_id_for_session(&digest.session_id);
             crate::server::digests::record_turn_digest(&digest);
+            // Learning loop (L2): a tool that failed and later
+            // succeeded in this same turn drafts a failure_fix
+            // lesson for the bot. Drafts are NOT injectable until
+            // the owner approves them in the Learnings queue.
+            // Best-effort, like the digest itself — drafting never
+            // fails the turn, and the secret shield inside
+            // add_lesson refuses anything carrying a tracked secret.
+            if let Some(bot_id) = req.bot_id.as_deref().filter(|b| !b.is_empty()) {
+                if crate::tools::lessons::learning_enabled(bot_id) {
+                    let steps: Vec<(String, Option<String>)> = react_loop
+                        .trajectory()
+                        .steps()
+                        .iter()
+                        .filter_map(|s| {
+                            s.action_tool
+                                .clone()
+                                .map(|t| (t, s.observation.clone()))
+                        })
+                        .collect();
+                    for draft in crate::tools::lessons::failure_fix_drafts(&req.session_id, &steps) {
+                        let _ = crate::tools::lessons::add_lesson(bot_id, &draft);
+                    }
+                }
+            }
         }
         match outcome {
             Ok(turn) => {

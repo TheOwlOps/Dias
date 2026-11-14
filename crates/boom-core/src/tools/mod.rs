@@ -43,6 +43,7 @@ pub mod json_schema;
 pub mod knowledge;
 pub mod meeting;
 pub mod teach;
+pub mod lessons;
 pub mod memory;
 pub mod plan;
 pub mod research;
@@ -207,6 +208,10 @@ impl ToolRegistry {
         reg.register("memory", memory::RememberFact);
         reg.register("memory", memory::RecallFacts);
         reg.register("memory", memory::ForgetFact);
+        // Closed learning loop: durable per-bot lessons, retrieved
+        // task-relevantly into future turns (tools/lessons.rs).
+        reg.register("memory", lessons::RecordLesson);
+        reg.register("memory", lessons::ListLessons);
         reg.register("memory", memory::SetUserLocation);
         reg.register("memory", memory::GetCurrentLocation);
         // Standing per-bot brief (BRIEF.md): injected into every turn
@@ -678,7 +683,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 140);
+        assert_eq!(reg.tool_names().len(), 142); // +2 learning-loop tools (record_lesson, list_lessons)
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -770,14 +775,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 140);
+        assert_eq!(defs.len(), 142); // +2 learning-loop tools
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 140);
+        assert_eq!(reg.tool_names().len(), 142); // +2 learning-loop tools (record_lesson, list_lessons)
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");

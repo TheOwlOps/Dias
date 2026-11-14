@@ -2093,6 +2093,13 @@ impl ReActLoop {
                     && answer_has_segment_timestamps(&resp.content)
                 {
                     transcript_gate_fired = true;
+                    // Learning loop: the bounce drafts a lesson for
+                    // the owner to review (best-effort, no behaviour
+                    // change to the gate itself).
+                    crate::tools::lessons::draft_gate_lesson(
+                        "transcript",
+                        &self.shared.config.session_id.clone(),
+                    );
                     self.messages.push(Message::assistant(&resp.content));
                     self.messages.push(Message::user(TRANSCRIPT_GROUNDING_NUDGE));
                     continue;
@@ -2119,6 +2126,10 @@ impl ReActLoop {
                         });
                     if let Some(violation) = violation {
                         research_gate_fired = true;
+                        crate::tools::lessons::draft_gate_lesson(
+                            "research",
+                            &self.shared.config.session_id.clone(),
+                        );
                         self.messages.push(Message::assistant(&resp.content));
                         self.messages
                             .push(Message::user(&research_grounding_nudge(&violation)));
@@ -2138,6 +2149,10 @@ impl ReActLoop {
                 if !goal_evidence_gate_fired && self.shared.subagent_depth == 0 {
                     if let Some(violation) = goal_evidence.violation() {
                         goal_evidence_gate_fired = true;
+                        crate::tools::lessons::draft_gate_lesson(
+                            "goal_evidence",
+                            &self.shared.config.session_id.clone(),
+                        );
                         self.messages.push(Message::assistant(&resp.content));
                         self.messages
                             .push(Message::user(&goal_evidence_nudge(&violation)));

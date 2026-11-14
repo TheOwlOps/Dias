@@ -385,6 +385,16 @@ pub(crate) fn resolve_bot_context(
     } else {
         None
     };
+    // Learned lessons (closed learning loop, tools/lessons.rs): the
+    // bot's ACTIVE lessons ranked against THIS turn's incoming
+    // request — only callers that supplied a query (chat, bot DM,
+    // channel turns) get the block; group turns resolve with no
+    // query and skip it (their assembly lives in bot_groups.rs).
+    // Seated in the volatile tail by compose_system_prompt, so the
+    // stable prefix — and provider prompt caches — are untouched.
+    let lessons_block = query
+        .filter(|q| !q.trim().is_empty())
+        .and_then(|q| crate::tools::lessons::lessons_section(bot_id, q));
     // Current local date/time: stated fresh for this turn (see
     // `now_line_at`) so clock questions are answerable from context
     // with zero tool calls.
@@ -399,6 +409,7 @@ pub(crate) fn resolve_bot_context(
         location: location_block,
         goal: goal_block,
         computer: computer_block,
+        lessons: lessons_block,
         now_line,
     });
     Ok((Some(system_prompt), tools))
@@ -427,6 +438,10 @@ pub(crate) struct SystemPromptSections {
     /// Virtual-computer (disk truth) block — changes with the
     /// browser profile's saved sessions.
     pub computer: Option<String>,
+    /// Learned-lessons block — ranked against this turn's request,
+    /// so it is volatile by definition; seated deep in the tail,
+    /// ahead of only the clock line.
+    pub lessons: Option<String>,
     /// The clock line — changes every minute.
     pub now_line: String,
 }
@@ -470,6 +485,9 @@ pub(crate) fn compose_system_prompt(s: &SystemPromptSections) -> String {
     }
     if let Some(c) = &s.computer {
         parts.push(c);
+    }
+    if let Some(l) = &s.lessons {
+        parts.push(l);
     }
     parts.push(&s.now_line);
     parts.join("\n\n")
@@ -1819,6 +1837,7 @@ mod tests {
             location: "LOCATION-BLOCK".to_string(),
             goal: Some("GOAL-V1".to_string()),
             computer: Some("COMPUTER-BLOCK".to_string()),
+            lessons: Some("LESSONS-BLOCK".to_string()),
             now_line: "CURRENT LOCAL DATE AND TIME (stated fresh for this turn): Monday, 10:00"
                 .to_string(),
         }
