@@ -242,9 +242,24 @@ function searchInput(): HTMLInputElement {
 describe("ProviderSettings — vendor list", () => {
   it("renders 7 vendor rows (paired OAuth ids hidden), alphabetically, with stored-state badges", async () => {
     await mount();
-    const rows = [...container.querySelectorAll("button")].filter((b) =>
-      (b.getAttribute("aria-label") ?? "").endsWith("providers.settingsAria"),
-    );
+    // Wait for the vendor list's REAL settle condition instead of
+    // trusting mount()'s fixed act() flushes: the console's load
+    // chain starts with apiAuthHeaders() → getApiToken(), whose
+    // dynamic import('@tauri-apps/api/core') resolves on a
+    // macrotask in this environment — microtask flushes can never
+    // drain it, so the first test in this file asserted against a
+    // list whose fetch had not even started (rows: 0). waitFor
+    // polls the actual DOM condition; the assertions below are
+    // unchanged.
+    const vendorRows = () =>
+      [...container.querySelectorAll("button")].filter((b) =>
+        (b.getAttribute("aria-label") ?? "").endsWith("providers.settingsAria"),
+      );
+    await vi.waitFor(() => expect(vendorRows()).toHaveLength(7), {
+      timeout: 5_000,
+      interval: 20,
+    });
+    const rows = vendorRows();
     expect(rows).toHaveLength(7);
     const names = rows.map((r) => r.getAttribute("aria-label"));
     expect(names).toEqual([
