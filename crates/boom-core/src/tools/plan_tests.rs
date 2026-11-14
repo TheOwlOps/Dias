@@ -484,3 +484,37 @@ fn move_plan_claims_source_for_empty_target_exactly_once() {
     assert!(!move_plan_at(&path, "scoped-a", "scoped-a"));
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn concurrent_save_plan_never_loses_sessions() {
+    // Store-race repro (audit V3): plans.json is ONE global file
+    // keyed by session_id, mutated by unlocked load→mutate→save.
+    // Two sessions of the same bot (1:1 ∥ group ∥ DM worker)
+    // publishing plans in overlapping turns drop one session's
+    // plan at the whole-file level. Distinct session ids and
+    // distinct step texts per writer.
+    let path = tmp_plan_path("concurrent-save");
+    const THREADS: usize = 8;
+    const PER_THREAD: usize = 5;
+    std::thread::scope(|scope| {
+        for t in 0..THREADS {
+            let path = &path;
+            scope.spawn(move || {
+                for i in 0..PER_THREAD {
+                    let steps = normalize_steps(&json!([{
+                        "text": format!("plan{t}alpha step{i}bravo token{t}charlie case{i}delta"),
+                        "status": "pending",
+                    }]))
+                    .unwrap();
+                    save_plan_at(path, &format!("sess_race_{t}_{i}"), steps).unwrap();
+                }
+            });
+        }
+    });
+    let all = load_all_at(&path);
+    assert_eq!(
+        all.len(),
+        THREADS * PER_THREAD,
+        "every session's plan must persist"
+    );
+}

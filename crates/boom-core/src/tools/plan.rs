@@ -107,6 +107,24 @@ fn save_all_at(path: &Path, data: &PlanFile) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// Serializes every load→mutate→save cycle on the plans store
+/// (store-race audit V3). `plans.json` is ONE global file keyed by
+/// session_id; two sessions of the same bot (1:1 ∥ group ∥ DM
+/// worker) publishing plans in overlapping turns each load the
+/// same snapshot, and the last save drops the other session's
+/// plan at the whole-file level. The guard lives in the two
+/// innermost mutators (`save_plan_at` / `move_plan_at`) only:
+/// `settle_plan_at` and `note_step_failure_at` funnel into
+/// `save_plan_at` and must not wrap it, or a plain Mutex would
+/// deadlock. Their pre-load outside the guard is safe for the
+/// audited loss class: they replace only their OWN session's key,
+/// and same-key replace is the store's intended semantics.
+static STORE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn store_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The stored plan for a session, if any.
 pub fn load_plan(session_id: &str) -> Option<SessionPlan> {
     load_plan_at(&plans_path(), session_id)
@@ -170,6 +188,7 @@ pub fn move_plan_at(path: &Path, from: &str, to: &str) -> bool {
     if from == to {
         return false;
     }
+    let _guard = store_write_lock();
     let mut all = load_all_at(path);
     if all.contains_key(to) {
         return false;
@@ -194,6 +213,7 @@ pub fn save_plan(session_id: &str, steps: Vec<PlanStep>) -> Result<SessionPlan, 
 }
 
 pub fn save_plan_at(path: &Path, session_id: &str, steps: Vec<PlanStep>) -> Result<SessionPlan, ToolError> {
+    let _guard = store_write_lock();
     let mut all = load_all_at(path);
     let plan = SessionPlan {
         steps,
