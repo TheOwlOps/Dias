@@ -211,6 +211,21 @@ fn save_all_at(path: &Path, data: &LessonsFile) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// Serializes every load→mutate→save cycle on the lesson store.
+/// Tool calls in one model step run CONCURRENTLY (parallel_tools
+/// defaults on), and two bots' turns can write at the same time;
+/// without this lock, simultaneous writers each load the same
+/// snapshot and the last save silently drops the other's lesson
+/// (observed live 2026-11-14: a teach turn issued 3 `record_lesson`
+/// calls in one step and only 2 lessons landed). Every mutator
+/// below takes the guard for its whole read-modify-write; mutators
+/// never call each other, so a plain Mutex cannot deadlock here.
+static STORE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn store_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 static LESSON_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn now_secs() -> i64 {
@@ -293,6 +308,7 @@ pub fn learning_enabled(bot_id: &str) -> bool {
 }
 
 pub fn set_learning_enabled_at(path: &Path, bot_id: &str, enabled: bool) -> Result<(), ToolError> {
+    let _write_guard = store_write_lock();
     let mut all = load_all_at(path);
     all.learning_enabled.insert(bot_id.to_string(), enabled);
     save_all_at(path, &all)
@@ -330,6 +346,7 @@ pub fn add_lesson_at_now(
     shield: &SecretShield,
     now: i64,
 ) -> Result<WriteOutcome, ToolError> {
+    let _write_guard = store_write_lock();
     let text = new.text.trim();
     if text.is_empty() {
         return Err(ToolError::InvalidArgs("lesson text is empty".to_string()));
@@ -406,6 +423,7 @@ pub fn add_lesson(bot_id: &str, new: &NewLesson) -> Result<WriteOutcome, ToolErr
 /// Approve a draft: it becomes injectable, confidence raised to 0.8
 /// (owner-endorsed, but machine-worded).
 pub fn approve_lesson_at(path: &Path, bot_id: &str, id: &str) -> Result<Option<Lesson>, ToolError> {
+    let _write_guard = store_write_lock();
     let mut all = load_all_at(path);
     let Some(lessons) = all.lessons.get_mut(bot_id) else {
         return Ok(None);
@@ -429,6 +447,7 @@ pub fn approve_lesson(bot_id: &str, id: &str) -> Result<Option<Lesson>, ToolErro
 /// when it does not exist FOR THIS BOT — an id from another bot is
 /// simply not found, never deleted across the isolation boundary.
 pub fn delete_lesson_at(path: &Path, bot_id: &str, id: &str) -> Result<bool, ToolError> {
+    let _write_guard = store_write_lock();
     let mut all = load_all_at(path);
     let Some(lessons) = all.lessons.get_mut(bot_id) else {
         return Ok(false);
@@ -452,6 +471,7 @@ pub fn delete_lesson(bot_id: &str, id: &str) -> Result<bool, ToolError> {
 /// are never injected and never deleted by the system. Returns how
 /// many were archived.
 pub fn archive_stale_at(path: &Path, bot_id: &str, now: i64) -> Result<usize, ToolError> {
+    let _write_guard = store_write_lock();
     let mut all = load_all_at(path);
     let Some(lessons) = all.lessons.get_mut(bot_id) else {
         return Ok(0);
@@ -480,6 +500,7 @@ pub fn record_lesson_use_at(path: &Path, bot_id: &str, ids: &[String], now: i64)
     if ids.is_empty() {
         return Ok(());
     }
+    let _write_guard = store_write_lock();
     let mut all = load_all_at(path);
     let Some(lessons) = all.lessons.get_mut(bot_id) else {
         return Ok(());

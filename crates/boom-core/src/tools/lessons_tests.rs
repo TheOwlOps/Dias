@@ -269,3 +269,47 @@ fn cluster_detection_needs_three_active_lessons_sharing_a_tag() {
     assert_eq!(tag, "spreadsheet");
     assert_eq!(cluster.len(), 3);
 }
+
+#[test]
+fn concurrent_writes_never_lose_lessons() {
+    // Regression (live find 2026-11-14): tool calls in one model step
+    // run concurrently (parallel_tools defaults on). A teach turn
+    // issued 3 record_lesson calls in one step and only 2 lessons
+    // landed — each writer loaded the same snapshot and the last
+    // save dropped the others. Parallel writers on one store file
+    // must ALL land.
+    let path = temp_path("concurrent");
+    const THREADS: usize = 8;
+    const PER_THREAD: usize = 5;
+    std::thread::scope(|scope| {
+        for t in 0..THREADS {
+            let path = &path;
+            scope.spawn(move || {
+                for i in 0..PER_THREAD {
+                    // Texts must be token-DISSIMILAR (unique vocabulary
+                    // per write): near-identical rules would merge by
+                    // design (MERGE_JACCARD) and shrink the count
+                    // without any race.
+                    add_lesson_at(
+                        path,
+                        "botA",
+                        &correction(
+                            &format!(
+                                "Always word{t}alpha the word{t}bravo when word{i}charlie requires word{t}delta before word{i}echo during word{t}x{i}foxtrot work"
+                            ),
+                            &["concurrent"],
+                        ),
+                        &empty_shield(),
+                    )
+                    .unwrap();
+                }
+            });
+        }
+    });
+    let lessons = list_lessons_at(&path, "botA");
+    assert_eq!(
+        lessons.len(),
+        THREADS * PER_THREAD,
+        "every concurrent write must persist"
+    );
+}
