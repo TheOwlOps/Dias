@@ -245,6 +245,46 @@ pub(crate) async fn fetch_url_bytes(
         .map_err(|_| ToolError::Timeout(timeout_s))?
 }
 
+/// Read a response body as a chunk stream, salvaging what arrived.
+///
+/// A body stream can die mid-flight after the status line and headers
+/// already arrived — the observed case is a peer closing the TLS
+/// connection without a close_notify on a challenge response, which
+/// reqwest reports as "error decoding response body". That failure
+/// must not erase the response: for a non-2xx status the callers
+/// classify on the status itself (401/403 = a bot wall the browser
+/// fallback handles, other statuses carry their own meaning), so the
+/// partial body is returned and flagged `truncated`. For a 2xx
+/// response the body IS the payload the caller asked for — a broken
+/// one stays an honest fetch error. Reading stops once `max_body`
+/// is exceeded (the tail is dropped, also flagged `truncated`)
+/// instead of buffering an unbounded body first.
+pub(crate) async fn read_body(
+    mut resp: reqwest::Response,
+    status: u16,
+    max_body: usize,
+) -> Result<(Vec<u8>, bool), ToolError> {
+    let mut acc: Vec<u8> = Vec::new();
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                acc.extend_from_slice(&chunk);
+                if acc.len() > max_body {
+                    acc.truncate(max_body);
+                    return Ok((acc, true));
+                }
+            }
+            Ok(None) => return Ok((acc, false)),
+            Err(e) => {
+                if (200..300).contains(&status) {
+                    return Err(ToolError::Http(format!("failed reading body: {e}")));
+                }
+                return Ok((acc, true));
+            }
+        }
+    }
+}
+
 async fn fetch_inner(
     mut method: &str,
     url: &str,
@@ -319,12 +359,7 @@ async fn fetch_inner(
                 )));
             }
         }
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| ToolError::Http(format!("failed reading body: {e}")))?;
-        let truncated = bytes.len() > max_body;
-        let kept = bytes[..bytes.len().min(max_body)].to_vec();
+        let (kept, truncated) = read_body(resp, status.as_u16(), max_body).await?;
 
         return Ok(FetchedBytes {
             final_url: current,
@@ -460,6 +495,128 @@ impl Tool for HttpPost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // -----------------------------------------------------------------
+    // read_body fixtures: a raw TCP server that answers with exact
+    // bytes, so a response whose stream dies mid-body (the
+    // Cloudflare challenge shape: status arrives, then the peer
+    // closes without finishing the body) can be reproduced
+    // byte-for-byte. The SSRF guard intentionally keeps the real
+    // fetch path away from loopback, so these tests drive
+    // `read_body` — the exact reader `fetch_inner` runs — with a
+    // plain client.
+    // -----------------------------------------------------------------
+
+    /// Serve `response` once on a loopback port; returns the URL.
+    async fn serve_once(response: Vec<u8>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind fixture");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock.write_all(&response).await;
+            let _ = sock.shutdown().await;
+            // Close WITHOUT finishing the declared body when the
+            // fixture under-writes it: dropping the socket here is
+            // what makes the client's body stream fail mid-flight.
+        });
+        format!("http://127.0.0.1:{port}/page")
+    }
+
+    fn hex_bytes(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    async fn get(url: &str) -> reqwest::Response {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client")
+            .get(url)
+            .send()
+            .await
+            .expect("fixture must answer")
+    }
+
+    const FIXTURE_TEXT: &str =
+        "<html><head><title>Fixture</title></head><body>boom fetch decode fixture</body></html>";
+
+    #[tokio::test]
+    async fn read_body_salvages_status_and_partial_body_when_stream_dies() {
+        // 403 with a declared 1000-byte body; only 40 bytes arrive
+        // before the connection closes (the nopecha/Cloudflare
+        // challenge shape reproduced live 2026-11-14).
+        let partial = "x".repeat(40);
+        let raw = format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n{partial}"
+        );
+        let url = serve_once(raw.into_bytes()).await;
+        let resp = get(&url).await;
+        assert_eq!(resp.status().as_u16(), 403);
+        let (bytes, truncated) = read_body(resp, 403, 1 << 20)
+            .await
+            .expect("a non-2xx response must survive a dead body stream");
+        assert_eq!(bytes, partial.as_bytes());
+        assert!(truncated, "salvaged body must be flagged truncated");
+    }
+
+    #[tokio::test]
+    async fn read_body_stays_an_error_when_a_2xx_body_dies() {
+        let raw = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nshort";
+        let url = serve_once(raw.as_bytes().to_vec()).await;
+        let resp = get(&url).await;
+        let err = read_body(resp, 200, 1 << 20)
+            .await
+            .expect_err("a broken 2xx body is an honest fetch error");
+        assert!(
+            err.to_string().contains("failed reading body"),
+            "err={err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_body_decodes_brotli_and_gzip() {
+        // Precomputed encodings of FIXTURE_TEXT (see build notes in
+        // the mcp-oauth report): the fetcher must hand callers the
+        // decoded text, not a decode error.
+        let br = hex_bytes("1b5500008dd461cd9d07d26d5eafd7313cbd8e6a6290086150bcc0061cb8849b6ed334f3e03864d75111c9109d47f780216dff7e976011757454a5387b862cbe875c596a01");
+        let gz = hex_bytes("1f8b0800000000000203b3c928c9cdb1b3c9484d4cb1b329c92cc949b573cbac28292d4ab5d187706df4219249f929957649f9f9b90a69a925c9190a29a9c9f929a90a6930d56079a0629079008cf567df56000000");
+        for (enc, body) in [("br", br), ("gzip", gz)] {
+            let mut raw = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: {enc}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            raw.extend_from_slice(&body);
+            let url = serve_once(raw).await;
+            let resp = get(&url).await;
+            let (bytes, truncated) = read_body(resp, 200, 1 << 20)
+                .await
+                .unwrap_or_else(|e| panic!("{enc} body must decode: {e}"));
+            assert_eq!(bytes, FIXTURE_TEXT.as_bytes(), "{enc} decode mismatch");
+            assert!(!truncated);
+        }
+    }
+
+    #[tokio::test]
+    async fn read_body_full_identity_body_is_not_truncated() {
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{FIXTURE_TEXT}",
+            FIXTURE_TEXT.len()
+        );
+        let url = serve_once(raw.into_bytes()).await;
+        let resp = get(&url).await;
+        let (bytes, truncated) = read_body(resp, 200, 1 << 20).await.expect("read");
+        assert_eq!(bytes, FIXTURE_TEXT.as_bytes());
+        assert!(!truncated);
+    }
 
     #[tokio::test]
     async fn get_rejects_private_and_bad_scheme() {
