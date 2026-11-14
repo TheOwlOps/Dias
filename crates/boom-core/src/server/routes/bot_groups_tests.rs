@@ -4882,3 +4882,59 @@ async fn cold_dm_from_routine_is_admission_audited() {
         None => unsafe { std::env::remove_var("BOOM_HOME") },
     }
 }
+
+#[test]
+fn history_blocks_diet_keeps_newest_verbatim_and_digests_older() {
+    // The composition fixture behind the 2026-11-13 ~101k-token
+    // group call: a full 20-message window at the 2000-char
+    // per-message cap. BEFORE the diet (measured on the old
+    // rendering): group block 40,291 chars, 1:1 block 40,914 chars.
+    let text = "x".repeat(2000);
+    let messages: Vec<BotGroupMessage> = (0..20)
+        .map(|i| gmsg(&format!("m{i:02}"), "b1", "BotAlpha", &text))
+        .collect();
+    let block = format_group_history_block(&messages, None);
+    // AFTER: digests for the older 12 + verbatim newest 8.
+    assert!(
+        block.chars().count() < 20_000,
+        "group block after diet: {} chars",
+        block.chars().count()
+    );
+    // Nothing dropped: all 20 window members still have a line.
+    assert_eq!(block.matches("BotAlpha: ").count(), 20);
+    // The newest message rides verbatim (its full 2000 chars).
+    assert!(block.contains(&"x".repeat(2000)));
+    // An older message is a one-line digest with the omission mark.
+    assert!(block.contains("(older messages are condensed to one line each)"));
+
+    // Same diet on the 1:1/channel history block.
+    let history: Vec<crate::server::state::SessionMessage> = (0..21)
+        .map(|i| crate::server::state::SessionMessage {
+            id: i as i64,
+            role: if i % 2 == 0 { "user".into() } else { "assistant".into() },
+            content: text.clone(),
+            created_at: 1_700_000_000 + i as i64 * 60,
+        })
+        .collect();
+    let block = super::super::bots::build_history_block(&history, 20);
+    assert!(
+        block.chars().count() < 21_000,
+        "1:1 block after diet: {} chars",
+        block.chars().count()
+    );
+    assert!(block.contains(&"x".repeat(2000)), "newest rides verbatim");
+    assert!(block.contains("(older messages are condensed to one line each)"));
+}
+
+#[test]
+fn group_history_digest_line_collapses_and_marks_omission() {
+    let line = group_history_digest_line("Coder", "first line\nsecond   line with spaces");
+    assert_eq!(line, "Coder: first line second line with spaces");
+    let long = "y".repeat(500);
+    let line = group_history_digest_line("Coder", &long);
+    assert!(line.ends_with('…'));
+    assert_eq!(line.chars().count(), "Coder: ".len() + GROUP_HISTORY_DIGEST_CHARS + 1);
+    // A mention at the head of an older message survives digesting.
+    let line = group_history_digest_line("User", "@Coder please fix the parser bug in module x");
+    assert!(line.contains("@Coder"));
+}

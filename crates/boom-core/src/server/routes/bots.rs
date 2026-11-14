@@ -584,6 +584,20 @@ async fn run_bot_message_turn_inner(
 /// long-term-memory carrier is labeled the same way in
 /// `tools::memory::memory_prompt_block_at`). Each message is prefixed
 /// with when it was said, the way the memory block labels facts.
+/// How many of the NEWEST window messages ride verbatim in the
+/// history block (each still capped at 2000 chars). Older window
+/// members are condensed to one-line digests — the same context
+/// diet as the group history block (see `GROUP_HISTORY_VERBATIM_RECENT`
+/// in routes::bot_groups): a full all-verbatim window cost ~41k
+/// chars (~10k tokens) in every turn's prompt; the working end of
+/// the conversation stays word-for-word and nothing is dropped —
+/// older lines are shortened, never removed.
+pub(crate) const HISTORY_VERBATIM_RECENT: usize = 8;
+
+/// Characters of an older message kept in its digest line:
+/// whitespace collapsed to a single line, head only.
+pub(crate) const HISTORY_DIGEST_CHARS: usize = 160;
+
 pub(crate) fn build_history_block(history: &[crate::server::state::SessionMessage], limit: usize) -> String {
     if history.len() <= 1 {
         return String::new();
@@ -604,14 +618,30 @@ pub(crate) fn build_history_block(history: &[crate::server::state::SessionMessag
          Earlier turns of this conversation, each prefixed with when it was said. Use them as context; do not repeat them verbatim.\n\
          Khi người dùng lặp lại hoặc tiếp tục một yêu cầu, đừng kể hành động của một lượt trước như thể bạn vừa thực hiện trong lượt này — hoặc thực hiện lại ngay bây giờ, hoặc nói rõ là bạn đang nhắc lại lượt trước:\n",
     );
-    for m in prior {
+    let digest_count = prior.len().saturating_sub(HISTORY_VERBATIM_RECENT);
+    if digest_count > 0 {
+        out.push_str("(older messages are condensed to one line each)\n");
+    }
+    for (i, m) in prior.iter().enumerate() {
         let who = match m.role.as_str() {
             "assistant" => "You",
             "system" => "System",
             _ => "User",
         };
-        // Cap each message to keep the prompt bounded.
-        let content: String = m.content.chars().take(2000).collect();
+        let content: String = if i < digest_count {
+            // Digest: collapsed head of the message, same omission
+            // marker style as the group block.
+            let collapsed = m.content.split_whitespace().collect::<Vec<_>>().join(" ");
+            let head: String = collapsed.chars().take(HISTORY_DIGEST_CHARS).collect();
+            if collapsed.chars().count() > HISTORY_DIGEST_CHARS {
+                format!("{head}…")
+            } else {
+                head
+            }
+        } else {
+            // Cap each message to keep the prompt bounded.
+            m.content.chars().take(2000).collect()
+        };
         match history_time_label(m.created_at) {
             Some(label) => out.push_str(&format!("[{label}] {who}: {content}\n")),
             None => out.push_str(&format!("{who}: {content}\n")),

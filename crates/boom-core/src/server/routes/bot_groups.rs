@@ -887,6 +887,34 @@ fn log_unresolved_handoff(target: &str, roster: &[(String, String)]) {
 /// (`build_history_block(&history, 20)` in routes::bots).
 const GROUP_HISTORY_LIMIT: usize = 20;
 
+/// How many of the NEWEST window messages ride verbatim (each still
+/// capped at 2000 chars). The older window members are condensed to
+/// one-line digests ([`GROUP_HISTORY_DIGEST_CHARS`]) — context diet:
+/// at the old all-verbatim rendering a full window cost ~40k chars
+/// (~10k tokens) in EVERY group turn's prompt; the digest rendering
+/// keeps speaker + gist (mentions and topics live at the head of a
+/// message) at roughly a tenth of that, while the working end of
+/// the conversation — the newest messages, the current task's
+/// context — stays word-for-word. Nothing is dropped from the
+/// window; older lines are shortened, never removed.
+const GROUP_HISTORY_VERBATIM_RECENT: usize = 8;
+
+/// Characters of an older message kept in its digest line:
+/// whitespace collapsed to a single line, head only — the same
+/// head-snippet convention as stale-tool-output compaction.
+const GROUP_HISTORY_DIGEST_CHARS: usize = 160;
+
+/// One-line digest of an older group message: `{speaker}: {head}…`.
+fn group_history_digest_line(speaker: &str, text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let head: String = collapsed.chars().take(GROUP_HISTORY_DIGEST_CHARS).collect();
+    if collapsed.chars().count() > GROUP_HISTORY_DIGEST_CHARS {
+        format!("{speaker}: {head}…")
+    } else {
+        format!("{speaker}: {head}")
+    }
+}
+
 /// Format the recent-conversation block for a group turn from the
 /// PERSISTED group log (Phase 1 root cause 3: group turns used to be
 /// stateless — turn 2's prompt contained literally nothing of turn 1,
@@ -898,8 +926,10 @@ const GROUP_HISTORY_LIMIT: usize = 20;
 /// the turn's own wrapper. The block is rebuilt at every bot turn, so
 /// a later bot in the same dispatch DOES see earlier bots' replies
 /// from this dispatch (persisted by then), plus all prior turns.
-/// DM transcript markers, park notices and empty texts are skipped;
-/// each message is capped at 2000 chars like the 1:1 history block.
+/// DM transcript markers, park notices and empty texts are skipped.
+/// Rendering is windowed (see [`GROUP_HISTORY_VERBATIM_RECENT`]):
+/// the newest messages ride verbatim at the 2000-char cap the 1:1
+/// history block uses; older window members are one-line digests.
 fn format_group_history_block(
     messages: &[BotGroupMessage],
     exclude_id: Option<&str>,
@@ -926,7 +956,15 @@ fn format_group_history_block(
     let mut out = String::from(
         "Recent conversation in this group — requests not yet completed are still open work:\n",
     );
-    for m in recent {
+    // Window layout: older members as one-line digests, the newest
+    // GROUP_HISTORY_VERBATIM_RECENT verbatim (see the constants).
+    let digest_count = recent
+        .len()
+        .saturating_sub(GROUP_HISTORY_VERBATIM_RECENT);
+    if digest_count > 0 {
+        out.push_str("(older messages are condensed to one line each)\n");
+    }
+    for (i, m) in recent.iter().enumerate() {
         // User rows persist with an empty bot_id (the sender is the
         // human); bot rows label by the speaking bot's name.
         let speaker = if m.bot_id.is_empty() {
@@ -934,8 +972,13 @@ fn format_group_history_block(
         } else {
             m.bot_name.as_str()
         };
-        let content: String = m.text.chars().take(2000).collect();
-        out.push_str(&format!("{speaker}: {content}\n"));
+        if i < digest_count {
+            out.push_str(&group_history_digest_line(speaker, &m.text));
+            out.push('\n');
+        } else {
+            let content: String = m.text.chars().take(2000).collect();
+            out.push_str(&format!("{speaker}: {content}\n"));
+        }
     }
     out.push_str("\n---\n\n");
     out
