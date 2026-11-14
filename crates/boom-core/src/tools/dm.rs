@@ -11,10 +11,14 @@
 //!    which resolves `to_bot_name` against ALL bots (DMs are bot-to-bot,
 //!    not group-bound), validates (depth cap, no ping-pong, no self-DM,
 //!    task specificity, context cap, admin kill switch), persists the DM
-//!    row, runs the recipient's turn with a 60s timeout, and returns
-//!    the reply. A DM opened from a non-group turn is a *cold* DM and
-//!    passes extra guards in the executor (send-side secret shield,
-//!    daily caps, routine admission audit).
+//!    row, runs the recipient's turn, and returns the reply. The wait
+//!    here covers the recipient's FULL turn budget plus a grace
+//!    ([`DM_TIMEOUT_SECS`]) — the executor's own terminal outcome
+//!    (replied / failed / timed out) is what normally comes back; this
+//!    timeout is only the backstop, and it answers with a structured
+//!    no-result the sender can act on. A DM opened from a non-group
+//!    turn is a *cold* DM and passes extra guards in the executor
+//!    (send-side secret shield, daily caps, routine admission audit).
 //! 3. Returns the reply as the tool result so the sender can synthesize it.
 
 use async_trait::async_trait;
@@ -118,6 +122,9 @@ impl Tool for DmBot {
         // The DM context is scoped around every bot turn (group turns
         // by bot_groups.rs, other turns by the cold-DM scopes).
         // `try_with` fails outside a scoped task → clear error, not a panic.
+        // (The future below moves `to_bot_name`; keep a copy for the
+        // backstop-timeout result.)
+        let timeout_name = to_bot_name.clone();
         let fut = DM_CONTEXT
             .try_with(|ctx| {
                 let ctx = ctx.clone();
@@ -130,10 +137,23 @@ impl Tool for DmBot {
                 )
             })?;
 
-        // Enforce the 60s timeout around the whole DM round-trip.
-        let result = tokio::time::timeout(std::time::Duration::from_secs(DM_TIMEOUT_SECS), fut)
-            .await
-            .map_err(|_| ToolError::Timeout(DM_TIMEOUT_SECS))?;
+        // Backstop around the whole DM round-trip. DM_TIMEOUT_SECS
+        // covers the recipient's full leash plus a grace, so in
+        // practice the executor's own terminal outcome returns first
+        // (reply, failure, or its timed-out resolution); if this
+        // clock ever wins, the DM is closed as timed out — say so in
+        // a structured result the sender can act on (no result will
+        // arrive later; never invent the teammate's answer), not a
+        // bare timeout error.
+        let result = match tokio::time::timeout(
+            std::time::Duration::from_secs(DM_TIMEOUT_SECS),
+            fut,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(_) => return Ok(dm_wait_timeout_result(&timeout_name)),
+        };
 
         match result {
             Ok(reply) => Ok(serde_json::json!({
@@ -145,5 +165,46 @@ impl Tool for DmBot {
                 "error": reason,
             })),
         }
+    }
+}
+
+/// The tool result for a synchronous DM wait that outlived even the
+/// recipient's full budget plus grace: the DM is closed as timed
+/// out, no result will arrive for this call, and the sender must not
+/// present (or invent) a contribution from the teammate — it either
+/// covers that part itself, as its own work, or says plainly that
+/// the part could not be completed. Terminal honesty, in the same
+/// `{ok, error}` shape as every other DM failure.
+fn dm_wait_timeout_result(to_bot_name: &str) -> Value {
+    serde_json::json!({
+        "ok": false,
+        "error": format!(
+            "@{to_bot_name} did not reply within the DM time budget — the DM is closed \
+             as timed out and no result will arrive later. Do not present or invent a \
+             result from them: cover that part yourself as your own work, or tell the \
+             user plainly that it could not be completed."
+        ),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_timeout_result_is_structured_and_terminal() {
+        let out = dm_wait_timeout_result("DevOps");
+        assert_eq!(out["ok"], serde_json::json!(false));
+        let err = out["error"].as_str().unwrap();
+        assert!(err.contains("@DevOps"), "names the teammate: {err}");
+        assert!(err.contains("timed out"), "states the outcome: {err}");
+        assert!(
+            err.contains("no result will arrive later"),
+            "terminal, not a 'still pending' limbo: {err}"
+        );
+        assert!(
+            err.contains("Do not present or invent"),
+            "anti-fabrication guidance: {err}"
+        );
     }
 }

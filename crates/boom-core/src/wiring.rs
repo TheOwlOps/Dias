@@ -1120,6 +1120,7 @@ impl WiredHarness {
         // pending, the watchdog freezes its clocks.
         let park_session = req.session_id.clone();
         let park_session_for_plan = req.session_id.clone();
+        let park_bot = req.bot_id.clone();
         let mut react_loop = ReActLoop::new(llm, executor, config, schemas)
             .with_policy(Arc::new(
                 crate::server::approvals::ApprovalGatePolicy::for_turn(
@@ -1130,13 +1131,20 @@ impl WiredHarness {
             .with_park_check(Arc::new(move || {
                 // Broker parks freeze the watchdog — and so do
                 // plan-approval parks (P3): both are owner waits,
-                // not stalls.
+                // not stalls. A synchronous bot-to-bot DM wait is
+                // the third bounded wait: the recipient's turn is
+                // leashed and the exchange resolves visibly, so a
+                // bot blocked on a teammate's reply is waiting, not
+                // wedged (groups::dm DM-wait registry).
                 crate::server::approvals::pending_session_ids()
                     .iter()
                     .any(|s| s == &park_session)
                     || crate::server::plan_gate::has_pending_for_session(
                         &park_session_for_plan,
                     )
+                    || park_bot
+                        .as_deref()
+                        .is_some_and(|b| crate::groups::dm::is_waiting_on_dm(b))
             }));
         // Deferred tool loading (ToolDeck) session retention: seed
         // the deck with what earlier turns of this conversation

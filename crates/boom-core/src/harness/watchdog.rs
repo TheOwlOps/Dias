@@ -48,8 +48,12 @@
 //! Bounds: the no-progress window (150 s) sits ~4× above the worst
 //! silent stretch observed on a healthy turn (a chief reasoning
 //! step took ~40 s to first token in the H1 trace) and far above
-//! every tool's own default timeout (shell 30 s, DM 30 s, vision
-//! 30 s…), so a legitimately progressing turn is never cut by it.
+//! every tool's own default timeout (shell 30 s, vision 30 s…), so
+//! a legitimately progressing turn is never cut by it. The one
+//! longer wait, a synchronous bot-to-bot DM (the recipient's full
+//! turn budget), is exempt the same way a broker park is: the
+//! wiring park oracle reports the wait from the DM-wait registry,
+//! so its clocks freeze while the leashed recipient works.
 //! The total cap (480 s) leaves 120 s of headroom inside the
 //! 600 s desktop/battery turn window for the rest of a group
 //! dispatch (other bots, chief synthesis) after a cut seals.

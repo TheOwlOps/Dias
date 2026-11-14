@@ -30,8 +30,8 @@ use crate::groups::{
     GROUP_WORK_RULE,
 };
 use crate::groups::dm::{
-    check_cold_dm_caps, dm_recipient_prompt, validate_dm_request, DmContext, DmExecutor,
-    DmOrigin, DmStatus, DM_CONTEXT,
+    check_cold_dm_caps, dm_recipient_prompt, register_dm_wait, validate_dm_request, BotDM,
+    DmContext, DmExecutor, DmOrigin, DmStatus, DM_CONTEXT, DM_RECIPIENT_LEASH_SECS,
 };
 use crate::server::TurnError;
 use std::sync::Arc;
@@ -1758,7 +1758,7 @@ impl GroupDmExecutor {
                 Err(_) => {
                     let _ = state.storage.resolve_bot_dm(
                         &dm_id,
-                        Some("async DM timed out"),
+                        Some("No reply — the bot did not answer in time."),
                         DmStatus::Timeout,
                     );
                     record_dm_coordination(
@@ -1770,7 +1770,12 @@ impl GroupDmExecutor {
                         &DmStatus::Timeout,
                         None,
                     );
-                    Err("async DM timed out".to_string())
+                    Err(format!(
+                        "@{coord_to} did not reply in time — this DM is closed as timed out \
+                         and no result will arrive for it. Do not invent their answer: \
+                         cover that part yourself as your own work, or tell the user \
+                         plainly that it could not be completed."
+                    ))
                 }
             };
             // A dropped receiver (the async path, or a sync caller
@@ -1799,12 +1804,24 @@ impl DmExecutor for GroupDmExecutor {
         // outcome channel preserves the sync contract — the reply
         // still returns to the sender — while the row's resolution no
         // longer depends on the caller still waiting.
+        //
+        // The wait is registered for its whole duration: the wiring
+        // park oracle freezes the sender turn's watchdog while a bot
+        // is blocked on a DM reply (a bounded teammate wait, like a
+        // broker park), so waiting out the recipient's full leash
+        // never reads as a stall. The guard unregisters on drop —
+        // reply, error, caller timeout or turn cancel alike.
+        let _dm_wait = register_dm_wait(&ctx.from_bot_id);
         let rx = self.spawn_prepared_dm(
             prepared,
-            std::time::Duration::from_secs(DM_ASYNC_TIMEOUT_SECS),
+            std::time::Duration::from_secs(DM_RECIPIENT_LEASH_SECS),
         );
-        rx.await
-            .unwrap_or_else(|_| Err("DM worker ended without an outcome".to_string()))
+        rx.await.unwrap_or_else(|_| {
+            Err(format!(
+                "@{to_bot_name} did not reply — the DM ended unexpectedly before an \
+                 answer came back. Treat it as no result."
+            ))
+        })
     }
 
     async fn send_dm_async(
@@ -1821,15 +1838,16 @@ impl DmExecutor for GroupDmExecutor {
         let dm_id = prepared.dm_id.clone();
         let _rx = self.spawn_prepared_dm(
             prepared,
-            std::time::Duration::from_secs(DM_ASYNC_TIMEOUT_SECS),
+            std::time::Duration::from_secs(DM_RECIPIENT_LEASH_SECS),
         );
         Ok(dm_id)
     }
 }
 
-/// Background DM turns get a longer leash than the synchronous path
-/// (which the caller waits on): the reply lands whenever it is ready.
-pub const DM_ASYNC_TIMEOUT_SECS: u64 = 180;
+/// Back-compat alias: the DM recipient budget now lives in ONE place
+/// ([`DM_RECIPIENT_LEASH_SECS`]) shared by the worker leash and the
+/// synchronous sender's wait, so the two can never drift apart again.
+pub const DM_ASYNC_TIMEOUT_SECS: u64 = DM_RECIPIENT_LEASH_SECS;
 
 /// Build the `DmContext` + executor for a group turn, then run `f` inside
 /// its scope. Every group turn (chief triage, specialist, mention, fan-out)

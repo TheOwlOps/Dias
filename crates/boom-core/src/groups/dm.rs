@@ -13,9 +13,17 @@
 //!    tool in context (the executor refuses anyway — defense in depth).
 //! 2. **No ping-pong**: a bot may not DM a bot that already appears in the
 //!    current chain. A→B→A is rejected.
-//! 3. **60s timeout**: the recipient's turn is wrapped in
-//!    `tokio::time::timeout`. On timeout the DM is marked `timeout` and
+//! 3. **Bounded waits**: the recipient's turn is leashed
+//!    ([`DM_RECIPIENT_LEASH_SECS`]) and the synchronous sender waits
+//!    that whole budget out plus a grace ([`DM_TIMEOUT_SECS`]), so
+//!    delegated work returns inside the sender's turn instead of
+//!    dying at a shorter arbitrary fuse while the recipient is still
+//!    legitimately working. On timeout the DM is marked `timeout` and
 //!    the sender gets a clear "no reply" result instead of hanging.
+//!    While a bot waits, the wait is registered (see
+//!    [`register_dm_wait`]) so the waiting turn's watchdog treats it
+//!    as a bounded teammate wait — the same doctrine as a broker
+//!    approval park — not as a stall.
 //! 4. **Specific tasks only**: vague asks ("giúp tôi với", "help me",
 //!    "làm giúp", …) are rejected at validation time with guidance.
 //! 5. **Context cap**: 2000 chars max, truncated with a marker when over.
@@ -36,7 +44,8 @@
 //! admission-audit record — because it wakes a bot with no owner
 //! watching the exchange live.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -44,8 +53,25 @@ use serde::{Deserialize, Serialize};
 /// Hard cap on DM chain depth. A→B is depth 1, B→C depth 2, C→D depth 3 —
 /// D may not DM further.
 pub const MAX_DM_DEPTH: u8 = 3;
-/// How long the sender waits for the recipient's reply before giving up.
-pub const DM_TIMEOUT_SECS: u64 = 60;
+/// How long a DM recipient's turn may run before the DM resolves as
+/// timed out. ONE budget for every DM flavour: the detached worker
+/// enforces it on the recipient's turn (sync and async alike), and
+/// the synchronous sender waits it out (see [`DM_TIMEOUT_SECS`]) —
+/// delegated work gets its full budget to come back, so a sender
+/// that delegated real work actually receives the result in its turn.
+pub const DM_RECIPIENT_LEASH_SECS: u64 = 180;
+/// Grace the synchronous sender waits BEYOND the recipient leash, so
+/// the worker's own terminal outcome (replied / failed / timed out)
+/// — not the caller's clock racing it at the same instant — is what
+/// the sender receives.
+pub const DM_WAIT_GRACE_SECS: u64 = 15;
+/// How long the synchronous sender waits for the recipient's reply
+/// before giving up: the recipient's full leash plus the grace, so
+/// the wait and the work budget can never disagree (a 60 s fuse
+/// against a 180 s leash made every non-trivial delegation time out
+/// while the recipient was still working — the sender then redid the
+/// work itself and the completed result was orphaned).
+pub const DM_TIMEOUT_SECS: u64 = DM_RECIPIENT_LEASH_SECS + DM_WAIT_GRACE_SECS;
 /// Max characters of context forwarded with a DM.
 pub const MAX_CONTEXT_CHARS: usize = 2000;
 /// Minimum task length to be considered "specific".
@@ -170,6 +196,70 @@ tokio::task_local! {
     /// cold-DM scopes around every other bot turn (1:1, channel,
     /// routine). Absent outside bot turns — the tool then refuses.
     pub static DM_CONTEXT: DmContext;
+}
+
+/// Bots currently blocked waiting for a synchronous DM reply.
+///
+/// A sync DM wait is a bounded teammate wait — the recipient's turn
+/// is leashed ([`DM_RECIPIENT_LEASH_SECS`]) and the exchange has a
+/// visible outcome (the DM record) — so the waiting turn must not
+/// read as "wedged" to the turn watchdog. The wiring layer's park
+/// oracle consults this registry alongside the broker and plan-gate
+/// pendings: while a bot is registered here, its turns' watchdog
+/// clocks freeze, exactly as for an owner approval park.
+///
+/// Keyed by bot id with a refcount (a bot can hold several waits at
+/// once inside one turn's parallel tool batch). Two CONCURRENT turns
+/// of the same bot waiting-or-not share the freeze — the same
+/// bounded over-freeze a broker park already implies, and it ends
+/// with the last wait (≤ [`DM_TIMEOUT_SECS`]).
+static DM_WAITS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+
+fn dm_waits() -> &'static Mutex<HashMap<String, usize>> {
+    DM_WAITS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// RAII registration of one in-flight synchronous DM wait. Dropping
+/// the guard — the reply arriving, the wait erroring, or the waiting
+/// future being dropped by a caller timeout or a turn cancel —
+/// always unregisters, so a dead wait can never freeze a watchdog
+/// forever.
+pub struct DmWaitGuard {
+    bot_id: String,
+}
+
+impl Drop for DmWaitGuard {
+    fn drop(&mut self) {
+        if let Ok(mut waits) = dm_waits().lock() {
+            match waits.get_mut(&self.bot_id) {
+                Some(n) if *n > 1 => *n -= 1,
+                _ => {
+                    waits.remove(&self.bot_id);
+                }
+            }
+        }
+    }
+}
+
+/// Mark `bot_id` as waiting on a synchronous DM reply until the
+/// returned guard drops. Called by the DM executor for the whole
+/// duration of a sync wait.
+pub fn register_dm_wait(bot_id: &str) -> DmWaitGuard {
+    if let Ok(mut waits) = dm_waits().lock() {
+        *waits.entry(bot_id.to_string()).or_insert(0) += 1;
+    }
+    DmWaitGuard {
+        bot_id: bot_id.to_string(),
+    }
+}
+
+/// Is this bot currently waiting on at least one synchronous DM
+/// reply? The wiring park oracle's DM source.
+pub fn is_waiting_on_dm(bot_id: &str) -> bool {
+    dm_waits()
+        .lock()
+        .map(|waits| waits.contains_key(bot_id))
+        .unwrap_or(false)
 }
 
 /// Runs the recipient's turn for one DM. Implemented in
@@ -514,6 +604,49 @@ mod tests {
         assert_eq!(DmStatus::from_str("failed"), DmStatus::Failed);
         assert_eq!(DmStatus::from_str("bogus"), DmStatus::Pending);
         assert_eq!(DmStatus::Replied.as_str(), "replied");
+    }
+
+    #[test]
+    fn sync_wait_covers_the_recipient_leash() {
+        // The coherence the delegation loop depends on: the sender's
+        // wait must strictly exceed the recipient's work budget, or
+        // delegated work times out on the sender's side while the
+        // recipient is still legitimately working.
+        assert!(DM_TIMEOUT_SECS > DM_RECIPIENT_LEASH_SECS);
+        assert_eq!(
+            DM_TIMEOUT_SECS,
+            DM_RECIPIENT_LEASH_SECS + DM_WAIT_GRACE_SECS
+        );
+        assert!(DM_WAIT_GRACE_SECS > 0);
+    }
+
+    #[test]
+    fn dm_wait_registry_tracks_register_and_drop() {
+        // Unique ids per test: the registry is process-global and
+        // tests run in parallel.
+        let bot = "wait-reg-basic";
+        assert!(!is_waiting_on_dm(bot));
+        let guard = register_dm_wait(bot);
+        assert!(is_waiting_on_dm(bot));
+        // Another bot is unaffected.
+        assert!(!is_waiting_on_dm("wait-reg-other"));
+        drop(guard);
+        assert!(!is_waiting_on_dm(bot));
+    }
+
+    #[test]
+    fn dm_wait_registry_refcounts_parallel_waits() {
+        let bot = "wait-reg-refcount";
+        let g1 = register_dm_wait(bot);
+        let g2 = register_dm_wait(bot);
+        assert!(is_waiting_on_dm(bot));
+        drop(g1);
+        assert!(
+            is_waiting_on_dm(bot),
+            "one outstanding wait still counts as waiting"
+        );
+        drop(g2);
+        assert!(!is_waiting_on_dm(bot));
     }
 
     #[test]
