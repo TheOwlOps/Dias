@@ -90,6 +90,13 @@ vi.mock("./lib/api", () => ({
   deleteBot: vi.fn(async () => ({})),
   getSidebarOrder: vi.fn(async () => []),
   setSidebarOrder: vi.fn(async () => ({})),
+  // lib/connectionStatus's surface (Sidebar's connection-status
+  // strip polls it on mount). These two were missing: vitest's mock
+  // proxy throws on access, the throw rejected fetchConnectionStatus
+  // before its per-leg .catch could attach, and the run exited 1 on
+  // 2 unhandled rejections with every test green.
+  getChannels: vi.fn(async () => []),
+  listMcpServers: vi.fn(async () => []),
 }));
 
 vi.mock("./lib/botGroups", () => ({
