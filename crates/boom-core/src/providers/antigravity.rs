@@ -476,9 +476,20 @@ impl AntigravityClient {
                     .get("candidatesTokenCount")
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
-                cache_read_tokens: 0,
+                // Code Assist reports implicit prompt-cache hits as
+                // `cachedContentTokenCount` (a subset of
+                // promptTokenCount, same accounting as Gemini). It
+                // used to be dropped here, which made Antigravity
+                // cache hit-rate invisible in the usage ledger.
+                cache_read_tokens: u
+                    .get("cachedContentTokenCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
                 cache_write_tokens: 0,
-                reasoning_tokens: 0,
+                reasoning_tokens: u
+                    .get("thoughtsTokenCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
             });
         (text, usage, thought)
     }
@@ -708,7 +719,7 @@ mod tests {
                     },
                     "finishReason": "STOP"
                 }],
-                "usageMetadata": { "promptTokenCount": 20, "candidatesTokenCount": 12 }
+                "usageMetadata": { "promptTokenCount": 20, "candidatesTokenCount": 12, "cachedContentTokenCount": 15, "thoughtsTokenCount": 6 }
             }
         });
         let (text, usage, thought) = AntigravityClient::parse_chunk(&v);
@@ -718,6 +729,9 @@ mod tests {
         let usage = usage.expect("usage parsed");
         assert_eq!(usage.input_tokens, 20);
         assert_eq!(usage.output_tokens, 12);
+        // Implicit-cache hits and thought tokens are parsed, not zeroed.
+        assert_eq!(usage.cache_read_tokens, 15);
+        assert_eq!(usage.reasoning_tokens, 6);
     }
 
     #[test]

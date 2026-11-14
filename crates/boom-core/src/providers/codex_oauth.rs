@@ -208,9 +208,22 @@ impl CodexOAuthClient {
                 .get("output_tokens")
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
-            cache_read_tokens: 0,
+            // The Responses API reports prompt-cache hits under
+            // `input_tokens_details.cached_tokens` (a subset of
+            // `input_tokens`, same accounting as OpenAI). It used to
+            // be dropped here, which made Codex cache hit-rate
+            // invisible in the usage ledger.
+            cache_read_tokens: u
+                .get("input_tokens_details")
+                .and_then(|d| d.get("cached_tokens"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
             cache_write_tokens: 0,
-            reasoning_tokens: 0,
+            reasoning_tokens: u
+                .get("output_tokens_details")
+                .and_then(|d| d.get("reasoning_tokens"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
         });
         (text, tool_calls, usage)
     }
@@ -401,7 +414,12 @@ mod tests {
                     ]
                 }
             ],
-            "usage": { "input_tokens": 12, "output_tokens": 4 }
+            "usage": {
+                "input_tokens": 12,
+                "output_tokens": 4,
+                "input_tokens_details": { "cached_tokens": 9 },
+                "output_tokens_details": { "reasoning_tokens": 3 }
+            }
         });
         let (text, calls, usage) = CodexOAuthClient::parse_response(&v);
         assert_eq!(text, "Searching now.");
@@ -412,6 +430,9 @@ mod tests {
         assert!(calls[0].args_error.is_none());
         let usage = usage.expect("usage");
         assert_eq!((usage.input_tokens, usage.output_tokens), (12, 4));
+        // Cached-token detail rides along (subset of input_tokens).
+        assert_eq!(usage.cache_read_tokens, 9);
+        assert_eq!(usage.reasoning_tokens, 3);
     }
 
     #[test]

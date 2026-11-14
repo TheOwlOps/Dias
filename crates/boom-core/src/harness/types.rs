@@ -222,11 +222,19 @@ pub struct ToolSchema {
 // Model responses
 // ---------------------------------------------------------------------------
 
-/// Token usage reported by one model call.
+/// Token usage reported by one model call. Cache counters mirror
+/// `providers::Usage` — they ride through the harness so the turn's
+/// usage record can persist them (cache hit-rate measurability);
+/// they are details of the provider's own accounting, never added
+/// into input/output.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
 }
 
 /// Structured model response: the Python `LLMResponse` shape

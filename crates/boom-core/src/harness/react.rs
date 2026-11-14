@@ -2006,7 +2006,7 @@ impl ReActLoop {
             watchdog.note("reasoning");
 
             if let Some(usage) = &resp.usage {
-                self.ledger.record(usage.input_tokens, usage.output_tokens);
+                self.ledger.record_usage(usage);
                 self.charge_budget(usage.input_tokens, usage.output_tokens);
             }
 
@@ -2424,8 +2424,7 @@ impl ReActLoop {
                         {
                             StepOutcome::Done(Some(Ok(resp))) => {
                                 if let Some(usage) = &resp.usage {
-                                    self.ledger
-                                        .record(usage.input_tokens, usage.output_tokens);
+                                    self.ledger.record_usage(usage);
                                 }
                                 resp.content.trim().to_string()
                             }
@@ -2565,7 +2564,7 @@ impl ReActLoop {
                 {
                     StepOutcome::Done(Some(Ok(resp))) => {
                         if let Some(usage) = &resp.usage {
-                            self.ledger.record(usage.input_tokens, usage.output_tokens);
+                            self.ledger.record_usage(usage);
                         }
                         let text = resp.content.trim().to_string();
                         if !text.is_empty() {

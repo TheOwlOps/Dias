@@ -155,6 +155,8 @@ fn to_llm_response(resp: providers::ChatResponse) -> htypes::LlmResponse {
         usage: resp.usage.map(|u| htypes::Usage {
             input_tokens: u.input_tokens,
             output_tokens: u.output_tokens,
+            cache_read_tokens: u.cache_read_tokens,
+            cache_write_tokens: u.cache_write_tokens,
         }),
         finish_reason,
     }
@@ -1056,6 +1058,8 @@ impl WiredHarness {
                     &model,
                     usage.input_tokens,
                     usage.output_tokens,
+                    usage.cache_read_tokens,
+                    usage.cache_write_tokens,
                     req.bot_id.as_deref(),
                 );
             }
@@ -1171,6 +1175,8 @@ impl WiredHarness {
             &model,
             ledger.input_tokens,
             ledger.output_tokens,
+            ledger.cache_read_tokens,
+            ledger.cache_write_tokens,
             req.bot_id.as_deref(),
         );
         // Evidence digest: the first programmatic consumer of the

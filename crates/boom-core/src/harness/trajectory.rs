@@ -333,16 +333,38 @@ impl Trajectory {
 
 /// Per-turn token ledger feeding the ReAct loop's spend ceiling
 /// (`HarnessConfig::token_budget`) and session usage records.
+///
+/// Cache counters ride along so the per-turn usage ledger
+/// (`server::usage`) can persist them and cache hit-rate stays
+/// measurable. They are subsets/details of the provider's own
+/// accounting (see `providers::Usage`) and never enter `total()` —
+/// spend ceilings keep counting exactly what they counted before.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TokenLedger {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
 }
 
 impl TokenLedger {
     pub fn record(&mut self, input: u64, output: u64) {
         self.input_tokens = self.input_tokens.saturating_add(input);
         self.output_tokens = self.output_tokens.saturating_add(output);
+    }
+
+    /// Record one provider response's full usage report, cache
+    /// counters included.
+    pub fn record_usage(&mut self, usage: &super::types::Usage) {
+        self.record(usage.input_tokens, usage.output_tokens);
+        self.cache_read_tokens = self
+            .cache_read_tokens
+            .saturating_add(usage.cache_read_tokens);
+        self.cache_write_tokens = self
+            .cache_write_tokens
+            .saturating_add(usage.cache_write_tokens);
     }
 
     pub fn total(&self) -> u64 {

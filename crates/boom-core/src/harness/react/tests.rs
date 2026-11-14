@@ -69,7 +69,7 @@ fn resp(content: &str, calls: Vec<ParsedToolCall>) -> LlmResponse {
         content: content.into(),
         thought: Some("thinking".into()),
         tool_calls: calls,
-        usage: Some(super::super::types::Usage { input_tokens: 10, output_tokens: 5 }),
+        usage: Some(super::super::types::Usage { input_tokens: 10, output_tokens: 5, ..Default::default() }),
         finish_reason,
     }
 }
@@ -1355,6 +1355,7 @@ async fn subagent_token_budget_returns_partial_contract() {
         usage: Some(super::super::types::Usage {
             input_tokens: subagent::SUBAGENT_TOKEN_BUDGET + 10_000,
             output_tokens: 5,
+            ..Default::default()
         }),
         finish_reason: "tool_calls".into(),
     };
@@ -1411,6 +1412,7 @@ fn metered_usage(messages: &[Message], tools: &[ToolSchema]) -> super::super::ty
     super::super::types::Usage {
         input_tokens: ((msg_chars + tool_chars) / 4) as u64,
         output_tokens: 30,
+        ..Default::default()
     }
 }
 
