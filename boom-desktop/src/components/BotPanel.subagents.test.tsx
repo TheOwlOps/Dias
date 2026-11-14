@@ -73,10 +73,23 @@ async function renderSection() {
   await act(async () => {
     root.render(<BotSubagents botId="bot-1" />);
   });
-  // The section's load chain (auth headers → fetch → parse) takes
-  // more than one microtask round; flush again so assertions see
-  // the settled state, not the loading line.
+  // Wait for the section's REAL settle condition — the loading line
+  // gone — instead of a fixed number of act() flushes. The load
+  // chain starts with apiAuthHeaders() → getApiToken(), whose
+  // dynamic import('@tauri-apps/api/core') resolves on a macrotask
+  // in this environment; microtask flushes can never drain it, at
+  // any count (the first test in this file used to sit on the
+  // loading line forever while later tests, with the token promise
+  // already cached, passed). waitFor polls the actual DOM state.
   await act(async () => {});
+  await vi.waitFor(
+    () => {
+      expect(container.textContent ?? "").not.toContain(
+        "botPanel.subagents.loading",
+      );
+    },
+    { timeout: 5_000, interval: 20 },
+  );
 }
 
 afterEach(async () => {
