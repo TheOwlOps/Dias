@@ -374,6 +374,237 @@ pub async fn summarize(days: i64) -> UsageSummary {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Per-bot detail — the bot's own usage (bot tool) and the owner's
+// per-bot view share this ONE aggregation path over the same ledger.
+// ---------------------------------------------------------------------------
+
+/// Providers whose prompt accounting EXCLUDES cache tokens from
+/// `input_tokens` (the Anthropic family — see [`UsageRecord`]). For
+/// every other family the prompt count already includes cache reads,
+/// so a cache-read share must be derived per family, never across
+/// them.
+fn anthropic_accounting(provider: &str) -> bool {
+    matches!(provider, "anthropic" | "claude-oauth")
+}
+
+/// The prompt-token total a cache-read share is measured against,
+/// under the provider family's own accounting.
+fn prompt_denominator(provider: &str, input: u64, cache_read: u64, cache_write: u64) -> u64 {
+    if anthropic_accounting(provider) {
+        input
+            .saturating_add(cache_read)
+            .saturating_add(cache_write)
+    } else {
+        input.saturating_add(cache_write)
+    }
+}
+
+/// Cache-read share (0.0..=1.0) for one (provider, model) bucket.
+fn cache_share(provider: &str, input: u64, cache_read: u64, cache_write: u64) -> f64 {
+    let denom = prompt_denominator(provider, input, cache_read, cache_write);
+    if denom == 0 {
+        0.0
+    } else {
+        cache_read as f64 / denom as f64
+    }
+}
+
+/// The window names accepted by the bot tool and the owner view.
+pub const WINDOWS: [&str; 3] = ["today", "7d", "30d"];
+
+/// Start-of-window (unix seconds) for a named window, or `None` for
+/// an unknown name. `"today"` starts at local midnight; `"7d"`/`"30d"`
+/// are rolling windows ending at `now`.
+pub fn window_since(window: &str, now: i64) -> Option<i64> {
+    match window {
+        "7d" => Some(now - 7 * 86_400),
+        "30d" => Some(now - 30 * 86_400),
+        "today" => Some(local_day_start(now)),
+        _ => None,
+    }
+}
+
+fn local_day_start(now: i64) -> i64 {
+    use chrono::TimeZone;
+    let fallback = now - now.rem_euclid(86_400);
+    let Some(dt) = chrono::Local.timestamp_opt(now, 0).single() else {
+        return fallback;
+    };
+    let Some(midnight) = dt.date_naive().and_hms_opt(0, 0, 0) else {
+        return fallback;
+    };
+    chrono::Local
+        .from_local_datetime(&midnight)
+        .earliest()
+        .map(|d| d.timestamp())
+        .unwrap_or(fallback)
+}
+
+/// Raw token counts for one (provider, model) pair in one bot's
+/// ledger slice — the pure aggregation, before pricing is attached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotModelCounts {
+    pub provider: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub turns: u64,
+}
+
+/// Aggregate `records` down to ONE bot's rows at/after `since`.
+/// Records attributed to another bot — or to no bot (the owner's own
+/// main-chat turns) — never enter the result: this filter is the
+/// per-bot isolation boundary for every consumer of this module's
+/// per-bot views. Rows are sorted by total tokens, biggest first.
+pub fn aggregate_bot_records(
+    records: &[UsageRecord],
+    bot_id: &str,
+    since: i64,
+) -> Vec<BotModelCounts> {
+    let mut agg: BTreeMap<(String, String), BotModelCounts> = BTreeMap::new();
+    for r in records {
+        if r.ts < since || r.bot_id.as_deref() != Some(bot_id) {
+            continue;
+        }
+        let e = agg
+            .entry((r.provider.clone(), r.model.clone()))
+            .or_insert_with(|| BotModelCounts {
+                provider: r.provider.clone(),
+                model: r.model.clone(),
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                turns: 0,
+            });
+        e.input_tokens = e.input_tokens.saturating_add(r.input_tokens);
+        e.output_tokens = e.output_tokens.saturating_add(r.output_tokens);
+        e.cache_read_tokens = e.cache_read_tokens.saturating_add(r.cache_read_tokens);
+        e.cache_write_tokens = e.cache_write_tokens.saturating_add(r.cache_write_tokens);
+        e.turns += 1;
+    }
+    let mut rows: Vec<BotModelCounts> = agg.into_values().collect();
+    rows.sort_by(|a, b| {
+        (b.input_tokens + b.output_tokens).cmp(&(a.input_tokens + a.output_tokens))
+    });
+    rows
+}
+
+/// One (provider, model) row of a bot's usage, priced.
+#[derive(Debug, Clone, Serialize)]
+pub struct BotModelUsage {
+    pub provider: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub turns: u64,
+    /// Share of prompt tokens served from the provider's prompt
+    /// cache (0.0..=1.0), derived under the family's accounting.
+    pub cache_read_share: f64,
+    /// `None` when no price is known for the model — never fabricated.
+    pub cost_usd: Option<f64>,
+}
+
+/// A bot's own usage over a named window: totals, the overall
+/// cache-read share, and the per-model breakdown.
+#[derive(Debug, Clone, Serialize)]
+pub struct BotUsageDetail {
+    pub bot_id: String,
+    pub window: String,
+    pub since: i64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub turns: u64,
+    pub cache_read_share: f64,
+    /// `Some` only when EVERY row's model has a known price; `None`
+    /// when any row is unpriced — and when the window has no rows at
+    /// all, so an empty window never reads as a $0 total.
+    pub total_cost_usd: Option<f64>,
+    /// Costs in this module are always estimates from public list
+    /// prices (see the module docs) — this flag keeps that label
+    /// attached to the data wherever it travels.
+    pub cost_is_estimate: bool,
+    pub by_model: Vec<BotModelUsage>,
+    pub pricing_as_of: Option<i64>,
+}
+
+/// The bot's own usage detail over `window` (`"today" | "7d" |
+/// "30d"`), priced exactly the way [`summarize`] prices the owner
+/// summary — same ledger, same pricing cache, no second accounting
+/// path. `None` for an unknown window name.
+pub async fn bot_usage_detail(bot_id: &str, window: &str) -> Option<BotUsageDetail> {
+    let now = now_unix();
+    let since = window_since(window, now)?;
+    let counts = aggregate_bot_records(&read_records(), bot_id, since);
+    let mut by_model = Vec::with_capacity(counts.len());
+    let (mut t_in, mut t_out, mut t_cr, mut t_cw, mut t_turns) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let mut denom_sum = 0u64;
+    let mut total_cost = 0.0f64;
+    let mut fully_priced = !counts.is_empty();
+    for c in counts {
+        let cost_usd = price_for(&c.model).await.map(|(pi, po)| {
+            c.input_tokens as f64 / 1_000_000.0 * pi + c.output_tokens as f64 / 1_000_000.0 * po
+        });
+        match cost_usd {
+            Some(v) => total_cost += v,
+            None => fully_priced = false,
+        }
+        t_in = t_in.saturating_add(c.input_tokens);
+        t_out = t_out.saturating_add(c.output_tokens);
+        t_cr = t_cr.saturating_add(c.cache_read_tokens);
+        t_cw = t_cw.saturating_add(c.cache_write_tokens);
+        t_turns += c.turns;
+        denom_sum = denom_sum.saturating_add(prompt_denominator(
+            &c.provider,
+            c.input_tokens,
+            c.cache_read_tokens,
+            c.cache_write_tokens,
+        ));
+        by_model.push(BotModelUsage {
+            cache_read_share: cache_share(
+                &c.provider,
+                c.input_tokens,
+                c.cache_read_tokens,
+                c.cache_write_tokens,
+            ),
+            provider: c.provider,
+            model: c.model,
+            input_tokens: c.input_tokens,
+            output_tokens: c.output_tokens,
+            cache_read_tokens: c.cache_read_tokens,
+            cache_write_tokens: c.cache_write_tokens,
+            turns: c.turns,
+            cost_usd,
+        });
+    }
+    Some(BotUsageDetail {
+        bot_id: bot_id.to_string(),
+        window: window.to_string(),
+        since,
+        input_tokens: t_in,
+        output_tokens: t_out,
+        cache_read_tokens: t_cr,
+        cache_write_tokens: t_cw,
+        turns: t_turns,
+        cache_read_share: if denom_sum == 0 {
+            0.0
+        } else {
+            t_cr as f64 / denom_sum as f64
+        },
+        total_cost_usd: if fully_priced { Some(total_cost) } else { None },
+        cost_is_estimate: true,
+        by_model,
+        pricing_as_of: read_pricing_cache().map(|c| c.fetched_at),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,6 +649,90 @@ mod tests {
         assert_eq!(normalize_model("openai/gpt-4o"), "gpt-4o");
         assert_eq!(normalize_model("GPT-4o"), "gpt-4o");
         assert_eq!(normalize_model("claude-sonnet-5-5"), "claude-sonnet-5-5");
+    }
+
+    fn rec(
+        ts: i64,
+        provider: &str,
+        model: &str,
+        input: u64,
+        output: u64,
+        cr: u64,
+        cw: u64,
+        bot_id: Option<&str>,
+    ) -> UsageRecord {
+        UsageRecord {
+            ts,
+            provider: provider.to_string(),
+            model: model.to_string(),
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_tokens: cr,
+            cache_write_tokens: cw,
+            bot_id: bot_id.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn window_since_math() {
+        let now = 1_700_000_000;
+        assert_eq!(window_since("7d", now), Some(now - 7 * 86_400));
+        assert_eq!(window_since("30d", now), Some(now - 30 * 86_400));
+        assert_eq!(window_since("bogus", now), None);
+        assert_eq!(window_since("", now), None);
+        let today = window_since("today", now).unwrap();
+        // Local midnight: at or before now, less than a day back, and
+        // re-deriving it from the returned instant is a fixed point.
+        assert!(today <= now && now - today < 86_400, "today={today}");
+        assert_eq!(window_since("today", today + 3_600), Some(today));
+    }
+
+    #[test]
+    fn aggregate_bot_records_scopes_to_one_bot_and_window() {
+        let now = 1_700_000_000;
+        let records = vec![
+            rec(now - 10, "anthropic", "claude-x", 100, 50, 300, 0, Some("botA")),
+            rec(now - 20, "anthropic", "claude-x", 100, 50, 100, 0, Some("botA")),
+            rec(now - 30, "antigravity", "gemini-x", 1000, 200, 250, 0, Some("botA")),
+            // Another bot's usage — must never appear in botA's rows.
+            rec(now - 10, "openai", "gpt-x", 999_999, 999_999, 0, 0, Some("botB")),
+            // The owner's own main-chat turns (no bot) — not botA's.
+            rec(now - 10, "openai", "gpt-x", 555, 555, 0, 0, None),
+            // Before the window — excluded by the cutoff.
+            rec(now - 10 * 86_400, "anthropic", "claude-x", 777, 777, 0, 0, Some("botA")),
+        ];
+        let rows = aggregate_bot_records(&records, "botA", now - 7 * 86_400);
+        assert_eq!(rows.len(), 2);
+        // Biggest first: the antigravity row (1200 total) leads.
+        assert_eq!(rows[0].model, "gemini-x");
+        assert_eq!(rows[0].turns, 1);
+        let claude = &rows[1];
+        assert_eq!(claude.model, "claude-x");
+        assert_eq!(claude.input_tokens, 200);
+        assert_eq!(claude.output_tokens, 100);
+        assert_eq!(claude.cache_read_tokens, 400);
+        assert_eq!(claude.turns, 2);
+        // BotB sees only its own row.
+        let rows_b = aggregate_bot_records(&records, "botB", now - 7 * 86_400);
+        assert_eq!(rows_b.len(), 1);
+        assert_eq!(rows_b[0].input_tokens, 999_999);
+        // A bot with no records gets an empty vec, not an error.
+        assert!(aggregate_bot_records(&records, "botC", 0).is_empty());
+        assert!(aggregate_bot_records(&[], "botA", 0).is_empty());
+    }
+
+    #[test]
+    fn cache_share_follows_each_providers_accounting() {
+        // Anthropic: input EXCLUDES cache tokens → the prompt total
+        // is input + read + write; 300 of 400 prompt tokens cached.
+        assert!((cache_share("anthropic", 100, 300, 0) - 0.75).abs() < 1e-9);
+        assert!((cache_share("claude-oauth", 100, 300, 0) - 0.75).abs() < 1e-9);
+        // OpenAI-family: input already INCLUDES the 100 cache reads.
+        assert!((cache_share("openai", 400, 100, 0) - 0.25).abs() < 1e-9);
+        assert!((cache_share("antigravity", 400, 100, 0) - 0.25).abs() < 1e-9);
+        // Degenerate rows never divide by zero or invent a share.
+        assert_eq!(cache_share("openai", 0, 0, 0), 0.0);
+        assert_eq!(cache_share("anthropic", 0, 0, 0), 0.0);
     }
 
     #[test]

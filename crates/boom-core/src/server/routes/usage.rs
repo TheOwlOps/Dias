@@ -1,4 +1,4 @@
-//! Usage & cost routes: `GET /api/usage/summary`.
+//! Usage & cost routes: `GET /api/usage/summary`, `GET /api/usage/bot`.
 //!
 //! Costs come from live OpenRouter pricing (cached 24h). A model with no
 //! known price reports token counts with `cost_usd: null` — never a guess.
@@ -45,6 +45,49 @@ pub async fn get_summary(
             entry["bot_name"] = serde_json::to_value(name).unwrap_or(Value::Null);
         }
     }
+    Ok(Json(value))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BotUsageQuery {
+    pub bot_id: String,
+    /// `today` | `7d` | `30d`.
+    #[serde(default = "default_usage_window")]
+    pub window: String,
+}
+
+fn default_usage_window() -> String {
+    "7d".to_string()
+}
+
+/// `GET /api/usage/bot?bot_id=..&window=7d` → one bot's usage detail
+/// (totals, cache-read share, per-model rows) from the same ledger
+/// aggregation the bot's own `my_usage` tool reads — the owner's
+/// per-bot view and the bot's self-view can never drift apart.
+/// Carries a resolved `bot_name` (null when the bot was deleted).
+pub async fn get_bot_usage(
+    State(state): State<AppState>,
+    Query(q): Query<BotUsageQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let detail = usage::bot_usage_detail(&q.bot_id, &q.window)
+        .await
+        .ok_or_else(|| {
+            ApiError::new(
+                axum::http::StatusCode::BAD_REQUEST,
+                format!(
+                    "unknown usage window {:?} (expected today | 7d | 30d)",
+                    q.window
+                ),
+            )
+        })?;
+    let mut value = serde_json::to_value(&detail).map_err(|e| {
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to serialize bot usage: {e}"),
+        )
+    })?;
+    let name = state.storage.get_bot(&q.bot_id).map(|b| b.name);
+    value["bot_name"] = serde_json::to_value(name).unwrap_or(Value::Null);
     Ok(Json(value))
 }
 

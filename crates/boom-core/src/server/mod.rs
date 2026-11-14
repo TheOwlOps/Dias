@@ -804,6 +804,7 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route("/api/providers/test-config", post(providers::test_config))
         .route("/api/providers/{provider}/models", get(providers::discover_provider_models))
         .route("/api/usage/summary", get(routes::usage::get_summary))
+        .route("/api/usage/bot", get(routes::usage::get_bot_usage))
         .route("/api/usage/plan", get(routes::usage::get_plan))
         .route(
             "/api/providers/ollama/status",
