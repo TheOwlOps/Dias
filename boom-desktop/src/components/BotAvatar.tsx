@@ -4,8 +4,10 @@
 // bloub/LICENSE-bloub.txt), mounted through BloubView. Flat body,
 // eyes cut through the silhouette, every pose a measured function
 // of time. Boom stores a bot's look as avatar_variant
-// "<shape>[.<face>]" plus a hex colour; this file maps those onto
-// the engine's silhouettes / expressions:
+// "<shape>[.<face>[.<accessory>]]" plus a hex colour; this file
+// maps those onto the engine's silhouettes / expressions /
+// accessories (the accessory segment arrived with the Rogue port,
+// 2026-11-14; variants without it render bare, exactly as before):
 //
 //   shape   -> engine silhouette radii (BLOUB_SHAPE_FR)
 //   face    -> engine expression on the idle state (BLOUB_FACE_FR),
@@ -47,6 +49,10 @@ import {
   EXPRESSION_BY_ID as BLOUB_EXPRESSION_BY_ID,
   type BotExpression as BloubExpression,
 } from "./bloub/expressions";
+import {
+  ACCESSORY_IDS as BLOUB_ACCESSORY_IDS,
+  type AccessoryId as BloubAccessoryId,
+} from "./bloub/accessories";
 import "./BotAvatar.css";
 
 export type BotAvatarStatus =
@@ -130,25 +136,49 @@ const LEGACY_FACE_MAP: Record<string, BotAvatarFace> = {
   smile: "happy", grin: "laughing", sleepy: "sleepy", happy: "happy",
 };
 
+/** The accessory catalogue (bloub's accessories.ts ids, kept in
+ *  upstream order). An accessory is part of a bot's look identity
+ *  since the Rogue port (2026-11-14): stored as the third segment
+ *  of avatar_variant, "<shape>.<face>.<accessory>". */
+export const BOT_AVATAR_ACCESSORIES = BLOUB_ACCESSORY_IDS;
+export type BotAvatarAccessory = BloubAccessoryId;
+
 export interface AvatarLook {
   shape: BotAvatarShape;
   face: BotAvatarFace;
+  /** What the bot wears. 'none' unless the stored variant carries
+   *  an accessory segment — looks stored before accessories
+   *  existed (and hash-derived looks) resolve to 'none', so an
+   *  existing bot's rendering never changes. */
+  accessory: BotAvatarAccessory;
 }
 
 const isShape = (v: unknown): v is BotAvatarShape =>
   typeof v === "string" && (BOT_AVATAR_SHAPES as readonly string[]).includes(v);
 const isFace = (v: unknown): v is BotAvatarFace =>
   typeof v === "string" && (BOT_AVATAR_FACES as readonly string[]).includes(v);
+const isAccessory = (v: unknown): v is BotAvatarAccessory =>
+  typeof v === "string" &&
+  (BOT_AVATAR_ACCESSORIES as readonly string[]).includes(v);
 
-/** Parse a stored variant ("<shape>" / "<shape>.<face>", legacy
- *  names included). Null when the string names nothing known. */
+/** Parse a stored variant ("<shape>" / "<shape>.<face>" /
+ *  "<shape>.<face>.<accessory>", legacy names included). Null
+ *  when the SHAPE names nothing known; the face and accessory
+ *  segments degrade leniently (unknown face -> neutral, unknown
+ *  accessory -> 'none'), like the face segment always has — the
+ *  strict gatekeeper for writes is the server's
+ *  normalize_avatar_variant. */
 export function parseAvatarVariant(v: unknown): AvatarLook | null {
   if (typeof v !== "string" || !v) return null;
-  const [head, tail] = v.split(".");
+  const [head, tail, acc] = v.split(".");
   const shape = isShape(head) ? head : LEGACY_SHAPE_MAP[head];
   if (!shape) return null;
   const face = isFace(tail) ? tail : LEGACY_FACE_MAP[head];
-  return { shape, face: face ?? "neutral" };
+  return {
+    shape,
+    face: face ?? "neutral",
+    accessory: isAccessory(acc) ? acc : "none",
+  };
 }
 
 /** True when the string is a valid stored variant. */
@@ -157,17 +187,22 @@ export function isAvatarVariant(v: unknown): boolean {
 }
 
 /** The full look for a bot: explicit choice wins, else the id hash
- *  picks a stable shape + face. */
+ *  picks a stable shape + face. The accessory comes ONLY from the
+ *  stored variant's third segment — it is never hash-derived at
+ *  render time, so bots that predate accessories (stored variant
+ *  without the segment, or no variant at all) render exactly as
+ *  before. New bots get theirs pinned at creation (see
+ *  botAccessory + CreateBotDialog). */
 export function resolveAvatarLook(botId: string, override?: string | null): AvatarLook {
   const parsed = parseAvatarVariant(override);
   if (parsed) {
     // A bare shape with no face keeps the hash face for variety.
     if (typeof override === "string" && !override.includes(".")) {
-      return { shape: parsed.shape, face: botFace(botId) };
+      return { shape: parsed.shape, face: botFace(botId), accessory: "none" };
     }
     return parsed;
   }
-  return { shape: botShape(botId), face: botFace(botId) };
+  return { shape: botShape(botId), face: botFace(botId), accessory: "none" };
 }
 
 /** Compat: just the shape half of the resolved look. */
@@ -197,6 +232,18 @@ export function botShape(botId: string): BotAvatarShape {
 export function botFace(botId: string): BotAvatarFace {
   return BOT_AVATAR_FACES[
     Math.floor(botHue(botId) / HASH_SHAPE_POOL) % HASH_FACE_POOL
+  ];
+}
+/** The accessory a NEW bot is assigned, drawn deterministically
+ *  from the same hash stream as its shape/face (the next stream
+ *  position after the face draw, over the full catalogue including
+ *  'none'). Used only by the create flow, which pins the result
+ *  into the stored variant — never at render time (see
+ *  resolveAvatarLook). */
+export function botAccessory(seed: string): BotAvatarAccessory {
+  return BOT_AVATAR_ACCESSORIES[
+    Math.floor(botHue(seed) / (HASH_SHAPE_POOL * HASH_FACE_POOL)) %
+      BOT_AVATAR_ACCESSORIES.length
   ];
 }
 /** Compat alias (older callers asked for a single variant). */
@@ -607,6 +654,7 @@ export const BotAvatar = memo(function BotAvatar({
           state={bloubState}
           shapeRadii={bloubRadii(look.shape)}
           expression={bloubExpression(look.face)}
+          accessory={look.accessory}
           frozenAt={frozenAt}
           followGaze={follow}
           name={name}

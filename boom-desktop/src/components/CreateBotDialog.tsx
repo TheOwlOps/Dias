@@ -5,6 +5,7 @@ import type { Bot, BotDraft, BotTemplate } from "../lib/types";
 import { useLanguage } from "../lib/language";
 import {
   BotAvatar,
+  botAccessory,
   botColor,
   botFace,
   isAvatarVariant,
@@ -29,6 +30,15 @@ import {
  * no existing face changes. Picking a suggestion fills name /
  * description / instructions and carries the template's bundled
  * look + tools + skills into the draft.
+ *
+ * Accessories (Rogue port, 2026-11-14): the same pinning extends
+ * to the accessory segment — a manually created bot's draft
+ * variant gains ".<accessory>" drawn deterministically from the
+ * seed (botAccessory), and the preview renders the draft variant
+ * itself, so the accessory on screen is the one the bot will
+ * wear. Template variants are still carried verbatim (a bundled
+ * look is an identity, accessories included or not). Still no
+ * picker: the accessory is assigned, never chosen.
  */
 
 /** The seed the create preview derives its look from. */
@@ -59,10 +69,10 @@ export function resolveCreateDraftLook(
   if (parsed && typeof avatarVariant === "string" && avatarVariant.includes(".")) {
     variant = avatarVariant;
   } else if (parsed) {
-    variant = `${parsed.shape}.${botFace(seed)}`;
+    variant = `${parsed.shape}.${botFace(seed)}.${botAccessory(seed)}`;
   } else {
     const look = resolveAvatarLook(seed);
-    variant = `${look.shape}.${look.face}`;
+    variant = `${look.shape}.${look.face}.${botAccessory(seed)}`;
   }
   const color =
     avatarColor && /^#[0-9a-fA-F]{6}$/.test(avatarColor) ? avatarColor : botColor(seed);
@@ -173,6 +183,17 @@ export function CreateBotDialog({
     }
   };
 
+  /* The preview renders the DRAFT variant (what submit will pin),
+   * not the raw selection state — that is what puts the pinned
+   * accessory on screen before the bot exists. For templates the
+   * draft is the bundled variant verbatim, so their preview is
+   * unchanged. */
+  const previewVariant = resolveCreateDraftLook(
+    name,
+    avatarVariant,
+    avatarColor,
+  ).avatar_variant;
+
   const fieldClass =
     "w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3.5 text-[var(--text)] outline-none placeholder:text-[var(--muted)] focus:border-[var(--accent)] disabled:opacity-50";
 
@@ -216,7 +237,7 @@ export function CreateBotDialog({
         <div className="mb-4 flex justify-center">
           <BotAvatar
             botId={createBotPreviewSeed(name)}
-            avatarVariant={avatarVariant}
+            avatarVariant={previewVariant}
             name={name || "?"}
             size={76}
             status="online"

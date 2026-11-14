@@ -15,6 +15,7 @@ import { memo, useEffect, useId, useRef, useState } from "react";
 import { BotEngine, type BotFrame } from "./engine";
 import { STATE_BY_ID, type StateId } from "./states";
 import type { BotExpression } from "./expressions";
+import { accessoryMarkup, type AccessoryId } from "./accessories";
 import { DEMI_VIEWBOX, RAYON } from "./repere";
 import { NOTIF_BLUE } from "./decor";
 import { clamp, easings } from "./math";
@@ -28,11 +29,17 @@ function FrameSvg({
   ink,
   uid,
   size,
+  accessorySvg,
 }: {
   frame: BotFrame;
   ink: string;
   uid: string;
   size: number;
+  /** Accessory markup for this frame (accessories.ts), drawn over
+   *  the finished frame exactly like upstream's renderFrame. Empty
+   *  string when the bot wears nothing (or the accessory's anchors
+   *  are gated off for this state). */
+  accessorySvg?: string;
 }) {
   const maskId = `bloub-mask-${uid}`;
   const dot = (d: BotFrame["dots"][number], key: string) => {
@@ -148,6 +155,10 @@ function FrameSvg({
           />
         ))}
       </g>
+
+      {accessorySvg ? (
+        <g dangerouslySetInnerHTML={{ __html: accessorySvg }} />
+      ) : null}
     </svg>
   );
 }
@@ -167,6 +178,11 @@ export interface BloubViewProps {
   shapeRadii?: number[] | null;
   /** Resting expression for baseFace states; null = bloub default. */
   expression?: BotExpression | null;
+  /** Accessory the bot wears (accessories.ts catalogue); null /
+   *  'none' = bare. Hat-class pieces anchor to the body silhouette
+   *  and follow every morph; glasses/shades anchor to the eye
+   *  centres and render only while a baseFace state shows. */
+  accessory?: AccessoryId | null;
   /** Render one frozen frame at this many seconds into the state
    *  (Move-grid tiles) — no loop runs. */
   frozenAt?: number;
@@ -182,6 +198,7 @@ export const BloubView = memo(function BloubView({
   state,
   shapeRadii,
   expression,
+  accessory,
   frozenAt,
   followGaze,
   name,
@@ -305,7 +322,19 @@ export const BloubView = memo(function BloubView({
       aria-label={name}
       title={name}
     >
-      <FrameSvg frame={frame} ink={ink} uid={uid} size={size} />
+      <FrameSvg
+        frame={frame}
+        ink={ink}
+        uid={uid}
+        size={size}
+        accessorySvg={
+          accessory
+            ? accessoryMarkup(frame, accessory, {
+                eyesVisible: STATE_BY_ID.get(state)?.baseFace ?? false,
+              })
+            : ""
+        }
+      />
     </span>
   );
 });

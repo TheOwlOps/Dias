@@ -411,6 +411,16 @@ pub const AVATAR_FACES: &[&str] = &[
     "sick", "panicked", "zen", "dazzled", "mocking", "determined",
 ];
 
+/// Avatar accessories (Rogue port, 2026-11-14), in the same order
+/// the frontend uses. A variant may carry one as a third segment:
+/// `<shape>.<face>.<accessory>`. Variants stored before accessories
+/// existed have no third segment and render bare — nothing rewrites
+/// them.
+pub const AVATAR_ACCESSORIES: &[&str] = &[
+    "none", "cap", "crown", "party", "bow",
+    "headphones", "halo", "antenna", "glasses", "shades",
+];
+
 /// Normalize a user-supplied avatar color: `None`/empty → `None`;
 /// accepts `#rgb` / `#rrggbb` hex (case-insensitive), returns lowercase
 /// `#rrggbb`; anything else → `Err`.
@@ -444,16 +454,20 @@ pub fn normalize_avatar_variant(raw: Option<&str>) -> Result<Option<String>, Str
             let mut parts = lower.split('.');
             let shape = parts.next().unwrap_or("");
             let face = parts.next();
+            let accessory = parts.next();
             let extra = parts.next();
             if extra.is_some()
                 || !AVATAR_VARIANTS.contains(&shape)
                 || face.is_some_and(|f| !AVATAR_FACES.contains(&f))
+                || accessory.is_some_and(|a| !AVATAR_ACCESSORIES.contains(&a))
             {
                 return Err(format!(
-                    "unknown avatar_variant '{v}'; expected '<shape>' or '<shape>.<face>' \
-                     with shape one of: {} and face one of: {}",
+                    "unknown avatar_variant '{v}'; expected '<shape>', '<shape>.<face>' or \
+                     '<shape>.<face>.<accessory>' with shape one of: {} and face one of: {} \
+                     and accessory one of: {}",
                     AVATAR_VARIANTS.join(", "),
-                    AVATAR_FACES.join(", ")
+                    AVATAR_FACES.join(", "),
+                    AVATAR_ACCESSORIES.join(", ")
                 ));
             }
             Ok(Some(lower))
@@ -1970,6 +1984,40 @@ pub fn normalize_str_list(value: &Value, field: &str) -> Result<Vec<String>, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avatar_variant_accepts_the_accessory_segment() {
+        // Pre-accessory forms keep validating byte-identically.
+        assert_eq!(normalize_avatar_variant(None), Ok(None));
+        assert_eq!(normalize_avatar_variant(Some("")), Ok(None));
+        assert_eq!(
+            normalize_avatar_variant(Some("blob")),
+            Ok(Some("blob".to_string()))
+        );
+        assert_eq!(
+            normalize_avatar_variant(Some("squircle.attentive")),
+            Ok(Some("squircle.attentive".to_string()))
+        );
+        // The Rogue-port third segment: every catalogue accessory.
+        for acc in AVATAR_ACCESSORIES {
+            let v = format!("blob.neutral.{acc}");
+            assert_eq!(
+                normalize_avatar_variant(Some(&v)),
+                Ok(Some(v.clone())),
+                "{v}"
+            );
+        }
+        // Case-insensitive, stored lowercase.
+        assert_eq!(
+            normalize_avatar_variant(Some("Blob.Neutral.Crown")),
+            Ok(Some("blob.neutral.crown".to_string()))
+        );
+        // An accessory cannot squat in the face segment, unknown
+        // accessories are refused, and a fourth segment is refused.
+        assert!(normalize_avatar_variant(Some("blob.crown")).is_err());
+        assert!(normalize_avatar_variant(Some("blob.neutral.tophat")).is_err());
+        assert!(normalize_avatar_variant(Some("blob.neutral.crown.extra")).is_err());
+    }
 
     #[tokio::test]
     async fn turn_locks_serialize_per_key_and_prune() {
