@@ -13,6 +13,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useRef, useSta
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Copy, Download, RotateCcw, XCircle } from 'lucide-react';
+import { MermaidDiagram } from './MermaidDiagram';
 import type { ChatMessage } from '../lib/types';
 import { useLanguage } from '../lib/language';
 import { PageLinkCards } from './PageCard';
@@ -204,6 +205,12 @@ export const mdComponents: Components = {
           {children}
         </code>
       );
+    }
+    // ```mermaid fences render as process diagrams (Q2); the
+    // component owns lazy loading, sanitization and the code-block
+    // fallback for anything malformed.
+    if (match?.[1] === 'mermaid') {
+      return <MermaidDiagram code={raw} />;
     }
     return <CodeBlock code={raw} lang={match?.[1]} />;
   },

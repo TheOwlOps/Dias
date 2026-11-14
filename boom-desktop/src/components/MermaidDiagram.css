@@ -1,0 +1,37 @@
+/* MermaidDiagram — chat process diagrams (Q2).
+ * Card chrome mirrors CodeBlock's outer card (same surface token and
+ * radius) so a diagram sits in a message like any other rich block.
+ * Entrance is transform/opacity only; reduced motion disables it. */
+
+.mermaid-diagram {
+  background: var(--im-code-bg, var(--surface-2));
+  border-radius: 14px;
+  padding: 14px;
+  margin: 10px 0;
+  overflow-x: auto;
+  animation: mermaid-diagram-in 0.28s ease-out;
+}
+
+.mermaid-diagram svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+@keyframes mermaid-diagram-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mermaid-diagram {
+    animation: none;
+  }
+}
