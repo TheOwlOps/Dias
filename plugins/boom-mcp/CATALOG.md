@@ -214,3 +214,45 @@ note carries the measurements, and
 `github_entry_uses_all_toolsets_with_deck_rationale` pins them.
 Supabase and Sentry were checked for similar narrowings: neither
 entry restricts feature groups/toolsets today.
+
+## More-tools tranche (2026-11-15)
+
+Catalog 54 → 77 entries (featured 12 → 14, community 42 → 63),
+every addition verified live in this environment before landing:
+stdio servers were spawned at the pinned version and completed
+the MCP handshake with tools/list counted; hosted remotes were
+classified by RFC 9728/8414 metadata probes, with a live
+RFC 7591 registration where noted.
+
+- **Featured** (2): `azure` (`@azure/mcp@4.0.0-beta.7`, 73 tools)
+  and `motherduck` (`mcp-server-motherduck@1.1.1`, 4 tools).
+  Both were deferred in wave 2 because their startup args cannot
+  be expressed by an install hint; as featured entries their
+  full templates carry the args (`server start`;
+  `--db-path :memory: --read-write`).
+- **Community stdio** (15): netlify (10), airtable (16),
+  browserbase (9), deepl (13), brightdata (30), elasticsearch
+  (4), circleci (13), heroku (33), digitalocean (469 — prefer a
+  scoped token), confluent (6 unconfigured; Kafka tools unlock
+  with connections), markitdown (1), neo4j-cypher (3), obsidian
+  (15), docker (19, measured against a Podman socket),
+  prometheus (6).
+- **Hosted remotes** (6): apify and monday passed live dynamic
+  client registration (HTTP 201, client_id issued) → one-click
+  OAuth class; clickup, paypal and square expose a registration
+  endpoint in their authorization-server metadata (probe-level,
+  the same evidence class the OAuth wave used); render has no
+  registration endpoint → API-key header entry.
+- **Dropped after vetting**: `@benborla29/mcp-server-mysql`
+  answered a queued-stdio handshake but exits after initialize
+  under interactive clients — reproduced through Boom's own
+  `POST /api/mcp/validate` ("server closed stdout
+  unexpectedly"), so it is NOT listed. Also rejected:
+  `@e2b/mcp-server` (vendor-deprecated), `postgres-mcp`
+  0.3.0/0.2.1 (depends on the nonexistent `pglast==7.2.0`),
+  `@twilio-alpha/mcp` (validates credentials against the live
+  API at startup — no handshake without a real account), Canva
+  hosted (all probes timed out from this VM), Redis (no clean
+  primary-source distribution), HashiCorp's terraform server
+  (Docker/binary only), `mcp-server-milvus` (dev build from a
+  personal repo).

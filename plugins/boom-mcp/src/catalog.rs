@@ -417,7 +417,9 @@ mod tests {
         assert_eq!(cat.registry_synced_at, "2026-11-10");
         let featured: Vec<&CatalogEntry> =
             cat.entries.iter().filter(|e| e.featured).collect();
-        assert_eq!(featured.len(), 12, "featured shelf must hold 12 entries");
+        // 12 by design; +2 in the 2026-11-15 more-tools tranche
+        // (azure, motherduck — hand-vetted by live spawn).
+        assert_eq!(featured.len(), 14, "featured shelf must hold 14 entries");
         for e in &featured {
             assert!(e.verified, "featured entry {} must be verified", e.id);
             assert!(!e.name.is_empty() && !e.description.is_empty());
@@ -428,9 +430,13 @@ mod tests {
         // the snapshot: 12 official remotes + 9 local servers, every
         // one rig-verified (tools/list or the endpoint's 401 auth
         // shape). The range moves with deliberate tranches only.
+        // The 2026-11-15 more-tools tranche added 21 hand-vetted
+        // community entries (15 stdio hints + 6 hosted remotes, every
+        // one spawn- or probe-verified; a 16th stdio candidate, mysql,
+        // was dropped after failing Boom's own validate route): 63 total.
         assert!(
-            (38..=45).contains(&community.len()),
-            "community snapshot should hold ~38-45 entries after the second tranche, got {}",
+            (60..=70).contains(&community.len()),
+            "community snapshot should hold ~60-70 entries after the more-tools tranche, got {}",
             community.len()
         );
         for e in &community {
