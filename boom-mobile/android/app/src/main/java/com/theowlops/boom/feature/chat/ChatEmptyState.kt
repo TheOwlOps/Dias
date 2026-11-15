@@ -2,15 +2,12 @@ package com.theowlops.boom.feature.chat
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
@@ -53,6 +50,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.theowlops.boom.core.ui.components.BotAvatar
+import com.theowlops.boom.core.ui.motion.BoomEasing
+import com.theowlops.boom.core.ui.motion.BoomMotion
+import com.theowlops.boom.core.ui.motion.isReducedMotion
+import com.theowlops.boom.core.ui.motion.motionSpec
 
 /** Khoảng stagger giữa các item khi entrance. */
 private const val STAGGER_MS = 80
@@ -92,14 +93,17 @@ fun ChatEmptyState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        // 1. Avatar Boomi 72dp: fade in + bounce nhẹ khi hiện ra.
+        // 1. Avatar Boomi 72dp: fade in + spring nhẹ khi hiện ra (không bounce).
         AnimatedVisibility(
             visible = entered,
             enter = fadeIn(
-                animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+                animationSpec = tween(
+                    durationMillis = BoomMotion.Reveal,
+                    easing = BoomEasing.Standard,
+                ),
             ),
         ) {
-            BouncingAvatar()
+            EnteringAvatar()
         }
 
         Spacer(Modifier.height(20.dp))
@@ -143,7 +147,10 @@ fun ChatEmptyState(
     }
 }
 
-/** Wrapper entrance chung: fade in + trượt lên với delay stagger. */
+/**
+ * Wrapper entrance chung: fade in + trượt lên với delay stagger, dùng
+ * token Reveal (250ms) của desktop. Reduced motion: chỉ fade, không trượt.
+ */
 @Composable
 private fun EntranceItem(
     visible: Boolean,
@@ -152,71 +159,77 @@ private fun EntranceItem(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(
-            animationSpec = tween(
-                durationMillis = 450,
-                delayMillis = delayMillis,
-                easing = FastOutSlowInEasing,
-            ),
-        ) + slideInVertically(
-            animationSpec = tween(
-                durationMillis = 450,
-                delayMillis = delayMillis,
-                easing = FastOutSlowInEasing,
-            ),
-            // Bắt đầu từ nửa chiều cao bên dưới, trượt nhẹ lên.
-            initialOffsetY = { it / 2 },
-        ),
+        enter = if (isReducedMotion()) {
+            fadeIn(
+                animationSpec = tween(
+                    durationMillis = BoomMotion.EnterSm,
+                    delayMillis = delayMillis,
+                    easing = LinearEasing,
+                ),
+            )
+        } else {
+            fadeIn(
+                animationSpec = tween(
+                    durationMillis = BoomMotion.Reveal,
+                    delayMillis = delayMillis,
+                    easing = BoomEasing.Standard,
+                ),
+            ) + slideInVertically(
+                animationSpec = tween(
+                    durationMillis = BoomMotion.Reveal,
+                    delayMillis = delayMillis,
+                    easing = BoomEasing.Standard,
+                ),
+                // Bắt đầu từ nửa chiều cao bên dưới, trượt nhẹ lên.
+                initialOffsetY = { it / 2 },
+            )
+        },
     ) {
         content()
     }
 }
 
 /**
- * Avatar Boomi bounce một lần khi hiện ra (keyframes), sau đó float
- * nhẹ nhàng vô hạn cho có hồn.
+ * Avatar Boomi hiện ra bằng spring không nảy (panel spring, bounce 0 —
+ * thay cho keyframes bounce cũ, ngược ngôn ngữ chuyển động của desktop
+ * và quy tắc không-bounce của avatar), sau đó float nhẹ nhàng vô hạn
+ * cho có hồn. Reduced motion: đứng yên hoàn toàn.
  */
 @Composable
-private fun BouncingAvatar() {
-    val bounceOffset = remember { Animatable(28f) }
-    var bounceDone by remember { mutableStateOf(false) }
+private fun EnteringAvatar() {
+    val reduced = isReducedMotion()
+    val entranceOffset = remember { Animatable(if (reduced) 0f else 24f) }
     LaunchedEffect(Unit) {
-        bounceOffset.animateTo(
-            targetValue = 0f,
-            animationSpec = keyframes {
-                durationMillis = 750
-                28f at 0
-                -10f at 300 with FastOutSlowInEasing
-                0f at 480 with FastOutSlowInEasing
-                5f at 600
-                0f at 750
-            },
-        )
-        bounceDone = true
+        if (!reduced) {
+            entranceOffset.animateTo(
+                targetValue = 0f,
+                animationSpec = BoomEasing.springPanel(),
+            )
+        }
     }
 
-    // Float vô hạn sau khi bounce xong — tránh giật khi đang bounce.
-    val floatOffset = if (bounceDone) {
+    // Float vô hạn — tắt hẳn khi reduced motion.
+    val floatOffset = if (reduced) {
+        0f
+    } else {
         val transition = rememberInfiniteTransition(label = "avatar-float")
         val offset by transition.animateFloat(
             initialValue = -4f,
             targetValue = 4f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+                animation = tween(durationMillis = 2400, easing = BoomEasing.Standard),
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "avatar-float-y",
         )
         offset
-    } else {
-        0f
     }
 
     BotAvatar(
         botId = "boomi",
         size = 72.dp,
         modifier = Modifier.graphicsLayer {
-            translationY = bounceOffset.value + floatOffset
+            translationY = entranceOffset.value + floatOffset
         },
     )
 }
@@ -253,10 +266,7 @@ private fun PressableSuggestionChip(
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.93f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium,
-        ),
+        animationSpec = motionSpec(BoomEasing.springPanel()),
         label = "chip-press-scale",
     )
     SuggestionChip(
