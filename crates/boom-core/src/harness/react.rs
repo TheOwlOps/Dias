@@ -4271,6 +4271,15 @@ fn compact_stale_tool_outputs(messages: &mut [Message]) {
         if over == 0 {
             break;
         }
+        // Idempotence (prompt-cache hygiene): a message an earlier
+        // pass already truncated carries the marker; truncating it
+        // AGAIN would rewrite its bytes a second time (the head is
+        // re-cut and the omission count changes), invalidating the
+        // cached prefix behind it on a later step for a saving of
+        // ~zero — its surviving form is already near the head size.
+        if messages[i].content.contains("[older tool output truncated:") {
+            continue;
+        }
         let len = messages[i].content.chars().count();
         if len <= TRUNCATED_TOOL_HEAD_CHARS {
             continue;
