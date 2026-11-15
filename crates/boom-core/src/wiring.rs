@@ -1127,6 +1127,11 @@ impl WiredHarness {
             max_turns: turn_budget
                 .max_turns
                 .unwrap_or_else(|| effective_max_turns(self.max_turns, active.effort)),
+            // Loop guard mode (DESIGN §9.5): read from the
+            // persisted setting each turn, with the
+            // `BOOM_LOOP_GUARD` env var overriding — graduating
+            // shadow → active is a settings flip, not a rebuild.
+            loop_guard_mode: crate::harness::loop_guard::resolve_loop_guard_mode(),
             session_id: req.session_id.clone(),
             system_prompt: react_system_prompt(&req),
             tool_index_at: req.tool_index_at,

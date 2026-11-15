@@ -15,6 +15,7 @@
 
 pub mod cancel;
 pub mod council;
+pub mod loop_guard;
 pub mod react;
 pub mod subagent;
 pub mod trajectory;
@@ -45,6 +46,15 @@ pub struct HarnessConfig {
     /// Enable the [`react::TurnController`] smart early-exit
     /// (repeated calls / empty observations / repeated errors).
     pub smart_exit: bool,
+    /// Anti-loop guard mode ([`loop_guard`]): per-call, cross-step
+    /// loop detection with an escalation ladder. The wiring layer
+    /// resolves this from the persisted setting + the
+    /// `BOOM_LOOP_GUARD` env override (DESIGN §9.5); the bare
+    /// default is `shadow` — detect and log, never intervene.
+    /// Independent of `smart_exit`: in P1 the guard only observes,
+    /// and the `TurnController` keeps stopping authority even when
+    /// the guard is on.
+    pub loop_guard_mode: loop_guard::LoopGuardMode,
     /// Fixed role prompt; replaces any environment-built system prompt.
     pub system_prompt: Option<String>,
     /// Byte offset in `system_prompt` where its stable region ends:
@@ -80,6 +90,7 @@ impl Default for HarnessConfig {
             token_budget: None,
             parallel_tools: true,
             smart_exit: true,
+            loop_guard_mode: loop_guard::LoopGuardMode::Shadow,
             system_prompt: None,
             tool_index_at: None,
             channel: "tui".to_string(),
@@ -102,6 +113,7 @@ mod tests {
         assert_eq!(cfg.token_budget, None);
         assert!(cfg.parallel_tools);
         assert!(cfg.smart_exit);
+        assert_eq!(cfg.loop_guard_mode, loop_guard::LoopGuardMode::Shadow);
         assert_eq!(cfg.channel, "tui");
         assert_eq!(cfg.session_id, "default");
     }

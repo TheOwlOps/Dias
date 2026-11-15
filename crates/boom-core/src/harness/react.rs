@@ -12,7 +12,7 @@
 //! the compressor, checkpoint snapshots and the approval Telegram bridge.
 //! Those belong to the app layer that wires the harness up.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use futures_util::FutureExt;
@@ -20,6 +20,7 @@ use serde_json::Value;
 use tokio::task::JoinSet;
 
 use super::council;
+use super::loop_guard;
 use super::subagent;
 use super::trajectory::{TokenLedger, Trajectory};
 use super::watchdog::{CutReason, TurnWatchdog};
@@ -264,6 +265,54 @@ struct Shared {
     /// children build their own deck over their inherited (filtered)
     /// list, so search scope always matches call scope.
     deck: Arc<ToolDeck>,
+    /// Anti-loop guard state for this turn (DESIGN §9.2): dispatch
+    /// runs in parallel tasks that cannot reach the `ReActLoop`, so
+    /// the guard lives here, behind a `Mutex`, and every dispatch
+    /// does its check-and-record atomically under the lock. One
+    /// guard per turn (per `Shared`); subagent children get their
+    /// own instance under the subagent surface. The lock is never
+    /// held across an await — every guard call is a short sync
+    /// section.
+    loop_guard: Arc<Mutex<loop_guard::LoopGuard>>,
+}
+
+/// Lock the turn's loop guard, recovering a poisoned lock the way
+/// the other stores do (a panicked holder must not wedge every
+/// later dispatch in the turn).
+fn lock_guard(shared: &Shared) -> std::sync::MutexGuard<'_, loop_guard::LoopGuard> {
+    shared
+        .loop_guard
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+/// The bot identity shadow events are attributed to: the policy's
+/// own id when the turn has one, else the main-turn key (DESIGN
+/// §Lớp 3 — stats and logs are keyed per bot, never shared).
+fn guard_bot_id(shared: &Shared) -> String {
+    shared
+        .policy
+        .as_ref()
+        .and_then(|p| p.bot_id())
+        .unwrap_or_else(|| "__main__".to_string())
+}
+
+/// Write the guard's shadow events (best-effort; see
+/// [`loop_guard::emit_shadow_events`]).
+fn emit_guard_events(events: Vec<loop_guard::ShadowEvent>) {
+    if !events.is_empty() {
+        loop_guard::emit_shadow_events(&events);
+    }
+}
+
+/// Label a call the dispatch layer itself is refusing
+/// (DESIGN §9.1, source 1: malformed args, unknown tool, policy
+/// refusal — all Deterministic, labelled at the source).
+fn guard_mark_dispatch_error(shared: &Shared, call_id: &str) {
+    if shared.config.loop_guard_mode.is_on() {
+        lock_guard(shared)
+            .mark_dispatch_error(call_id, loop_guard::ErrorClass::Deterministic);
+    }
 }
 
 /// The nudge sent (once per turn) when the model's "final answer" is
@@ -1330,6 +1379,28 @@ fn abort_reason_plain(stop_reason: &str, vietnamese: bool) -> &'static str {
         ("early_exit:repeated_errors", false) => {
             "the same tool kept failing, so the turn was stopped early"
         }
+        // Loop guard stop reasons (DESIGN §9.3): the guard only
+        // starts producing these when P3 lands enforcement; the
+        // plain-language arms live here from the start so the
+        // reason format and its wording are one settled contract.
+        ("early_exit:loop_guard:dead_call", true) => {
+            "bot lặp lại một thao tác cứ báo cùng một lỗi không tự khỏi được, nên lượt đã bị dừng sớm"
+        }
+        ("early_exit:loop_guard:dead_call", false) => {
+            "the turn kept retrying a call that fails the same unrecoverable way, so it was stopped early"
+        }
+        ("early_exit:loop_guard:same_answer", true) => {
+            "bot lặp lại một thao tác luôn trả về cùng một kết quả, nên lượt đã bị dừng sớm"
+        }
+        ("early_exit:loop_guard:same_answer", false) => {
+            "the turn kept repeating a call that always returns the same result, so it was stopped early"
+        }
+        ("early_exit:loop_guard:no_progress", true) => {
+            "bot đã thử nhiều bước mà không có thêm được gì mới, nên lượt đã bị dừng sớm"
+        }
+        ("early_exit:loop_guard:no_progress", false) => {
+            "the turn took several steps without producing anything new, so it was stopped early"
+        }
         ("budget_exhausted", true) => {
             "lượt đã hết ngân sách token trước khi công việc hoàn thành"
         }
@@ -1583,8 +1654,14 @@ impl ReActLoop {
         let controller = TurnController::new(config.max_turns);
         let session_id = config.session_id.clone();
         let deck = Arc::new(ToolDeck::build(&tool_schemas));
+        let guard = Arc::new(Mutex::new(loop_guard::LoopGuard::new(
+            config.loop_guard_mode,
+            config.max_turns,
+            &config.session_id,
+            loop_guard::GuardSurface::Chat,
+        )));
         Self {
-            shared: Shared { llm, tools, config, selector: None, policy: None, tool_schemas, subagent_depth: 0, park_check: None, deck },
+            shared: Shared { llm, tools, config, selector: None, policy: None, tool_schemas, subagent_depth: 0, park_check: None, deck, loop_guard: guard },
             messages: Vec::new(),
             trajectory: Trajectory::new(session_id),
             controller,
@@ -1600,6 +1677,12 @@ impl ReActLoop {
     /// turn spawns this loop as a subagent).
     pub(crate) fn with_subagent_depth(mut self, depth: u8) -> Self {
         self.shared.subagent_depth = depth;
+        // Loop guard (DESIGN §9.6): subagent turns run the guard
+        // under their own surface, so their evidence never mixes
+        // with the chat surface's.
+        if depth > 0 {
+            lock_guard(&self.shared).set_surface(loop_guard::GuardSurface::Subagent);
+        }
         self
     }
 
@@ -1781,6 +1864,9 @@ impl ReActLoop {
 
         self.controller.reset();
         self.controller.max_turns = self.shared.config.max_turns;
+        // Loop guard: fresh evidence for the new prompt (the loop
+        // object is reused across prompts in some embeddings).
+        lock_guard(&self.shared).reset(self.shared.config.max_turns);
         self.ledger = TokenLedger::default();
         self.budget_exceeded = false;
         self.budget_spend = 0;
@@ -2353,6 +2439,14 @@ impl ReActLoop {
             // once the whole batch is recorded.
             let mut plan_published_this_batch = false;
 
+            // Loop guard: snapshot the deliverable's content digest
+            // before this batch is recorded — a change across the
+            // batch is one of the P1 progress sources (DESIGN §9.7)
+            // that dispatch itself cannot see.
+            let deliverable_digest_before = deliverable_last_write
+                .as_ref()
+                .map(|(path, content)| (path.clone(), loop_guard::digest(content)));
+
             // Recording stays strictly sequential in the original
             // tool_calls order, however the calls were executed.
             for (call, mut observation, _is_error) in outcomes {
@@ -2534,6 +2628,27 @@ impl ReActLoop {
                     None => {}
                 }
             }
+
+            // --- loop guard evaluation (P1: detection + shadow) -------
+            // The batch just landed: streaks that crossed their
+            // soft thresholds become would-be NOTE decisions, a
+            // no-progress streak at the ceiling a would-be STOP.
+            // In shadow mode these are only written to
+            // `loop_guard/shadow.jsonl` — enforcement is P3, and
+            // the TurnController below still holds stopping
+            // authority in the meantime. Runs regardless of
+            // `smart_exit`: observing is not exiting.
+            if self.shared.config.loop_guard_mode.is_on() {
+                let deliverable_digest_after = deliverable_last_write
+                    .as_ref()
+                    .map(|(path, content)| (path.clone(), loop_guard::digest(content)));
+                let events = lock_guard(&self.shared).evaluate_after_batch(
+                    &guard_bot_id(&self.shared),
+                    deliverable_digest_after != deliverable_digest_before,
+                );
+                emit_guard_events(events);
+            }
+            // ----------------------------------------------------------
 
             // --- smart early exit -------------------------------------
             if self.shared.config.smart_exit {
@@ -2794,6 +2909,15 @@ impl ReActLoop {
         if stop_reason == "cancelled" || crate::harness::cancel::is_cancelled() {
             drain_spawned_jobs(&self.shared).await;
         }
+        // Loop guard (P1): close the shadow record for this turn —
+        // how the turn actually ended, against the decisions the
+        // guard logged while it ran (DESIGN §Lớp 4.1). Emits
+        // nothing when the guard stayed silent.
+        if self.shared.config.loop_guard_mode.is_on() {
+            let events = lock_guard(&self.shared)
+                .finish_turn(&guard_bot_id(&self.shared), &stop_reason);
+            emit_guard_events(events);
+        }
         Ok(TurnResult {
             success: error.is_none(),
             final_answer: if final_text.is_empty() && stop_reason != "cancelled" {
@@ -2894,6 +3018,13 @@ async fn execute_one(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, Str
         crate::security::shield().redact(&outcome.1).0,
         outcome.2,
     );
+    // Loop guard (P1): record the result the model will actually
+    // see — post-redaction, panic outcomes included — against the
+    // fingerprint registered at dispatch. Detection bookkeeping
+    // only; decisions are taken after the batch in the loop.
+    if shared.config.loop_guard_mode.is_on() {
+        lock_guard(shared).record_result(&parsed.id, &outcome.1, outcome.2);
+    }
     // Outcome recording for the plan card: a top-level tool failure
     // is noted on the plan step that was in progress when it happened
     // (see `tools::plan::note_step_failure`), so a step whose search
@@ -2924,7 +3055,24 @@ async fn execute_one_inner(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCal
         arguments: parsed.arguments.clone(),
         thought_signature: parsed.thought_signature.clone(),
     };
+    // Loop guard (P1, DESIGN §9.2): pre-run check-and-record on
+    // the shared dispatch path — every surface (chat, subagent,
+    // council worker, single-tool) flows through here. In shadow
+    // mode this only records the call's fingerprint occurrence
+    // and logs the ladder rungs a re-dispatched fingerprint has
+    // reached; it never blocks the call.
+    if shared.config.loop_guard_mode.is_on() {
+        let events = lock_guard(shared).check_dispatch(
+            &guard_bot_id(shared),
+            &parsed.id,
+            &parsed.name,
+            &parsed.arguments,
+            &crate::security::shield(),
+        );
+        emit_guard_events(events);
+    }
     if let Some(args_error) = &parsed.args_error {
+        guard_mark_dispatch_error(shared, &parsed.id);
         return (
             call,
             format!(
@@ -2956,10 +3104,12 @@ async fn execute_one_inner(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCal
         return execute_council(shared, parsed).await;
     }
     if !shared.tool_schemas.iter().any(|s| s.name == parsed.name) {
+        guard_mark_dispatch_error(shared, &parsed.id);
         return (call, format!("Error: Tool '{}' not found", parsed.name), true);
     }
     if let Some(policy) = &shared.policy {
         if let Err(reason) = policy.check(&call).await {
+            guard_mark_dispatch_error(shared, &parsed.id);
             return (call, format!("Error: {reason}"), true);
         }
     }

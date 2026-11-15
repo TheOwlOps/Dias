@@ -554,6 +554,81 @@ async fn smart_exit_stops_repeated_tool_calls() {
 }
 
 #[tokio::test]
+async fn loop_guard_shadow_logs_dead_call_while_controller_still_stops() {
+    // P1 contract (DESIGN §7): the guard DETECTS and LOGS in
+    // shadow mode; it never stops the turn — the old
+    // TurnController / step budget keep that authority. Every
+    // batch pairs one call to a tool that does not exist (a
+    // dispatch-labelled Deterministic failure, same fingerprint
+    // every time) with a healthy call whose args change (so the
+    // batch signatures differ and the controller's own rules stay
+    // out of the way). The guard must log a dead_call NOTE, the
+    // REFUSE rung when the noted call is dispatched again, and a
+    // turn_end line reconciling against how the turn really
+    // ended (the step budget, not the guard).
+    let session = format!(
+        "loop-guard-shadow-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let batch = |n: usize| {
+        vec![
+            tc(&format!("g{n}"), "ghost_tool", json!({"path": "x"})),
+            tc(&format!("r{n}"), "read_file", json!({"path": format!("f{n}.txt")})),
+        ]
+    };
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(vec![
+            resp("", batch(1)),
+            resp("", batch(2)),
+            resp("", batch(3)),
+            resp("", batch(4)),
+            resp("wrapped up", vec![]),
+        ]),
+        Arc::new(MapTools { outputs: tools_map(&[]), delay_ms: 0 }),
+        HarnessConfig {
+            max_turns: 4,
+            session_id: session.clone(),
+            ..HarnessConfig::default()
+        },
+        vec![schema("read_file")],
+    );
+    let r = h.run_turn("do the thing").await.unwrap();
+    // The turn ended on its step budget + synthesis — NOT on any
+    // guard decision.
+    assert_eq!(r.stop_reason, "max_turns");
+
+    let path = crate::server::state::boom_home_dir()
+        .join("loop_guard")
+        .join("shadow.jsonl");
+    let content = std::fs::read_to_string(&path)
+        .expect("shadow log must exist after a turn with guard decisions");
+    let mine: Vec<&str> = content
+        .lines()
+        .filter(|l| l.contains(&session))
+        .collect();
+    assert!(
+        mine.iter().any(|l| {
+            l.contains("\"kind\":\"note\"") && l.contains("\"signal\":\"dead_call\"")
+        }),
+        "expected a dead_call NOTE in the shadow log, got: {mine:?}"
+    );
+    assert!(
+        mine.iter().any(|l| l.contains("\"kind\":\"refuse\"")),
+        "expected the REFUSE rung when the noted call was dispatched again: {mine:?}"
+    );
+    assert!(
+        mine.iter().any(|l| {
+            l.contains("\"kind\":\"turn_end\"") && l.contains("\"stop_reason\":\"max_turns\"")
+        }),
+        "expected a turn_end line reconciling with the real stop reason: {mine:?}"
+    );
+}
+
+#[tokio::test]
 async fn smart_exit_stops_on_empty_observations() {
     let mk = |id: &str| tc(id, "shell_run", json!({"cmd": id}));
     let mut h = harness(
@@ -1032,6 +1107,7 @@ async fn subagent_depth_limit_enforced() {
         subagent_depth: subagent::MAX_SUBAGENT_DEPTH,
         park_check: None,
         deck: Arc::new(ToolDeck::build(&[schema("spawn_subagent")])),
+        loop_guard: test_guard(),
     };
     let parsed = ParsedToolCall {
         id: "c1".into(),
@@ -1159,6 +1235,7 @@ async fn subagent_background_depth_limit_refused_synchronously() {
         subagent_depth: subagent::MAX_SUBAGENT_DEPTH,
         park_check: None,
         deck: Arc::new(ToolDeck::build(&[schema("spawn_subagent")])),
+        loop_guard: test_guard(),
     };
     let parsed = ParsedToolCall {
         id: "c1".into(),
@@ -1190,6 +1267,7 @@ async fn subagent_background_vague_task_refused_without_job() {
         subagent_depth: 0,
         park_check: None,
         deck: Arc::new(ToolDeck::build(&[schema("spawn_subagent")])),
+        loop_guard: test_guard(),
     };
     let parsed = ParsedToolCall {
         id: "c1".into(),
@@ -1220,6 +1298,16 @@ impl ToolPolicy for BotKeyPolicy {
     }
 }
 
+/// A fresh shadow-mode loop guard for hand-built `Shared`s.
+fn test_guard() -> Arc<Mutex<loop_guard::LoopGuard>> {
+    Arc::new(Mutex::new(loop_guard::LoopGuard::new(
+        loop_guard::LoopGuardMode::Shadow,
+        6,
+        "test-session",
+        loop_guard::GuardSurface::Chat,
+    )))
+}
+
 fn shared_for_bot(bot: &'static str, llm: Arc<dyn LlmClient>) -> Shared {
     Shared {
         llm,
@@ -1235,6 +1323,7 @@ fn shared_for_bot(bot: &'static str, llm: Arc<dyn LlmClient>) -> Shared {
             schema("spawn_subagent"),
             schema("read_file"),
         ])),
+        loop_guard: test_guard(),
     }
 }
 
