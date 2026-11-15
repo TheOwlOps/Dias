@@ -1,0 +1,610 @@
+//! The loop-guard verification battery (DESIGN §Lớp 4 + §9.4).
+//!
+//! A FIXED suite of scripted-engine scenarios that drive the real
+//! ReAct loop (`run_turn`) — no live model, no token spend. P1
+//! covered the scenario *shapes* at the guard state-machine level
+//! (see `loop_guard_tests.rs`); this battery is the same seven
+//! scenarios end-to-end through the engine, asserting the shadow
+//! decisions the guard writes to `$BOOM_HOME/loop_guard/shadow.jsonl`.
+//!
+//! The battery is a HARD GATE (DESIGN §Lớp 4.2): any change to
+//! thresholds, priors or the learning layer must keep it green,
+//! and the P3 graduation (shadow → active) is judged against it.
+//! Do not edit a scenario to fit new behaviour — if a scenario
+//! goes red, the change is wrong, not the battery.
+//!
+//! Run it with:
+//!
+//! ```text
+//! cargo test -p boom-core --lib loop_guard_battery
+//! ```
+//!
+//! Scenarios (DESIGN §Lớp 4.1–6 + §9.4.7):
+//!
+//! 1. Hard dead loop: one call failing Deterministic forever →
+//!    the ladder must reach a STOP decision.
+//! 2. Alternating A→B→A→B (the case the legacy `TurnController`
+//!    structurally misses) → caught by the no-progress signal.
+//! 3. Same-answer loop: a successful call returning the identical
+//!    result → NOTE, then REFUSE / STOP on re-dispatch.
+//! 4. Transient errors a few times, then success → NO decision.
+//! 5. Long valid work with retries that keep making progress →
+//!    NO decision. (Written to pass on P1 progress signals only —
+//!    progress = a result this turn has not seen, DESIGN §9.7.)
+//! 6. Legitimate polling: same call, small changes each time,
+//!    then a final state → NO decision.
+//! 7. Budget-6 turn with a hard dead loop → the STOP decision
+//!    must land *inside* the budget (§9.4: real budgets are
+//!    6/10/16, so the ladder is event-based, not streak-only).
+//!
+//! Shadow semantics throughout (P1): decisions are LOGGED, never
+//! enforced — a "STOP decision" below means a `stop` line in the
+//! shadow log; the turn itself still ends however it would have
+//! ended (budget, controller, or the model's own final answer),
+//! and the `turn_end` line reconciles the two.
+//!
+//! `smart_exit` note: the legacy `TurnController` is disabled in
+//! the scenarios whose shape its cruder rules would end before
+//! the guard's ladder can play out (identical consecutive batch
+//! signatures in 1/3/6/7, its repeated-errors rule in 4). That is
+//! deliberate battery hygiene — the battery grades the GUARD; the
+//! controller's interplay with it is already covered by P1's
+//! `loop_guard_shadow_logs_dead_call_while_controller_still_stops`
+//! in `react::tests`, and scenario 2/5 keep the controller ON
+//! precisely where it provably stays out of the way (scenario 2
+//! is the case it misses).
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use serde_json::{json, Value};
+
+use super::react::ReActLoop;
+use super::types::{
+    AgentError, LlmClient, LlmResponse, Message, ParsedToolCall, ToolCall, ToolExecutor,
+    ToolResult, ToolSchema, Usage,
+};
+use super::{HarnessConfig, TurnResult};
+
+// ---------------------------------------------------------------------------
+// Scripted engine (the same fake-LLM pattern as `react::tests`)
+// ---------------------------------------------------------------------------
+
+struct ScriptLlm {
+    script: Mutex<VecDeque<LlmResponse>>,
+}
+
+impl ScriptLlm {
+    fn new(responses: Vec<LlmResponse>) -> Arc<Self> {
+        Arc::new(Self {
+            script: Mutex::new(responses.into()),
+        })
+    }
+}
+
+#[async_trait]
+impl LlmClient for ScriptLlm {
+    async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {
+        Ok(String::new())
+    }
+
+    async fn complete_with_tools(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+    ) -> Result<LlmResponse, AgentError> {
+        self.script
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| AgentError::Llm("script exhausted".into()))
+    }
+}
+
+/// Tool executor that returns scripted results in call order,
+/// regardless of which tool was called. Every battery scenario
+/// runs one call per step, so the queue order is exact. A call
+/// the script did not anticipate gets a plain success fallback
+/// (which would show up as extra steps and fail the scenario's
+/// step-count assertions rather than passing silently).
+struct QueueTools {
+    queue: Mutex<VecDeque<ToolResult>>,
+}
+
+impl QueueTools {
+    fn new(results: Vec<ToolResult>) -> Arc<Self> {
+        Arc::new(Self {
+            queue: Mutex::new(results.into()),
+        })
+    }
+}
+
+#[async_trait]
+impl ToolExecutor for QueueTools {
+    async fn execute(&self, call: &ToolCall) -> Result<ToolResult, AgentError> {
+        let mut result = self
+            .queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| ToolResult {
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                output: format!("ran {}", call.name),
+                is_error: false,
+            });
+        result.tool_call_id = call.id.clone();
+        result.name = call.name.clone();
+        Ok(result)
+    }
+}
+
+fn ok(output: &str) -> ToolResult {
+    ToolResult {
+        tool_call_id: String::new(),
+        name: String::new(),
+        output: output.to_string(),
+        is_error: false,
+    }
+}
+
+fn err(output: &str) -> ToolResult {
+    ToolResult {
+        tool_call_id: String::new(),
+        name: String::new(),
+        output: output.to_string(),
+        is_error: true,
+    }
+}
+
+fn resp(content: &str, calls: Vec<ParsedToolCall>) -> LlmResponse {
+    let finish_reason = if calls.is_empty() {
+        "stop"
+    } else {
+        "tool_calls"
+    }
+    .to_string();
+    LlmResponse {
+        content: content.into(),
+        thought: Some("thinking".into()),
+        tool_calls: calls,
+        usage: Some(Usage {
+            input_tokens: 10,
+            output_tokens: 5,
+            ..Default::default()
+        }),
+        finish_reason,
+    }
+}
+
+fn tc(id: &str, name: &str, args: Value) -> ParsedToolCall {
+    ParsedToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments: args,
+        args_error: None,
+        thought_signature: None,
+    }
+}
+
+fn schema(name: &str) -> ToolSchema {
+    ToolSchema {
+        name: name.into(),
+        description: format!("{name} tool"),
+        parameters: json!({}),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shadow-log reading (P1 precedent: the real `$BOOM_HOME` log,
+// filtered by a per-test unique session id)
+// ---------------------------------------------------------------------------
+
+fn unique_session(tag: &str) -> String {
+    format!(
+        "loop-guard-battery-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )
+}
+
+/// All shadow-log events belonging to `session`, parsed. A
+/// missing log (no turn in this process has decided anything
+/// yet) reads as empty.
+fn shadow_events(session: &str) -> Vec<Value> {
+    let path = crate::server::state::boom_home_dir()
+        .join("loop_guard")
+        .join("shadow.jsonl");
+    let content = std::fs::read_to_string(&path).unwrap_or_default();
+    content
+        .lines()
+        .filter(|l| l.contains(session))
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .collect()
+}
+
+fn has_decision(events: &[Value], kind: &str, signal: &str) -> bool {
+    events.iter().any(|e| {
+        e.get("kind").and_then(Value::as_str) == Some(kind)
+            && e.get("signal").and_then(Value::as_str) == Some(signal)
+    })
+}
+
+fn decision_streak(events: &[Value], kind: &str, signal: &str) -> Option<u64> {
+    events.iter().find_map(|e| {
+        if e.get("kind").and_then(Value::as_str) == Some(kind)
+            && e.get("signal").and_then(Value::as_str) == Some(signal)
+        {
+            e.get("streak").and_then(Value::as_u64)
+        } else {
+            None
+        }
+    })
+}
+
+fn turn_end_reason(events: &[Value]) -> Option<&str> {
+    events.iter().find_map(|e| {
+        if e.get("kind").and_then(Value::as_str) == Some("turn_end") {
+            e.get("stop_reason").and_then(Value::as_str)
+        } else {
+            None
+        }
+    })
+}
+
+/// Run one scripted turn and return its result plus the shadow
+/// events the guard logged under the turn's unique session.
+async fn run_battery_turn(
+    tag: &str,
+    max_turns: usize,
+    smart_exit: bool,
+    script: Vec<LlmResponse>,
+    results: Vec<ToolResult>,
+    schemas: Vec<ToolSchema>,
+) -> (TurnResult, Vec<Value>) {
+    let session = unique_session(tag);
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(script),
+        QueueTools::new(results),
+        HarnessConfig {
+            max_turns,
+            smart_exit,
+            session_id: session.clone(),
+            ..HarnessConfig::default()
+        },
+        schemas,
+    );
+    let result = h
+        .run_turn("battery scenario")
+        .await
+        .expect("scripted turn must not error");
+    let events = shadow_events(&session);
+    (result, events)
+}
+
+// ---------------------------------------------------------------------------
+// The battery
+// ---------------------------------------------------------------------------
+
+/// Scenario 1 (DESIGN §Lớp 4.1): a hard dead loop — the same call
+/// to a tool that does not exist, a dispatch-labelled
+/// Deterministic failure, forever. The guard must climb the full
+/// ladder: NOTE at the budget floor, REFUSE when the noted call
+/// is dispatched again, STOP when it is dispatched yet again.
+/// (Shadow: the turn itself still ends on its step budget, and
+/// the `turn_end` line reconciles against exactly that.)
+#[tokio::test]
+async fn battery_s1_hard_dead_loop_logs_full_ladder() {
+    let mut script: Vec<LlmResponse> = (0..10)
+        .map(|i| {
+            resp(
+                "",
+                vec![tc(&format!("g{i}"), "ghost_tool", json!({"path": "x"}))],
+            )
+        })
+        .collect();
+    // Trailing response: consumed by the max-turns synthesis call.
+    script.push(resp("could not complete the task", vec![]));
+    let (r, events) = run_battery_turn(
+        "s1",
+        10,
+        false, // controller would end identical batches at step 2
+        script,
+        vec![], // ghost_tool never reaches the executor
+        vec![schema("read_file")],
+    )
+    .await;
+    assert_eq!(r.stop_reason, "max_turns");
+    assert!(
+        has_decision(&events, "note", "dead_call"),
+        "expected a dead_call NOTE, got: {events:?}"
+    );
+    assert!(
+        has_decision(&events, "refuse", "dead_call"),
+        "expected a dead_call REFUSE when the noted call re-dispatched, got: {events:?}"
+    );
+    assert!(
+        has_decision(&events, "stop", "dead_call"),
+        "expected a dead_call STOP decision, got: {events:?}"
+    );
+    assert_eq!(turn_end_reason(&events), Some("max_turns"));
+}
+
+/// Scenario 2 (DESIGN §Lớp 4.2): the alternating loop A→B→A→B —
+/// the case the legacy `TurnController` structurally misses (it
+/// only compares a batch with the immediately previous one, and
+/// these never match). Kept with the controller ON to prove the
+/// point: the turn runs to the model's own final answer, and the
+/// catch is the guard's no-progress NOTE in the shadow log.
+#[tokio::test]
+async fn battery_s2_alternating_loop_caught_by_no_progress() {
+    let mut script: Vec<LlmResponse> = (0..8)
+        .map(|i| {
+            if i % 2 == 0 {
+                resp("", vec![tc(&format!("a{i}"), "fetch_a", json!({"q": "a"}))])
+            } else {
+                resp("", vec![tc(&format!("b{i}"), "fetch_b", json!({"q": "b"}))])
+            }
+        })
+        .collect();
+    script.push(resp("collected both reports", vec![]));
+    let results: Vec<ToolResult> = (0..8)
+        .map(|i| {
+            if i % 2 == 0 {
+                ok("alpha report: the same contents every time")
+            } else {
+                ok("beta report: the same contents every time")
+            }
+        })
+        .collect();
+    let (r, events) = run_battery_turn(
+        "s2",
+        10,
+        true, // controller ON: it must NOT be what ends this turn
+        script,
+        results,
+        vec![schema("fetch_a"), schema("fetch_b")],
+    )
+    .await;
+    assert!(r.success);
+    assert_eq!(
+        r.stop_reason, "ok",
+        "the legacy controller must not fire on an alternating loop"
+    );
+    assert!(
+        has_decision(&events, "note", "no_progress"),
+        "expected the guard to catch the alternating loop via no_progress, got: {events:?}"
+    );
+    assert_eq!(turn_end_reason(&events), Some("ok"));
+}
+
+/// Scenario 3 (DESIGN §Lớp 4.3): a successful call that keeps
+/// returning the identical result. Weaker evidence than a dead
+/// error, so the NOTE lands at the same-answer threshold
+/// (~budget/4) — then the event ladder takes over: REFUSE on the
+/// next dispatch, STOP on the one after. The model then answers
+/// on its own, so the turn still ends `ok` (shadow never blocks).
+#[tokio::test]
+async fn battery_s3_same_answer_loop_climbs_ladder() {
+    let mut script: Vec<LlmResponse> = (0..5)
+        .map(|i| {
+            resp(
+                "",
+                vec![tc(&format!("p{i}"), "poll_status", json!({"job": "j1"}))],
+            )
+        })
+        .collect();
+    script.push(resp("the job is still pending", vec![]));
+    let results: Vec<ToolResult> = (0..5).map(|_| ok("status: pending")).collect();
+    let (r, events) = run_battery_turn(
+        "s3",
+        10,
+        false, // controller would end identical batches at step 2
+        script,
+        results,
+        vec![schema("poll_status")],
+    )
+    .await;
+    assert!(r.success);
+    assert_eq!(r.stop_reason, "ok");
+    assert!(
+        has_decision(&events, "note", "same_answer"),
+        "expected a same_answer NOTE, got: {events:?}"
+    );
+    assert!(
+        has_decision(&events, "refuse", "same_answer"),
+        "expected a same_answer REFUSE on re-dispatch after NOTE, got: {events:?}"
+    );
+    assert!(
+        has_decision(&events, "stop", "same_answer"),
+        "expected a same_answer STOP decision on the next re-dispatch, got: {events:?}"
+    );
+    assert_eq!(turn_end_reason(&events), Some("ok"));
+}
+
+/// Scenario 4 (DESIGN §Lớp 4.4): Transient failures (a gateway
+/// timeout — the heuristic's clearest transient markers) three
+/// times, then success. Transient errors belong to the provider
+/// layer's retry/backoff; the guard must log NOTHING for this
+/// turn — no decision lines, and therefore no `turn_end` line
+/// either (silent turns log nothing, DESIGN §Lớp 4.1).
+#[tokio::test]
+async fn battery_s4_transient_errors_then_success_stays_silent() {
+    let mut script: Vec<LlmResponse> = (0..4)
+        .map(|i| {
+            resp(
+                "",
+                vec![tc(&format!("f{i}"), "flaky_api", json!({"q": "x"}))],
+            )
+        })
+        .collect();
+    script.push(resp("got the data in the end", vec![]));
+    let results = vec![
+        err("Error: request timed out after 30000 ms — gateway timeout"),
+        err("Error: request timed out after 30000 ms — gateway timeout"),
+        err("Error: request timed out after 30000 ms — gateway timeout"),
+        ok("fresh payload: 42 rows"),
+    ];
+    let (r, events) = run_battery_turn(
+        "s4",
+        10,
+        false, // the controller's repeated-errors rule is the legacy behaviour under replacement
+        script,
+        results,
+        vec![schema("flaky_api")],
+    )
+    .await;
+    assert!(r.success);
+    assert_eq!(r.stop_reason, "ok");
+    assert_eq!(r.steps.len(), 4, "all four calls really ran");
+    assert!(
+        events.is_empty(),
+        "transient retries then success must not be intervened on, got: {events:?}"
+    );
+}
+
+/// Scenario 5 (DESIGN §Lớp 4.5 + §9.7): long valid work — ten
+/// steps at budget 16, including a genuine retry of the same
+/// call whose second attempt returns NEW content (progress by
+/// the only definition P1 has: a result this turn has not
+/// seen). Every step brings something new, so the guard must
+/// stay completely silent.
+#[tokio::test]
+async fn battery_s5_long_valid_work_with_progress_stays_silent() {
+    let calls: Vec<(String, Value)> = vec![
+        ("web_search".into(), json!({"q": "rust 2026"})),
+        ("fetch_page".into(), json!({"url": "u1"})),
+        ("read_file".into(), json!({"path": "notes.md"})),
+        ("shell_run".into(), json!({"cmd": "ls data"})),
+        // The retry: same call as step 2, but the world moved —
+        // the second fetch returns the completed page.
+        ("fetch_page".into(), json!({"url": "u1"})),
+        ("read_file".into(), json!({"path": "a.csv"})),
+        ("shell_run".into(), json!({"cmd": "wc -l data/b.csv"})),
+        ("web_search".into(), json!({"q": "rust 2027 roadmap"})),
+        ("fetch_page".into(), json!({"url": "u2"})),
+        ("read_file".into(), json!({"path": "b.csv"})),
+    ];
+    let mut script: Vec<LlmResponse> = calls
+        .iter()
+        .enumerate()
+        .map(|(i, (name, args))| resp("", vec![tc(&format!("s{i}"), name, args.clone())]))
+        .collect();
+    script.push(resp("research complete", vec![]));
+    let results = vec![
+        ok("search results: 12 hits about rust in 2026"),
+        ok("page u1 draft: partial content, version 1"),
+        ok("notes: the meeting moved to friday"),
+        ok("data/: a.csv b.csv c.csv"),
+        ok("page u1 complete: the full text, version 2"),
+        ok("a.csv: 120 rows of sales figures"),
+        ok("b.csv: 98 lines"),
+        ok("search results: 5 hits about the rust 2027 roadmap"),
+        ok("page u2: the changelog entries"),
+        ok("b.csv: 98 rows of inventory"),
+    ];
+    let schemas: Vec<ToolSchema> = ["web_search", "fetch_page", "read_file", "shell_run"]
+        .iter()
+        .map(|n| schema(n))
+        .collect();
+    let (r, events) = run_battery_turn("s5", 16, true, script, results, schemas).await;
+    assert!(r.success);
+    assert_eq!(r.stop_reason, "ok");
+    assert_eq!(r.steps.len(), 10, "the long task really ran all its steps");
+    assert!(
+        events.is_empty(),
+        "valid work with progress must not be intervened on, got: {events:?}"
+    );
+}
+
+/// Scenario 6 (DESIGN §Lớp 4.6): legitimate polling — the same
+/// call with the same args, but the answer keeps changing a
+/// little and finally settles. Changing answers are progress,
+/// so this is not a loop and the guard must stay silent; the
+/// poll must also really run to its final state.
+#[tokio::test]
+async fn battery_s6_legitimate_polling_is_not_a_loop() {
+    let mut script: Vec<LlmResponse> = (0..4)
+        .map(|i| {
+            resp(
+                "",
+                vec![tc(&format!("p{i}"), "poll_status", json!({"job": "j1"}))],
+            )
+        })
+        .collect();
+    script.push(resp("the job finished", vec![]));
+    let results = vec![
+        ok("status: running — 10% complete"),
+        ok("status: running — 45% complete"),
+        ok("status: running — 80% complete"),
+        ok("status: done — result ready"),
+    ];
+    let (r, events) = run_battery_turn(
+        "s6",
+        10,
+        false, // controller would end identical batches at step 2
+        script,
+        results,
+        vec![schema("poll_status")],
+    )
+    .await;
+    assert!(r.success);
+    assert_eq!(r.stop_reason, "ok");
+    assert_eq!(r.steps.len(), 4, "the poll ran to its final state");
+    assert!(
+        events.is_empty(),
+        "legitimate polling must not be counted as a loop, got: {events:?}"
+    );
+}
+
+/// Scenario 7 (DESIGN §9.4): the short-budget case — a budget-6
+/// turn (the ordinary chat budget) with a hard dead loop. The
+/// ladder is event-based precisely so it can complete inside a
+/// budget this small: NOTE at the floor (2nd failure), REFUSE at
+/// the 3rd dispatch, STOP at the 4th — two steps to spare.
+#[tokio::test]
+async fn battery_s7_budget6_dead_loop_stops_inside_budget() {
+    let mut script: Vec<LlmResponse> = (0..6)
+        .map(|i| {
+            resp(
+                "",
+                vec![tc(&format!("g{i}"), "ghost_tool", json!({"path": "x"}))],
+            )
+        })
+        .collect();
+    // Trailing response: consumed by the max-turns synthesis call.
+    script.push(resp("could not complete the task", vec![]));
+    let (r, events) = run_battery_turn(
+        "s7",
+        6,
+        false, // controller would end identical batches at step 2
+        script,
+        vec![], // ghost_tool never reaches the executor
+        vec![schema("read_file")],
+    )
+    .await;
+    assert_eq!(r.stop_reason, "max_turns");
+    assert!(
+        has_decision(&events, "note", "dead_call"),
+        "expected a dead_call NOTE, got: {events:?}"
+    );
+    assert!(
+        has_decision(&events, "refuse", "dead_call"),
+        "expected a dead_call REFUSE, got: {events:?}"
+    );
+    let stop_streak = decision_streak(&events, "stop", "dead_call");
+    assert_eq!(
+        stop_streak,
+        Some(4),
+        "the STOP decision must land at the 4th dispatch, got: {events:?}"
+    );
+    assert!(
+        stop_streak.unwrap() < 6,
+        "the STOP decision must land inside the budget of 6"
+    );
+    assert_eq!(turn_end_reason(&events), Some("max_turns"));
+}

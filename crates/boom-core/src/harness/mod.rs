@@ -16,6 +16,12 @@
 pub mod cancel;
 pub mod council;
 pub mod loop_guard;
+/// The loop guard's fixed verification battery (DESIGN §Lớp 4):
+/// scripted-engine scenarios that gate every threshold / prior /
+/// learning change. Test-only; see the file's header for how to
+/// run it.
+#[cfg(test)]
+mod loop_guard_battery_tests;
 pub mod react;
 pub mod subagent;
 pub mod trajectory;
