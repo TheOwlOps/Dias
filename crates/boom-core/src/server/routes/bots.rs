@@ -583,7 +583,10 @@ async fn run_bot_message_turn_inner(
         model: bot.model.clone(),
     });
     let req = TurnRequest {
-        prompt: format!("{plan_block}{history_block}{from_name} says:\n\n{text}\n\nReply as yourself, naturally and in character.\n\n{PERSONALITY_RULE}\n\n{lang_rule}"),
+        // History before plan (cache seating, as in routes::chat):
+        // the plan block churns as steps check off; the anchored
+        // history block in front of it keeps its cached prefix.
+        prompt: format!("{history_block}{plan_block}{from_name} says:\n\n{text}\n\nReply as yourself, naturally and in character.\n\n{PERSONALITY_RULE}\n\n{lang_rule}"),
         strategy: "auto".to_string(),
         session_id: session_id.to_string(),
         system_prompt,

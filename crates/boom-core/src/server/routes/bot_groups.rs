@@ -1058,15 +1058,16 @@ fn dm_results_block(dms: &[BotDM], bot_id: &str, now: i64) -> String {
     out
 }
 
-/// The context prefix prepended to a group turn's prompt: the acting
-/// bot's still-open plan for its per-group session (the same
-/// `open_plan_block` helper the 1:1 route uses — group turns run
-/// under session `botmsg_<group>_<bot>`, and `update_plan` persists
-/// against the turn's session, so a plan opened in an earlier group
-/// turn re-opens here), then the results of the bot's own recent
-/// bot-to-bot DMs in this group ([`dm_results_block`] — how async
-/// and late DM results reach the bot that asked for them), followed
-/// by the recent-conversation history block. Empty when none exist.
+/// The context prefix prepended to a group turn's prompt: the
+/// recent-conversation history block first (the cache-stable part),
+/// then the results of the bot's own recent bot-to-bot DMs in this
+/// group ([`dm_results_block`] — how async and late DM results reach
+/// the bot that asked for it), then the acting bot's still-open plan
+/// for its per-group session (the same `open_plan_block` helper the
+/// 1:1 route uses — group turns run under session
+/// `botmsg_<group>_<bot>`, and `update_plan` persists against the
+/// turn's session, so a plan opened in an earlier group turn
+/// re-opens here). Empty when none exist.
 fn group_context_prefix(
     state: &AppState,
     group_id: &str,
@@ -1078,11 +1079,16 @@ fn group_context_prefix(
     let dms = state.storage.list_bot_dms(group_id);
     let dm_block = dm_results_block(&dms, bot_id, crate::server::state::now_epoch());
     let messages = state.storage.list_bot_group_messages(group_id);
+    // Cache seating (2026-11-15): history first — it is the anchored,
+    // append-only block a prefix cache can reuse; the DM-results
+    // block (changes when a DM lands) and the plan block (changes as
+    // steps check off) trail it, so their churn cannot invalidate
+    // the history prefix on implicit-cache routes.
     format!(
         "{}{}{}",
-        plan_block,
+        format_group_history_block(&messages, exclude_id),
         dm_block,
-        format_group_history_block(&messages, exclude_id)
+        plan_block
     )
 }
 

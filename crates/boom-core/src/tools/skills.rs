@@ -474,33 +474,64 @@ const CATALOG_HEADER: &str = "Available skills (use the view_skill tool to read 
 /// with no signal it degrades to a names-only index — every skill stays
 /// discoverable, the descriptions move to the on-demand `list_skills`.
 pub fn skill_catalog_prompt_for(query: Option<&str>) -> Option<String> {
-    let skills = list_installed_skills();
+    skill_catalog_prompt_for_with_seat(query).0
+}
+
+/// [`skill_catalog_prompt_for`], plus whether the returned bytes are
+/// STABLE across turns — the prompt composer's cache seating needs to
+/// know. The full list depends only on the installed skill set, so it
+/// is byte-stable until a skill is installed or removed. Both
+/// shortlist renderings are ranked against THIS turn's message (the
+/// relevance shortlist by construction; the names-only fallback is
+/// what a no-signal turn gets, and the NEXT turn may well carry a
+/// signal and render the shortlist instead), so past the full-list
+/// limit the catalog is volatile: seating it in the prompt's stable
+/// region would let a per-turn re-rank invalidate every stable byte
+/// behind it (skill guides, brief, knowledge, the ToolDeck index)
+/// for provider prompt caches.
+pub fn skill_catalog_prompt_for_with_seat(query: Option<&str>) -> (Option<String>, bool) {
+    catalog_for_skills(&list_installed_skills(), query)
+}
+
+/// The catalog rendering for an explicit skill list (the pure core of
+/// [`skill_catalog_prompt_for_with_seat`], split out so the seat
+/// decision is testable without a filesystem).
+fn catalog_for_skills(skills: &[SkillInfo], query: Option<&str>) -> (Option<String>, bool) {
     if skills.is_empty() {
-        return None;
+        return (None, true);
     }
     if skills.len() <= CATALOG_FULL_LIMIT {
-        return Some(format!(
-            "{CATALOG_HEADER}:\n{}",
-            catalog_lines(&skills).join("\n")
-        ));
+        return (
+            Some(format!(
+                "{CATALOG_HEADER}:\n{}",
+                catalog_lines(skills).join("\n")
+            )),
+            true,
+        );
     }
     if let Some(q) = query.filter(|q| !q.trim().is_empty()) {
-        let top = shortlist_skills(&skills, q, CATALOG_SHORTLIST);
+        let top = shortlist_skills(skills, q, CATALOG_SHORTLIST);
         let tokens = catalog_tokens(q);
         if top.iter().any(|s| skill_relevance(q, &tokens, s) > 0) {
-            return Some(format!(
-                "{CATALOG_HEADER} — most relevant to this conversation:\n{}\n(+{} more installed; use search_skills to find others by keyword)",
-                catalog_lines(&top).join("\n"),
-                skills.len() - top.len()
-            ));
+            return (
+                Some(format!(
+                    "{CATALOG_HEADER} — most relevant to this conversation:\n{}\n(+{} more installed; use search_skills to find others by keyword)",
+                    catalog_lines(&top).join("\n"),
+                    skills.len() - top.len()
+                )),
+                false,
+            );
         }
     }
     let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
-    Some(format!(
-        "{CATALOG_HEADER}. Installed ({}): {}. Use list_skills to read descriptions before choosing one.",
-        skills.len(),
-        names.join(", ")
-    ))
+    (
+        Some(format!(
+            "{CATALOG_HEADER}. Installed ({}): {}. Use list_skills to read descriptions before choosing one.",
+            skills.len(),
+            names.join(", ")
+        )),
+        false,
+    )
 }
 
 pub fn skill_catalog_prompt() -> Option<String> {

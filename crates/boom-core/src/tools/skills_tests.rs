@@ -427,6 +427,33 @@ fn shortlist_is_deterministic_on_ties() {
     assert_eq!(top[1].name, "zeta-skill");
 }
 
+#[test]
+fn catalog_seat_flag_tracks_the_full_list_limit() {
+    // The prompt composer seats the catalog by this flag (cache-deep,
+    // 2026-11-15): the full list is byte-stable across turns and may
+    // sit in the stable region; past the limit the catalog is ranked
+    // against the turn's message, so it must report volatile —
+    // otherwise a re-rank poisons every stable byte behind it.
+    // (Pure-core test: the live entry point reads the installed set
+    // from disk, which includes the repo's bundled skills dir and so
+    // cannot be counted on in a unit test.)
+    let few: Vec<SkillInfo> = (0..3)
+        .map(|i| fake_skill(&format!("seat-skill-{i}"), "Does seat things."))
+        .collect();
+    let (text, stable) = catalog_for_skills(&few, Some("anything"));
+    assert!(text.is_some());
+    assert!(stable, "full catalog must report stable seating");
+    let many: Vec<SkillInfo> = (0..14)
+        .map(|i| fake_skill(&format!("seat-skill-{i}"), "Does seat things."))
+        .collect();
+    let (_, stable) = catalog_for_skills(&many, Some("seat-skill-1 please"));
+    assert!(!stable, "shortlist catalog must report volatile seating");
+    let (_, stable) = catalog_for_skills(&many, None);
+    assert!(!stable, "names-only catalog must report volatile seating");
+    let (_, stable) = catalog_for_skills(&many, Some("zzzz no overlap"));
+    assert!(!stable, "no-signal fallback must report volatile seating");
+}
+
 // -- skill packs -------------------------------------------------------------
 
 fn write_pack_skill(dir: &Path, name: &str, description: &str) {

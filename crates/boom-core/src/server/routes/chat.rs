@@ -359,7 +359,18 @@ pub(crate) fn resolve_bot_context(
     // Progressive disclosure for skills: list installed skills (name +
     // one-liner) so the bot knows they exist; it reads full guides on
     // demand with the view_skill tool. Read fresh every turn (hot-reload).
-    let skill_catalog = crate::tools::skills::skill_catalog_prompt_for(query);
+    // Cache seating: the full catalog (few skills installed) is
+    // byte-stable and joins the prompt's stable region; past the
+    // full-list limit the catalog is ranked against this turn's
+    // message, so it is volatile and must sit in the tail — seated in
+    // the stable region, a re-rank would invalidate every stable byte
+    // behind it (guides, brief, knowledge, ToolDeck index) for
+    // provider prompt caches.
+    let (skill_catalog, skill_catalog_volatile) =
+        match crate::tools::skills::skill_catalog_prompt_for_with_seat(query) {
+            (text, true) => (text, None),
+            (text, false) => (None, text),
+        };
     // The bot's OWN skills (`skill_names`, e.g. from a starter template)
     // get their full guides injected — this is what makes each bot's
     // specialty real instead of catalog-only.
@@ -430,6 +441,7 @@ pub(crate) fn resolve_bot_context(
         location: location_block,
         goal: goal_block,
         computer: computer_block,
+        skill_catalog_volatile,
         lessons: lessons_block,
         now_line,
     });
@@ -463,6 +475,11 @@ pub(crate) struct SystemPromptSections {
     /// Virtual-computer (disk truth) block — changes with the
     /// browser profile's saved sessions.
     pub computer: Option<String>,
+    /// The query-ranked skill catalog (>12 skills installed): its
+    /// bytes depend on this turn's message, so it is volatile by
+    /// definition and seated in the tail. Mutually exclusive with
+    /// `skill_catalog` (the stable full list).
+    pub skill_catalog_volatile: Option<String>,
     /// Learned-lessons block — ranked against this turn's request,
     /// so it is volatile by definition; seated deep in the tail,
     /// ahead of only the clock line.
@@ -525,6 +542,9 @@ pub(crate) fn compose_system_prompt(s: &SystemPromptSections) -> (String, usize)
         parts.push(g);
     }
     if let Some(c) = &s.computer {
+        parts.push(c);
+    }
+    if let Some(c) = &s.skill_catalog_volatile {
         parts.push(c);
     }
     if let Some(l) = &s.lessons {
@@ -818,11 +838,17 @@ pub async fn chat(
     let history = state.storage.list_session_messages(&session_id);
     let history_block = super::bots::build_history_block(&history, 20);
     // Plan re-injection: if an earlier turn of this session left a
-    // plan unfinished, its open steps ride at the head of the prompt
-    // so the work is resumed where it stopped instead of the plan
-    // dying with its turn. Empty when there is no open plan.
+    // plan unfinished, its open steps ride in the prompt so the work
+    // is resumed where it stopped instead of the plan dying with its
+    // turn. Empty when there is no open plan. The plan block sits
+    // AFTER the history block (cache seating, 2026-11-15): plan steps
+    // check off as work progresses, so the plan text churns between
+    // turns — seated ahead of the history it would invalidate the
+    // history block's cached prefix on every implicit-cache route,
+    // while behind it the (anchored, append-only) history keeps its
+    // prefix and only the plan + current message are re-billed.
     let plan_block = crate::tools::plan::open_plan_block(&session_id);
-    let prompt = format!("{plan_block}{history_block}{prompt}");
+    let prompt = format!("{history_block}{plan_block}{prompt}");
 
     let req = TurnRequest {
         prompt,
@@ -1898,10 +1924,44 @@ mod tests {
             location: "LOCATION-BLOCK".to_string(),
             goal: Some("GOAL-V1".to_string()),
             computer: Some("COMPUTER-BLOCK".to_string()),
+            skill_catalog_volatile: None,
             lessons: Some("LESSONS-BLOCK".to_string()),
             now_line: "CURRENT LOCAL DATE AND TIME (stated fresh for this turn): Monday, 10:00"
                 .to_string(),
         }
+    }
+
+    #[test]
+    fn compose_system_prompt_seats_the_volatile_catalog_in_the_tail() {
+        // The >12-skills catalog is ranked per turn: it must ride in
+        // the volatile tail (behind memory), so a re-rank between two
+        // turns cannot invalidate the stable region in front of it —
+        // while its content still rides verbatim.
+        let mut s = sample_sections();
+        s.skill_catalog = None;
+        s.skill_catalog_volatile = Some("CATALOG-SHORTLIST-V1".to_string());
+        let (turn1, stable_len) = compose_system_prompt(&s);
+        // A second turn whose shortlist re-ranked AND whose memory
+        // changed: the shared prefix must still cover the whole
+        // stable region, exactly as if the catalog were absent.
+        s.skill_catalog_volatile = Some("CATALOG-SHORTLIST-V2 (re-ranked)".to_string());
+        s.memory = "X-MEMORY (a fact was saved)".to_string();
+        let (turn2, _) = compose_system_prompt(&s);
+        let common = turn1
+            .bytes()
+            .zip(turn2.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        assert_eq!(
+            common,
+            stable_len + 2,
+            "first divergence must be the first volatile section (stable head + its separator)"
+        );
+        assert!(turn1.contains("CATALOG-SHORTLIST-V1"));
+        // Seated in the tail: after memory, before the clock line.
+        let cat = turn1.find("CATALOG-SHORTLIST-V1").unwrap();
+        assert!(turn1.find("MEMORY-V1").unwrap() < cat);
+        assert!(cat < turn1.rfind("CURRENT LOCAL DATE AND TIME").unwrap());
     }
 
     #[test]
