@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 pub mod adaptive;
+pub mod archive;
 pub mod browser;
 pub mod challenge_help;
 pub mod channels;
@@ -152,6 +153,11 @@ impl ToolRegistry {
         reg.register("file", fs::DirList);
         reg.register("file", fs::Glob);
         reg.register("file", fs::Grep);
+        // Archives (2026-11-15): native zip/tar handling — the
+        // shell unpackers bots used to reach for are not guaranteed
+        // to exist on a user's machine.
+        reg.register("file", archive::ArchiveExtract);
+        reg.register("file", archive::ArchiveCreate);
         // Shell
         reg.register("terminal", shell::ShellRun);
         reg.register("terminal", shell::ShellBg);
@@ -165,6 +171,7 @@ impl ToolRegistry {
         // HTTP
         reg.register("web", http::HttpGet);
         reg.register("web", http::HttpPost);
+        reg.register("web", http::DownloadFile);
         // Web research
         reg.register("web", web::WebSearch);
         reg.register("web", web::WebFetch);
@@ -232,6 +239,13 @@ impl ToolRegistry {
         reg.register("data", data::Base64Decode);
         reg.register("data", data::HashSha256);
         reg.register("data", data::HashMd5);
+        // Data files & exact math (2026-11-15): read_sheet closes
+        // the create-only spreadsheet gap, sqlite_query inspects
+        // local databases read-only, calculate replaces the
+        // `python3 -c` arithmetic detour.
+        reg.register("data", data::ReadSheet);
+        reg.register("data", data::SqliteQuery);
+        reg.register("data", data::Calculate);
         // System
         reg.register("system", system::EnvGet);
         reg.register("system", system::EnvList);
@@ -688,7 +702,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 143); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage
+        assert_eq!(reg.tool_names().len(), 149); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15)
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -780,14 +794,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 143); // +2 learning-loop tools, +1 my_usage
+        assert_eq!(defs.len(), 149); // +2 learning-loop tools, +1 my_usage, +6 data/archive/download tools (2026-11-15)
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 143); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage
+        assert_eq!(reg.tool_names().len(), 149); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15)
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");

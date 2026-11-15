@@ -14,7 +14,8 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde_json::Value;
 use std::net::SocketAddr;
 
-use super::{opt_u64, req_str, schema_of, ssrf_check_url, Tool, ToolError};
+use super::fs::resolve_safe;
+use super::{opt_bool, opt_str, opt_u64, req_str, schema_of, ssrf_check_url, Tool, ToolError};
 
 /// Max redirect hops followed manually.
 const MAX_REDIRECTS: usize = 5;
@@ -489,6 +490,117 @@ impl Tool for HttpPost {
 }
 
 // ---------------------------------------------------------------------------
+// download_file — a URL straight to a workspace file.
+//
+// http_get/web_fetch return bodies inline (1 MiB cap, lossy text);
+// saving a binary deliverable (a dataset, an image, a release asset)
+// used to mean shelling out to curl/wget. This tool runs the same
+// shielded, SSRF-checked fetch machinery and writes the bytes to a
+// jailed path, returning size + sha256 so the caller can verify what
+// landed. The body never enters the model's context.
+// ---------------------------------------------------------------------------
+
+/// Default and hard caps for download_file, in MiB.
+const DOWNLOAD_DEFAULT_MB: u64 = 25;
+const DOWNLOAD_MAX_MB: u64 = 200;
+
+pub struct DownloadFile;
+#[async_trait]
+impl Tool for DownloadFile {
+    fn name(&self) -> &str {
+        "download_file"
+    }
+    fn description(&self) -> &str {
+        "Download a URL directly to a file in the workspace (binary-safe; the content is NOT returned as text). \
+         SSRF-protected like http_get, with every redirect hop re-checked. Returns the saved path, byte size and sha256. \
+         Use for datasets, images, archives and other binary payloads; use `web_fetch`/`http_get` to read text instead. \
+         `url` is required; `path` defaults to the URL's file name; files over `max_mb` (default 25, max 200) are refused, \
+         and an existing destination is refused unless `overwrite` is true."
+    }
+    fn schema(&self) -> Value {
+        schema_of(
+            &[
+                ("url", "string", "URL to download (http/https only)"),
+                ("path", "string", "Destination path in the workspace (default: the URL's file name)"),
+                ("max_mb", "number", "Size cap in MiB (default 25, max 200)"),
+                ("overwrite", "boolean", "Replace an existing destination (default false)"),
+                ("timeout", "integer", "Timeout in seconds (default 120)"),
+            ],
+            &["url"],
+        )
+    }
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let url = req_str(&args, "url")?;
+        let headers = parse_headers(&args)?;
+        let timeout = opt_u64(&args, "timeout", 120);
+        let max_mb = opt_u64(&args, "max_mb", DOWNLOAD_DEFAULT_MB).min(DOWNLOAD_MAX_MB);
+        let cap = (max_mb as usize) * 1024 * 1024;
+        let fetched = fetch_url_bytes("GET", &url, &headers, None, timeout, cap).await?;
+        if !(200..300).contains(&fetched.status) {
+            return Err(ToolError::Http(format!(
+                "download failed: HTTP {} from {}",
+                fetched.status, fetched.final_url
+            )));
+        }
+        if fetched.truncated {
+            return Err(ToolError::InvalidArgs(format!(
+                "file at {} exceeds the {max_mb} MiB cap — raise max_mb (up to {DOWNLOAD_MAX_MB}) if you really want it",
+                fetched.final_url
+            )));
+        }
+        // Destination: explicit jailed path, else the final URL's
+        // file name in the workspace root.
+        let dest_arg = opt_str(&args, "path", "");
+        let dest = if !dest_arg.is_empty() {
+            resolve_safe(dest_arg)?
+        } else {
+            let name = fetched
+                .final_url
+                .split(['/', '?', '#'])
+                .filter(|s| !s.is_empty())
+                .last()
+                .map(|s| {
+                    s.chars()
+                        .map(|c| {
+                            if c.is_alphanumeric() || ".-_".contains(c) {
+                                c
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect::<String>()
+                })
+                .filter(|s| !s.is_empty() && s != "." && s != "..")
+                .unwrap_or_else(|| "download.bin".to_string());
+            resolve_safe(&name)?
+        };
+        let overwrite = opt_bool(&args, "overwrite", false);
+        if dest.exists() && !overwrite {
+            return Err(ToolError::InvalidArgs(format!(
+                "destination already exists: {} (pass overwrite=true to replace)",
+                dest.to_string_lossy()
+            )));
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(ToolError::Io)?;
+        }
+        std::fs::write(&dest, &fetched.bytes).map_err(ToolError::Io)?;
+        use sha2::Digest as _;
+        let sha = sha2::Sha256::digest(&fetched.bytes);
+        let sha_hex: String = sha.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(serde_json::json!({
+            "ok": true,
+            "path": dest.to_string_lossy(),
+            "size_bytes": fetched.bytes.len(),
+            "sha256": sha_hex,
+            "content_type": fetched.headers.get("content-type").cloned().unwrap_or_default(),
+            "final_url": fetched.final_url,
+            "status": fetched.status,
+        }))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -636,6 +748,22 @@ mod tests {
                 "url={url} err={err}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn download_file_rejects_private_addresses() {
+        // The download path inherits the fetch SSRF guard: loopback
+        // and metadata addresses are refused before any write.
+        let err = DownloadFile
+            .execute(serde_json::json!({"url": "http://127.0.0.1:9/secret", "path": "x.bin"}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("blocked"), "err={err}");
+        let err = DownloadFile
+            .execute(serde_json::json!({"url": "http://169.254.169.254/latest/meta-data/"}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("blocked"), "err={err}");
     }
 
     #[tokio::test]
