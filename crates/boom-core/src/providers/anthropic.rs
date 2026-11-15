@@ -182,6 +182,21 @@ impl AnthropicClient {
         let (system, messages) = Self::convert_messages(&req.messages);
         let caching = self.prompt_caching();
         let cache_control = serde_json::json!({"type": "ephemeral"});
+        // Long-TTL variant for the byte-stable breakpoints (tools,
+        // stable system head): Boom's stable prefix is re-read on
+        // every step of every turn of a bot, but owner turns arrive
+        // in bursts separated by >5-minute silences, where the
+        // default ephemeral entry has expired and the full prefix is
+        // re-billed as a fresh 1.25x write. The 1h entry costs 2x
+        // once and then reads at 0.1x for the whole hour — it wins
+        // whenever the prefix would be re-written at least twice in
+        // an hour under the 5m TTL (two bursts), and its worst case
+        // is bounded at +0.75x of the prefix per idle hour. Anthropic
+        // requires longer TTLs to precede shorter ones in prefix
+        // order, so the 1h breakpoints sit on tools + system and the
+        // 5m one stays on the conversation tail (steps of a turn are
+        // seconds apart; 5m is ample there).
+        let cache_control_1h = serde_json::json!({"type": "ephemeral", "ttl": "1h"});
         // Per-provider effort → native `thinking.budget_tokens`. The API
         // requires max_tokens > budget_tokens, so the cap is raised when
         // thinking is enabled.
@@ -206,16 +221,53 @@ impl AnthropicClient {
         }
         if let Some(system) = system {
             if caching {
-                // Array form: the breakpoint on the system block
-                // caches tools + system as one prefix, so every
-                // later step of an agent turn (and any follow-up
-                // turn whose system is unchanged) reads it back at
-                // cache-read prices. Default ephemeral TTL (5 min).
-                body["system"] = serde_json::json!([{
-                    "type": "text",
-                    "text": system,
-                    "cache_control": cache_control,
-                }]);
+                // Array form. When the caller marked the system
+                // prompt's cache boundary (the end of its
+                // byte-stable region — see
+                // `ChatRequest::system_cache_boundary`), the system
+                // is split into TWO text blocks at that offset: the
+                // stable head carries the breakpoint (1h TTL), the
+                // volatile tail (memory, goal, lessons, the clock
+                // line) carries none. Before this split the whole
+                // system was one block, so ANY tail churn — the
+                // clock rolling over every minute, a memory save, a
+                // goal step — invalidated the system breakpoint AND
+                // the conversation-tail breakpoint behind it, and
+                // cross-turn caching on this route was effectively
+                // limited to the tools-only prefix. The two blocks
+                // concatenate to the exact original bytes (the split
+                // lands on the "\n\n" section separator, which stays
+                // at the head of the tail block), so the model sees
+                // the identical prompt.
+                //
+                // Without a valid boundary the historical one-block
+                // shape is kept (default 5m TTL): the caller could
+                // not prove which part is stable.
+                let boundary = req.system_cache_boundary.filter(|&b| {
+                    b > 0 && b < system.len() && system.is_char_boundary(b)
+                });
+                match boundary {
+                    Some(b) => {
+                        body["system"] = serde_json::json!([
+                            {
+                                "type": "text",
+                                "text": &system[..b],
+                                "cache_control": cache_control_1h,
+                            },
+                            {
+                                "type": "text",
+                                "text": &system[b..],
+                            },
+                        ]);
+                    }
+                    None => {
+                        body["system"] = serde_json::json!([{
+                            "type": "text",
+                            "text": system,
+                            "cache_control": cache_control,
+                        }]);
+                    }
+                }
             } else {
                 body["system"] = Value::String(system);
             }
@@ -236,9 +288,13 @@ impl AnthropicClient {
                 .collect();
             if caching {
                 // A breakpoint on the LAST tool caches the whole
-                // tool-definition block (it leads the prefix).
+                // tool-definition block (it leads the prefix). The
+                // tool list is byte-stable for a given bot + deck
+                // state, so it gets the same 1h TTL as the stable
+                // system head (and must precede the 5m tail
+                // breakpoint in prefix order anyway).
                 if let Some(last) = mapped.last_mut() {
-                    last["cache_control"] = cache_control.clone();
+                    last["cache_control"] = cache_control_1h.clone();
                 }
             }
             body["tools"] = Value::Array(mapped);
@@ -705,11 +761,12 @@ mod tests {
             body["system"][0]["cache_control"],
             serde_json::json!({"type": "ephemeral"})
         );
-        // Only the LAST tool carries the tools breakpoint.
+        // Only the LAST tool carries the tools breakpoint — with the
+        // 1h TTL (byte-stable prefix; see build_body).
         assert!(body["tools"][0].get("cache_control").is_none());
         assert_eq!(
             body["tools"][1]["cache_control"],
-            serde_json::json!({"type": "ephemeral"})
+            serde_json::json!({"type": "ephemeral", "ttl": "1h"})
         );
         // Conversation tail: the last block of the last message (the
         // tool_result) carries the third breakpoint.
@@ -722,6 +779,80 @@ mod tests {
         );
         // Never more than Anthropic's 4-breakpoint limit.
         assert_eq!(count_breakpoints(&body), 3);
+    }
+
+    #[test]
+    fn build_body_splits_system_at_the_cache_boundary() {
+        let c = client();
+        // A composed-style system: stable head, "\n\n", volatile tail.
+        let stable = "BOT PROMPT\n\nSHARED POLICY\n\nTOOL INDEX";
+        let tail = "\n\nMemory: user likes tea\n\nCURRENT LOCAL DATE AND TIME: Monday";
+        let system = format!("{stable}{tail}");
+        let mut req = ChatRequest::new(
+            "claude-sonnet-4-5",
+            vec![Message::system(system.clone()), Message::user("hi")],
+        );
+        req.system_cache_boundary = Some(stable.len());
+        let body = c.build_body(&req, "claude-sonnet-4-5", false);
+        let blocks = body["system"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        // The stable head carries the 1h breakpoint; the volatile
+        // tail carries none.
+        assert_eq!(blocks[0]["text"], serde_json::json!(stable));
+        assert_eq!(
+            blocks[0]["cache_control"],
+            serde_json::json!({"type": "ephemeral", "ttl": "1h"})
+        );
+        assert_eq!(blocks[1]["text"], serde_json::json!(tail));
+        assert!(blocks[1].get("cache_control").is_none());
+        // The two blocks concatenate to the exact original system
+        // bytes — the model sees the identical prompt.
+        let joined = format!(
+            "{}{}",
+            blocks[0]["text"].as_str().unwrap(),
+            blocks[1]["text"].as_str().unwrap()
+        );
+        assert_eq!(joined, system);
+        // Breakpoints: stable system + conversation tail (no tools
+        // in this request) = 2, within the 4 limit.
+        assert_eq!(count_breakpoints(&body), 2);
+    }
+
+    #[test]
+    fn build_body_ignores_an_invalid_cache_boundary() {
+        let c = client();
+        let system = "Be concise. Always.";
+        for bad in [Some(0), Some(system.len()), Some(system.len() + 5), Some(3)] {
+            // 0 = empty head; len = empty tail; len+5 = out of
+            // range; 3 is a char boundary here but splits mid-word —
+            // still a valid split mechanically, so use a multibyte
+            // case below for the real char-boundary check.
+            let mut req = ChatRequest::new(
+                "claude-sonnet-4-5",
+                vec![Message::system(system), Message::user("hi")],
+            );
+            req.system_cache_boundary = bad;
+            let body = c.build_body(&req, "claude-sonnet-4-5", false);
+            let blocks = body["system"].as_array().unwrap();
+            if bad == Some(3) {
+                assert_eq!(blocks.len(), 2, "offset 3 is a legal split");
+            } else {
+                assert_eq!(blocks.len(), 1, "boundary {bad:?} must not split");
+                assert_eq!(blocks[0]["text"], serde_json::json!(system));
+            }
+        }
+        // A boundary inside a multibyte char is not a char boundary
+        // and must fall back to the one-block shape.
+        let system = "Bot: đèn\n\nClock: now";
+        let mut req = ChatRequest::new(
+            "claude-sonnet-4-5",
+            vec![Message::system(system), Message::user("hi")],
+        );
+        req.system_cache_boundary = Some(6); // inside 'đ' (bytes 5..7)
+        let body = c.build_body(&req, "claude-sonnet-4-5", false);
+        let blocks = body["system"].as_array().unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0]["text"], serde_json::json!(system));
     }
 
     #[test]
