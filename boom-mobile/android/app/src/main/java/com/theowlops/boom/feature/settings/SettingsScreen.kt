@@ -1,5 +1,8 @@
 package com.theowlops.boom.feature.settings
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -28,23 +31,25 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.theowlops.boom.core.ui.motion.BoomEasing
+import com.theowlops.boom.core.ui.motion.BoomMotion
+import com.theowlops.boom.core.ui.motion.dialogEnterSpec
+import com.theowlops.boom.core.ui.motion.dialogExitSpec
+import com.theowlops.boom.core.ui.motion.isReducedMotion
+import com.theowlops.boom.core.ui.motion.motionSpec
 import com.theowlops.boom.data.DEFAULT_SERVER_URL
 import com.theowlops.boom.data.PROVIDER_CATALOG
 import com.theowlops.boom.data.SettingsRepository
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 private const val APP_VERSION = "0.1.0"
 
@@ -71,21 +76,25 @@ fun SettingsScreen(
     var showResetDialog by remember { mutableStateOf(false) }
 
     // Title fades in when the screen opens.
-    var titleAlpha by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) {
-        animateEased(250) { titleAlpha = it }
-    }
+    var titleVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { titleVisible = true }
+    val titleAlpha by animateFloatAsState(
+        targetValue = if (titleVisible) 1f else 0f,
+        animationSpec = motionSpec(
+            tween(durationMillis = BoomMotion.Enter, easing = BoomEasing.Standard),
+        ),
+        label = "settingsTitleAlpha",
+    )
 
     // Edit button: M3 ripple stays enabled (default indication, never disabled);
     // a subtle 0.96x press scale is layered on top via graphicsLayer.
     val editInteractions = remember { MutableInteractionSource() }
     val editPressed by editInteractions.collectIsPressedAsState()
-    var editScale by remember { mutableFloatStateOf(1f) }
-    LaunchedEffect(editPressed) {
-        val from = editScale
-        val to = if (editPressed) 0.96f else 1f
-        animateEased(120) { t -> editScale = from + (to - from) * t }
-    }
+    val editScale by animateFloatAsState(
+        targetValue = if (editPressed) 0.96f else 1f,
+        animationSpec = motionSpec(BoomEasing.springPanel()),
+        label = "editPressScale",
+    )
 
     Column(
         modifier = Modifier
@@ -188,7 +197,8 @@ fun SettingsScreen(
 
 /**
  * A settings [SectionCard] that fades in and slides up 16dp when the screen
- * opens, staggered by [index] * 60ms (250ms, fast-out-slow-in easing).
+ * opens, staggered by [index] * [BoomMotion.StaggerStep] over the shared
+ * 250ms entrance token. Under reduced motion only the fade remains.
  */
 @Composable
 private fun AnimatedSectionCard(
@@ -196,16 +206,25 @@ private fun AnimatedSectionCard(
     title: String,
     content: @Composable () -> Unit,
 ) {
-    var progress by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) {
-        delay(index * 60L)
-        animateEased(250) { progress = it }
-    }
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+    val progress by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = motionSpec(
+            tween(
+                durationMillis = BoomMotion.Enter,
+                delayMillis = index * BoomMotion.StaggerStep,
+                easing = BoomEasing.Standard,
+            ),
+        ),
+        label = "sectionCardProgress",
+    )
+    val reduced = isReducedMotion()
     SectionCard(
         title = title,
         modifier = Modifier.graphicsLayer {
             alpha = progress
-            translationY = (1f - progress) * 16.dp.toPx()
+            translationY = if (reduced) 0f else (1f - progress) * 16.dp.toPx()
         },
         content = content,
     )
@@ -331,7 +350,9 @@ private fun DialogPanel(
 }
 
 /**
- * Dialog with scale (0.95 → 1.0) + fade enter/exit animation, 200ms each.
+ * Dialog with scale (0.95 → 1.0) + fade enter/exit animation: entrance is
+ * the shared panel spring (dialog enter spec), exit is the 200ms
+ * accelerating dialog-exit spec; under reduced motion both snap.
  *
  * [content] receives an animated-dismiss function: call `dismiss { ... }` to
  * play the exit animation first and only then run the final action (hiding the
@@ -344,20 +365,28 @@ private fun ScaleFadeDialog(
     content: @Composable (dismiss: (() -> Unit) -> Unit) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var progress by remember { mutableFloatStateOf(0f) }
+    val progress = remember { Animatable(0f) }
     var exitStarted by remember { mutableStateOf(false) }
+    val reduced = isReducedMotion()
 
     // Enter animation on first composition.
     LaunchedEffect(Unit) {
-        animateEased(200) { progress = it }
+        if (reduced) {
+            progress.snapTo(1f)
+        } else {
+            progress.animateTo(1f, animationSpec = dialogEnterSpec())
+        }
     }
 
     val dismiss: (() -> Unit) -> Unit = { action ->
         if (!exitStarted) {
             exitStarted = true
             scope.launch {
-                val from = progress
-                animateEased(200) { t -> progress = from * (1f - t) }
+                if (reduced) {
+                    progress.snapTo(0f)
+                } else {
+                    progress.animateTo(0f, animationSpec = dialogExitSpec())
+                }
                 action()
             }
         }
@@ -366,58 +395,13 @@ private fun ScaleFadeDialog(
     Dialog(onDismissRequest = { dismiss(onDismissRequest) }) {
         Box(
             modifier = Modifier.graphicsLayer {
-                val s = 0.95f + 0.05f * progress
+                val s = 0.95f + 0.05f * progress.value
                 scaleX = s
                 scaleY = s
-                alpha = progress
+                alpha = progress.value
             },
         ) {
             content(dismiss)
         }
     }
-}
-
-/**
- * Drives [onFrame] every frame with an eased 0 → 1 progress over [durationMs].
- * The loop is a plain suspend function, so it cancels automatically with the
- * calling coroutine (LaunchedEffect / scope.launch).
- */
-private suspend fun animateEased(durationMs: Int, onFrame: (eased: Float) -> Unit) {
-    val startNanos = withFrameNanos { it }
-    while (true) {
-        val nowNanos = withFrameNanos { it }
-        val raw = ((nowNanos - startNanos) / 1_000_000f / durationMs).coerceIn(0f, 1f)
-        onFrame(fastOutSlowInEasing(raw))
-        if (raw >= 1f) break
-    }
-}
-
-/**
- * Cubic-bezier easing (0.4, 0.0, 0.2, 1.0) — the exact same curve as Compose's
- * FastOutSlowInEasing. Implemented locally because androidx.compose.animation
- * is not on this module's compile classpath (verified against the material3
- * Gradle module metadata); only compose-runtime (withFrameNanos) is used.
- */
-private fun fastOutSlowInEasing(fraction: Float): Float {
-    if (fraction <= 0f) return 0f
-    if (fraction >= 1f) return 1f
-    // Solve x(t) = fraction for t with Newton-Raphson, then return y(t).
-    var t = fraction
-    repeat(5) {
-        val error = cubicBezier(t, 0.4f, 0.2f) - fraction
-        val slope = cubicBezierDerivative(t, 0.4f, 0.2f)
-        if (abs(slope) < 1e-6f) return@repeat
-        t -= error / slope
-    }
-    return cubicBezier(t.coerceIn(0f, 1f), 0.0f, 1.0f)
-}
-
-private fun cubicBezier(t: Float, p1: Float, p2: Float): Float {
-    val u = 1f - t
-    return 3f * u * u * t * p1 + 3f * u * t * t * p2 + t * t * t
-}
-
-private fun cubicBezierDerivative(t: Float, p1: Float, p2: Float): Float {
-    val u = 1f - t
-    return 3f * u * u * p1 + 6f * u * t * (p2 - p1) + 3f * t * t * (1f - p2)
 }
