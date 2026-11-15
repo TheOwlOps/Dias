@@ -932,6 +932,12 @@ fn group_history_digest_line(speaker: &str, text: &str) -> String {
 /// Rendering is windowed (see [`GROUP_HISTORY_VERBATIM_RECENT`]):
 /// the newest messages ride verbatim at the 2000-char cap the 1:1
 /// history block uses; older window members are one-line digests.
+/// Past the window limit the window is ANCHORED (see
+/// `routes::bots::history_window`): start and digest horizon move
+/// in epochs, so a message's rendered form is frozen while it stays
+/// in the window and the block grows append-only within an epoch —
+/// the property provider prefix caches need to reuse it across
+/// turns.
 fn format_group_history_block(
     messages: &[BotGroupMessage],
     exclude_id: Option<&str>,
@@ -944,14 +950,19 @@ fn format_group_history_block(
         .filter(|m| m.bot_id != DM_TRANSCRIPT_MARKER && m.bot_id != PARK_TRANSCRIPT_MARKER)
         .filter(|m| !m.text.trim().is_empty())
         .collect();
-    let recent: Vec<&&BotGroupMessage> = kept
-        .iter()
-        .rev()
-        .take(GROUP_HISTORY_LIMIT)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
+    // Anchored window over the kept log (see
+    // `routes::bots::history_window`): past GROUP_HISTORY_LIMIT the
+    // window start and the digest horizon advance in epochs instead
+    // of sliding every turn, so within an epoch the block is
+    // byte-append-only and provider prefix caches can reuse it
+    // across the turns of a dispatch instead of re-billing it whole
+    // for every bot.
+    let (win_start, horizon) = super::bots::history_window(
+        kept.len(),
+        GROUP_HISTORY_LIMIT,
+        GROUP_HISTORY_VERBATIM_RECENT,
+    );
+    let recent: Vec<&&BotGroupMessage> = kept[win_start..].iter().collect();
     if recent.is_empty() {
         return String::new();
     }
@@ -960,9 +971,7 @@ fn format_group_history_block(
     );
     // Window layout: older members as one-line digests, the newest
     // GROUP_HISTORY_VERBATIM_RECENT verbatim (see the constants).
-    let digest_count = recent
-        .len()
-        .saturating_sub(GROUP_HISTORY_VERBATIM_RECENT);
+    let digest_count = horizon - win_start;
     if digest_count > 0 {
         out.push_str("(older messages are condensed to one line each)\n");
     }

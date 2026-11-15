@@ -4000,12 +4000,55 @@ fn group_history_block_respects_cap_and_skips_dm_markers() {
         .collect();
     messages.push(gmsg("dm1", DM_TRANSCRIPT_MARKER, "🤖 A → B", "[dm:x] secret task"));
     let block = format_group_history_block(&messages, None);
-    // Last 20 of the 25 real messages, oldest dropped.
+    // Anchored window (cache-deep, 2026-11-15): past the 20-message
+    // limit the window start advances in epochs of 8, so at 25 kept
+    // messages NOTHING has dropped yet — the first drop happens at
+    // 28. (The old sliding window dropped msg-00..=04 here, and its
+    // per-turn slide is exactly what made the block un-cacheable.)
     assert!(block.contains("msg-24"));
-    assert!(block.contains("msg-05"));
-    assert!(!block.contains("msg-04"));
+    assert!(block.contains("msg-00"));
     // DM transcript markers never enter the context block.
     assert!(!block.contains("secret task"));
+    // At 28 kept messages the anchor jumps one epoch: msg-00..=07 go.
+    let messages28: Vec<BotGroupMessage> = (0..28)
+        .map(|i| gmsg(&format!("m{i:02}"), "b1", "Coder", &format!("msg-{i:02}")))
+        .collect();
+    let block = format_group_history_block(&messages28, None);
+    assert!(!block.contains("msg-07"));
+    assert!(block.contains("msg-08"));
+    assert!(block.contains("msg-27"));
+}
+
+#[test]
+fn group_history_block_is_append_only_within_an_anchor_epoch() {
+    // The group counterpart of the 1:1 anchoring pin: as the group
+    // log grows within an epoch, each render extends the previous
+    // one byte-for-byte (modulo the closing separator) — the
+    // property that lets a provider prefix cache reuse the block
+    // across the turns of a dispatch.
+    let strip = |b: &str| b.strip_suffix("\n---\n\n").unwrap_or(b).to_string();
+    let mut prev: Option<String> = None;
+    for n in 21..=27usize {
+        let messages: Vec<BotGroupMessage> = (0..n)
+            .map(|i| {
+                gmsg(
+                    &format!("m{i:02}"),
+                    "b1",
+                    "Coder",
+                    &format!("gmessage-{i:02} {}", "body ".repeat(10)),
+                )
+            })
+            .collect();
+        let block = format_group_history_block(&messages, None);
+        if let Some(p) = &prev {
+            assert!(
+                strip(&block).starts_with(&strip(p)),
+                "group block at n={n} must extend the block at n={}",
+                n - 1
+            );
+        }
+        prev = Some(block);
+    }
 }
 
 #[tokio::test]

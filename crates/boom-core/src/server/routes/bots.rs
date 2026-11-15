@@ -701,18 +701,58 @@ pub(crate) const HISTORY_VERBATIM_RECENT: usize = 8;
 /// whitespace collapsed to a single line, head only.
 pub(crate) const HISTORY_DIGEST_CHARS: usize = 160;
 
+/// Anchor quantum (messages) for the history window and the digest
+/// horizon once the conversation outgrows `limit` — see
+/// [`history_window`].
+pub(crate) const HISTORY_ANCHOR_EPOCH: usize = 8;
+
+/// Window geometry for a history block over `n` prior messages:
+/// `(start, horizon)` — the block renders messages `[start..n]`,
+/// those with index `< horizon` as digests, the rest verbatim.
+///
+/// Up to `limit` messages this is exactly the historical shape
+/// (window = the last `limit`, newest `verbatim_recent` verbatim).
+/// Past `limit`, the naive window SLIDES every turn — the oldest
+/// message drops off the front and two more flip verbatim→digest —
+/// so the block's bytes diverge from the previous turn's at the very
+/// first content line, and no provider prefix cache can ever reuse
+/// any of it across turns (measured in the cache-deep audit,
+/// 2026-11-15). Instead, the window start and the digest horizon
+/// advance in epochs of [`HISTORY_ANCHOR_EPOCH`] messages: within an
+/// epoch both are frozen, every rendered message keeps the exact
+/// form it had when it first appeared, and new messages simply
+/// append — the block is byte-append-only, so a prefix cache reuses
+/// all of it except the newly appended lines. Once per epoch the
+/// anchor jumps (oldest epoch drops out, the horizon advances) and
+/// that one turn re-bills the block; amortized over the epoch this
+/// is far cheaper than re-billing it every turn wherever a cache
+/// exists, and on a cache-less route the bounded cost is a slightly
+/// larger average window (at most `limit + EPOCH - 1` messages,
+/// `EPOCH/2` extra verbatim on average).
+pub(crate) fn history_window(n: usize, limit: usize, verbatim_recent: usize) -> (usize, usize) {
+    if limit <= verbatim_recent || n <= limit {
+        let start = n.saturating_sub(limit);
+        let horizon = start + (n - start).saturating_sub(verbatim_recent);
+        (start, horizon)
+    } else {
+        let start = ((n - limit) / HISTORY_ANCHOR_EPOCH) * HISTORY_ANCHOR_EPOCH;
+        let horizon = start + (limit - verbatim_recent);
+        (start, horizon)
+    }
+}
+
 pub(crate) fn build_history_block(history: &[crate::server::state::SessionMessage], limit: usize) -> String {
     if history.len() <= 1 {
         return String::new();
     }
-    // Drop the last message (the current user turn, persisted above) and
-    // keep the `limit` most recent prior messages.
-    let prior: Vec<_> = history[..history.len() - 1]
-        .iter()
-        .rev()
-        .take(limit)
-        .rev()
-        .collect();
+    // Drop the last message (the current user turn, persisted above)
+    // and render the anchored window over the prior messages (see
+    // `history_window`): within an anchor epoch the block only grows
+    // by appending, so provider prefix caches can reuse it across
+    // turns instead of re-billing it whole every turn.
+    let all_prior = &history[..history.len() - 1];
+    let (start, horizon) = history_window(all_prior.len(), limit, HISTORY_VERBATIM_RECENT);
+    let prior: Vec<_> = all_prior[start..].iter().collect();
     if prior.is_empty() {
         return String::new();
     }
@@ -721,7 +761,10 @@ pub(crate) fn build_history_block(history: &[crate::server::state::SessionMessag
          Earlier turns of this conversation, each prefixed with when it was said. Use them as context; do not repeat them verbatim.\n\
          Khi người dùng lặp lại hoặc tiếp tục một yêu cầu, đừng kể hành động của một lượt trước như thể bạn vừa thực hiện trong lượt này — hoặc thực hiện lại ngay bây giờ, hoặc nói rõ là bạn đang nhắc lại lượt trước:\n",
     );
-    let digest_count = prior.len().saturating_sub(HISTORY_VERBATIM_RECENT);
+    // Digests are the window members before the (frozen) horizon;
+    // within an anchor epoch this count is constant, so the header
+    // line below never flickers on or off between turns either.
+    let digest_count = horizon - start;
     if digest_count > 0 {
         out.push_str("(older messages are condensed to one line each)\n");
     }
@@ -1280,6 +1323,83 @@ mod tests {
         let block = build_history_block(&long, 20);
         assert!(block.contains(&"x".repeat(2000)));
         assert!(!block.contains(&"x".repeat(2001)));
+    }
+
+    #[test]
+    fn history_window_anchoring_geometry() {
+        // (n, limit=20, verbatim=8) → (window start, digest horizon).
+        // At and below the limit: exactly the legacy sliding shape.
+        assert_eq!(history_window(3, 20, 8), (0, 0));
+        assert_eq!(history_window(20, 20, 8), (0, 12));
+        // Past the limit the anchor freezes BOTH numbers for a whole
+        // epoch of HISTORY_ANCHOR_EPOCH new messages…
+        assert_eq!(history_window(21, 20, 8), (0, 12));
+        assert_eq!(history_window(27, 20, 8), (0, 12));
+        // …then jumps exactly one epoch.
+        assert_eq!(history_window(28, 20, 8), (8, 20));
+        assert_eq!(history_window(35, 20, 8), (8, 20));
+        assert_eq!(history_window(36, 20, 8), (16, 28));
+        // A limit at or below the verbatim count keeps the legacy
+        // shape at any length (the limit=5 pin above relies on it).
+        assert_eq!(history_window(30, 5, 8), (25, 25));
+        assert_eq!(history_window(100, 5, 8), (95, 95));
+    }
+
+    #[test]
+    fn history_block_is_append_only_within_an_anchor_epoch() {
+        // A conversation growing past the window limit, one message
+        // per turn. Within an anchor epoch each turn's block must
+        // EXTEND the previous turn's block byte-for-byte (modulo the
+        // closing separator): that is the property a provider prefix
+        // cache needs, and the property the old sliding window broke
+        // every single turn (front drop + two verbatim→digest flips).
+        let body = "body ".repeat(30); // 150 chars: verbatim shows it whole, a digest (160-char cap incl. the "message-NN " head) cuts it
+        let history_with = |n_prior: usize| -> Vec<crate::server::state::SessionMessage> {
+            let mut h: Vec<_> = (1..=n_prior)
+                .map(|i| {
+                    msg(
+                        i as i64,
+                        "user",
+                        &format!("message-{i:02} {body}"),
+                        1_761_145_200 + i as i64 * 60,
+                    )
+                })
+                .collect();
+            h.push(msg(999, "user", "current", 1_761_300_000));
+            h
+        };
+        let strip = |b: &str| b.strip_suffix("\n---\n\n").unwrap_or(b).to_string();
+        let mut prev: Option<String> = None;
+        for n in 21..=27 {
+            let block = build_history_block(&history_with(n), 20);
+            if let Some(p) = &prev {
+                assert!(
+                    strip(&block).starts_with(&strip(p)),
+                    "block at n={n} must extend the block at n={} byte-for-byte",
+                    n - 1
+                );
+            }
+            prev = Some(block);
+        }
+        // Message 13 entered the window verbatim (horizon = 12) and,
+        // the horizon being frozen, is STILL verbatim at n=27 even
+        // though 14 newer messages follow it — under the old sliding
+        // window it would have been digested several turns ago.
+        let block27 = build_history_block(&history_with(27), 20);
+        assert!(
+            block27.contains(&format!("message-13 {body}")),
+            "message 13 must keep its frozen verbatim form: {block27}"
+        );
+        // At n=28 the anchor jumps once: the first epoch leaves the
+        // window and the horizon advances past message 13, which is
+        // rendered as a digest from here on.
+        let block28 = build_history_block(&history_with(28), 20);
+        assert!(!block28.contains("message-01"), "epoch 0 dropped: {block28}");
+        assert!(
+            !block28.contains(&format!("message-13 {body}")),
+            "message 13 digested after the anchor jump: {block28}"
+        );
+        assert!(block28.contains("message-13 body body"));
     }
 }
 
