@@ -2,7 +2,7 @@ package com.theowlops.boom.feature.chat
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -50,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +58,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -67,6 +69,10 @@ import com.theowlops.boom.api.safeCall
 import com.theowlops.boom.core.ui.components.BotAvatar
 import com.theowlops.boom.core.ui.components.BotAvatarStatus
 import com.theowlops.boom.core.ui.components.BoomiStatus
+import com.theowlops.boom.core.ui.motion.BoomEasing
+import com.theowlops.boom.core.ui.motion.BoomMotion
+import com.theowlops.boom.core.ui.motion.isReducedMotion
+import com.theowlops.boom.core.ui.motion.motionSpec
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -94,11 +100,33 @@ fun ChatScreen(api: BoomApiService, serverUrl: String) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
+    val reducedMotion = isReducedMotion()
 
-    // Newest message sits at the bottom; keep it in view.
+    // Track whether the user is parked at the newest message (index 0 in
+    // the reversed list). Auto-scroll below only fires while they are —
+    // previously every arriving reply yanked the list to the bottom even
+    // when the user had scrolled up to read history.
+    var atBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }.collect { (index, offset) ->
+            atBottom = index == 0 && offset <= 4
+        }
+    }
+
+    // Newest message sits at the bottom; keep it in view when the user is
+    // already there, or when the new message is their own. Under reduced
+    // motion the scroll is instant instead of animated.
     LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(0)
+        if (messages.isEmpty()) return@LaunchedEffect
+        val lastIsOwn = messages.lastOrNull()?.isUser == true
+        if (atBottom || lastIsOwn) {
+            if (reducedMotion) {
+                listState.scrollToItem(0)
+            } else {
+                listState.animateScrollToItem(0)
+            }
         }
     }
 
@@ -136,7 +164,9 @@ fun ChatScreen(api: BoomApiService, serverUrl: String) {
     val canSend = input.isNotBlank() && !isLoading
     val sendScale by animateFloatAsState(
         targetValue = if (canSend) 1f else 0.9f,
-        animationSpec = tween(durationMillis = 150),
+        animationSpec = motionSpec(
+            tween(durationMillis = BoomMotion.Press, easing = BoomEasing.Standard),
+        ),
         label = "sendButtonScale",
     )
     val sendTint by animateColorAsState(
@@ -145,7 +175,9 @@ fun ChatScreen(api: BoomApiService, serverUrl: String) {
         } else {
             MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
         },
-        animationSpec = tween(durationMillis = 150),
+        animationSpec = motionSpec(
+            tween(durationMillis = BoomMotion.EnterSm, easing = BoomEasing.Standard),
+        ),
         label = "sendButtonTint",
     )
 
@@ -156,7 +188,9 @@ fun ChatScreen(api: BoomApiService, serverUrl: String) {
         } else {
             MaterialTheme.colorScheme.outlineVariant
         },
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = motionSpec(
+            tween(durationMillis = BoomMotion.EnterSm, easing = BoomEasing.Standard),
+        ),
         label = "inputBorderColor",
     )
 
@@ -189,33 +223,81 @@ fun ChatScreen(api: BoomApiService, serverUrl: String) {
                 item(key = "typing") {
                     AnimatedVisibility(
                         visible = isLoading,
-                        enter = fadeIn(animationSpec = tween(durationMillis = 200)) +
-                            expandVertically(animationSpec = tween(durationMillis = 200)),
-                        exit = fadeOut(animationSpec = tween(durationMillis = 200)) +
-                            shrinkVertically(animationSpec = tween(durationMillis = 200)),
+                        enter = if (reducedMotion) {
+                            fadeIn(
+                                animationSpec = tween(
+                                    durationMillis = BoomMotion.EnterSm,
+                                    easing = LinearEasing,
+                                ),
+                            )
+                        } else {
+                            fadeIn(
+                                animationSpec = tween(
+                                    durationMillis = BoomMotion.EnterSm,
+                                    easing = BoomEasing.Standard,
+                                ),
+                            ) + expandVertically(
+                                animationSpec = tween(
+                                    durationMillis = BoomMotion.Enter,
+                                    easing = BoomEasing.Standard,
+                                ),
+                            )
+                        },
+                        exit = if (reducedMotion) {
+                            fadeOut(
+                                animationSpec = tween(
+                                    durationMillis = BoomMotion.ExitSm,
+                                    easing = LinearEasing,
+                                ),
+                            )
+                        } else {
+                            fadeOut(
+                                animationSpec = tween(
+                                    durationMillis = BoomMotion.ExitSm,
+                                    easing = BoomEasing.Exit,
+                                ),
+                            ) + shrinkVertically(
+                                animationSpec = tween(
+                                    durationMillis = BoomMotion.ExitSm,
+                                    easing = BoomEasing.Exit,
+                                ),
+                            )
+                        },
                     ) {
                         TypingIndicatorBubble()
                     }
                 }
                 items(messages.asReversed(), key = { it.timestamp }) { message ->
-                    // Each new bubble rises 24dp and fades in over 250ms.
-                    // rememberSaveable keeps the animation from replaying on scroll.
+                    // Each new bubble rises 24dp and fades in over the shared
+                    // 250ms entrance token. rememberSaveable keeps the
+                    // animation from replaying on scroll. Under reduced
+                    // motion only a plain fade remains.
+                    val risePx = with(LocalDensity.current) { 24.dp.roundToPx() }
                     var itemVisible by rememberSaveable { mutableStateOf(false) }
                     LaunchedEffect(Unit) { itemVisible = true }
                     AnimatedVisibility(
                         visible = itemVisible,
-                        enter = slideInVertically(
-                            animationSpec = tween(
-                                durationMillis = 250,
-                                easing = FastOutSlowInEasing,
-                            ),
-                            initialOffsetY = { 24.dp.roundToPx() },
-                        ) + fadeIn(
-                            animationSpec = tween(
-                                durationMillis = 250,
-                                easing = FastOutSlowInEasing,
-                            ),
-                        ),
+                        enter = if (reducedMotion) {
+                            fadeIn(
+                                animationSpec = tween(
+                                    durationMillis = BoomMotion.EnterSm,
+                                    easing = LinearEasing,
+                                ),
+                            )
+                        } else {
+                            slideInVertically(
+                                animationSpec = tween(
+                                    durationMillis = BoomMotion.Enter,
+                                    easing = BoomEasing.Standard,
+                                ),
+                                initialOffsetY = { risePx },
+                            ) + fadeIn(
+                                animationSpec = tween(
+                                    durationMillis = BoomMotion.Enter,
+                                    easing = BoomEasing.Standard,
+                                ),
+                            )
+                        },
                     ) {
                         MessageBubble(message)
                     }
@@ -323,6 +405,26 @@ private fun MessageBubble(message: ChatMessage) {
     }
 }
 
+/** One typing-indicator dot; [pulse] 0..1 drives its scale and alpha. */
+@Composable
+private fun TypingDot(pulse: Float) {
+    val dotScale = 0.7f + 0.3f * pulse
+    Box(
+        modifier = Modifier
+            .size(8.dp)
+            .graphicsLayer {
+                scaleX = dotScale
+                scaleY = dotScale
+            }
+            .clip(CircleShape)
+            .background(
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                    alpha = 0.25f + 0.75f * pulse
+                )
+            ),
+    )
+}
+
 @Composable
 private fun TypingIndicatorBubble() {
     Row(
@@ -341,37 +443,28 @@ private fun TypingIndicatorBubble() {
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val transition = rememberInfiniteTransition(label = "typing-dots")
-            repeat(3) { index ->
-                // Each dot swells and brightens in a staggered wave.
-                val pulse by transition.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(
-                            durationMillis = 600,
-                            delayMillis = index * 200,
-                            easing = FastOutSlowInEasing,
+            if (isReducedMotion()) {
+                // Reduced motion: the dots sit still at mid-pulse.
+                repeat(3) { TypingDot(pulse = 0.5f) }
+            } else {
+                val transition = rememberInfiniteTransition(label = "typing-dots")
+                repeat(3) { index ->
+                    // Each dot swells and brightens in a staggered wave.
+                    val pulse by transition.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(
+                                durationMillis = 600,
+                                delayMillis = index * 200,
+                                easing = BoomEasing.Standard,
+                            ),
+                            repeatMode = RepeatMode.Reverse,
                         ),
-                        repeatMode = RepeatMode.Reverse,
-                    ),
-                    label = "dot-$index",
-                )
-                val dotScale = 0.7f + 0.3f * pulse
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .graphicsLayer {
-                            scaleX = dotScale
-                            scaleY = dotScale
-                        }
-                        .clip(CircleShape)
-                        .background(
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                alpha = 0.25f + 0.75f * pulse
-                            )
-                        ),
-                )
+                        label = "dot-$index",
+                    )
+                    TypingDot(pulse = pulse)
+                }
             }
         }
     }
