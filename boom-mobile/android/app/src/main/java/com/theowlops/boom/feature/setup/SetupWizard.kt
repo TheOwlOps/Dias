@@ -3,8 +3,9 @@ package com.theowlops.boom.feature.setup
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.keyframes
@@ -50,7 +51,6 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.composed
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +58,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -72,6 +73,12 @@ import com.theowlops.boom.api.BoomApiService
 import com.theowlops.boom.api.ProviderConfigRequest
 import com.theowlops.boom.api.safeCall
 import com.theowlops.boom.core.ui.components.BoomiAvatar
+import com.theowlops.boom.core.ui.components.ShimmerBox
+import com.theowlops.boom.core.ui.motion.BoomEasing
+import com.theowlops.boom.core.ui.motion.BoomMotion
+import com.theowlops.boom.core.ui.motion.isReducedMotion
+import com.theowlops.boom.core.ui.motion.motionSpec
+import com.theowlops.boom.core.ui.theme.BoomSuccess
 import com.theowlops.boom.data.DEFAULT_SERVER_URL
 import com.theowlops.boom.data.PROVIDER_CATALOG
 import com.theowlops.boom.data.SettingsRepository
@@ -84,9 +91,6 @@ private const val STEP_WELCOME = 0
 private const val STEP_SERVER = 1
 private const val STEP_PROVIDER = 2
 private const val TOTAL_STEPS = 3
-
-/** Duration for step transitions, progress bar and content entrances. */
-private const val STEP_ANIM_MS = 300
 
 /** Duration of the validation shake (x wobble, 2 oscillations). */
 private const val SHAKE_MS = 300
@@ -116,14 +120,17 @@ fun SetupWizard(
     // AnimatedContent transition below.
     var goingForward by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
+    val reduced = isReducedMotion()
 
     // Smoothly animated progress (0..1) as the user moves between steps.
     val progressTarget = (step + 1) / TOTAL_STEPS.toFloat()
     val animatedProgress by animateFloatAsState(
         targetValue = progressTarget,
-        animationSpec = tween(
-            durationMillis = STEP_ANIM_MS,
-            easing = FastOutSlowInEasing,
+        animationSpec = motionSpec(
+            tween(
+                durationMillis = BoomMotion.Panel,
+                easing = BoomEasing.Panel,
+            ),
         ),
         label = "wizardProgress",
     )
@@ -165,22 +172,31 @@ fun SetupWizard(
             targetState = step,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             transitionSpec = {
-                val slideSpec = tween<IntOffset>(
-                    durationMillis = STEP_ANIM_MS,
-                    easing = FastOutSlowInEasing,
-                )
-                val fadeSpec = tween<Float>(
-                    durationMillis = STEP_ANIM_MS,
-                    easing = FastOutSlowInEasing,
-                )
-                if (goingForward) {
-                    // Next: new step slides in from the right.
-                    (slideInHorizontally(slideSpec) { it } + fadeIn(fadeSpec)) togetherWith
-                        (slideOutHorizontally(slideSpec) { -it } + fadeOut(fadeSpec))
+                if (reduced) {
+                    // Reduced motion: steps cross-fade, no sliding.
+                    fadeIn(
+                        tween(durationMillis = BoomMotion.EnterSm, easing = LinearEasing),
+                    ) togetherWith fadeOut(
+                        tween(durationMillis = BoomMotion.ExitSm, easing = LinearEasing),
+                    )
                 } else {
-                    // Back: new step slides in from the left.
-                    (slideInHorizontally(slideSpec) { -it } + fadeIn(fadeSpec)) togetherWith
-                        (slideOutHorizontally(slideSpec) { it } + fadeOut(fadeSpec))
+                    val slideSpec = tween<IntOffset>(
+                        durationMillis = BoomMotion.Panel,
+                        easing = BoomEasing.Panel,
+                    )
+                    val fadeSpec = tween<Float>(
+                        durationMillis = BoomMotion.Panel,
+                        easing = BoomEasing.Panel,
+                    )
+                    if (goingForward) {
+                        // Next: new step slides in from the right.
+                        (slideInHorizontally(slideSpec) { it } + fadeIn(fadeSpec)) togetherWith
+                            (slideOutHorizontally(slideSpec) { -it } + fadeOut(fadeSpec))
+                    } else {
+                        // Back: new step slides in from the left.
+                        (slideInHorizontally(slideSpec) { -it } + fadeIn(fadeSpec)) togetherWith
+                            (slideOutHorizontally(slideSpec) { it } + fadeOut(fadeSpec))
+                    }
                 }
             },
             label = "wizardStep",
@@ -228,7 +244,7 @@ private fun Modifier.pressScale(
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.94f else 1f,
-        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+        animationSpec = motionSpec(BoomEasing.springPanel()),
         label = "pressScale",
     )
     graphicsLayer {
@@ -270,7 +286,8 @@ private fun WizardButton(
 
 /**
  * One-shot entrance for step content: fades in and rises 16dp, slightly
- * delayed so it staggers behind the horizontal step transition.
+ * delayed so it staggers behind the horizontal step transition. Under
+ * reduced motion only the fade remains.
  */
 @Composable
 private fun StepEntrance(content: @Composable () -> Unit) {
@@ -280,19 +297,29 @@ private fun StepEntrance(content: @Composable () -> Unit) {
         visibleState = remember {
             MutableTransitionState(false).apply { targetState = true }
         },
-        enter = fadeIn(
-            animationSpec = tween(
-                durationMillis = STEP_ANIM_MS,
-                delayMillis = 60,
-                easing = FastOutSlowInEasing,
-            ),
-        ) + slideInVertically(
-            animationSpec = tween(
-                durationMillis = STEP_ANIM_MS,
-                delayMillis = 60,
-                easing = FastOutSlowInEasing,
-            ),
-        ) { risePx },
+        enter = if (isReducedMotion()) {
+            fadeIn(
+                animationSpec = tween(
+                    durationMillis = BoomMotion.EnterSm,
+                    delayMillis = 60,
+                    easing = LinearEasing,
+                ),
+            )
+        } else {
+            fadeIn(
+                animationSpec = tween(
+                    durationMillis = BoomMotion.Enter,
+                    delayMillis = 60,
+                    easing = BoomEasing.Standard,
+                ),
+            ) + slideInVertically(
+                animationSpec = tween(
+                    durationMillis = BoomMotion.Enter,
+                    delayMillis = 60,
+                    easing = BoomEasing.Standard,
+                ),
+            ) { risePx }
+        },
         label = "stepEntrance",
     ) {
         content()
@@ -320,9 +347,12 @@ private fun AnimatedTextField(
 ) {
     var focused by remember { mutableStateOf(false) }
     val shakeX = remember { Animatable(0f) }
+    val reduced = isReducedMotion()
 
     LaunchedEffect(shakeTrigger) {
-        if (shakeTrigger > 0) {
+        // The shake and the focus scale-up are decorative motion; both are
+        // skipped under reduced motion (the error text still appears).
+        if (shakeTrigger > 0 && !reduced) {
             shakeX.animateTo(
                 targetValue = 0f,
                 animationSpec = keyframes {
@@ -338,8 +368,10 @@ private fun AnimatedTextField(
     }
 
     val focusScale by animateFloatAsState(
-        targetValue = if (focused) 1.02f else 1f,
-        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        targetValue = if (focused && !reduced) 1.02f else 1f,
+        animationSpec = motionSpec(
+            tween(durationMillis = BoomMotion.EnterSm, easing = BoomEasing.Standard),
+        ),
         label = "fieldFocusScale",
     )
 
@@ -364,9 +396,23 @@ private fun AnimatedTextField(
         )
         AnimatedVisibility(
             visible = isError && errorMessage != null,
-            enter = fadeIn(animationSpec = tween(200)) +
-                slideInVertically(animationSpec = tween(200)) { -it / 4 },
-            exit = fadeOut(animationSpec = tween(150)),
+            enter = fadeIn(
+                animationSpec = tween(
+                    durationMillis = BoomMotion.EnterSm,
+                    easing = BoomEasing.Standard,
+                ),
+            ) + slideInVertically(
+                animationSpec = tween(
+                    durationMillis = BoomMotion.EnterSm,
+                    easing = BoomEasing.Standard,
+                ),
+            ) { -it / 4 },
+            exit = fadeOut(
+                animationSpec = tween(
+                    durationMillis = BoomMotion.ExitSm,
+                    easing = BoomEasing.Exit,
+                ),
+            ),
             label = "fieldError",
         ) {
             Text(
@@ -520,7 +566,7 @@ private fun ServerStep(
                     Icon(
                         imageVector = if (c.ok) Icons.Filled.CheckCircle else Icons.Filled.Error,
                         contentDescription = null,
-                        tint = if (c.ok) MaterialTheme.colorScheme.primary
+                        tint = if (c.ok) BoomSuccess
                         else MaterialTheme.colorScheme.error,
                     )
                     Spacer(Modifier.width(8.dp))
@@ -616,12 +662,21 @@ private fun ProviderStep(
             Spacer(Modifier.height(12.dp))
 
             if (loading) {
+                // Skeleton provider cards while the backend status loads —
+                // a bare centered spinner was the whole feedback before
+                // (the pattern the desktop wave removed). Same `loading`
+                // semantics; the in-button spinners elsewhere stay.
                 Column(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    CircularProgressIndicator()
+                    repeat(4) {
+                        ShimmerBox(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(64.dp),
+                        )
+                    }
                 }
             } else {
                 if (fetchError != null) {
@@ -735,7 +790,7 @@ private fun ProviderStep(
                 Text(
                     it,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (providerReady) MaterialTheme.colorScheme.primary
+                    color = if (providerReady) BoomSuccess
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -767,14 +822,19 @@ private fun ProviderCard(
     isSelected: Boolean,
     onSelect: () -> Unit,
 ) {
+    val containerColor by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+        else MaterialTheme.colorScheme.surfaceVariant,
+        animationSpec = motionSpec(
+            tween(durationMillis = BoomMotion.EnterSm, easing = BoomEasing.Standard),
+        ),
+        label = "providerCardColor",
+    )
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onSelect),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-            else MaterialTheme.colorScheme.surfaceVariant,
-        ),
+        colors = CardDefaults.cardColors(containerColor = containerColor),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
