@@ -52,9 +52,25 @@
 //! persisted default from `shadow` to `active` is the graduation
 //! act of DESIGN §Lớp 4.3 and needs Son's approval of the shadow
 //! report — it is a settings change, not a code change, and it
-//! has NOT been made. The learning layer (stats store, EWMA
-//! baselines, adjustments log) is P4; the verification battery
-//! is P2.
+//! has NOT been made. The verification battery is P2.
+//!
+//! P4 adds the LEARNING layer (DESIGN §Lớp 3): when a store home
+//! is attached (the wiring layer attaches `$BOOM_HOME`; tests and
+//! the battery attach a scratch home or none), each clearly-ended
+//! turn leaves a per-(bot, tool, surface) sample — the longest
+//! retry episode that tool needed before producing something new
+//! again — and the pair's baseline is eased toward it by EWMA
+//! (one bounded step per turn, audited in `adjustments.jsonl`).
+//! Thresholds then read the baseline through the same budget
+//! floor/ceiling clamp as the priors, so learning can tighten or
+//! loosen a threshold but never past the budget's own bounds;
+//! deleting `stats.json` returns every threshold to its prior.
+//! P4 also settles the L4 question the P3 live run found: an
+//! error result counts as progress only when its error CLASS is
+//! new to the turn — six dead reads of six different missing
+//! files are one piece of information ("this class of call
+//! fails"), not six, so the no-progress streak now sees that
+//! family (see `record_result`).
 //!
 //! State lives per turn in `Shared` behind a `Mutex` (DESIGN
 //! §9.2): dispatch is parallel (JoinSet) and cannot reach the
@@ -300,7 +316,7 @@ impl Signal {
 }
 
 /// What kind of failure a tool result is (DESIGN §3, Lớp 1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorClass {
     /// Retrying the identical call cannot succeed (bad args,
     /// missing tool, policy refusal, not found, parse error).
@@ -695,6 +711,17 @@ pub struct ShadowEvent {
     /// the false-block estimate in the graduation report.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<String>,
+    /// `turn_end` lines only (P4): how many calls the turn
+    /// dispatched in total — the denominator of the
+    /// effectiveness estimate in [`effectiveness_at`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<usize>,
+    /// `turn_end` lines only (P4): how many of those dispatches
+    /// ran AFTER the turn's first STOP decision — the steps an
+    /// active guard would have saved on a loop turn, or the work
+    /// it would have cut on a turn that went on to complete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps_after_stop: Option<usize>,
 }
 
 fn now_unix() -> i64 {
@@ -815,6 +842,37 @@ pub struct LoopGuard {
     /// the post-batch evaluation point.
     pending_stop: Option<Signal>,
     events_emitted: usize,
+    /// Error classes this turn has already produced (P4, the L4
+    /// refinement): an error result is progress only when its
+    /// class is new here — the information is "calls like this
+    /// fail this way", learned once, not once per distinct text.
+    seen_error_classes: HashSet<ErrorClass>,
+    /// Total dispatches this turn (P4): the effectiveness
+    /// denominator on the `turn_end` line.
+    total_dispatches: usize,
+    /// Dispatch index of this turn's first STOP decision (P4).
+    first_stop_at: Option<usize>,
+    /// The store home (P4 learning): `Some` only when the wiring
+    /// layer attached one. `None` = the guard is a pure state
+    /// machine — no baselines, no learning — which is how every
+    /// unit test and the original battery scenarios run.
+    store_home: Option<PathBuf>,
+    /// Learned baselines for the current (bot, surface), keyed
+    /// by tool; loaded lazily from the store on first use.
+    baselines: HashMap<String, f64>,
+    baselines_key: Option<(String, GuardSurface)>,
+    /// This turn's learning evidence: per tool, the longest
+    /// closed retry episode, and the intervention tally per
+    /// tool (`[note, refuse, stop]`; the turn-wide signal under
+    /// [`TURN_WIDE_TOOL`]). Committed to the store by
+    /// `finish_turn` only when the turn's outcome is clear
+    /// (DESIGN §Lớp 3).
+    turn_samples: HashMap<String, usize>,
+    turn_interventions: HashMap<String, [u64; 3]>,
+    /// Per-tool open retry episode: consecutive results of the
+    /// tool that produced nothing new for their call, since the
+    /// tool's last progressing result.
+    tool_episodes: HashMap<String, usize>,
 }
 
 impl LoopGuard {
@@ -837,11 +895,85 @@ impl LoopGuard {
             np_stop_logged: false,
             pending_stop: None,
             events_emitted: 0,
+            seen_error_classes: HashSet::new(),
+            total_dispatches: 0,
+            first_stop_at: None,
+            store_home: None,
+            baselines: HashMap::new(),
+            baselines_key: None,
+            turn_samples: HashMap::new(),
+            turn_interventions: HashMap::new(),
+            tool_episodes: HashMap::new(),
         }
     }
 
     pub fn mode(&self) -> LoopGuardMode {
         self.mode
+    }
+
+    /// Attach (or detach) the learning store home (P4). The
+    /// wiring layer attaches `$BOOM_HOME` for production turns;
+    /// the battery's learning scenarios attach a scratch home.
+    /// Baselines are (re)loaded lazily per (bot, surface), so
+    /// attaching is cheap and safe at any point before dispatch.
+    pub fn set_store_home(&mut self, home: Option<PathBuf>) {
+        self.store_home = home;
+        self.baselines.clear();
+        self.baselines_key = None;
+    }
+
+    /// Load this (bot, surface)'s learned baselines from the
+    /// store, once per key. A missing or corrupt store reads as
+    /// "no baselines" — every threshold falls back to its prior,
+    /// which is also exactly the rollback path: delete
+    /// `stats.json` and learning is gone.
+    fn ensure_baselines(&mut self, bot_id: &str) {
+        if self.store_home.is_none() {
+            return;
+        }
+        let key = (bot_id.to_string(), self.surface);
+        if self.baselines_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.baselines_key = Some(key);
+        self.baselines.clear();
+        if let Some(home) = &self.store_home {
+            let stats = load_stats_at(home);
+            if let Some(bot) = stats.bots.get(bot_id) {
+                for (tool, tool_stats) in &bot.tools {
+                    if let Some(surface) = tool_stats.surfaces.get(self.surface.as_str()) {
+                        if let Some(baseline) = surface.baseline {
+                            self.baselines.insert(tool.clone(), baseline);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The soft (NOTE) threshold for one signal on one tool: the
+    /// prior from the budget function, unless a learned baseline
+    /// exists for (this bot, this tool, this surface) — then the
+    /// baseline, scaled by the same class factor the priors use
+    /// and clamped by the same budget floor/ceiling (DESIGN
+    /// §Lớp 2: `kẹp(baseline, sàn, trần)`). Learning therefore
+    /// moves a threshold only inside the budget's own bounds.
+    /// The no-progress signal is turn-wide, has no tool key, and
+    /// always uses its prior.
+    fn soft_threshold_for(&self, signal: Signal, class: ErrorClass, tool: Option<&str>) -> usize {
+        let prior = soft_threshold(signal, class, self.max_turns);
+        if signal == Signal::NoProgress {
+            return prior;
+        }
+        let Some(tool) = tool else { return prior };
+        let Some(baseline) = self.baselines.get(tool) else {
+            return prior;
+        };
+        let mut learned = baseline.ceil().max(1.0) as usize;
+        if signal == Signal::DeadCall && class == ErrorClass::Unknown {
+            learned = ceil_div(learned * PRIORS.unknown_num, PRIORS.unknown_den);
+        }
+        clamped(learned, self.max_turns)
     }
 
     /// Subagent child loops are constructed before their depth is
@@ -863,6 +995,12 @@ impl LoopGuard {
         self.np_stop_logged = false;
         self.pending_stop = None;
         self.events_emitted = 0;
+        self.seen_error_classes.clear();
+        self.total_dispatches = 0;
+        self.first_stop_at = None;
+        self.turn_samples.clear();
+        self.turn_interventions.clear();
+        self.tool_episodes.clear();
     }
 
     fn event(
@@ -878,6 +1016,22 @@ impl LoopGuard {
         error: Option<(ErrorClass, ErrorSource)>,
     ) -> ShadowEvent {
         self.events_emitted += 1;
+        // P4 bookkeeping: interventions are tallied per tool (the
+        // turn-wide no-progress signal under the reserved key) for
+        // the stats store, and the first STOP decision's dispatch
+        // index is remembered for the effectiveness estimate.
+        let tally_key = tool.unwrap_or(TURN_WIDE_TOOL).to_string();
+        let slot = self.turn_interventions.entry(tally_key).or_insert([0; 3]);
+        match kind {
+            DecisionKind::Note => slot[0] += 1,
+            DecisionKind::Refuse => slot[1] += 1,
+            DecisionKind::Stop => {
+                slot[2] += 1;
+                if self.first_stop_at.is_none() {
+                    self.first_stop_at = Some(self.total_dispatches);
+                }
+            }
+        }
         ShadowEvent {
             ts: now_unix(),
             kind: kind.as_str().to_string(),
@@ -893,6 +1047,8 @@ impl LoopGuard {
             error_class: error.map(|(c, _)| c.as_str().to_string()),
             error_source: error.map(|(_, s)| s.as_str().to_string()),
             stop_reason: None,
+            steps: None,
+            steps_after_stop: None,
         }
     }
 
@@ -923,6 +1079,8 @@ impl LoopGuard {
                 verdict: DispatchVerdict::Proceed,
             };
         }
+        self.ensure_baselines(bot_id);
+        self.total_dispatches += 1;
         let fp = call_fingerprint(tool, args, shield);
         // Decide the ladder rung (if any) inside the borrow, then
         // build the event after it ends.
@@ -1013,6 +1171,14 @@ impl LoopGuard {
         };
         let fp = pending.fp;
         let print = result_fingerprint(observation);
+        // Classification happens before the progress judgement:
+        // the L4 refinement below needs the class (DESIGN §9.1
+        // sources, in priority order, as before).
+        let classification = if is_error {
+            Some(classify_error(observation, pending.dispatch_error))
+        } else {
+            None
+        };
 
         // Progress bit (DESIGN §3 + §9.7 — P1 sources only): the
         // result is new TO THIS TURN, or carries an image (always
@@ -1027,12 +1193,30 @@ impl LoopGuard {
         // it is turn-novel unless another call already produced
         // it — in which case it brought the turn nothing new.)
         // A blank observation is never progress, however novel.
+        //
+        // P4 — the L4 refinement (settled here, from the P3 live
+        // run): an ERROR result is progress only when its error
+        // CLASS is new to this turn. P1's text-novelty rule made
+        // six dead reads of six different missing files look like
+        // six steps of progress, because each message names a
+        // different file; but the information the turn gained is
+        // "reads like this fail this way", learned once. The
+        // class is the unit of information, not the text. This
+        // changes only what counts as progress — error
+        // classification itself, and with it the §9.1 rule that a
+        // heuristic-only error can never build a dead-call STOP,
+        // is untouched; the no-progress signal is the sanctioned
+        // independent path that now sees the family.
         let blank = observation.trim().is_empty();
         let novel_turn = print
             .fp
             .map(|f| !self.seen_results.contains(&f))
             .unwrap_or(false);
-        let progress = !blank && (print.has_image || novel_turn);
+        let progress = if let Some((class, _)) = classification {
+            !blank && self.seen_error_classes.insert(class)
+        } else {
+            !blank && (print.has_image || novel_turn)
+        };
         if let Some(f) = print.fp {
             self.seen_results.insert(f);
         }
@@ -1043,8 +1227,39 @@ impl LoopGuard {
         }
 
         let state = self.calls.entry(fp).or_default();
-        if is_error {
-            let (class, source) = classify_error(observation, pending.dispatch_error);
+        // P4 learning episode (per TOOL, DESIGN §Lớp 3 — the
+        // baseline is keyed by tool, and a retry with tweaked
+        // args is a new fingerprint but the same tool's episode):
+        // a result progresses FOR ITS CALL when it is a success
+        // bringing something that call has not returned before
+        // (or an image — always new evidence). A progressing
+        // result closes the tool's current retry episode; its
+        // length is the turn's sample for the tool. Failures and
+        // identical repeats extend the episode. An episode still
+        // open at turn end is censored — it never proved how many
+        // attempts the tool would have needed.
+        let call_progress = match classification {
+            Some(_) => false,
+            None => {
+                print.has_image
+                    || match print.fp {
+                        Some(f) => state.last_result_fp != Some(f),
+                        None => true,
+                    }
+            }
+        };
+        let tool = state.tool.clone();
+        if call_progress {
+            let episode = self.tool_episodes.get(&tool).copied().unwrap_or(0);
+            if episode > 0 {
+                let slot = self.turn_samples.entry(tool.clone()).or_insert(0);
+                *slot = (*slot).max(episode);
+            }
+            self.tool_episodes.insert(tool, 0);
+        } else {
+            *self.tool_episodes.entry(tool).or_insert(0) += 1;
+        }
+        if let Some((class, source)) = classification {
             state.last_error_class = Some(class);
             state.last_error_source = Some(source);
             if class == ErrorClass::Deterministic {
@@ -1095,7 +1310,11 @@ impl LoopGuard {
         if extra_progress {
             self.no_progress_streak = 0;
         }
-        // First pass: decide (immutable reads only).
+        self.ensure_baselines(bot_id);
+        // First pass: decide (immutable reads only). Thresholds
+        // come from `soft_threshold_for`: the budget-function
+        // prior, or the learned baseline for this (bot, tool,
+        // surface) when one exists (P4) — clamped either way.
         let mut notes: Vec<(
             u64,
             Signal,
@@ -1109,8 +1328,11 @@ impl LoopGuard {
                 continue;
             }
             if state.dead_count > 0 {
-                let threshold =
-                    soft_threshold(Signal::DeadCall, ErrorClass::Deterministic, self.max_turns);
+                let threshold = self.soft_threshold_for(
+                    Signal::DeadCall,
+                    ErrorClass::Deterministic,
+                    Some(&state.tool),
+                );
                 if state.dead_count >= threshold {
                     notes.push((
                         *fp,
@@ -1123,7 +1345,8 @@ impl LoopGuard {
                     continue;
                 }
             }
-            let threshold = soft_threshold(Signal::SameAnswer, ErrorClass::Unknown, self.max_turns);
+            let threshold =
+                self.soft_threshold_for(Signal::SameAnswer, ErrorClass::Unknown, Some(&state.tool));
             if state.same_answer_streak >= threshold {
                 notes.push((
                     *fp,
@@ -1226,6 +1449,11 @@ impl LoopGuard {
     /// blocks; a turn the old controller or the budget killed
     /// marks them as catches. Silent turns log nothing.
     pub fn finish_turn(&mut self, bot_id: &str, stop_reason: &str) -> Vec<ShadowEvent> {
+        // P4: learning runs at every turn end — including the
+        // silent turns that are its main source of samples — and
+        // is independent of the reconciliation line below (which
+        // still only exists when the guard decided something).
+        self.learn(bot_id, stop_reason);
         if !self.mode.is_on() || self.events_emitted == 0 {
             return Vec::new();
         }
@@ -1245,8 +1473,419 @@ impl LoopGuard {
             error_class: None,
             error_source: None,
             stop_reason: Some(stop_reason.to_string()),
+            steps: Some(self.total_dispatches),
+            steps_after_stop: self
+                .first_stop_at
+                .map(|at| self.total_dispatches.saturating_sub(at)),
         }]
     }
+
+    /// Commit this turn's learning evidence to the stats store
+    /// (DESIGN §Lớp 3). Runs only when a store home is attached,
+    /// the guard is on, and the turn's outcome is CLEAR (see
+    /// [`classify_outcome`]): a user-stopped or otherwise
+    /// ambiguous turn teaches nothing and leaves no trace in the
+    /// store. Best-effort like the shadow writer — a failed store
+    /// write is reported on stderr and never fails the turn.
+    fn learn(&mut self, bot_id: &str, stop_reason: &str) {
+        let Some(home) = self.store_home.clone() else {
+            return;
+        };
+        if !self.mode.is_on() {
+            return;
+        }
+        let Some(outcome) = classify_outcome(stop_reason) else {
+            return;
+        };
+        let _guard = shadow_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let mut stats = load_stats_at(&home);
+        let bot = stats.bots.entry(bot_id.to_string()).or_default();
+        bot.outcomes.add(outcome);
+        let surface = self.surface.as_str().to_string();
+        let mut adjustments = Vec::new();
+        for (tool, sample) in &self.turn_samples {
+            let entry = bot
+                .tools
+                .entry(tool.clone())
+                .or_default()
+                .surfaces
+                .entry(surface.clone())
+                .or_default();
+            let old = entry.baseline;
+            let new = match old {
+                None => *sample as f64,
+                Some(old) => old + (*sample as f64 - old) / LEARN.ewma_den as f64,
+            };
+            entry.baseline = Some(new);
+            entry.samples += 1;
+            let significant = match old {
+                None => true,
+                Some(old) => (new - old).abs() >= LEARN.significant_delta,
+            };
+            if significant {
+                adjustments.push(Adjustment {
+                    ts: now_unix(),
+                    bot_id: bot_id.to_string(),
+                    tool: tool.clone(),
+                    surface: surface.clone(),
+                    old,
+                    new,
+                    samples: entry.samples,
+                    outcome: outcome.as_str().to_string(),
+                    session_id: self.session_id.clone(),
+                });
+            }
+        }
+        for (tool, counts) in &self.turn_interventions {
+            let entry = bot
+                .tools
+                .entry(tool.clone())
+                .or_default()
+                .surfaces
+                .entry(surface.clone())
+                .or_default();
+            entry.interventions.note += counts[0];
+            entry.interventions.refuse += counts[1];
+            entry.interventions.stop += counts[2];
+        }
+        if let Err(e) = save_stats_at(&home, &stats) {
+            eprintln!("[boom-core] loop guard stats write failed: {e}");
+            return;
+        }
+        if let Err(e) = append_adjustments_at(&home, &adjustments) {
+            eprintln!("[boom-core] loop guard adjustments write failed: {e}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Learning layer (P4, DESIGN §Lớp 3): stats store, EWMA baselines,
+// adjustments log, and the effectiveness estimate (§Lớp 4.4).
+//
+// The store is a single JSON file at `$BOOM_HOME/loop_guard/
+// stats.json`, keyed bot → tool → surface (DESIGN §9.6: surfaces
+// never mix; §5: bots never mix — there is no code path that reads
+// another bot's entry). It holds only aggregates: an EWMA
+// baseline of "retry-episode length before progress", sample and
+// intervention counters, and per-bot turn-outcome counters. No
+// args, no observation content, no fingerprints — the shadow log
+// already carries those, and the store must not become a second
+// leak surface.
+// ---------------------------------------------------------------------------
+
+/// The reserved tool key under which the turn-wide no-progress
+/// signal's interventions are tallied in the stats store (the
+/// signal has no single tool to blame).
+pub const TURN_WIDE_TOOL: &str = "__turn__";
+
+/// Learning constants — the learning layer's only numbers, each
+/// with its reason, beside the prior table as DESIGN §2.1 rules.
+struct LearnTable {
+    /// EWMA denominator (α = 1/5): each clearly-ended turn moves
+    /// a baseline one fifth of the way toward that turn's
+    /// observation — fast enough to adapt within a handful of
+    /// turns, slow enough that one odd turn cannot swing a
+    /// threshold by more than a step.
+    ewma_den: usize,
+    /// An adjustment is written to `adjustments.jsonl` when a
+    /// baseline is created or moves by at least half a step —
+    /// smaller drifts are normal EWMA weather, not decisions
+    /// worth an audit line.
+    significant_delta: f64,
+}
+
+const LEARN: LearnTable = LearnTable {
+    ewma_den: 5,
+    significant_delta: 0.5,
+};
+
+/// How a turn ended, for learning eligibility (DESIGN §Lớp 3).
+/// Only clear outcomes teach; a turn the user stopped mid-flight
+/// or that died ambiguously carries no trustworthy label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnOutcome {
+    Completed,
+    GuardStop,
+    EarlyExit,
+    WatchdogCut,
+    MaxTurns,
+}
+
+impl TurnOutcome {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::GuardStop => "guard_stop",
+            Self::EarlyExit => "early_exit",
+            Self::WatchdogCut => "watchdog_cut",
+            Self::MaxTurns => "max_turns",
+        }
+    }
+}
+
+/// Map a turn's stop reason to its learning outcome, or `None`
+/// when the outcome is ambiguous (user cancel, token-budget
+/// exhaustion, an error) and the turn must teach nothing.
+pub fn classify_outcome(stop_reason: &str) -> Option<TurnOutcome> {
+    if stop_reason == "ok" {
+        Some(TurnOutcome::Completed)
+    } else if stop_reason.starts_with("early_exit:loop_guard:") {
+        Some(TurnOutcome::GuardStop)
+    } else if stop_reason.starts_with("early_exit:") {
+        Some(TurnOutcome::EarlyExit)
+    } else if stop_reason.starts_with("watchdog:") {
+        Some(TurnOutcome::WatchdogCut)
+    } else if stop_reason == "max_turns" {
+        Some(TurnOutcome::MaxTurns)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OutcomeCounts {
+    #[serde(default)]
+    pub completed: u64,
+    #[serde(default)]
+    pub guard_stop: u64,
+    #[serde(default)]
+    pub early_exit: u64,
+    #[serde(default)]
+    pub watchdog_cut: u64,
+    #[serde(default)]
+    pub max_turns: u64,
+}
+
+impl OutcomeCounts {
+    fn add(&mut self, outcome: TurnOutcome) {
+        match outcome {
+            TurnOutcome::Completed => self.completed += 1,
+            TurnOutcome::GuardStop => self.guard_stop += 1,
+            TurnOutcome::EarlyExit => self.early_exit += 1,
+            TurnOutcome::WatchdogCut => self.watchdog_cut += 1,
+            TurnOutcome::MaxTurns => self.max_turns += 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InterventionCounts {
+    #[serde(default)]
+    pub note: u64,
+    #[serde(default)]
+    pub refuse: u64,
+    #[serde(default)]
+    pub stop: u64,
+}
+
+/// One (bot, tool, surface) cell of the stats store.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SurfaceStats {
+    /// EWMA baseline: retry-episode length this pair usually
+    /// needs before progress (DESIGN §Lớp 2). `None` until the
+    /// first clear turn leaves a sample.
+    #[serde(default)]
+    pub baseline: Option<f64>,
+    /// How many clear turns have contributed a sample.
+    #[serde(default)]
+    pub samples: u64,
+    #[serde(default)]
+    pub interventions: InterventionCounts,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ToolStats {
+    /// Keyed by surface (`chat` | `subagent`, DESIGN §9.6).
+    #[serde(default)]
+    pub surfaces: HashMap<String, SurfaceStats>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BotStats {
+    #[serde(default)]
+    pub outcomes: OutcomeCounts,
+    #[serde(default)]
+    pub tools: HashMap<String, ToolStats>,
+}
+
+/// The whole stats store (`$BOOM_HOME/loop_guard/stats.json`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuardStats {
+    pub version: u32,
+    #[serde(default)]
+    pub bots: HashMap<String, BotStats>,
+}
+
+impl Default for GuardStats {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            bots: HashMap::new(),
+        }
+    }
+}
+
+pub fn stats_path_at(home: &Path) -> PathBuf {
+    home.join("loop_guard").join("stats.json")
+}
+
+pub fn adjustments_path_at(home: &Path) -> PathBuf {
+    home.join("loop_guard").join("adjustments.jsonl")
+}
+
+/// Read the stats store. A missing or corrupt file reads as an
+/// empty store — learning degrades to priors, never to a crash,
+/// and deleting the file is the rollback (DESIGN §Lớp 3).
+pub fn load_stats_at(home: &Path) -> GuardStats {
+    match std::fs::read_to_string(stats_path_at(home)) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+        Err(_) => GuardStats::default(),
+    }
+}
+
+/// Write the stats store atomically (temp file + rename) with
+/// owner-only permissions, like the other stores under
+/// `$BOOM_HOME`.
+pub fn save_stats_at(home: &Path, stats: &GuardStats) -> std::io::Result<()> {
+    let dir = home.join("loop_guard");
+    std::fs::create_dir_all(&dir)?;
+    let body = serde_json::to_string_pretty(stats).map_err(std::io::Error::other)?;
+    let tmp = dir.join("stats.json.tmp");
+    std::fs::write(&tmp, body)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, stats_path_at(home))
+}
+
+/// One line of `adjustments.jsonl`: a baseline that was created
+/// or moved significantly, with the evidence that moved it
+/// (DESIGN §Lớp 3 — the audit trail that makes a bad adjustment
+/// traceable and the store rollback a deliberate act).
+#[derive(Debug, Clone, Serialize)]
+pub struct Adjustment {
+    pub ts: i64,
+    pub bot_id: String,
+    pub tool: String,
+    pub surface: String,
+    pub old: Option<f64>,
+    pub new: f64,
+    pub samples: u64,
+    pub outcome: String,
+    pub session_id: String,
+}
+
+fn append_adjustments_at(home: &Path, adjustments: &[Adjustment]) -> std::io::Result<()> {
+    if adjustments.is_empty() {
+        return Ok(());
+    }
+    let mut body = String::new();
+    for adjustment in adjustments {
+        let line = serde_json::to_string(adjustment).map_err(std::io::Error::other)?;
+        body.push_str(&line);
+        body.push('\n');
+    }
+    let path = adjustments_path_at(home);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path)?;
+    file.write_all(body.as_bytes())
+}
+
+/// The effectiveness estimate (DESIGN §Lớp 4.4), computed from
+/// `shadow.jsonl`: what the guard decided, how its STOPs
+/// reconciled against real turn endings, and the step-denominated
+/// pair — steps an active guard would have saved on loop turns
+/// vs work it would have cut on turns that completed anyway.
+///
+/// The token-denominated figure DESIGN §Lớp 4.4(a) asks for
+/// cannot be computed exactly from today's logs: `usage.jsonl`
+/// rows carry a bot id but NO session id, so a turn's token total
+/// cannot be joined to the turn its STOP decision belongs to.
+/// What is missing is precisely that one field; the step pair
+/// below is the computable, graduation-usable form (P3's report
+/// shows the manual per-turn estimate it substitutes for).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EffectivenessReport {
+    /// Sessions in which the guard produced ≥1 decision.
+    pub turns_with_decisions: usize,
+    pub notes: usize,
+    pub refuses: usize,
+    pub stops: usize,
+    /// STOP decisions in sessions whose `turn_end` is known.
+    pub stops_reconciled: usize,
+    /// STOPs whose turn went on to complete (`ok`) — possible
+    /// false blocks, by the DESIGN §Lớp 4.1 reconciliation rule.
+    pub possible_false_blocks: usize,
+    /// Σ dispatches after the first STOP decision, over turns
+    /// that did NOT complete — work an active guard would have
+    /// saved.
+    pub saved_steps_estimate: usize,
+    /// Σ dispatches after the first STOP decision, over turns
+    /// that completed anyway — work an active guard would have
+    /// cut.
+    pub false_block_step_cost: usize,
+}
+
+pub fn effectiveness_at(home: &Path) -> EffectivenessReport {
+    let mut report = EffectivenessReport::default();
+    let Ok(text) = std::fs::read_to_string(shadow_path_at(home)) else {
+        return report;
+    };
+    // session → (saw a STOP decision, turn_end line)
+    let mut sessions: HashMap<String, (bool, Option<Value>)> = HashMap::new();
+    for line in text.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(session) = value.get("session_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let kind = value.get("kind").and_then(Value::as_str).unwrap_or("");
+        let entry = sessions.entry(session.to_string()).or_insert((false, None));
+        match kind {
+            "note" => report.notes += 1,
+            "refuse" => report.refuses += 1,
+            "stop" => {
+                report.stops += 1;
+                entry.0 = true;
+            }
+            "turn_end" => entry.1 = Some(value.clone()),
+            _ => {}
+        }
+    }
+    for (_, (saw_stop, turn_end)) in &sessions {
+        if turn_end.is_some() {
+            report.turns_with_decisions += 1;
+        }
+        if !saw_stop {
+            continue;
+        }
+        let Some(end) = turn_end else { continue };
+        report.stops_reconciled += 1;
+        let after = end
+            .get("steps_after_stop")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        if end.get("stop_reason").and_then(Value::as_str) == Some("ok") {
+            report.possible_false_blocks += 1;
+            report.false_block_step_cost += after;
+        } else {
+            report.saved_steps_estimate += after;
+        }
+    }
+    report
 }
 
 #[cfg(test)]

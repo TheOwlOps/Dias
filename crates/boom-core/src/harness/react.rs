@@ -1660,6 +1660,17 @@ impl ReActLoop {
             &config.session_id,
             loop_guard::GuardSurface::Chat,
         )));
+        // Loop guard learning (P4): attach the stats store home
+        // when the config carries one (the wiring layer sets
+        // `$BOOM_HOME`; tests leave it unset and stay hermetic).
+        // Subagent loops clone the config, so the store home
+        // propagates to them with their own surface (§9.6).
+        if let Some(store) = &config.loop_guard_store {
+            guard
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .set_store_home(Some(store.clone()));
+        }
         Self {
             shared: Shared { llm, tools, config, selector: None, policy: None, tool_schemas, subagent_depth: 0, park_check: None, deck, loop_guard: guard },
             messages: Vec::new(),

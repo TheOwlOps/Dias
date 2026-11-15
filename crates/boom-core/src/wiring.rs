@@ -1132,6 +1132,9 @@ impl WiredHarness {
             // `BOOM_LOOP_GUARD` env var overriding — graduating
             // shadow → active is a settings flip, not a rebuild.
             loop_guard_mode: crate::harness::loop_guard::resolve_loop_guard_mode(),
+            // Loop guard learning (P4, DESIGN §Lớp 3): production
+            // turns learn into `$BOOM_HOME/loop_guard/stats.json`.
+            loop_guard_store: Some(crate::server::state::boom_home_dir()),
             session_id: req.session_id.clone(),
             system_prompt: react_system_prompt(&req),
             tool_index_at: req.tool_index_at,

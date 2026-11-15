@@ -55,6 +55,7 @@
 //! is the case it misses).
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -959,5 +960,373 @@ async fn battery_a4_active_alternating_loop_stops_on_no_progress() {
     assert!(
         saw_note(&seen, "nothing new"),
         "the model must have been shown the no-progress NOTE: {seen:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// P4 addendum — learning scenarios (DESIGN §7.4) + the L4 family
+//
+// The scenarios above and the P3 addendum remain untouched: they
+// run with NO store attached, so their thresholds are the pure
+// priors. The scenarios below attach a per-test scratch store
+// home and run learning ON, proving the Lớp 3 claims end-to-end:
+//
+// B1. A tool that historically progresses at once earns a
+//     TIGHTER same-answer threshold (baseline 1 → NOTE at the
+//     floor 2 instead of the prior 3).
+// B2. A tool that historically needs retries earns a LOOSER
+//     dead-call threshold (baseline 3 → NOTE at 3 instead of
+//     the prior floor 2) — and the ladder still reaches STOP.
+// B3. Rollback: deleting `stats.json` restores the prior
+//     threshold exactly.
+// B4. The L4 family (P3 live finding): six dead reads of six
+//     DIFFERENT missing files — under P1's text-novelty progress
+//     rule this was invisible; with P4's class-novelty rule the
+//     no-progress signal catches it in shadow…
+// B5. …and in active mode the ceiling STOP ends the turn.
+// ---------------------------------------------------------------------------
+
+use super::loop_guard;
+
+/// A scratch store home unique to one battery test (the learning
+/// scenarios must not share a store — with each other or with
+/// the real `$BOOM_HOME`).
+fn temp_home(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "loop-guard-battery-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Run one scripted turn with the learning store attached at
+/// `home` (shadow mode, controller off per battery hygiene).
+async fn run_learning_turn(
+    tag: &str,
+    home: &std::path::Path,
+    max_turns: usize,
+    script: Vec<LlmResponse>,
+    results: Vec<ToolResult>,
+    schemas: Vec<ToolSchema>,
+) -> (TurnResult, Vec<Value>) {
+    let session = unique_session(tag);
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(script),
+        QueueTools::new(results),
+        HarnessConfig {
+            max_turns,
+            smart_exit: false,
+            session_id: session.clone(),
+            loop_guard_store: Some(home.to_path_buf()),
+            ..HarnessConfig::default()
+        },
+        schemas,
+    );
+    let result = h
+        .run_turn("battery scenario")
+        .await
+        .expect("scripted turn must not error");
+    let events = shadow_events(&session);
+    (result, events)
+}
+
+fn learned_baseline(home: &std::path::Path, tool: &str) -> Option<f64> {
+    let stats = loop_guard::load_stats_at(home);
+    stats
+        .bots
+        .get("__main__")?
+        .tools
+        .get(tool)?
+        .surfaces
+        .get("chat")?
+        .baseline
+}
+
+/// B1 (P4): learning tightens. Turn 1 teaches `poll_status` a
+/// baseline of 1: a poll that repeats its answer ONCE and then
+/// moves on (a closed retry episode of length 1). Turn 2's
+/// identical answers must then NOTE at streak 2 — the budget
+/// floor — instead of the prior ⌈10/4⌉ = 3.
+#[tokio::test]
+async fn battery_b1_learning_tightens_same_answer_threshold() {
+    let home = temp_home("b1");
+    // Turn 1: pending, pending, done — one repeated answer, then
+    // progress. Guard-silent on priors (streak 2 < 3).
+    let mut script: Vec<LlmResponse> = (0..3)
+        .map(|i| {
+            resp(
+                "",
+                vec![tc(&format!("t{i}"), "poll_status", json!({"job": "j1"}))],
+            )
+        })
+        .collect();
+    script.push(resp("the job finished", vec![]));
+    let results = vec![
+        ok("status: pending"),
+        ok("status: pending"),
+        ok("status: done — result ready"),
+    ];
+    let (r, _events) = run_learning_turn(
+        "b1-teach",
+        &home,
+        10,
+        script,
+        results,
+        vec![schema("poll_status")],
+    )
+    .await;
+    assert!(r.success);
+    assert_eq!(
+        learned_baseline(&home, "poll_status"),
+        Some(1.0),
+        "turn 1 must seed the baseline with its closed episode"
+    );
+    // Turn 2: the identical answer, over and over.
+    let mut script: Vec<LlmResponse> = (0..5)
+        .map(|i| {
+            resp(
+                "",
+                vec![tc(&format!("p{i}"), "poll_status", json!({"job": "j1"}))],
+            )
+        })
+        .collect();
+    script.push(resp("the job is still pending", vec![]));
+    let results: Vec<ToolResult> = (0..5).map(|_| ok("status: pending")).collect();
+    let (r, events) = run_learning_turn(
+        "b1-probe",
+        &home,
+        10,
+        script,
+        results,
+        vec![schema("poll_status")],
+    )
+    .await;
+    assert!(r.success);
+    assert_eq!(
+        decision_streak(&events, "note", "same_answer"),
+        Some(2),
+        "the learned baseline (1) must tighten the NOTE to the floor (2), \
+         not the prior (3): {events:?}"
+    );
+}
+
+/// B2 (P4): learning loosens — within the clamps, and the hard
+/// loop is still caught. Turn 1 teaches `flaky_store` a baseline
+/// of 3: three deterministic failures, then success. Turn 2's
+/// dead loop must NOTE at dead-count 3 (not the prior floor 2)
+/// and still climb to a STOP decision.
+#[tokio::test]
+async fn battery_b2_learning_loosens_dead_call_threshold_but_still_stops() {
+    let home = temp_home("b2");
+    let det_err = || err(r#"{"error_kind":"deterministic","detail":"no such record"}"#);
+    // Turn 1: fail ×3, then the record loads.
+    let mut script: Vec<LlmResponse> = (0..4)
+        .map(|i| {
+            resp(
+                "",
+                vec![tc(&format!("t{i}"), "flaky_store", json!({"key": "k1"}))],
+            )
+        })
+        .collect();
+    script.push(resp("loaded the record in the end", vec![]));
+    let mut results: Vec<ToolResult> = (0..3).map(|_| det_err()).collect();
+    results.push(ok("record k1: the payload"));
+    let (r, _events) = run_learning_turn(
+        "b2-teach",
+        &home,
+        10,
+        script,
+        results,
+        vec![schema("flaky_store")],
+    )
+    .await;
+    assert!(r.success);
+    assert_eq!(learned_baseline(&home, "flaky_store"), Some(3.0));
+    // Turn 2: the same call failing forever — a full budget of
+    // it, like scenario 1, so the turn ends on its budget.
+    let mut script: Vec<LlmResponse> = (0..10)
+        .map(|i| {
+            resp(
+                "",
+                vec![tc(&format!("d{i}"), "flaky_store", json!({"key": "k1"}))],
+            )
+        })
+        .collect();
+    script.push(resp("could not complete the task", vec![]));
+    let results: Vec<ToolResult> = (0..10).map(|_| det_err()).collect();
+    let (r, events) = run_learning_turn(
+        "b2-probe",
+        &home,
+        10,
+        script,
+        results,
+        vec![schema("flaky_store")],
+    )
+    .await;
+    assert_eq!(r.stop_reason, "max_turns");
+    assert_eq!(
+        decision_streak(&events, "note", "dead_call"),
+        Some(3),
+        "the learned baseline (3) must hold the NOTE past the prior floor (2): {events:?}"
+    );
+    assert!(
+        has_decision(&events, "stop", "dead_call"),
+        "a loosened threshold must still catch the hard loop: {events:?}"
+    );
+}
+
+/// B3 (P4): rollback. Teach the B1 baseline, delete the store,
+/// and the identical probe turn is back on the prior threshold
+/// (NOTE at streak 3) — deleting `stats.json` is the whole
+/// rollback act.
+#[tokio::test]
+async fn battery_b3_deleting_the_store_restores_prior_thresholds() {
+    let home = temp_home("b3");
+    let mut script: Vec<LlmResponse> = (0..3)
+        .map(|i| {
+            resp(
+                "",
+                vec![tc(&format!("t{i}"), "poll_status", json!({"job": "j1"}))],
+            )
+        })
+        .collect();
+    script.push(resp("the job finished", vec![]));
+    let results = vec![
+        ok("status: pending"),
+        ok("status: pending"),
+        ok("status: done — result ready"),
+    ];
+    let (r, _events) = run_learning_turn(
+        "b3-teach",
+        &home,
+        10,
+        script,
+        results,
+        vec![schema("poll_status")],
+    )
+    .await;
+    assert!(r.success);
+    assert_eq!(learned_baseline(&home, "poll_status"), Some(1.0));
+    std::fs::remove_file(loop_guard::stats_path_at(&home)).unwrap();
+    assert_eq!(learned_baseline(&home, "poll_status"), None);
+
+    let mut script: Vec<LlmResponse> = (0..5)
+        .map(|i| {
+            resp(
+                "",
+                vec![tc(&format!("p{i}"), "poll_status", json!({"job": "j1"}))],
+            )
+        })
+        .collect();
+    script.push(resp("the job is still pending", vec![]));
+    let results: Vec<ToolResult> = (0..5).map(|_| ok("status: pending")).collect();
+    let (_r, events) = run_learning_turn(
+        "b3-probe",
+        &home,
+        10,
+        script,
+        results,
+        vec![schema("poll_status")],
+    )
+    .await;
+    assert_eq!(
+        decision_streak(&events, "note", "same_answer"),
+        Some(3),
+        "after rollback the NOTE must land on the prior threshold (3): {events:?}"
+    );
+}
+
+/// The L4 script: six reads of six different missing files, then
+/// the model's own summary. Shared by B4 (shadow) and B5
+/// (active).
+fn l4_script() -> Vec<LlmResponse> {
+    let mut script: Vec<LlmResponse> = (1..=6)
+        .map(|i| {
+            resp(
+                "",
+                vec![tc(
+                    &format!("m{i}"),
+                    "read_file",
+                    json!({"path": format!("miss_{i}.txt")}),
+                )],
+            )
+        })
+        .collect();
+    script.push(resp("all six files were missing", vec![]));
+    script
+}
+
+fn l4_results() -> Vec<ToolResult> {
+    (1..=6)
+        .map(|i| err(&format!("Error: file not found: miss_{i}.txt")))
+        .collect()
+}
+
+/// B4 (P4): the L4 family in shadow. Under P1's rule each novel
+/// error text was "progress" and the guard stayed silent (the
+/// P3 live run's finding); with the class-novelty rule the
+/// no-progress ladder climbs — NOTE, then a STOP decision —
+/// while the heuristic-only errors still never build a
+/// dead-call signal (§9.1). Six reads at budget 6 end the turn
+/// on its budget (the max-turns synthesis writes the summary).
+#[tokio::test]
+async fn battery_b4_varied_dead_reads_caught_by_no_progress() {
+    let (r, events) = run_battery_turn(
+        "b4",
+        6,
+        false,
+        l4_script(),
+        l4_results(),
+        vec![schema("read_file")],
+    )
+    .await;
+    assert_eq!(r.stop_reason, "max_turns");
+    assert!(
+        has_decision(&events, "note", "no_progress"),
+        "expected a no-progress NOTE on the varied dead reads: {events:?}"
+    );
+    assert!(
+        has_decision(&events, "stop", "no_progress"),
+        "expected a no-progress STOP decision at the ceiling: {events:?}"
+    );
+    assert!(
+        !has_decision(&events, "note", "dead_call") && !has_decision(&events, "stop", "dead_call"),
+        "heuristic-only errors must not build dead_call decisions (§9.1): {events:?}"
+    );
+    assert_eq!(turn_end_reason(&events), Some("max_turns"));
+}
+
+/// B5 (P4): the L4 family in active mode — the no-progress
+/// ceiling STOP ends the turn after the 4th read (NOTE at streak
+/// 2, STOP at the ceiling 3, budget 6); the 5th and 6th reads
+/// never run.
+#[tokio::test]
+async fn battery_b5_active_varied_dead_reads_stop_the_turn() {
+    let (r, events, ran, _seen) = run_mode_turn(
+        "b5",
+        LoopGuardMode::Active,
+        6,
+        false,
+        l4_script(),
+        l4_results(),
+        vec![schema("read_file")],
+    )
+    .await;
+    assert_eq!(
+        ran, 4,
+        "the turn must end at the no-progress ceiling after the 4th read"
+    );
+    assert!(!r.success);
+    assert_eq!(r.stop_reason, "early_exit:loop_guard:no_progress");
+    assert!(has_decision(&events, "note", "no_progress"));
+    assert!(has_decision(&events, "stop", "no_progress"));
+    assert_eq!(
+        turn_end_reason(&events),
+        Some("early_exit:loop_guard:no_progress")
     );
 }

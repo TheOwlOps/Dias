@@ -63,6 +63,14 @@ pub struct HarnessConfig {
     /// as a compiled default. Independent of `smart_exit`: in
     /// shadow the `TurnController` keeps stopping authority.
     pub loop_guard_mode: loop_guard::LoopGuardMode,
+    /// Home directory of the loop guard's learning store (P4,
+    /// DESIGN §Lớp 3): when set, the guard loads per-(bot, tool,
+    /// surface) baselines from `<home>/loop_guard/stats.json`
+    /// and learns from clearly-ended turns. The wiring layer
+    /// sets this to `$BOOM_HOME`; the bare default is `None`
+    /// (learning off, thresholds are pure priors), which is how
+    /// tests and the fixed battery scenarios run hermetically.
+    pub loop_guard_store: Option<std::path::PathBuf>,
     /// Fixed role prompt; replaces any environment-built system prompt.
     pub system_prompt: Option<String>,
     /// Byte offset in `system_prompt` where its stable region ends:
@@ -99,6 +107,7 @@ impl Default for HarnessConfig {
             parallel_tools: true,
             smart_exit: true,
             loop_guard_mode: loop_guard::LoopGuardMode::Shadow,
+            loop_guard_store: None,
             system_prompt: None,
             tool_index_at: None,
             channel: "tui".to_string(),
