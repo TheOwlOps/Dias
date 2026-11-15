@@ -17,79 +17,108 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 // ---------------------------------------------------------------------------
-// Boom palette — monochrome, synced with the desktop app.
-// Dark: background #1a1a1a, surface #1e1e1e / #232323.
-// The only accent color is purple #8B7CFF ("bot is working").
+// Boom palette — mirrors the desktop design tokens
+// (boom-desktop/src/tokens/theme.css) one-to-one:
+//   dark:  --bg #000000, --surface #0e0e0e, --surface-2 #1a1a1a,
+//          --surface-3 #242424, --surface-4 #2e2e2e, --text #f5f5f5,
+//          --text-2 white 64%, --border white 9%, --accent #ffffff,
+//          --bubble-user #5a5a5a / ink #f5f5f5, --danger #ff453a.
+//   light: --bg #fcfcfc, --surface #ffffff, --surface-2 #f0f0ef,
+//          --text #0f0f0f, --accent #0f0f0f, --bubble-user #1c1c1c.
+// Purple is NOT the accent: on desktop it exists only as the status color
+// --status-working #a882ff, exposed here as [BoomWorking].
 // ---------------------------------------------------------------------------
 
-// Single accent color (matches desktop "bot is working" purple).
-private val BoomAccent = Color(0xFF8B7CFF)
-private val BoomOnAccent = Color(0xFF14121F)
-private val BoomAccentContainer = Color(0xFF2E2A4D)
-private val BoomOnAccentContainer = Color(0xFFE4DFFF)
+/** Desktop --status-working: the "bot is working" signal color. */
+val BoomWorking = Color(0xFFA882FF)
+
+/** Desktop --success. */
+val BoomSuccess = Color(0xFF30D158)
 
 // --- Dark (default) ---
-private val BoomDarkBackground = Color(0xFF1A1A1A)
-private val BoomDarkSurface = Color(0xFF1E1E1E)
-private val BoomDarkSurfaceVariant = Color(0xFF232323)
-private val BoomDarkSurfaceContainer = Color(0xFF262626)
-private val BoomDarkOnSurface = Color(0xFFE8E8E8)
-private val BoomDarkOnSurfaceVariant = Color(0xFFA8A8A8)
-private val BoomDarkOutline = Color(0xFF3A3A3A)
+private val BoomDarkAccent = Color(0xFFFFFFFF)
+private val BoomDarkOnAccent = Color(0xFF0F0F0F)
+private val BoomDarkBackground = Color(0xFF000000)
+private val BoomDarkSurface = Color(0xFF0E0E0E)
+private val BoomDarkSurfaceVariant = Color(0xFF1A1A1A)
+private val BoomDarkSurfaceContainer = Color(0xFF242424)
+private val BoomDarkSurfaceHighest = Color(0xFF2E2E2E)
+private val BoomDarkOnSurface = Color(0xFFF5F5F5)
+private val BoomDarkOnSurfaceVariant = Color.White.copy(alpha = 0.64f)
+private val BoomDarkOutline = Color.White.copy(alpha = 0.14f)
+private val BoomDarkOutlineVariant = Color.White.copy(alpha = 0.09f)
+private val BoomDarkError = Color(0xFFFF453A)
 
 // --- Light ---
-private val BoomLightBackground = Color(0xFFF7F7F7)
+private val BoomLightAccent = Color(0xFF0F0F0F)
+private val BoomLightOnAccent = Color(0xFFFFFFFF)
+private val BoomLightBackground = Color(0xFFFCFCFC)
 private val BoomLightSurface = Color(0xFFFFFFFF)
-private val BoomLightSurfaceVariant = Color(0xFFF0F0F0)
-private val BoomLightSurfaceContainer = Color(0xFFEAEAEA)
-private val BoomLightOnSurface = Color(0xFF1A1A1A)
-private val BoomLightOnSurfaceVariant = Color(0xFF5C5C5C)
-private val BoomLightOutline = Color(0xFFD9D9D9)
+private val BoomLightSurfaceVariant = Color(0xFFF0F0EF)
+private val BoomLightOnSurface = Color(0xFF0F0F0F)
+private val BoomLightOnSurfaceVariant = Color.Black.copy(alpha = 0.64f)
+private val BoomLightOutline = Color.Black.copy(alpha = 0.14f)
+private val BoomLightOutlineVariant = Color.Black.copy(alpha = 0.08f)
+// Desktop's light theme renders semantic colors monochrome; a readable red
+// is kept here because Material error also drives text-field error states.
+private val BoomLightError = Color(0xFFBA1A1A)
 
 private val BoomDarkColorScheme = darkColorScheme(
-    primary = BoomAccent,
-    onPrimary = BoomOnAccent,
-    primaryContainer = BoomAccentContainer,
-    onPrimaryContainer = BoomOnAccentContainer,
-    secondary = BoomAccent,
-    onSecondary = BoomOnAccent,
-    secondaryContainer = BoomAccentContainer,
-    onSecondaryContainer = BoomOnAccentContainer,
-    tertiary = BoomAccent,
+    primary = BoomDarkAccent,
+    onPrimary = BoomDarkOnAccent,
+    primaryContainer = Color(0xFF5A5A5A), // --bubble-user
+    onPrimaryContainer = Color(0xFFF5F5F5), // --bubble-user-ink
+    secondary = BoomDarkAccent,
+    onSecondary = BoomDarkOnAccent,
+    secondaryContainer = BoomDarkSurfaceContainer,
+    onSecondaryContainer = BoomDarkOnSurface,
+    tertiary = BoomDarkAccent,
+    onTertiary = BoomDarkOnAccent,
+    tertiaryContainer = BoomDarkSurfaceContainer,
+    onTertiaryContainer = BoomDarkOnSurface,
     background = BoomDarkBackground,
     onBackground = BoomDarkOnSurface,
     surface = BoomDarkSurface,
     onSurface = BoomDarkOnSurface,
     surfaceVariant = BoomDarkSurfaceVariant,
     onSurfaceVariant = BoomDarkOnSurfaceVariant,
-    surfaceContainer = BoomDarkSurfaceContainer,
+    surfaceContainer = BoomDarkSurfaceVariant,
     surfaceContainerLow = BoomDarkSurface,
-    surfaceContainerHigh = BoomDarkSurfaceVariant,
+    surfaceContainerHigh = BoomDarkSurfaceContainer,
+    surfaceContainerHighest = BoomDarkSurfaceHighest,
     outline = BoomDarkOutline,
-    outlineVariant = BoomDarkSurfaceVariant,
+    outlineVariant = BoomDarkOutlineVariant,
+    error = BoomDarkError,
+    onError = Color.White,
 )
 
 private val BoomLightColorScheme = lightColorScheme(
-    primary = BoomAccent,
-    onPrimary = Color.White,
-    primaryContainer = BoomOnAccentContainer,
-    onPrimaryContainer = BoomOnAccent,
-    secondary = BoomAccent,
-    onSecondary = Color.White,
-    secondaryContainer = BoomOnAccentContainer,
-    onSecondaryContainer = BoomOnAccent,
-    tertiary = BoomAccent,
+    primary = BoomLightAccent,
+    onPrimary = BoomLightOnAccent,
+    primaryContainer = Color(0xFF1C1C1C), // --bubble-user (light)
+    onPrimaryContainer = Color(0xFFF5F5F5), // --bubble-user-ink
+    secondary = BoomLightAccent,
+    onSecondary = BoomLightOnAccent,
+    secondaryContainer = BoomLightSurfaceVariant,
+    onSecondaryContainer = BoomLightOnSurface,
+    tertiary = BoomLightAccent,
+    onTertiary = BoomLightOnAccent,
+    tertiaryContainer = BoomLightSurfaceVariant,
+    onTertiaryContainer = BoomLightOnSurface,
     background = BoomLightBackground,
     onBackground = BoomLightOnSurface,
     surface = BoomLightSurface,
     onSurface = BoomLightOnSurface,
     surfaceVariant = BoomLightSurfaceVariant,
     onSurfaceVariant = BoomLightOnSurfaceVariant,
-    surfaceContainer = BoomLightSurfaceContainer,
+    surfaceContainer = BoomLightSurfaceVariant,
     surfaceContainerLow = BoomLightSurface,
-    surfaceContainerHigh = BoomLightSurfaceVariant,
+    surfaceContainerHigh = BoomLightSurface,
+    surfaceContainerHighest = BoomLightSurfaceVariant,
     outline = BoomLightOutline,
-    outlineVariant = BoomLightSurfaceVariant,
+    outlineVariant = BoomLightOutlineVariant,
+    error = BoomLightError,
+    onError = Color.White,
 )
 
 // ---------------------------------------------------------------------------
