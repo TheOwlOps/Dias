@@ -1,9 +1,6 @@
 package com.theowlops.boom
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -19,6 +16,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,7 +25,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -40,6 +40,9 @@ import com.theowlops.boom.api.BoomApiClient
 import com.theowlops.boom.api.BoomApiService
 import com.theowlops.boom.data.DEFAULT_SERVER_URL
 import com.theowlops.boom.data.SettingsRepository
+import com.theowlops.boom.core.ui.motion.BoomEasing
+import com.theowlops.boom.core.ui.motion.BoomMotion
+import com.theowlops.boom.core.ui.motion.motionSpec
 import com.theowlops.boom.feature.chat.ChatScreen
 import com.theowlops.boom.feature.settings.SettingsScreen
 import com.theowlops.boom.feature.setup.SetupWizard
@@ -64,15 +67,13 @@ private enum class Destination(
     SETTINGS("settings", "Settings", Icons.Filled.Settings),
 }
 
-/** Duration of the tab-switch slide/fade, in milliseconds. */
-private const val TAB_SWITCH_DURATION_MS = 300
-
 /**
  * App root: dark Material3 theme + animated tab navigation between the chat
  * and settings destinations. Dependencies arrive via CompositionLocals
  * provided by [MainActivity].
  *
- * Tab switching slides horizontally with a fade (300ms, FastOutSlowInEasing):
+ * Tab switching slides horizontally with a fade (300ms panel token, desktop
+ * panel curve; snaps under reduced motion):
  * Chat -> Settings slides left, Settings -> Chat slides right. Both
  * destinations stay in the composition at all times, so per-tab state
  * (chat messages, scroll position, form input) is never lost when switching.
@@ -101,7 +102,7 @@ fun BoomApp() {
                 .collectAsStateWithLifecycle(initialValue = DEFAULT_SERVER_URL)
             Scaffold(
                 bottomBar = {
-                    NavigationBar {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                         Destination.entries.forEach { destination ->
                             val selected = current == destination.route
                             NavigationBarItem(
@@ -113,13 +114,22 @@ fun BoomApp() {
                                     }
                                 },
                                 icon = {
-                                    Icon(
-                                        imageVector = destination.icon,
-                                        contentDescription = destination.label,
-                                    )
+                                    // NavigationBarItem has no indicator slot in
+                                    // this Material3 version, so the animated
+                                    // pill is layered behind the icon and the
+                                    // built-in indicator is disabled below.
+                                    Box(contentAlignment = Alignment.Center) {
+                                        AnimatedTabIndicator(selected = selected)
+                                        Icon(
+                                            imageVector = destination.icon,
+                                            contentDescription = destination.label,
+                                        )
+                                    }
                                 },
                                 label = { Text(destination.label) },
-                                indicator = { AnimatedTabIndicator(selected = selected) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    indicatorColor = Color.Transparent,
+                                ),
                             )
                         }
                     }
@@ -139,23 +149,23 @@ fun BoomApp() {
 }
 
 /**
- * Animated indicator pill for [NavigationBarItem]: a Material3-sized pill
- * (64x32dp, secondaryContainer) that springs in with a slight overshoot and
- * fades out when the tab is deselected.
+ * Animated indicator pill behind the tab icon: a Material3-sized pill
+ * (64x32dp, secondaryContainer) that springs in with the desktop panel
+ * spring (critically damped — no overshoot/bounce) and fades out when
+ * the tab is deselected. Both specs collapse under reduced motion.
  */
 @Composable
 private fun AnimatedTabIndicator(selected: Boolean) {
     val scale by animateFloatAsState(
         targetValue = if (selected) 1f else 0.4f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium,
-        ),
+        animationSpec = motionSpec(BoomEasing.springPanel()),
         label = "tabIndicatorScale",
     )
     val alpha by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        animationSpec = motionSpec(
+            tween(durationMillis = BoomMotion.EnterSm, easing = BoomEasing.Standard),
+        ),
         label = "tabIndicatorAlpha",
     )
     Box(
@@ -192,9 +202,11 @@ private fun TabHost(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val widthPx = with(LocalDensity.current) { maxWidth.toPx() }
         val showingChat = current == Destination.CHAT.route
-        val slideSpec = tween<Float>(
-            durationMillis = TAB_SWITCH_DURATION_MS,
-            easing = FastOutSlowInEasing,
+        val slideSpec = motionSpec(
+            tween<Float>(
+                durationMillis = BoomMotion.Panel,
+                easing = BoomEasing.Panel,
+            ),
         )
 
         // Chat rests at x=0, parks fully off-screen to the left.
