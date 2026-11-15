@@ -132,7 +132,9 @@ object BoomHaptics {
 
     /** Warning buzz when an action fails. */
     fun error(haptics: HapticFeedback) {
-        haptics.performHapticFeedback(HapticFeedbackType.Reject)
+        // HapticFeedbackType.Reject does not exist in the Compose UI
+        // version this module resolves; LongPress is the closest signal.
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
     }
 }
 
