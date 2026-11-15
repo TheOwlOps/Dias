@@ -217,6 +217,25 @@ pub struct ChatRequest {
     /// Per-provider reasoning effort. `None` = provider default (nothing sent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<EffortLevel>,
+    /// Byte offset into the joined system text (system messages joined
+    /// with "\n\n", the way the Anthropic/Gemini converters render
+    /// them) at which the byte-stable region of the system prompt
+    /// ends. Everything before it is identical across a bot's turns;
+    /// everything after it is per-turn volatile content (memory, goal,
+    /// lessons, clock). Providers with explicit cache breakpoints
+    /// (Anthropic) split the system text there so the stable head can
+    /// be cached across turns even though the tail changes every
+    /// minute. `None` = the caller did not mark a boundary; providers
+    /// fall back to treating the whole system as one unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_cache_boundary: Option<usize>,
+    /// Routing hint for providers whose prompt cache is keyed partly
+    /// by an opaque caller key (OpenAI's `prompt_cache_key`): requests
+    /// sharing a long common prefix should carry the same key so they
+    /// land on the same cache. Only emitted by clients whose endpoint
+    /// is known to accept the field. `None` = send nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_key: Option<String>,
 }
 
 impl ChatRequest {
@@ -228,6 +247,8 @@ impl ChatRequest {
             temperature: None,
             tools: None,
             effort: None,
+            system_cache_boundary: None,
+            cache_key: None,
         }
     }
 }

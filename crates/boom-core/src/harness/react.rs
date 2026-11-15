@@ -1703,6 +1703,11 @@ impl ReActLoop {
         // one-line descriptions), so the model knows its full reach
         // while only core schemas are presented. The block is static
         // for the whole turn (later discoveries do not rewrite it).
+        //
+        // `sys_boundary` tracks where the system message's
+        // byte-stable region ends AFTER seating, for the prompt-cache
+        // boundary mark below.
+        let mut sys_boundary: Option<usize> = self.shared.config.tool_index_at;
         if self.shared.selector.is_none() {
             if let Some(index) = self.shared.deck.index_block(&self.shared.tool_schemas) {
                 match self.messages.last_mut() {
@@ -1734,6 +1739,10 @@ impl ReActLoop {
                                 seated.push_str(&index);
                                 seated.push_str(&last.content[at..]);
                                 last.content = seated;
+                                // The seated index is part of the
+                                // stable region: the boundary moves
+                                // past it ("\n\n" + index bytes).
+                                sys_boundary = Some(at + 2 + index.len());
                             }
                             None => {
                                 last.content.push_str("\n\n");
@@ -1742,6 +1751,27 @@ impl ReActLoop {
                         }
                     }
                     _ => self.messages.insert(0, Message::system(index)),
+                }
+            }
+        }
+        // Mark the prompt-cache boundary on the leading system
+        // message: everything before it is byte-identical across
+        // this bot's turns, everything after it is per-turn volatile
+        // content. The wiring adapter lifts the mark into the
+        // provider request; the Anthropic client splits its cache
+        // breakpoints there so the stable head survives the volatile
+        // tail's churn (a memory save, a goal step, the clock
+        // rolling over) instead of missing the whole system block.
+        // Only applied when the leading message is the composed
+        // system prompt this config describes (an index-only system
+        // inserted above keeps no mark) and the offset lands on a
+        // char boundary of its final content.
+        if let Some(first) = self.messages.first_mut() {
+            if first.role == "system" && first.cache_boundary.is_none() {
+                if let Some(b) = sys_boundary.filter(|&b| {
+                    b <= first.content.len() && first.content.is_char_boundary(b)
+                }) {
+                    first.cache_boundary = Some(b);
                 }
             }
         }
@@ -2210,6 +2240,7 @@ impl ReActLoop {
                 ),
                 tool_call_id: None,
                 images: Vec::new(),
+                cache_boundary: None,
             });
 
             // If the model streamed preamble text before deciding to

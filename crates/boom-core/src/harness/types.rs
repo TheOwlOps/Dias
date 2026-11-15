@@ -135,6 +135,16 @@ pub struct Message {
     /// Images attached to this message (vision input), if any.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub images: Vec<MessageImage>,
+    /// For the leading system message only: byte offset in `content`
+    /// where the prompt's byte-stable region ends (see
+    /// `compose_system_prompt` in the server and the ToolDeck seating
+    /// in the ReAct loop). The wiring adapter lifts it into
+    /// `providers::ChatRequest::system_cache_boundary` so the
+    /// Anthropic client can split its cache breakpoints there.
+    /// Never serialized — it is a property of this turn's assembly,
+    /// not of the conversation.
+    #[serde(skip)]
+    pub cache_boundary: Option<usize>,
 }
 
 /// One image attached to a message: raw base64 (no data: prefix).
@@ -146,13 +156,13 @@ pub struct MessageImage {
 
 impl Message {
     pub fn system(content: impl Into<String>) -> Self {
-        Self { role: "system".into(), content: content.into(), tool_calls: None, tool_call_id: None, images: Vec::new() }
+        Self { role: "system".into(), content: content.into(), tool_calls: None, tool_call_id: None, images: Vec::new(), cache_boundary: None }
     }
     pub fn user(content: impl Into<String>) -> Self {
-        Self { role: "user".into(), content: content.into(), tool_calls: None, tool_call_id: None, images: Vec::new() }
+        Self { role: "user".into(), content: content.into(), tool_calls: None, tool_call_id: None, images: Vec::new(), cache_boundary: None }
     }
     pub fn assistant(content: impl Into<String>) -> Self {
-        Self { role: "assistant".into(), content: content.into(), tool_calls: None, tool_call_id: None, images: Vec::new() }
+        Self { role: "assistant".into(), content: content.into(), tool_calls: None, tool_call_id: None, images: Vec::new(), cache_boundary: None }
     }
     pub fn tool(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
@@ -161,6 +171,7 @@ impl Message {
             tool_calls: None,
             tool_call_id: Some(tool_call_id.into()),
             images: Vec::new(),
+            cache_boundary: None,
         }
     }
 }

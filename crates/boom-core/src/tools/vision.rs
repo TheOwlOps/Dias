@@ -148,6 +148,7 @@ impl Tool for AnalyzeImage {
             content: question.to_string(),
             tool_calls: None,
             tool_call_id: None,
+            cache_boundary: None,
             images: vec![MessageImage {
                 mime: mime.to_string(),
                 data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),

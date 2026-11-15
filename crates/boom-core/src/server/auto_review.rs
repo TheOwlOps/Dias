@@ -370,6 +370,8 @@ impl Reviewer for ProductionReviewer {
             temperature: Some(0.0),
             tools: None,
             effort: None,
+            system_cache_boundary: None,
+            cache_key: None,
         };
         let resp = client
             .complete(&req)

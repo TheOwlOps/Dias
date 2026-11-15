@@ -211,6 +211,11 @@ pub struct ProviderLlmAdapter {
     /// Per-provider reasoning effort (Settings → Providers). `None` means
     /// the provider default — nothing is sent.
     effort: Option<providers::EffortLevel>,
+    /// Prompt-cache routing key placed on every request (OpenAI's
+    /// `prompt_cache_key`, gated client-side to endpoints known to
+    /// accept it). Scoped per bot so all of a bot's turns — which
+    /// share the same long stable prefix — route to the same cache.
+    cache_key: Option<String>,
 }
 
 /// One parsed provider stream payload. Two wire dialects exist:
@@ -340,11 +345,17 @@ impl ProviderLlmAdapter {
             client,
             model: model.into(),
             effort: None,
+            cache_key: None,
         }
     }
 
     pub fn with_effort(mut self, effort: Option<providers::EffortLevel>) -> Self {
         self.effort = effort;
+        self
+    }
+
+    pub fn with_cache_key(mut self, cache_key: Option<String>) -> Self {
+        self.cache_key = cache_key;
         self
     }
 
@@ -358,6 +369,16 @@ impl ProviderLlmAdapter {
         messages: &[htypes::Message],
         schemas: &[htypes::ToolSchema],
     ) -> providers::ChatRequest {
+        // The prompt-cache boundary rides on the leading system
+        // message (marked by the ReAct loop after ToolDeck seating,
+        // or by the chitchat builder from the composer's offset).
+        // The first system message starts at offset 0 of the joined
+        // system text, so its mark is already in joined-text
+        // coordinates.
+        let system_cache_boundary = messages
+            .iter()
+            .find(|m| m.role == "system")
+            .and_then(|m| m.cache_boundary);
         providers::ChatRequest {
             model: self.model.clone(),
             messages: messages.iter().map(to_provider_message).collect(),
@@ -369,6 +390,8 @@ impl ProviderLlmAdapter {
                 Some(schemas.iter().map(to_tool_spec).collect())
             },
             effort: self.effort,
+            system_cache_boundary,
+            cache_key: self.cache_key.clone(),
         }
     }
 }
@@ -917,7 +940,12 @@ impl WiredHarness {
         use htypes::Message;
         let mut messages = Vec::new();
         if let Some(sys) = &req.system_prompt {
-            messages.push(Message::system(sys.clone()));
+            let mut m = Message::system(sys.clone());
+            // Same prompt-cache boundary the ReAct path marks: the
+            // composed prompt's stable region ends at
+            // `tool_index_at` (the fast path seats no deck index).
+            m.cache_boundary = req.tool_index_at;
+            messages.push(m);
         }
         messages.push(Message::system(CHITCHAT_HONESTY_RULE.to_string()));
         // The prompt already contains recent history (history_block).
@@ -1021,8 +1049,17 @@ impl WiredHarness {
             active.client.default_model(),
         );
         let provider_id = active.provider_id.clone();
-        let adapter =
-            ProviderLlmAdapter::new(active.client, model.clone()).with_effort(active.effort);
+        let adapter = ProviderLlmAdapter::new(active.client, model.clone())
+            .with_effort(active.effort)
+            // Prompt-cache routing key: every turn of one bot shares
+            // the same long stable prefix, so a per-bot key routes
+            // them to the same provider cache (see
+            // `ChatRequest::cache_key`). The bot-less main chat gets
+            // its own key — its prefix is the shared base prompt.
+            .with_cache_key(Some(match req.bot_id.as_deref() {
+                Some(b) if !b.is_empty() => format!("boom-bot-{b}"),
+                _ => "boom-main".to_string(),
+            }));
         // Fast path: simple chitchat skips the ReAct loop entirely.
         // There is NO manual mode any more (Son removed the Chat /
         // Cowork composer toggle 2026-10-26): the bot reads the

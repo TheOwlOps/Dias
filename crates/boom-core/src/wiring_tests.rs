@@ -492,6 +492,7 @@ fn role_mapping_covers_all_harness_roles() {
             content: "c".into(),
             tool_calls: None,
             tool_call_id: None,
+            cache_boundary: None,
             images: Vec::new(),
         };
         let pm = to_provider_message(&m);
