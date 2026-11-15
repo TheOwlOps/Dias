@@ -1379,10 +1379,10 @@ fn abort_reason_plain(stop_reason: &str, vietnamese: bool) -> &'static str {
         ("early_exit:repeated_errors", false) => {
             "the same tool kept failing, so the turn was stopped early"
         }
-        // Loop guard stop reasons (DESIGN §9.3): the guard only
-        // starts producing these when P3 lands enforcement; the
-        // plain-language arms live here from the start so the
-        // reason format and its wording are one settled contract.
+        // Loop guard stop reasons (DESIGN §9.3): produced when
+        // the guard enforces a STOP in active mode (P3); the
+        // plain-language arms live here so the reason format and
+        // its wording are one settled contract.
         ("early_exit:loop_guard:dead_call", true) => {
             "bot lặp lại một thao tác cứ báo cùng một lỗi không tự khỏi được, nên lượt đã bị dừng sớm"
         }
@@ -2629,24 +2629,47 @@ impl ReActLoop {
                 }
             }
 
-            // --- loop guard evaluation (P1: detection + shadow) -------
+            // --- loop guard evaluation (P1 + P3) ----------------------
             // The batch just landed: streaks that crossed their
-            // soft thresholds become would-be NOTE decisions, a
-            // no-progress streak at the ceiling a would-be STOP.
-            // In shadow mode these are only written to
-            // `loop_guard/shadow.jsonl` — enforcement is P3, and
-            // the TurnController below still holds stopping
-            // authority in the meantime. Runs regardless of
-            // `smart_exit`: observing is not exiting.
+            // soft thresholds become NOTE decisions, a no-progress
+            // streak at the ceiling a STOP decision. In shadow mode
+            // these are only written to `loop_guard/shadow.jsonl`
+            // and the TurnController below still holds stopping
+            // authority. In active mode the decisions are enforced
+            // here: NOTE texts join the conversation as system
+            // notes (the same channel the plan gate and the draft
+            // nudge use), and a STOP — parked by a dispatch-time
+            // verdict in this batch, or the no-progress ceiling
+            // reached by it — ends the turn through the truthful-
+            // abort pass below, with `early_exit:loop_guard:<signal>`
+            // (DESIGN §9.3). Runs regardless of `smart_exit`:
+            // observing is not exiting.
             if self.shared.config.loop_guard_mode.is_on() {
                 let deliverable_digest_after = deliverable_last_write
                     .as_ref()
                     .map(|(path, content)| (path.clone(), loop_guard::digest(content)));
-                let events = lock_guard(&self.shared).evaluate_after_batch(
+                let evaluation = lock_guard(&self.shared).evaluate_after_batch(
                     &guard_bot_id(&self.shared),
                     deliverable_digest_after != deliverable_digest_before,
                 );
-                emit_guard_events(events);
+                emit_guard_events(evaluation.events);
+                if let Some(signal) = evaluation.stop {
+                    // Guard STOP: like the smart-exit stop below,
+                    // the last observation is only a placeholder —
+                    // the truthful-abort pass replaces it with the
+                    // explicit incomplete-task reply and flags the
+                    // turn unsuccessful.
+                    final_text = trace
+                        .last()
+                        .and_then(|s| s.observation.clone())
+                        .unwrap_or_default();
+                    stop_reason = format!("early_exit:loop_guard:{}", signal.as_str());
+                    broke = true;
+                    break;
+                }
+                for note in evaluation.notes {
+                    self.messages.push(Message::user(note));
+                }
             }
             // ----------------------------------------------------------
 
@@ -3055,21 +3078,44 @@ async fn execute_one_inner(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCal
         arguments: parsed.arguments.clone(),
         thought_signature: parsed.thought_signature.clone(),
     };
-    // Loop guard (P1, DESIGN §9.2): pre-run check-and-record on
-    // the shared dispatch path — every surface (chat, subagent,
+    // Loop guard (P1 + P3, DESIGN §9.2): pre-run check-and-record
+    // on the shared dispatch path — every surface (chat, subagent,
     // council worker, single-tool) flows through here. In shadow
     // mode this only records the call's fingerprint occurrence
     // and logs the ladder rungs a re-dispatched fingerprint has
-    // reached; it never blocks the call.
+    // reached; it never blocks the call. In active mode the
+    // verdict is enforced: a REFUSE / STOP rung means the call
+    // does NOT run — the model receives the guard's refusal as
+    // the call's observation (a STOP additionally ends the turn
+    // at the post-batch evaluation point, via the signal the
+    // guard parked). The refusal is produced here, before every
+    // other dispatch outcome, because the call never happened.
     if shared.config.loop_guard_mode.is_on() {
-        let events = lock_guard(shared).check_dispatch(
+        let check = lock_guard(shared).check_dispatch(
             &guard_bot_id(shared),
             &parsed.id,
             &parsed.name,
             &parsed.arguments,
             &crate::security::shield(),
         );
-        emit_guard_events(events);
+        emit_guard_events(check.events);
+        match check.verdict {
+            loop_guard::DispatchVerdict::Proceed => {}
+            loop_guard::DispatchVerdict::Refuse { signal } => {
+                return (
+                    call,
+                    loop_guard::refusal_text(signal, &parsed.name, false),
+                    true,
+                );
+            }
+            loop_guard::DispatchVerdict::Stop { signal } => {
+                return (
+                    call,
+                    loop_guard::refusal_text(signal, &parsed.name, true),
+                    true,
+                );
+            }
+        }
     }
     if let Some(args_error) = &parsed.args_error {
         guard_mark_dispatch_error(shared, &parsed.id);

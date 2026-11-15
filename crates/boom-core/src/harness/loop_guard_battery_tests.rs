@@ -60,6 +60,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
+use super::loop_guard::LoopGuardMode;
 use super::react::ReActLoop;
 use super::types::{
     AgentError, LlmClient, LlmResponse, Message, ParsedToolCall, ToolCall, ToolExecutor,
@@ -607,4 +608,356 @@ async fn battery_s7_budget6_dead_loop_stops_inside_budget() {
         "the STOP decision must land inside the budget of 6"
     );
     assert_eq!(turn_end_reason(&events), Some("max_turns"));
+}
+
+// ---------------------------------------------------------------------------
+// P3 addendum — enforcement scenarios (DESIGN §7.3)
+//
+// The seven scenarios above pin the guard's DECISIONS in shadow
+// mode and remain untouched: they are the fixed gate every later
+// change must keep green. The scenarios below pin what P3 adds —
+// in `active` mode the same decisions are ENFORCED:
+//
+// A1. Active dead loop (a real tool whose errors are classified
+//     Deterministic via the tool's own `error_kind` hint, DESIGN
+//     §9.1 source 2): after the NOTE the next dispatch is REFUSEd
+//     — the executor's run count proves the call never ran — and
+//     the one after ends the turn with
+//     `early_exit:loop_guard:dead_call`. The NOTE text must reach
+//     the model (the recording LLM saw it).
+// A2. Active same-answer loop: NOTE at the threshold, REFUSE on
+//     re-dispatch (executor count frozen), STOP ends the turn
+//     with `early_exit:loop_guard:same_answer`.
+// A3. Shadow control for A1 (identical script and results, mode
+//     shadow): the full ladder is LOGGED, every call still runs,
+//     and the turn ends on the model's own answer — shadow never
+//     blocks.
+// A4. Active alternating loop (distinct args each time, so no
+//     per-call signal can fire — the no-progress shape of
+//     scenario 2): the no-progress NOTE is injected, and the
+//     ceiling STOP ends the turn with
+//     `early_exit:loop_guard:no_progress`, with the legacy
+//     controller ON and provably not what stops it.
+// ---------------------------------------------------------------------------
+
+/// Scripted LLM that also records the message contents of every
+/// call, so a scenario can assert what the model actually saw
+/// (e.g. an injected NOTE).
+struct RecordingLlm {
+    script: Mutex<VecDeque<LlmResponse>>,
+    seen: Arc<Mutex<Vec<Vec<String>>>>,
+}
+
+impl RecordingLlm {
+    fn new(responses: Vec<LlmResponse>) -> (Arc<Self>, Arc<Mutex<Vec<Vec<String>>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        (
+            Arc::new(Self {
+                script: Mutex::new(responses.into()),
+                seen: seen.clone(),
+            }),
+            seen,
+        )
+    }
+}
+
+#[async_trait]
+impl LlmClient for RecordingLlm {
+    async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {
+        Ok(String::new())
+    }
+
+    async fn complete_with_tools(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolSchema],
+    ) -> Result<LlmResponse, AgentError> {
+        self.seen.lock().unwrap().push(
+            messages
+                .iter()
+                .map(|m| m.content.clone())
+                .collect::<Vec<_>>(),
+        );
+        self.script
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| AgentError::Llm("script exhausted".into()))
+    }
+}
+
+/// Queue executor that counts how many calls actually ran — the
+/// observable difference between a logged REFUSE (shadow) and an
+/// enforced one (active).
+struct CountingQueueTools {
+    queue: Mutex<VecDeque<ToolResult>>,
+    runs: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl CountingQueueTools {
+    fn new(results: Vec<ToolResult>) -> (Arc<Self>, Arc<std::sync::atomic::AtomicUsize>) {
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        (
+            Arc::new(Self {
+                queue: Mutex::new(results.into()),
+                runs: runs.clone(),
+            }),
+            runs,
+        )
+    }
+}
+
+#[async_trait]
+impl ToolExecutor for CountingQueueTools {
+    async fn execute(&self, call: &ToolCall) -> Result<ToolResult, AgentError> {
+        self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut result = self
+            .queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| ToolResult {
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                output: format!("ran {}", call.name),
+                is_error: false,
+            });
+        result.tool_call_id = call.id.clone();
+        result.name = call.name.clone();
+        Ok(result)
+    }
+}
+
+/// Run one scripted turn in an explicit guard mode, returning the
+/// result, the session's shadow events, how many calls the
+/// executor really ran, and everything the LLM was shown.
+async fn run_mode_turn(
+    tag: &str,
+    mode: LoopGuardMode,
+    max_turns: usize,
+    smart_exit: bool,
+    script: Vec<LlmResponse>,
+    results: Vec<ToolResult>,
+    schemas: Vec<ToolSchema>,
+) -> (TurnResult, Vec<Value>, usize, Vec<Vec<String>>) {
+    let session = unique_session(tag);
+    let (llm, seen) = RecordingLlm::new(script);
+    let (tools, runs) = CountingQueueTools::new(results);
+    let mut h = ReActLoop::new(
+        llm,
+        tools,
+        HarnessConfig {
+            max_turns,
+            smart_exit,
+            session_id: session.clone(),
+            loop_guard_mode: mode,
+            ..HarnessConfig::default()
+        },
+        schemas,
+    );
+    let result = h
+        .run_turn("battery scenario")
+        .await
+        .expect("scripted turn must not error");
+    let events = shadow_events(&session);
+    let ran = runs.load(std::sync::atomic::Ordering::SeqCst);
+    let seen = seen.lock().unwrap().clone();
+    (result, events, ran, seen)
+}
+
+fn saw_note(seen: &[Vec<String>], needle: &str) -> bool {
+    seen.iter().any(|call| {
+        call.iter()
+            .any(|content| content.contains("Loop warning") && content.contains(needle))
+    })
+}
+
+/// A1 (P3): active dead loop against a REAL tool. The tool's
+/// errors carry its own `error_kind: "deterministic"` hint, so
+/// the dead-call ladder climbs on source-2 labels: NOTE after
+/// the 2nd failure (budget-10 floor), REFUSE on the 3rd dispatch
+/// (the call must NOT run), STOP on the 4th — ending the turn.
+#[tokio::test]
+async fn battery_a1_active_dead_loop_refuses_then_stops_turn() {
+    let mut script: Vec<LlmResponse> = (0..8)
+        .map(|i| {
+            resp(
+                "",
+                vec![tc(&format!("d{i}"), "flaky_store", json!({"key": "k1"}))],
+            )
+        })
+        .collect();
+    script.push(resp("unreachable final answer", vec![]));
+    let results: Vec<ToolResult> = (0..8)
+        .map(|_| err(r#"{"error_kind":"deterministic","detail":"no such record"}"#))
+        .collect();
+    let (r, events, ran, seen) = run_mode_turn(
+        "a1",
+        LoopGuardMode::Active,
+        10,
+        false, // controller off, per battery hygiene (identical batches)
+        script,
+        results,
+        vec![schema("flaky_store")],
+    )
+    .await;
+    assert_eq!(
+        ran, 2,
+        "only the two pre-NOTE calls may run; REFUSE and STOP dispatches are blocked"
+    );
+    assert_eq!(r.steps.len(), 4, "two runs, one refusal, one stop-refusal");
+    assert!(!r.success, "a guard-stopped turn is not a success");
+    assert_eq!(r.stop_reason, "early_exit:loop_guard:dead_call");
+    assert!(has_decision(&events, "note", "dead_call"));
+    assert!(has_decision(&events, "refuse", "dead_call"));
+    assert!(has_decision(&events, "stop", "dead_call"));
+    assert_eq!(
+        turn_end_reason(&events),
+        Some("early_exit:loop_guard:dead_call")
+    );
+    assert!(
+        saw_note(&seen, "flaky_store"),
+        "the model must have been shown the NOTE naming the tool: {seen:?}"
+    );
+}
+
+/// A2 (P3): active same-answer loop. Identical successful results
+/// NOTE at the budget-10 threshold (3), the re-dispatch is
+/// REFUSEd without running, and the next ends the turn.
+#[tokio::test]
+async fn battery_a2_active_same_answer_loop_stops_turn() {
+    let mut script: Vec<LlmResponse> = (0..8)
+        .map(|i| {
+            resp(
+                "",
+                vec![tc(&format!("p{i}"), "poll_status", json!({"job": "j1"}))],
+            )
+        })
+        .collect();
+    script.push(resp("unreachable final answer", vec![]));
+    let results: Vec<ToolResult> = (0..8).map(|_| ok("status: pending")).collect();
+    let (r, events, ran, _seen) = run_mode_turn(
+        "a2",
+        LoopGuardMode::Active,
+        10,
+        false,
+        script,
+        results,
+        vec![schema("poll_status")],
+    )
+    .await;
+    assert_eq!(
+        ran, 3,
+        "three identical answers run (the third reaches the NOTE threshold); the rest are blocked"
+    );
+    assert_eq!(
+        r.steps.len(),
+        5,
+        "three runs, one refusal, one stop-refusal"
+    );
+    assert!(!r.success);
+    assert_eq!(r.stop_reason, "early_exit:loop_guard:same_answer");
+    assert!(has_decision(&events, "note", "same_answer"));
+    assert!(has_decision(&events, "refuse", "same_answer"));
+    assert!(has_decision(&events, "stop", "same_answer"));
+    assert_eq!(
+        turn_end_reason(&events),
+        Some("early_exit:loop_guard:same_answer")
+    );
+}
+
+/// A3 (P3): the A1 script in shadow mode — the control proving
+/// shadow still never blocks: the executor runs every call, the
+/// full ladder is only logged, and the turn ends on the model's
+/// own final answer.
+#[tokio::test]
+async fn battery_a3_shadow_control_logs_but_never_blocks() {
+    let mut script: Vec<LlmResponse> = (0..6)
+        .map(|i| {
+            resp(
+                "",
+                vec![tc(&format!("d{i}"), "flaky_store", json!({"key": "k1"}))],
+            )
+        })
+        .collect();
+    script.push(resp("the record store seems broken", vec![]));
+    let results: Vec<ToolResult> = (0..6)
+        .map(|_| err(r#"{"error_kind":"deterministic","detail":"no such record"}"#))
+        .collect();
+    let (r, events, ran, _seen) = run_mode_turn(
+        "a3",
+        LoopGuardMode::Shadow,
+        10,
+        false,
+        script,
+        results,
+        vec![schema("flaky_store")],
+    )
+    .await;
+    assert_eq!(ran, 6, "shadow mode must run every dispatched call");
+    assert!(r.success);
+    assert_eq!(r.stop_reason, "ok");
+    assert!(has_decision(&events, "note", "dead_call"));
+    assert!(
+        has_decision(&events, "refuse", "dead_call"),
+        "the REFUSE decision is logged in shadow — and only logged: {events:?}"
+    );
+    assert!(has_decision(&events, "stop", "dead_call"));
+    assert_eq!(turn_end_reason(&events), Some("ok"));
+}
+
+/// A4 (P3): the alternating loop of scenario 2 in active mode,
+/// with args varied per call so no per-call signal can fire —
+/// only no-progress sees it. NOTE at the soft threshold (streak
+/// 4 at budget 10), STOP at the ceiling (streak 5) ends the
+/// turn; the legacy controller stays ON and is not what stops
+/// it (scenario 2 proved it never fires on this shape).
+#[tokio::test]
+async fn battery_a4_active_alternating_loop_stops_on_no_progress() {
+    let mut script: Vec<LlmResponse> = (0..8)
+        .map(|i| {
+            if i % 2 == 0 {
+                resp("", vec![tc(&format!("a{i}"), "fetch_a", json!({"n": i}))])
+            } else {
+                resp("", vec![tc(&format!("b{i}"), "fetch_b", json!({"n": i}))])
+            }
+        })
+        .collect();
+    script.push(resp("unreachable final answer", vec![]));
+    let results: Vec<ToolResult> = (0..8)
+        .map(|i| {
+            if i % 2 == 0 {
+                ok("alpha report: the same contents every time")
+            } else {
+                ok("beta report: the same contents every time")
+            }
+        })
+        .collect();
+    let (r, events, ran, seen) = run_mode_turn(
+        "a4",
+        LoopGuardMode::Active,
+        10,
+        true, // controller ON: it must NOT be what ends this turn
+        script,
+        results,
+        vec![schema("fetch_a"), schema("fetch_b")],
+    )
+    .await;
+    assert_eq!(
+        ran, 7,
+        "seven real runs; the STOP lands after the 7th batch"
+    );
+    assert_eq!(r.steps.len(), 7);
+    assert!(!r.success);
+    assert_eq!(r.stop_reason, "early_exit:loop_guard:no_progress");
+    assert!(has_decision(&events, "note", "no_progress"));
+    assert!(has_decision(&events, "stop", "no_progress"));
+    assert_eq!(
+        turn_end_reason(&events),
+        Some("early_exit:loop_guard:no_progress")
+    );
+    assert!(
+        saw_note(&seen, "nothing new"),
+        "the model must have been shown the no-progress NOTE: {seen:?}"
+    );
 }

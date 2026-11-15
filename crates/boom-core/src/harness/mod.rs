@@ -57,9 +57,11 @@ pub struct HarnessConfig {
     /// resolves this from the persisted setting + the
     /// `BOOM_LOOP_GUARD` env override (DESIGN §9.5); the bare
     /// default is `shadow` — detect and log, never intervene.
-    /// Independent of `smart_exit`: in P1 the guard only observes,
-    /// and the `TurnController` keeps stopping authority even when
-    /// the guard is on.
+    /// `active` (P3) enforces the ladder — NOTE injected, REFUSE
+    /// blocks at dispatch, STOP ends the turn — but is only ever
+    /// reached through the persisted setting / env override, never
+    /// as a compiled default. Independent of `smart_exit`: in
+    /// shadow the `TurnController` keeps stopping authority.
     pub loop_guard_mode: loop_guard::LoopGuardMode,
     /// Fixed role prompt; replaces any environment-built system prompt.
     pub system_prompt: Option<String>,

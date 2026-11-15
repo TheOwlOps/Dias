@@ -1,5 +1,5 @@
 //! Anti-loop guard for the ReAct loop ("repeat guard") — P1:
-//! detection + shadow logging.
+//! detection + shadow logging; P3: enforcement behind the mode.
 //!
 //! Design: `boom-ts-bridges/repeat-guard/DESIGN.md` (Son,
 //! 2026-11-15). The original [`super::react::TurnController`] only
@@ -38,16 +38,23 @@
 //!   constants are the prior ratios and the safety floor/ceiling
 //!   in [`PRIORS`], each with its reason stated.
 //!
-//! P1 SCOPE (honest): the guard DETECTS and LOGS. In `shadow`
-//! mode — the default — every would-be NOTE / REFUSE / STOP is
-//! appended to `$BOOM_HOME/loop_guard/shadow.jsonl` and nothing
-//! is blocked; the old `TurnController` still holds stopping
-//! authority. `active` is accepted by the config plumbing but
-//! behaves exactly like `shadow` until P3 lands the enforcement;
-//! graduation additionally needs Son's approval of the shadow
-//! report (DESIGN §Lớp 4.3). The learning layer (stats store,
-//! EWMA baselines, adjustments log) is P4; the verification
-//! battery is P2.
+//! SCOPE (honest): the guard DETECTS and LOGS in every mode —
+//! every NOTE / REFUSE / STOP decision is appended to
+//! `$BOOM_HOME/loop_guard/shadow.jsonl`. In `shadow` mode — the
+//! default, and the mode this code ships with — nothing is
+//! blocked and the old `TurnController` still holds stopping
+//! authority. P3 adds ENFORCEMENT behind `active` only: a NOTE
+//! is injected into the conversation as a system note, a REFUSE
+//! blocks the repeated call at dispatch (it never runs; the
+//! model gets the refusal as the call's observation), and a STOP
+//! ends the turn through the existing truthful-abort path with
+//! `early_exit:loop_guard:<signal>` (DESIGN §9.3). Flipping the
+//! persisted default from `shadow` to `active` is the graduation
+//! act of DESIGN §Lớp 4.3 and needs Son's approval of the shadow
+//! report — it is a settings change, not a code change, and it
+//! has NOT been made. The learning layer (stats store, EWMA
+//! baselines, adjustments log) is P4; the verification battery
+//! is P2.
 //!
 //! State lives per turn in `Shared` behind a `Mutex` (DESIGN
 //! §9.2): dispatch is parallel (JoinSet) and cannot reach the
@@ -101,11 +108,18 @@ impl LoopGuardMode {
         }
     }
 
-    /// Whether the guard observes at all. In P1 `active` observes
-    /// and logs exactly like `shadow` (enforcement is P3), so this
-    /// is the only distinction the seams need.
+    /// Whether the guard observes at all (both `shadow` and
+    /// `active` observe and log; only `active` enforces).
     pub fn is_on(&self) -> bool {
         !matches!(self, Self::Off)
+    }
+
+    /// Whether decisions are enforced (P3): NOTE injected,
+    /// REFUSE blocks at dispatch, STOP ends the turn. `shadow`
+    /// never enforces — it is the graduation candidate's
+    /// observation mode, and the shipped default.
+    pub fn enforces(&self) -> bool {
+        matches!(self, Self::Active)
     }
 }
 
@@ -365,6 +379,108 @@ impl GuardSurface {
             Self::Chat => "chat",
             Self::Subagent => "subagent",
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Enforcement surface (P3): verdicts, evaluations, model-facing text
+// ---------------------------------------------------------------------------
+
+/// What the dispatch path must do with a call (DESIGN §3, Lớp 2).
+/// Computed by [`LoopGuard::check_dispatch`] atomically with the
+/// occurrence record. In `shadow` mode the verdict is always
+/// `Proceed` — the ladder rungs are logged, never enforced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchVerdict {
+    /// Run the call normally.
+    Proceed,
+    /// The fingerprint was NOTE'd and is being dispatched again:
+    /// do NOT run it; the model receives the refusal text as the
+    /// call's observation.
+    Refuse { signal: Signal },
+    /// The fingerprint was REFUSE'd and is being dispatched yet
+    /// again: do NOT run it, and end the turn after this batch
+    /// with `early_exit:loop_guard:<signal>`.
+    Stop { signal: Signal },
+}
+
+/// The result of the pre-run check-and-record: the shadow events
+/// to log plus the verdict the dispatch path must honour.
+pub struct DispatchCheck {
+    pub events: Vec<ShadowEvent>,
+    pub verdict: DispatchVerdict,
+}
+
+/// The result of the post-batch evaluation: the shadow events to
+/// log, the NOTE texts to inject into the conversation (active
+/// mode only — always empty in `shadow`), and the STOP to enforce
+/// after this batch (active mode only — always `None` in
+/// `shadow`).
+pub struct BatchEvaluation {
+    pub events: Vec<ShadowEvent>,
+    pub notes: Vec<String>,
+    pub stop: Option<Signal>,
+}
+
+/// One plain clause naming what a signal saw, shared by the NOTE
+/// and refusal texts so the model hears one consistent story.
+fn signal_phrase(signal: Signal) -> &'static str {
+    match signal {
+        Signal::DeadCall => "keeps failing the same unrecoverable way",
+        Signal::SameAnswer => "keeps returning the exact same result",
+        Signal::NoProgress => "is part of a stretch of steps that produced nothing new",
+    }
+}
+
+/// The NOTE text injected into the conversation in active mode
+/// (DESIGN §3, Lớp 2): the concrete evidence, then the ask —
+/// change approach, or say plainly where things are stuck. No
+/// argument values are ever quoted (fingerprints only, DESIGN
+/// §5); the tool name and the streak are the evidence.
+pub fn note_text(signal: Signal, tool: Option<&str>, streak: usize) -> String {
+    match signal {
+        Signal::DeadCall => format!(
+            "[System] Loop warning: the call to '{}' has failed {streak} times with the \
+             same kind of error, and retrying it unchanged will keep failing. Do not \
+             repeat the identical call — change the arguments or the approach, or tell \
+             the user plainly where you are stuck.",
+            tool.unwrap_or("the tool"),
+        ),
+        Signal::SameAnswer => format!(
+            "[System] Loop warning: the call to '{}' has returned the exact same result \
+             {streak} times in a row. Repeating it will not produce anything new — try \
+             a different call or a different approach, or finish with what you already \
+             have.",
+            tool.unwrap_or("the tool"),
+        ),
+        Signal::NoProgress => format!(
+            "[System] Loop warning: the last {streak} steps produced nothing new. \
+             Change strategy — a different tool, different arguments, or a different \
+             breakdown of the task — or tell the user plainly where you are stuck."
+        ),
+    }
+}
+
+/// The observation a blocked call returns in active mode: why it
+/// did not run, and what happens if the model insists. Shaped
+/// like the dispatch layer's other refusals (`Error: …`) so the
+/// model reads it as the call's outcome.
+pub fn refusal_text(signal: Signal, tool: &str, stop: bool) -> String {
+    if stop {
+        format!(
+            "Error: the anti-loop guard refused to run this call and is ending the \
+             turn: '{tool}' {} — it was repeated unchanged after a warning and a \
+             refusal. The call did not run.",
+            signal_phrase(signal),
+        )
+    } else {
+        format!(
+            "Error: the anti-loop guard refused to run this call: '{tool}' {} — it \
+             was already warned about and has been repeated unchanged. The call did \
+             not run. Change the arguments or use a different approach; repeating \
+             the identical call again will end the turn.",
+            signal_phrase(signal),
+        )
     }
 }
 
@@ -693,6 +809,11 @@ pub struct LoopGuard {
     no_progress_streak: usize,
     np_noted: bool,
     np_stop_logged: bool,
+    /// A STOP rung reached at dispatch time (active mode only):
+    /// the batch is already in flight, so the verdict refuses the
+    /// call and parks the signal here for the loop to enforce at
+    /// the post-batch evaluation point.
+    pending_stop: Option<Signal>,
     events_emitted: usize,
 }
 
@@ -714,6 +835,7 @@ impl LoopGuard {
             no_progress_streak: 0,
             np_noted: false,
             np_stop_logged: false,
+            pending_stop: None,
             events_emitted: 0,
         }
     }
@@ -739,6 +861,7 @@ impl LoopGuard {
         self.no_progress_streak = 0;
         self.np_noted = false;
         self.np_stop_logged = false;
+        self.pending_stop = None;
         self.events_emitted = 0;
     }
 
@@ -779,8 +902,13 @@ impl LoopGuard {
     /// so a duplicate inside the SAME parallel batch already
     /// counts as a repetition. Returns the shadow events for the
     /// REFUSE / STOP rungs when a previously NOTE'd fingerprint
-    /// is dispatched again (in P1 these are logged, never
-    /// enforced — the call always proceeds).
+    /// is dispatched again, plus the verdict (P3): in `shadow`
+    /// mode the verdict is always `Proceed` (the rungs are
+    /// logged, never enforced); in `active` mode a REFUSE rung
+    /// blocks the call, and a STOP rung blocks it and parks the
+    /// signal in `pending_stop` for the loop to enforce after
+    /// the batch. A blocked call gets no pending entry — it
+    /// never runs, so there is no result to record against it.
     pub fn check_dispatch(
         &mut self,
         bot_id: &str,
@@ -788,9 +916,12 @@ impl LoopGuard {
         tool: &str,
         args: &Value,
         shield: &SecretShield,
-    ) -> Vec<ShadowEvent> {
+    ) -> DispatchCheck {
         if !self.mode.is_on() {
-            return Vec::new();
+            return DispatchCheck {
+                events: Vec::new(),
+                verdict: DispatchVerdict::Proceed,
+            };
         }
         let fp = call_fingerprint(tool, args, shield);
         // Decide the ladder rung (if any) inside the borrow, then
@@ -821,12 +952,24 @@ impl LoopGuard {
                 }
             }
         }
-        self.pending
-            .entry(call_id.to_string())
-            .or_insert(PendingCall {
-                fp,
-                dispatch_error: None,
-            });
+        let verdict = match (self.mode.enforces(), ladder) {
+            (true, Some((DecisionKind::Refuse, signal, _, _))) => {
+                DispatchVerdict::Refuse { signal }
+            }
+            (true, Some((DecisionKind::Stop, signal, _, _))) => DispatchVerdict::Stop { signal },
+            _ => DispatchVerdict::Proceed,
+        };
+        if let DispatchVerdict::Stop { signal } = verdict {
+            self.pending_stop = Some(signal);
+        }
+        if matches!(verdict, DispatchVerdict::Proceed) {
+            self.pending
+                .entry(call_id.to_string())
+                .or_insert(PendingCall {
+                    fp,
+                    dispatch_error: None,
+                });
+        }
         let mut events = Vec::new();
         if let Some((kind, signal, occurrences, error)) = ladder {
             events.push(self.event(
@@ -841,7 +984,7 @@ impl LoopGuard {
                 error,
             ));
         }
-        events
+        DispatchCheck { events, verdict }
     }
 
     /// Attach the dispatch layer's own error label at the source
@@ -930,15 +1073,24 @@ impl LoopGuard {
         }
     }
 
-    /// Post-batch evaluation (DESIGN §7, P1): streaks that crossed
-    /// their soft threshold become would-be NOTE decisions; a
-    /// no-progress streak at the ceiling becomes a would-be STOP.
-    /// `extra_progress` carries the one progress source dispatch
-    /// cannot see — the turn's named deliverable changed content
-    /// in this batch (DESIGN §9.7).
-    pub fn evaluate_after_batch(&mut self, bot_id: &str, extra_progress: bool) -> Vec<ShadowEvent> {
+    /// Post-batch evaluation (DESIGN §7): streaks that crossed
+    /// their soft threshold become NOTE decisions; a no-progress
+    /// streak at the ceiling becomes a STOP decision. In `active`
+    /// mode the evaluation also carries the NOTE texts for the
+    /// loop to inject and the STOP to enforce — a STOP parked by
+    /// a dispatch-time verdict ([`Self::check_dispatch`]) first,
+    /// else the no-progress ceiling reached by this batch. In
+    /// `shadow` mode both stay empty: decisions are logged, the
+    /// turn is never touched. `extra_progress` carries the one
+    /// progress source dispatch cannot see — the turn's named
+    /// deliverable changed content in this batch (DESIGN §9.7).
+    pub fn evaluate_after_batch(&mut self, bot_id: &str, extra_progress: bool) -> BatchEvaluation {
         if !self.mode.is_on() {
-            return Vec::new();
+            return BatchEvaluation {
+                events: Vec::new(),
+                notes: Vec::new(),
+                stop: None,
+            };
         }
         if extra_progress {
             self.no_progress_streak = 0;
@@ -988,8 +1140,12 @@ impl LoopGuard {
         let np_note = !self.np_noted && self.no_progress_streak >= np_soft;
         let np_stop = !self.np_stop_logged && self.no_progress_streak >= np_ceiling;
 
-        // Second pass: apply ladder state + build events.
+        // Second pass: apply ladder state + build events. In
+        // active mode each NOTE also yields the text the loop
+        // injects into the conversation (P3); in shadow mode the
+        // decisions are only ever logged.
         let mut events = Vec::new();
+        let mut note_texts: Vec<String> = Vec::new();
         for (fp, signal, streak, threshold, result_fp, error) in notes {
             let tool = if let Some(state) = self.calls.get_mut(&fp) {
                 state.noted_signal = Some(signal);
@@ -997,6 +1153,9 @@ impl LoopGuard {
             } else {
                 continue;
             };
+            if self.mode.enforces() {
+                note_texts.push(note_text(signal, Some(&tool), streak));
+            }
             events.push(self.event(
                 bot_id,
                 DecisionKind::Note,
@@ -1011,6 +1170,9 @@ impl LoopGuard {
         }
         if np_note {
             self.np_noted = true;
+            if self.mode.enforces() {
+                note_texts.push(note_text(Signal::NoProgress, None, self.no_progress_streak));
+            }
             events.push(self.event(
                 bot_id,
                 DecisionKind::Note,
@@ -1037,7 +1199,24 @@ impl LoopGuard {
                 None,
             ));
         }
-        events
+        // The STOP to enforce (active mode only): a dispatch-time
+        // STOP parked by `check_dispatch` happened first, so it
+        // wins; the no-progress ceiling reached by this batch is
+        // the fallback. Shadow mode never surfaces either.
+        let stop = if self.mode.enforces() {
+            self.pending_stop.take().or(if np_stop {
+                Some(Signal::NoProgress)
+            } else {
+                None
+            })
+        } else {
+            None
+        };
+        BatchEvaluation {
+            events,
+            notes: note_texts,
+            stop,
+        }
     }
 
     /// End-of-turn reconciliation line (DESIGN §Lớp 4.1): emitted

@@ -18,6 +18,7 @@ fn guard(max_turns: usize) -> LoopGuard {
 
 fn dispatch(g: &mut LoopGuard, id: &str, tool: &str, args: Value) -> Vec<ShadowEvent> {
     g.check_dispatch("bot-a", id, tool, &args, &SecretShield::empty())
+        .events
 }
 
 /// A dispatch the dispatch layer itself refuses (unknown tool):
@@ -26,7 +27,7 @@ fn dead_dispatch(g: &mut LoopGuard, id: &str, tool: &str, args: Value) -> Vec<Sh
     let mut events = dispatch(g, id, tool, args);
     g.mark_dispatch_error(id, ErrorClass::Deterministic);
     g.record_result(id, "Error: Tool 'x' not found", true);
-    events.append(&mut g.evaluate_after_batch("bot-a", false));
+    events.append(&mut g.evaluate_after_batch("bot-a", false).events);
     events
 }
 
@@ -249,7 +250,7 @@ fn heuristic_only_errors_never_build_a_dead_call_signal() {
             json!({"path": "/missing"}),
         ));
         g.record_result(&id, "Error: file not found: /missing", true);
-        all.append(&mut g.evaluate_after_batch("bot-a", false));
+        all.append(&mut g.evaluate_after_batch("bot-a", false).events);
     }
     assert!(
         all.iter().all(|e| e.signal.as_deref() != Some("dead_call")),
@@ -272,7 +273,7 @@ fn transient_failures_then_success_stay_silent() {
             json!({"url": "https://x"}),
         ));
         g.record_result(id, obs, true);
-        all.append(&mut g.evaluate_after_batch("bot-a", false));
+        all.append(&mut g.evaluate_after_batch("bot-a", false).events);
     }
     all.append(&mut dispatch(
         &mut g,
@@ -281,7 +282,7 @@ fn transient_failures_then_success_stay_silent() {
         json!({"url": "https://x"}),
     ));
     g.record_result("c3", "the page content", false);
-    all.append(&mut g.evaluate_after_batch("bot-a", false));
+    all.append(&mut g.evaluate_after_batch("bot-a", false).events);
     assert!(all.is_empty(), "transient weather is not a loop: {all:?}");
     assert!(g.finish_turn("bot-a", "ok").is_empty());
 }
@@ -293,7 +294,7 @@ fn same_answer_notes_once_then_refuses_on_redispatch() {
     for id in ["c1", "c2"] {
         dispatch(&mut g, id, "poll_status", json!({"job": "j1"}));
         g.record_result(id, "status: running", false);
-        notes.append(&mut g.evaluate_after_batch("bot-a", false));
+        notes.append(&mut g.evaluate_after_batch("bot-a", false).events);
     }
     let note_signals = signals(&notes, "note");
     assert_eq!(
@@ -327,7 +328,7 @@ fn polling_with_changing_results_is_not_a_loop() {
             json!({"job": "j1"}),
         ));
         g.record_result(id, obs, false);
-        all.append(&mut g.evaluate_after_batch("bot-a", false));
+        all.append(&mut g.evaluate_after_batch("bot-a", false).events);
     }
     assert!(
         all.is_empty(),
@@ -351,7 +352,7 @@ fn alternating_loop_is_caught_by_no_progress() {
     ] {
         all.append(&mut dispatch(&mut g, id, tool, json!({"n": n})));
         g.record_result(id, obs, false);
-        all.append(&mut g.evaluate_after_batch("bot-a", false));
+        all.append(&mut g.evaluate_after_batch("bot-a", false).events);
     }
     assert!(
         all.iter()
@@ -372,7 +373,7 @@ fn image_results_never_count_as_same_answer() {
     for id in ["c1", "c2", "c3"] {
         all.append(&mut dispatch(&mut g, id, "screenshot", json!({})));
         g.record_result(id, r#"{"image_base64":"AAAABBBB","width":800}"#, false);
-        all.append(&mut g.evaluate_after_batch("bot-a", false));
+        all.append(&mut g.evaluate_after_batch("bot-a", false).events);
     }
     assert!(
         all.is_empty(),
@@ -388,7 +389,7 @@ fn off_mode_records_and_decides_nothing() {
         assert!(dispatch(&mut g, &id, "ghost", json!({})).is_empty());
         g.mark_dispatch_error(&id, ErrorClass::Deterministic);
         g.record_result(&id, "Error: Tool 'x' not found", true);
-        assert!(g.evaluate_after_batch("bot-a", false).is_empty());
+        assert!(g.evaluate_after_batch("bot-a", false).events.is_empty());
     }
     assert!(g.finish_turn("bot-a", "ok").is_empty());
 }
@@ -405,6 +406,126 @@ fn reset_clears_the_ladder() {
     // belonged to the previous turn.
     let ev = dispatch(&mut g, "c3", "ghost", args);
     assert!(ev.is_empty(), "ladder leaked across turns: {ev:?}");
+}
+
+// -- enforcement verdicts (P3) ------------------------------------------
+
+fn active_guard(max_turns: usize) -> LoopGuard {
+    LoopGuard::new(
+        LoopGuardMode::Active,
+        max_turns,
+        "sess-test",
+        GuardSurface::Chat,
+    )
+}
+
+fn dispatch_check(g: &mut LoopGuard, id: &str, tool: &str, args: Value) -> DispatchCheck {
+    g.check_dispatch("bot-a", id, tool, &args, &SecretShield::empty())
+}
+
+#[test]
+fn active_mode_refuses_then_stops_at_dispatch() {
+    let mut g = active_guard(6);
+    let args = json!({"path": "x"});
+    // Two dead dispatches climb to the NOTE (budget-6 floor = 2);
+    // every dispatch so far proceeds.
+    for id in ["c1", "c2"] {
+        let check = dispatch_check(&mut g, id, "ghost", args.clone());
+        assert_eq!(check.verdict, DispatchVerdict::Proceed);
+        g.mark_dispatch_error(id, ErrorClass::Deterministic);
+        g.record_result(id, "Error: Tool 'x' not found", true);
+    }
+    let evaluation = g.evaluate_after_batch("bot-a", false);
+    assert_eq!(
+        signals(&evaluation.events, "note"),
+        vec!["dead_call".to_string()]
+    );
+    // Active mode: the NOTE carries the text the loop injects.
+    assert_eq!(evaluation.notes.len(), 1);
+    assert!(
+        evaluation.notes[0].contains("ghost") && evaluation.notes[0].contains('2'),
+        "note must name the tool and the evidence: {:?}",
+        evaluation.notes
+    );
+    assert_eq!(evaluation.stop, None);
+    // Dispatched again after the NOTE: REFUSE — the call must
+    // not run (no pending entry is left for a result either).
+    let check = dispatch_check(&mut g, "c3", "ghost", args.clone());
+    assert_eq!(
+        check.verdict,
+        DispatchVerdict::Refuse {
+            signal: Signal::DeadCall
+        }
+    );
+    g.record_result("c3", "status: running", false); // no-op: nothing pending
+                                                     // Dispatched yet again: STOP — refused at dispatch, and the
+                                                     // signal is parked for the loop's post-batch enforcement.
+    let check = dispatch_check(&mut g, "c4", "ghost", args);
+    assert_eq!(
+        check.verdict,
+        DispatchVerdict::Stop {
+            signal: Signal::DeadCall
+        }
+    );
+    let evaluation = g.evaluate_after_batch("bot-a", false);
+    assert_eq!(evaluation.stop, Some(Signal::DeadCall));
+    // The parked stop is consumed exactly once.
+    assert_eq!(g.evaluate_after_batch("bot-a", false).stop, None);
+}
+
+#[test]
+fn shadow_mode_never_enforces_the_ladder() {
+    // The identical dead-loop sequence in shadow mode: every
+    // verdict is Proceed, the evaluation carries no note text
+    // and no stop — decisions exist only as shadow events.
+    let mut g = guard(6);
+    let args = json!({"path": "x"});
+    for id in ["c1", "c2", "c3", "c4"] {
+        let check = dispatch_check(&mut g, id, "ghost", args.clone());
+        assert_eq!(check.verdict, DispatchVerdict::Proceed);
+        g.mark_dispatch_error(id, ErrorClass::Deterministic);
+        g.record_result(id, "Error: Tool 'x' not found", true);
+        let evaluation = g.evaluate_after_batch("bot-a", false);
+        assert!(evaluation.notes.is_empty());
+        assert_eq!(evaluation.stop, None);
+    }
+}
+
+#[test]
+fn active_no_progress_stop_surfaces_at_the_ceiling() {
+    // Alternating calls, results never new (the state-machine
+    // shape of battery scenario 2): budget 6 → NOTE at streak 2
+    // (⌈6/3⌉), STOP at the ceiling 3 — surfaced by the post-batch
+    // evaluation, since no single fingerprint is at fault.
+    let mut g = active_guard(6);
+    let mut stop = None;
+    for (id, tool, n, obs) in [
+        ("c1", "read_a", 1, "alpha"),
+        ("c2", "read_b", 2, "beta"),
+        ("c3", "read_a", 3, "alpha"),
+        ("c4", "read_b", 4, "beta"),
+        ("c5", "read_a", 5, "alpha"),
+    ] {
+        dispatch_check(&mut g, id, tool, json!({"n": n}));
+        g.record_result(id, obs, false);
+        let evaluation = g.evaluate_after_batch("bot-a", false);
+        if id == "c4" {
+            assert_eq!(evaluation.notes.len(), 1, "NOTE at the soft threshold");
+            assert!(evaluation.notes[0].contains("nothing new"));
+        }
+        stop = evaluation.stop;
+    }
+    assert_eq!(stop, Some(Signal::NoProgress));
+}
+
+#[test]
+fn enforcement_texts_name_the_tool_and_never_args() {
+    let note = note_text(Signal::SameAnswer, Some("poll_status"), 3);
+    assert!(note.contains("poll_status") && note.contains('3'));
+    let refusal = refusal_text(Signal::DeadCall, "read_file", false);
+    assert!(refusal.contains("read_file") && refusal.contains("did not run"));
+    let stop = refusal_text(Signal::DeadCall, "read_file", true);
+    assert!(stop.contains("ending the turn"));
 }
 
 // -- mode resolution + shadow writer -----------------------------------
