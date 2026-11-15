@@ -1,12 +1,10 @@
 package com.theowlops.boom.core.ui.components
 
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -33,6 +31,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.theowlops.boom.R
+import com.theowlops.boom.core.ui.motion.BoomEasing
+import com.theowlops.boom.core.ui.motion.BoomMotion
+import com.theowlops.boom.core.ui.motion.isReducedMotion
+import com.theowlops.boom.core.ui.motion.motionSpec
+import com.theowlops.boom.core.ui.theme.BoomWorking
 
 /** Boomi's current status, reflected in how the avatar is presented. */
 enum class BoomiStatus {
@@ -47,8 +50,9 @@ enum class BoomiStatus {
  *
  * Status variants (all transitions are animated, never snapping):
  * - [BoomiStatus.IDLE]: plain avatar with a very subtle breathing scale loop.
- * - [BoomiStatus.THINKING]: gentle vertical bounce + a purple arc ring rotating
- *   around the avatar (desktop parity: "bot is working" bounce + purple ring).
+ * - [BoomiStatus.THINKING]: gentle vertical bounce + a working-color arc ring
+ *   rotating around the avatar (desktop parity: the --status-working purple
+ *   is a status color, not the accent — see [BoomWorking]).
  * - [BoomiStatus.ERROR]: eases into grayscale over 300ms.
  * - [BoomiStatus.SUCCESS]: accent ring that scales/fades in with a spring.
  */
@@ -60,12 +64,15 @@ fun BoomiAvatar(
 ) {
     val density = LocalDensity.current
     val primary = MaterialTheme.colorScheme.primary
+    val reduced = isReducedMotion()
 
     // ERROR: ease into grayscale instead of cutting to it instantly.
     val targetSaturation = if (status == BoomiStatus.ERROR) 0f else 1f
     val saturation by animateFloatAsState(
         targetValue = targetSaturation,
-        animationSpec = tween(durationMillis = 300),
+        animationSpec = motionSpec(
+            tween(durationMillis = BoomMotion.Panel, easing = BoomEasing.Standard),
+        ),
         label = "boomi-saturation",
     )
     val colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(saturation) })
@@ -86,21 +93,24 @@ fun BoomiAvatar(
     )
     val idleWeight by animateFloatAsState(
         targetValue = if (status == BoomiStatus.IDLE) 1f else 0f,
-        animationSpec = tween(durationMillis = 300),
+        animationSpec = motionSpec(
+            tween(durationMillis = BoomMotion.Panel, easing = BoomEasing.Standard),
+        ),
         label = "boomi-idle-weight",
     )
-    val breatheScale = 1f + (breathe - 1f) * idleWeight
+    // Reduced motion: the loops below still tick but are never applied.
+    val breatheScale = if (reduced) 1f else 1f + (breathe - 1f) * idleWeight
 
-    // THINKING: gentle vertical bounce (4dp, springy) + rotating purple ring.
+    // THINKING: gentle vertical bounce (4dp) + rotating working-color ring.
+    // (Was a spring() inside infiniteRepeatable — a SpringSpec is not a
+    // DurationBasedAnimationSpec, so this never compiled; a tween with
+    // the shared easing gives the same soft back-and-forth.)
     val bounceDistancePx = with(density) { 4.dp.toPx() }
     val bounce by loop.animateFloat(
         initialValue = 0f,
         targetValue = -bounceDistancePx,
         animationSpec = infiniteRepeatable(
-            animation = spring(
-                dampingRatio = 0.6f,
-                stiffness = Spring.StiffnessLow,
-            ),
+            animation = tween(durationMillis = 850, easing = BoomEasing.Standard),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "boomi-bounce",
@@ -116,17 +126,17 @@ fun BoomiAvatar(
     )
     val thinkingWeight by animateFloatAsState(
         targetValue = if (status == BoomiStatus.THINKING) 1f else 0f,
-        animationSpec = tween(durationMillis = 250),
+        animationSpec = motionSpec(
+            tween(durationMillis = BoomMotion.Enter, easing = BoomEasing.Standard),
+        ),
         label = "boomi-thinking-weight",
     )
 
-    // SUCCESS: accent ring scales/fades in with a spring instead of popping.
+    // SUCCESS: accent ring scales/fades in with the no-bounce panel spring
+    // instead of popping.
     val successWeight by animateFloatAsState(
         targetValue = if (status == BoomiStatus.SUCCESS) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = 0.7f,
-            stiffness = Spring.StiffnessMedium,
-        ),
+        animationSpec = motionSpec(BoomEasing.springPanel()),
         label = "boomi-success-weight",
     )
 
@@ -146,11 +156,11 @@ fun BoomiAvatar(
             )
             val ringSize = Size(ringDiameter, ringDiameter)
 
-            // THINKING: purple arc sweeping around the avatar.
+            // THINKING: working-color arc sweeping around the avatar.
             if (thinkingWeight > 0.01f) {
-                rotate(ringRotation) {
+                rotate(if (reduced) 0f else ringRotation) {
                     drawArc(
-                        color = primary.copy(alpha = thinkingWeight),
+                        color = BoomWorking.copy(alpha = thinkingWeight),
                         startAngle = -90f,
                         sweepAngle = 110f,
                         useCenter = false,
@@ -187,7 +197,7 @@ fun BoomiAvatar(
                 .graphicsLayer {
                     scaleX = breatheScale
                     scaleY = breatheScale
-                    translationY = bounce * thinkingWeight
+                    translationY = if (reduced) 0f else bounce * thinkingWeight
                 }
                 .clip(CircleShape),
             colorFilter = colorFilter,

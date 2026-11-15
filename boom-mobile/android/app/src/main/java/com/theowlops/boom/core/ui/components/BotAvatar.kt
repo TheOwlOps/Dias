@@ -1,6 +1,5 @@
 package com.theowlops.boom.core.ui.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -18,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
@@ -34,6 +34,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.theowlops.boom.core.ui.motion.BoomEasing
+import com.theowlops.boom.core.ui.motion.isReducedMotion
 import kotlin.math.abs
 
 /**
@@ -134,6 +136,10 @@ fun BotAvatar(
     val bodyColor = botAvatarBodyColor(botId, colorHex)
     val eyeColor = eyeColorForBody(bodyColor)
     val density = LocalDensity.current
+    // Reduced motion: render the avatar statically, like the desktop does.
+    // (The infinite transition below still ticks, but none of its values
+    // are applied when [effectiveAnimated] is false.)
+    val effectiveAnimated = animated && !isReducedMotion()
     val transition = rememberInfiniteTransition(label = "bot-avatar")
 
     // --- blink: eyes shut briefly every ~4.2s --------------------------------
@@ -155,31 +161,31 @@ fun BotAvatar(
 
     // --- per-variant idle motions ---------------------------------------------
     val breathe by transition.animateFloat(1f, 1.045f,
-        infiniteRepeatable(tween(3200, easing = FastOutSlowInEasing), RepeatMode.Reverse), "breathe")
+        infiniteRepeatable(tween(3200, easing = BoomEasing.Standard), RepeatMode.Reverse), "breathe")
     val rock by transition.animateFloat(-4f, 4f,
-        infiniteRepeatable(tween(3800, easing = FastOutSlowInEasing), RepeatMode.Reverse), "rock")
+        infiniteRepeatable(tween(3800, easing = BoomEasing.Standard), RepeatMode.Reverse), "rock")
     val wiggle by transition.animateFloat(-7f, 7f,
-        infiniteRepeatable(tween(1300, easing = FastOutSlowInEasing), RepeatMode.Reverse), "wiggle")
+        infiniteRepeatable(tween(1300, easing = BoomEasing.Standard), RepeatMode.Reverse), "wiggle")
     val jellyX by transition.animateFloat(1f, 1.07f,
-        infiniteRepeatable(tween(2800, easing = FastOutSlowInEasing), RepeatMode.Reverse), "jellyX")
+        infiniteRepeatable(tween(2800, easing = BoomEasing.Standard), RepeatMode.Reverse), "jellyX")
     val jellyY by transition.animateFloat(1f, 0.93f,
-        infiniteRepeatable(tween(2800, easing = FastOutSlowInEasing), RepeatMode.Reverse), "jellyY")
+        infiniteRepeatable(tween(2800, easing = BoomEasing.Standard), RepeatMode.Reverse), "jellyY")
     val bob by transition.animateFloat(0f, 1f,
-        infiniteRepeatable(tween(3000, easing = FastOutSlowInEasing), RepeatMode.Reverse), "bob")
+        infiniteRepeatable(tween(3000, easing = BoomEasing.Standard), RepeatMode.Reverse), "bob")
     val sway by transition.animateFloat(-1f, 1f,
-        infiniteRepeatable(tween(3400, easing = FastOutSlowInEasing), RepeatMode.Reverse), "sway")
+        infiniteRepeatable(tween(3400, easing = BoomEasing.Standard), RepeatMode.Reverse), "sway")
     val puff by transition.animateFloat(1f, 1.08f,
-        infiniteRepeatable(tween(4200, easing = FastOutSlowInEasing), RepeatMode.Reverse), "puff")
+        infiniteRepeatable(tween(4200, easing = BoomEasing.Standard), RepeatMode.Reverse), "puff")
     val nodRot by transition.animateFloat(-6f, 6f,
-        infiniteRepeatable(tween(3000, easing = FastOutSlowInEasing), RepeatMode.Reverse), "nodRot")
+        infiniteRepeatable(tween(3000, easing = BoomEasing.Standard), RepeatMode.Reverse), "nodRot")
     val nodDip by transition.animateFloat(0f, 1f,
-        infiniteRepeatable(tween(3000, easing = FastOutSlowInEasing), RepeatMode.Reverse), "nodDip")
+        infiniteRepeatable(tween(3000, easing = BoomEasing.Standard), RepeatMode.Reverse), "nodDip")
     // Thinking: eyes dart side to side.
     val dart by transition.animateFloat(-1f, 1f,
-        infiniteRepeatable(tween(650, easing = FastOutSlowInEasing), RepeatMode.Reverse), "dart")
+        infiniteRepeatable(tween(650, easing = BoomEasing.Standard), RepeatMode.Reverse), "dart")
     // Idle: slow eye drift — the avatar looks around on its own.
     val drift by transition.animateFloat(-1f, 1f,
-        infiniteRepeatable(tween(4600, easing = FastOutSlowInEasing), RepeatMode.Reverse), "drift")
+        infiniteRepeatable(tween(4600, easing = BoomEasing.Standard), RepeatMode.Reverse), "drift")
 
     // Resolve one transform from variant + status.
     var scaleX = 1f
@@ -187,7 +193,7 @@ fun BotAvatar(
     var rotation = 0f
     var transXDp = 0f
     var transYDp = 0f
-    if (animated) {
+    if (effectiveAnimated) {
         if (status == BotAvatarStatus.THINKING) {
             rotation = rock
         } else {
@@ -207,14 +213,17 @@ fun BotAvatar(
             }
         }
     }
-    val eyeDartDp = if (animated && status == BotAvatarStatus.THINKING) 4f * dart else 0f
-    val eyeDriftDp = if (animated && status == BotAvatarStatus.IDLE) 1.5f * drift else 0f
-    val eyeBlink = if (animated) blink else 1f
+    val eyeDartDp = if (effectiveAnimated && status == BotAvatarStatus.THINKING) 4f * dart else 0f
+    val eyeDriftDp = if (effectiveAnimated && status == BotAvatarStatus.IDLE) 1.5f * drift else 0f
+    val eyeBlink = if (effectiveAnimated) blink else 1f
 
     // Dp → px factors, computed once outside the draw scope.
     val transXPx = with(density) { transXDp.dp.toPx() }
     val transYPx = with(density) { transYDp.dp.toPx() }
     val eyeDartPx = with(density) { eyeDartDp.dp.toPx() } + with(density) { eyeDriftDp.dp.toPx() }
+    // Canvas diameter in px (the Dp parameter shadows DrawScope.size
+    // inside the Canvas block, so this must be computed out here).
+    val diameterPx = with(density) { size.toPx() }
 
     Box(
         modifier = modifier
@@ -230,7 +239,7 @@ fun BotAvatar(
             .semantics { contentDescription = "Bot avatar" },
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val r = size.minDimension / 2f
+            val r = diameterPx / 2f
             val c = center
 
             // Soft glow while thinking.
@@ -247,9 +256,22 @@ fun BotAvatar(
             fun px(x: Float) = c.x + (x - 32f) * u
             fun py(y: Float) = c.y + (y - 32f) * u
             fun Path.addBodyOval(cx: Float, cy: Float, rx: Float, ry: Float) =
-                addOval(Offset(px(cx) - rx * u, py(cy) - ry * u), Size(rx * 2f * u, ry * 2f * u))
+                addOval(
+                    Rect(
+                        offset = Offset(px(cx) - rx * u, py(cy) - ry * u),
+                        size = Size(rx * 2f * u, ry * 2f * u),
+                    ),
+                )
             fun Path.addBodyRoundRect(x: Float, y: Float, w: Float, h: Float, rad: Float) =
-                addRoundRect(RoundRect(Offset(px(x), py(y)), Size(w * u, h * u), CornerRadius(rad * u)))
+                addRoundRect(
+                    RoundRect(
+                        rect = Rect(
+                            offset = Offset(px(x), py(y)),
+                            size = Size(w * u, h * u),
+                        ),
+                        cornerRadius = CornerRadius(rad * u),
+                    ),
+                )
 
             // Body silhouette as ONE path (fill + gloss clip share it),
             // mirroring the desktop SHAPES.
@@ -380,7 +402,7 @@ fun BotAvatar(
             }
             for (i in 0..1) {
                 val o = Offset(px(eyes[i * 4]) + eyeDartPx, py(eyes[i * 4 + 2]))
-                withTransform({ scale(sx = 1f, sy = eyeBlink, pivot = o) }) {
+                withTransform({ scale(scaleX = 1f, scaleY = eyeBlink, pivot = o) }) {
                     drawOval(
                         color = eyeColor,
                         topLeft = o - Offset(eyes[i * 4 + 3] * u, eyes[i * 4 + 4] * u),
