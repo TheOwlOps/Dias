@@ -3,7 +3,7 @@
     <!-- Activity/window theme. The Compose UI itself is styled by
          com.theowlops.boom.core.ui.theme.BoomTheme; this XML theme only styles
          the window chrome (status/navigation bars) to match. Bar colors use
-         the desktop --bg token (#000000). -->
+         the desktop bg token (#000000). -->
     <style name="Theme.Boom" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:statusBarColor">#000000</item>
         <item name="android:navigationBarColor">#000000</item>
