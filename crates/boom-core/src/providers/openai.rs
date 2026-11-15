@@ -67,6 +67,28 @@ impl OpenAiClient {
         }
     }
 
+    /// Whether `prompt_cache_key` may be sent to this endpoint.
+    /// OpenAI's prompt cache routes on a hash of the prompt's first
+    /// ~256 tokens; a caller-supplied key is combined with that hash
+    /// to colocate requests sharing a long prefix (and on the newest
+    /// model families the key is required for the reliable matching
+    /// path). The field is only emitted for endpoints known to
+    /// accept it — the official OpenAI API and Azure OpenAI — because
+    /// this one client also serves arbitrary OpenAI-compatible
+    /// backends (Ollama, local gateways) that may reject unknown
+    /// fields.
+    fn accepts_cache_key(&self) -> bool {
+        let host = self
+            .base_url
+            .split("://")
+            .nth(1)
+            .unwrap_or(&self.base_url)
+            .split('/')
+            .next()
+            .unwrap_or("");
+        host == "api.openai.com" || host.ends_with(".openai.azure.com")
+    }
+
     /// Build the `/chat/completions` JSON body. `pub(crate)` so tests can
     /// assert on the exact wire format without network I/O.
     pub(crate) fn build_body(&self, req: &ChatRequest, model: &str, stream: bool) -> Value {
@@ -104,6 +126,11 @@ impl OpenAiClient {
         if stream {
             // Ask for the final usage block; without it streamed turns report 0 tokens.
             body["stream_options"] = serde_json::json!({"include_usage": true});
+        }
+        if self.accepts_cache_key() {
+            if let Some(key) = &req.cache_key {
+                body["prompt_cache_key"] = serde_json::json!(key);
+            }
         }
         if let Some(max_tokens) = req.max_tokens {
             body["max_tokens"] = Value::from(max_tokens);
@@ -497,6 +524,49 @@ mod tests {
         let tool = &body["tools"][0];
         assert_eq!(tool["type"], serde_json::json!("function"));
         assert_eq!(tool["function"]["name"], serde_json::json!("get_weather"));
+    }
+
+    #[test]
+    fn build_body_sends_prompt_cache_key_only_to_openai_endpoints() {
+        // Official endpoint + key set → the field rides.
+        let c = client();
+        let mut req = sample_request();
+        req.cache_key = Some("boom-bot-123".to_string());
+        let body = c.build_body(&req, "gpt-4o", false);
+        assert_eq!(
+            body["prompt_cache_key"],
+            serde_json::json!("boom-bot-123")
+        );
+        // Official endpoint, no key → nothing sent.
+        let body = c.build_body(&sample_request(), "gpt-4o", false);
+        assert!(body.get("prompt_cache_key").is_none());
+        // A non-OpenAI OpenAI-compatible endpoint (here: a local
+        // gateway kind) must NOT see the field even when a key is
+        // set — strict backends reject unknown fields.
+        let local = OpenAiClient::new(
+            "http://localhost:11434/v1",
+            None,
+            "llama3",
+            Duration::from_secs(120),
+            ProviderKind::Ollama,
+        )
+        .unwrap();
+        let body = local.build_body(&req, "llama3", false);
+        assert!(body.get("prompt_cache_key").is_none());
+        // Azure OpenAI hosts accept it too.
+        let azure = OpenAiClient::new(
+            "https://myres.openai.azure.com/openai/v1",
+            Some("k".to_string()),
+            "gpt-4o",
+            Duration::from_secs(120),
+            ProviderKind::Custom,
+        )
+        .unwrap();
+        let body = azure.build_body(&req, "gpt-4o", false);
+        assert_eq!(
+            body["prompt_cache_key"],
+            serde_json::json!("boom-bot-123")
+        );
     }
 
     #[test]
