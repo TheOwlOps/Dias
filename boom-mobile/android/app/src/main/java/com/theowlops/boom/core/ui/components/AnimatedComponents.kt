@@ -1,14 +1,11 @@
 package com.theowlops.boom.core.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -34,9 +31,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.theowlops.boom.core.ui.motion.BoomEasing
+import com.theowlops.boom.core.ui.motion.BoomMotion
+import com.theowlops.boom.core.ui.motion.isReducedMotion
+import com.theowlops.boom.core.ui.motion.motionSpec
 
 /**
  * Fade + trượt nhẹ lên 16dp khi [visible] = true.
+ *
+ * Specs come from the shared motion tokens ([BoomMotion.Enter] with the
+ * desktop easeOutQuint curve). Under reduced motion the slide collapses
+ * and only a plain fade remains.
  *
  * @param visible true để hiện với animation, false để ẩn.
  * @param delayMillis delay trước khi animation bắt đầu (dùng cho stagger).
@@ -49,25 +54,35 @@ fun FadeIn(
     delayMillis: Int = 0,
     content: @Composable () -> Unit
 ) {
+    val reduced = isReducedMotion()
     val slideOffsetPx = with(LocalDensity.current) { 16.dp.roundToPx() }
     val enterSpec = tween<Float>(
-        durationMillis = 250,
+        durationMillis = BoomMotion.Enter,
         delayMillis = delayMillis,
-        easing = FastOutSlowInEasing
+        easing = BoomEasing.Standard
     )
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = fadeIn(animationSpec = enterSpec) +
-            slideInVertically(
-                animationSpec = tween(
-                    durationMillis = 250,
-                    delayMillis = delayMillis,
-                    easing = FastOutSlowInEasing
-                ),
-                initialOffsetY = { slideOffsetPx }
-            ),
-        exit = fadeOut(animationSpec = tween(durationMillis = 200))
+        enter = if (reduced) {
+            fadeIn(animationSpec = tween(durationMillis = BoomMotion.EnterSm, delayMillis = delayMillis))
+        } else {
+            fadeIn(animationSpec = enterSpec) +
+                slideInVertically(
+                    animationSpec = tween(
+                        durationMillis = BoomMotion.Enter,
+                        delayMillis = delayMillis,
+                        easing = BoomEasing.Standard
+                    ),
+                    initialOffsetY = { slideOffsetPx }
+                )
+        },
+        exit = fadeOut(
+            animationSpec = tween(
+                durationMillis = BoomMotion.ExitSm,
+                easing = BoomEasing.Exit
+            )
+        )
     ) {
         content()
     }
@@ -85,7 +100,7 @@ fun StaggeredColumn(
     modifier: Modifier = Modifier,
     verticalArrangement: Arrangement.Vertical = Arrangement.Top,
     horizontalAlignment: Alignment.Horizontal = Alignment.Start,
-    staggerDelayMillis: Int = 60
+    staggerDelayMillis: Int = BoomMotion.StaggerStep
 ) {
     Column(
         modifier = modifier,
@@ -104,24 +119,34 @@ fun StaggeredColumn(
 }
 
 /**
- * Placeholder loading dạng shimmer: gradient xám chạy ngang vô hạn, chu kỳ 1200ms.
- * Dùng khi nội dung đang tải.
+ * Placeholder loading dạng shimmer: gradient xám chạy ngang vô hạn, chu kỳ
+ * [BoomMotion.Shimmer] ms. Dùng khi nội dung đang tải — thay cho spinner
+ * trần. Under reduced motion the sweep stops and the box renders as a
+ * static placeholder.
  */
 @Composable
 fun ShimmerBox(
     modifier: Modifier = Modifier
 ) {
+    val base = MaterialTheme.colorScheme.surfaceVariant
+    if (isReducedMotion()) {
+        Box(
+            modifier = modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(base.copy(alpha = 0.5f))
+        )
+        return
+    }
     val transition = rememberInfiniteTransition(label = "shimmer")
     val progress by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            animation = tween(durationMillis = BoomMotion.Shimmer, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "shimmerProgress"
     )
-    val base = MaterialTheme.colorScheme.surfaceVariant
     val shimmerColors = listOf(
         base.copy(alpha = 0.5f),
         base,
@@ -141,7 +166,8 @@ fun ShimmerBox(
 }
 
 /**
- * Card có animation thu nhỏ còn 0.97 khi nhấn, giữ ripple mặc định của Material3.
+ * Card có animation thu nhỏ còn 0.97 khi nhấn (spring không nảy —
+ * [BoomEasing.springPanel]), giữ ripple mặc định của Material3.
  */
 @Composable
 fun PressableCard(
@@ -154,10 +180,7 @@ fun PressableCard(
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        animationSpec = motionSpec(BoomEasing.springPanel()),
         label = "pressScale"
     )
     Card(
