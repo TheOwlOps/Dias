@@ -685,19 +685,6 @@ export async function apiGetGroupDms(groupId: string): Promise<BotDM[]> {
 }
 
 /**
- * List global DMs (`GET /api/bot-dms`) — the DM inbox for DMs where the
- * bots share no group. Oldest first.
- */
-export async function apiGetGlobalDms(): Promise<BotDM[]> {
-  const res = await fetch(`${API_BASE}/api/bot-dms`, await authedInit());
-  const body = await parseJsonBody(res, "GET /api/bot-dms");
-  if (!isRecord(body) || !Array.isArray(body.dms)) {
-    throw new Error("malformed response: GET /api/bot-dms");
-  }
-  return body.dms as BotDM[];
-}
-
-/**
  * Find `@name` mentions of group members in `text` (case-insensitive).
  * Returns the matched members in order of first mention, deduplicated.
  * Used for the typing indicator ("X is replying…").

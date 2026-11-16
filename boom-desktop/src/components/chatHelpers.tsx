@@ -6,11 +6,6 @@ export function uid(): string {
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-/** Split text into word chunks, keeping trailing whitespace per chunk. */
-export function splitWords(text: string): string[] {
-  return text.match(/\S+\s*/g) ?? [];
-}
-
 /**
  * Close the markdown constructs a mid-stream cut leaves open, so a
  * partial reply can go through the SAME markdown renderer as the
@@ -39,13 +34,6 @@ export function closePartialMarkdown(src: string): string {
   const loneStars = noCode.replace(/\*\*/g, "");
   if (count(loneStars, "*") % 2 === 1) out += "*";
   return out;
-}
-
-/** The first `wordsShown` word-chunks of `text`, markdown-closed. */
-export function partialMarkdown(text: string, wordsShown: number): string {
-  const chunks = splitWords(text);
-  if (wordsShown >= chunks.length) return closePartialMarkdown(text);
-  return closePartialMarkdown(chunks.slice(0, wordsShown).join(""));
 }
 
 /**

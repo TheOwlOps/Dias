@@ -482,28 +482,6 @@ export function clampMentionIndex(index: number, length: number): number {
   return Math.min(Math.max(index, 0), length - 1);
 }
 
-/**
- * Remove the FIRST occurrence of `@<member.name>` from `text`, using
- * the same boundaries as `tokenizeMentions`: the match is built by
- * `mentionRegex([member])`, so the member's full name is matched as
- * one longest unit (removing `Ala List` never clips it to `@Ala`) and
- * an `@` inside a word (e.g. an email) never counts. The separator
- * char captured before the `@` is kept, and at most one space right
- * after the removed mention is consumed so the sentence is not left
- * with a double space. No occurrence -> `text` unchanged.
- */
-export function removeMentionOccurrence(text: string, member: BotRef): string {
-  const re = mentionRegex([member]);
-  if (!re) return text;
-  const m = re.exec(text);
-  if (!m) return text;
-  const idx = m.index ?? 0;
-  const start = idx + m[1].length;
-  let end = idx + m[0].length;
-  if (text[end] === " ") end += 1;
-  return text.slice(0, start) + text.slice(end);
-}
-
 /* ------------------------------------------------------------------ */
 /* Mention autocomplete dropdown                                       */
 /* ------------------------------------------------------------------ */

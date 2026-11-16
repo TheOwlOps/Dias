@@ -51,13 +51,4 @@ export function notifyTaskComplete(title: string, body?: string): void {
   }
 }
 
-/** Ask for browser notification permission (call from a user gesture). */
-export function requestNotificationPermission(): void {
-  try {
-    if (typeof Notification !== "undefined" && Notification.permission === "default") {
-      void Notification.requestPermission();
-    }
-  } catch {
-    // Ignore.
-  }
-}
+

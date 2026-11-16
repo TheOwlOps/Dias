@@ -29,19 +29,6 @@ export function getZaloPersonalBridgeUrl(): string {
   return `http://127.0.0.1:${DEFAULT_PORT}`;
 }
 
-/** Persist a custom bridge URL (empty string clears the override). */
-export function setZaloPersonalBridgeUrl(url: string): void {
-  try {
-    if (url.trim()) {
-      window.localStorage.setItem(LS_KEY, url.trim().replace(/\/+$/, ""));
-    } else {
-      window.localStorage.removeItem(LS_KEY);
-    }
-  } catch {
-    // ignore — localStorage unavailable
-  }
-}
-
 export type ZaloPersonalBridgeStatus = "qr_pending" | "connected" | "error" | "starting";
 
 export interface ZaloPersonalStatus {
@@ -53,35 +40,6 @@ export interface ZaloPersonalStatus {
 async function fetchJson<T>(path: string): Promise<T> {
   const res = await fetch(`${getZaloPersonalBridgeUrl()}${path}`, {
     cache: "no-store",
-  });
-  if (!res.ok) {
-    throw new Error(`Bridge responded ${res.status}`);
-  }
-  return (await res.json()) as T;
-}
-
-/**
- * POST a JSON body to the bridge, authenticated with the bridge's per-boot
- * token.
- *
- * The Rust launcher captures the token from the bridge's stdout
- * (`BOOM_ZALO_BRIDGE_TOKEN=` line) and exposes it via the Tauri command
- * `zalo_bridge_token`; the bridge rejects POSTs without a matching
- * `X-Bridge-Token` header (401). `""` token (adopted bridge / not started
- * by the app) still sends the request — the bridge will 401 if it enforces
- * auth.
- */
-export async function postBridgeJson<T>(path: string, body: unknown): Promise<T> {
-  const { invoke } = await import("@tauri-apps/api/core");
-  const token = await invoke<string>("zalo_bridge_token").catch(() => "");
-  const res = await fetch(`${getZaloPersonalBridgeUrl()}${path}`, {
-    method: "POST",
-    cache: "no-store",
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { "X-Bridge-Token": token } : {}),
-    },
-    body: JSON.stringify(body),
   });
   if (!res.ok) {
     throw new Error(`Bridge responded ${res.status}`);

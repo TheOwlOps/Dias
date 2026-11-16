@@ -126,11 +126,6 @@ export const VENDOR_METHODS: ReadonlyArray<{
   { vendorId: "custom", methodIds: ["custom"] },
 ];
 
-/** Every provider id that is a non-primary method of some vendor. */
-export const METHOD_ONLY_IDS = new Set(
-  VENDOR_METHODS.flatMap((v) => v.methodIds.slice(1)),
-);
-
 /** Reverse map: method id → its vendor's primary id. */
 export const VENDOR_OF_METHOD: Record<string, string> = Object.fromEntries(
   VENDOR_METHODS.flatMap((v) => v.methodIds.map((id) => [id, v.vendorId])),

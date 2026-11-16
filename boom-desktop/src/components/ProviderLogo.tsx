@@ -105,18 +105,4 @@ export default function ProviderLogo({ providerId, className, colored, size = 16
   );
 }
 
-/** Provider display names for accessibility. */
-export const PROVIDER_LABELS: Record<string, string> = {
-  openai: 'OpenAI',
-  anthropic: 'Anthropic',
-  google: 'Google Gemini',
-  xai: 'xAI',
-  deepseek: 'DeepSeek',
-  mistral: 'Mistral AI',
-  ollama: 'Ollama',
-  custom: 'Custom provider',
-  antigravity: 'Antigravity',
-  'claude-oauth': 'Claude (OAuth)',
-  'codex-oauth': 'Codex (OAuth)',
-  'gemini-oauth': 'Gemini (OAuth)',
-};
+

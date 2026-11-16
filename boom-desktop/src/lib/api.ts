@@ -281,11 +281,6 @@ function parseErrors(v: unknown, field: string): Record<string, string> {
   return out;
 }
 
-function parseHealth(v: unknown): Health {
-  if (!isRecord(v)) throw new Error('malformed response: /api/health');
-  return { status: reqString(v.status, 'status'), version: reqString(v.version, 'version'), model: reqString(v.model, 'model') };
-}
-
 function parseSessions(v: unknown): Session[] {
   if (!isRecord(v) || !Array.isArray(v.sessions)) throw new Error('malformed response: /api/sessions');
   return v.sessions.map((s: unknown) => {
@@ -530,7 +525,6 @@ function parseChatReply(v: unknown): ChatReply {
   };
 }
 
-export function getHealth(): Promise<Health> { return getJson('/api/health', parseHealth); }
 export function listSessions(): Promise<Session[]> { return getJson('/api/sessions', parseSessions); }
 
 /* ------------------------------------------------------------------ */
@@ -1470,20 +1464,6 @@ export async function refreshAutoLocation(): Promise<UserLocationAutoState | nul
   }
 }
 
-export interface BoomMcpServerInfo {
-  available: boolean;
-  command: string | null;
-}
-
-/** Where the bundled boom-mcp sidecar lives (null in dev builds). */
-export async function getBoomMcpServer(): Promise<BoomMcpServerInfo> {
-  const res = await fetch(`${API_BASE}/api/mcp/boom-server`, {
-    headers: { ...(await apiAuthHeaders()) },
-  });
-  if (!res.ok) return { available: false, command: null };
-  return (await res.json()) as BoomMcpServerInfo;
-}
-
 export interface FacebookPersonalServerInfo {
   /** Absolute path of the bundled bridge binary (may not exist). */
   path: string | null;
@@ -1640,14 +1620,6 @@ export function refreshMcpServer(name: string): Promise<number> {
   return sendJson('POST', `/api/mcp/servers/${encodeURIComponent(name)}/refresh`, (v) => {
     if (!isRecord(v) || typeof v.tool_count !== 'number') throw new Error('malformed response: mcp refresh');
     return v.tool_count;
-  });
-}
-
-/** Streamed log lines for one MCP server (http transport; rejects on 404). */
-export function getMcpServerLog(name: string): Promise<string[]> {
-  return getJson(`/api/mcp/servers/${encodeURIComponent(name)}/log`, (v) => {
-    if (!isRecord(v) || !isStringArray(v.log)) throw new Error('malformed response: mcp server log');
-    return v.log;
   });
 }
 
@@ -2459,25 +2431,6 @@ export function saveProviderConfig(providerId: string, draft: ProviderConfigDraf
       model: draft.model,
       base_url: draft.baseUrl,
     });
-}
-
-export interface ProviderTestResult {
-  ok: boolean;
-  message: string | null;
-}
-
-function parseProviderTest(v: unknown): ProviderTestResult {
-  if (!isRecord(v)) throw new Error('malformed response: POST /api/providers/test');
-  if (typeof v.ok !== 'boolean') throw new Error('malformed response: POST /api/providers/test — ok must be a boolean');
-  return { ok: v.ok, message: typeof v.message === 'string' ? v.message : null };
-}
-
-/**
- * Test the currently saved config for `providerId`.
- * Call `saveProviderConfig()` first — the backend tests what it has stored.
- */
-export function testProviderConnection(providerId: string): Promise<ProviderTestResult> {
-  return sendJson('POST', '/api/providers/test', parseProviderTest, { provider_id: providerId });
 }
 
 /* ---------------- Provider-not-configured detection --------------------- */

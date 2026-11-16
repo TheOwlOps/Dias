@@ -99,10 +99,6 @@ export const BOT_AVATAR_FACES = [
 ] as const;
 export type BotAvatarFace = (typeof BOT_AVATAR_FACES)[number];
 
-/** Kept name for existing consumers: the stored shape keys. */
-export const BOT_AVATAR_VARIANTS = BOT_AVATAR_SHAPES;
-export type BotAvatarVariant = BotAvatarShape;
-
 /** The colour swatches: the original 12 (the engine's base
  *  palette, same order) plus the expansion pack's 24, appended so the
  *  hash-derived colour of an existing bot never shifts. */
@@ -119,7 +115,6 @@ export const BOT_AVATAR_COLORS = [
  *  any other emoji is treated as a chosen icon avatar. (🦉 was the
  *  original stock; 🤖 is what the backend assigns when a bot is
  *  created without an emoji — both mean "no emoji chosen".) */
-export const DEFAULT_BOT_EMOJI = "🦉";
 const STOCK_EMOJIS = new Set(["🦉", "🤖"]);
 
 /** Shape names from earlier avatar systems (disc icons and the
@@ -212,11 +207,6 @@ export function resolveAvatarLook(botId: string, override?: string | null): Avat
   return { shape: botShape(botId), face: botFace(botId), accessory: "none" };
 }
 
-/** Compat: just the shape half of the resolved look. */
-export function resolveAvatarVariant(botId: string, override?: string | null): BotAvatarVariant {
-  return resolveAvatarLook(botId, override).shape;
-}
-
 /** djb2 hash of the bot id. Deterministic per bot. */
 export function botHue(botId: string): number {
   let h = 5381;
@@ -253,9 +243,6 @@ export function botAccessory(seed: string): BotAvatarAccessory {
       BOT_AVATAR_ACCESSORIES.length
   ];
 }
-/** Compat alias (older callers asked for a single variant). */
-export const botVariant = botShape;
-
 /** The bot's colour: stored colour wins, else the hash picks one
  *  of the ORIGINAL 12 swatches (the modulo stays 12 on purpose —
  *  see HASH_SHAPE_POOL: the expansion colours are picker-only, so

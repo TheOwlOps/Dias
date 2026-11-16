@@ -265,17 +265,4 @@ export const COLORS: BotColor[] = [
   { id: 'saphir', hex: '#2456c8' }
 ]
 
-export const COLOR_BY_ID = new Map<string, BotColor>(COLORS.map((c) => [c.id, c]))
-export const DEFAULT_COLOR = 'encre'
 
-/** Melange deux couleurs hex. Sert a la brume de profondeur des particules. */
-export function mixHex(from: string, to: string, t: number): string {
-  const parse = (h: string) => {
-    const v = parseInt(h.slice(1), 16)
-    return [(v >> 16) & 255, (v >> 8) & 255, v & 255]
-  }
-  const a = parse(from)
-  const b = parse(to)
-  const c = a.map((x, i) => Math.round(x + (b[i]! - x) * t))
-  return `#${c.map((x) => x.toString(16).padStart(2, '0')).join('')}`
-}

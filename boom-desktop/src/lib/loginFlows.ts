@@ -96,10 +96,6 @@ export interface LoginChannelFlows {
   flows: LoginFlow[];
 }
 
-export interface LoginFlowsResponse {
-  channels: LoginChannelFlows[];
-}
-
 /* ---------------- Status / submit result types -------------------------- */
 
 export type LoginDisplay =
