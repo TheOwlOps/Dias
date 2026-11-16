@@ -23,10 +23,15 @@
 //! > small > base > tiny > any other `ggml-*.bin` (by file name).
 //!
 //! whisper.cpp consumes 16 kHz mono WAV. A non-WAV input is
-//! converted with ffmpeg (`$BOOM_FFMPEG_BIN` override, else PATH)
-//! into a scratch WAV first; without ffmpeg a non-WAV input is a
-//! tier error (the `auto` chain can still fall through to the
-//! provider tier). The transcript is read from the `-oj` JSON
+//! converted with ffmpeg into a scratch WAV first; without ffmpeg
+//! a non-WAV input is a tier error (the `auto` chain can still
+//! fall through to the provider tier). ffmpeg discovery:
+//! `$BOOM_FFMPEG_BIN` override, then PATH, then the places Boom's
+//! own stack puts one — `$BOOM_HOME/bin` (where Boom keeps its
+//! node runtime) and the browser sidecar's Playwright registry,
+//! whose ffmpeg build otherwise sits on the machine undiscovered,
+//! so a stock install with no system ffmpeg still converts. The
+//! transcript is read from the `-oj` JSON
 //! output (`transcription`/`segments` text + detected language),
 //! falling back to the plain `.txt` output. Empty or unparseable
 //! output is an error — a transcript is never invented.
@@ -206,12 +211,76 @@ pub fn missing_message() -> String {
 }
 
 /// The ffmpeg binary for the WAV conversion: env override, then
-/// PATH.
+/// PATH, then the fallback locations Boom's own stack uses
+/// (`ffmpeg_fallback_in`).
 fn discover_ffmpeg() -> Option<PathBuf> {
     if let Some(found) = env_override_path("BOOM_FFMPEG_BIN") {
         return found;
     }
-    find_on_path("ffmpeg")
+    if let Some(p) = find_on_path("ffmpeg") {
+        return Some(p);
+    }
+    ffmpeg_fallback_in(
+        &boom_home_dir(),
+        playwright_registry_root().as_deref(),
+        std::env::consts::OS,
+    )
+}
+
+/// Root of the Playwright browser registry the browser sidecar
+/// installs into (its ffmpeg build lives there too):
+/// `~/.cache/ms-playwright` (Linux), `~/Library/Caches/ms-playwright`
+/// (macOS), `%LOCALAPPDATA%\ms-playwright` (Windows).
+fn playwright_registry_root() -> Option<PathBuf> {
+    match std::env::consts::OS {
+        "windows" => {
+            std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("ms-playwright"))
+        }
+        "macos" => std::env::var_os("HOME").map(|h| {
+            PathBuf::from(h)
+                .join("Library")
+                .join("Caches")
+                .join("ms-playwright")
+        }),
+        _ => std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join(".cache").join("ms-playwright")),
+    }
+}
+
+/// Fallback ffmpeg locations, probed after PATH: Boom's own bin
+/// dir (`$BOOM_HOME/bin`) and the browser sidecar's Playwright
+/// registry (`ffmpeg-<build>/ffmpeg-<platform>`). Pure over its
+/// roots so tests drive it with temp dirs. Registry candidates
+/// sort by directory name descending so the newest build wins.
+fn ffmpeg_fallback_in(
+    boom_home: &Path,
+    registry_root: Option<&Path>,
+    os: &str,
+) -> Option<PathBuf> {
+    let (bin_name, registry_name) = match os {
+        "windows" => ("ffmpeg.exe", "ffmpeg-win64.exe"),
+        "macos" => ("ffmpeg", "ffmpeg-mac"),
+        _ => ("ffmpeg", "ffmpeg-linux"),
+    };
+    let in_bin = boom_home.join("bin").join(bin_name);
+    if in_bin.is_file() {
+        return Some(in_bin);
+    }
+    let root = registry_root?;
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().starts_with("ffmpeg-"))
+                .unwrap_or(false)
+        })
+        .collect();
+    dirs.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    dirs.into_iter()
+        .map(|d| d.join(registry_name))
+        .find(|p| p.is_file())
 }
 
 /// Run a subprocess with a timeout, capturing its output.
@@ -341,8 +410,10 @@ async fn transcribe_inner(
         let ffmpeg = discover_ffmpeg().ok_or_else(|| {
             ToolError::Other(format!(
                 "whisper.cpp needs 16 kHz mono WAV input and '{}' is not a .wav file, \
-                 but ffmpeg was not found on PATH to convert it (set BOOM_FFMPEG_BIN \
-                 or install ffmpeg); the provider STT tier does not need ffmpeg",
+                 but no ffmpeg was found to convert it (looked on PATH, in \
+                 $BOOM_HOME/bin and in the browser sidecar's Playwright registry; \
+                 set BOOM_FFMPEG_BIN or install ffmpeg); the provider STT tier \
+                 does not need ffmpeg",
                 audio_path.display()
             ))
         })?;

@@ -70,6 +70,16 @@ fn opt_field<'a>(body: &'a Value, name: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+/// Monotonic per-process sequence for staged clip names: two
+/// transcribe calls landing in the same millisecond must never
+/// share (and delete) each other's scratch file.
+static SCRATCH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn scratch_clip_name(ts_millis: u128, ext: &str) -> String {
+    let seq = SCRATCH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("transcribe-{ts_millis}-{}-{seq}.{ext}", std::process::id())
+}
+
 /// `GET /api/speech/status` → `{available, provider, reason,
 /// stt: {available, engine, reason}}`.
 pub async fn status(State(_state): State<AppState>) -> Json<Value> {
@@ -123,7 +133,7 @@ pub async fn transcribe(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let path = dir.join(format!("transcribe-{ts}.{ext}"));
+    let path = dir.join(scratch_clip_name(ts, ext));
     std::fs::write(&path, &bytes).map_err(|e| {
         ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -238,6 +248,15 @@ mod tests {
         let status = res.status();
         let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
         (status, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    #[test]
+    fn scratch_clip_names_are_unique_within_one_millisecond() {
+        let a = scratch_clip_name(42, "webm");
+        let b = scratch_clip_name(42, "webm");
+        assert_ne!(a, b);
+        assert!(a.starts_with("transcribe-42-"), "name: {a}");
+        assert!(a.ends_with(".webm"), "name: {a}");
     }
 
     #[tokio::test]

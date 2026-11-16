@@ -56,6 +56,41 @@ fn lang_hint_normalizes_for_whisper_cli() {
 }
 
 #[test]
+fn ffmpeg_fallback_prefers_boom_bin_then_newest_registry_build() {
+    let home = tempfile::tempdir().unwrap();
+    let registry = tempfile::tempdir().unwrap();
+    // Nothing anywhere → no fallback.
+    assert_eq!(
+        ffmpeg_fallback_in(home.path(), Some(registry.path()), "linux"),
+        None
+    );
+    assert_eq!(ffmpeg_fallback_in(home.path(), None, "linux"), None);
+    // Registry only: two builds → the newest directory name wins.
+    for build in ["ffmpeg-1011", "ffmpeg-1013"] {
+        let d = registry.path().join(build);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("ffmpeg-linux"), b"fake").unwrap();
+    }
+    assert_eq!(
+        ffmpeg_fallback_in(home.path(), Some(registry.path()), "linux"),
+        Some(registry.path().join("ffmpeg-1013").join("ffmpeg-linux"))
+    );
+    // Boom's own bin dir beats the registry.
+    let bin = home.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("ffmpeg"), b"fake").unwrap();
+    assert_eq!(
+        ffmpeg_fallback_in(home.path(), Some(registry.path()), "linux"),
+        Some(bin.join("ffmpeg"))
+    );
+    // Windows names are different files: nothing matches there.
+    assert_eq!(
+        ffmpeg_fallback_in(home.path(), Some(registry.path()), "windows"),
+        None
+    );
+}
+
+#[test]
 fn model_rank_orders_the_tiers() {
     assert!(model_rank("ggml-large-v3-turbo.bin") < model_rank("ggml-large-v3.bin"));
     assert!(model_rank("ggml-large-v3.bin") < model_rank("ggml-medium.bin"));
