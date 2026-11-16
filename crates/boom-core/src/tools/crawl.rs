@@ -1,5 +1,4 @@
-//! `web_map` + `web_crawl` — Firecrawl-style site discovery and
-//! crawling, written natively for Boom.
+//! `web_map` + `web_crawl` — native site discovery and crawling.
 //!
 //! `web_map` discovers a site's URLs from its sitemap(s), the links
 //! on its entry page, and a shallow one-level walk over the entry
@@ -613,8 +612,8 @@ impl Tool for WebCrawl {
 /// that blocks the turn stays small enough to finish inside it.
 const SYNC_MAX_PAGES: usize = 50;
 const SYNC_MAX_DEPTH: usize = 3;
-/// Background bounds: the Firecrawl-gap fix — an async crawl may
-/// roam a whole docs site, still hard-capped.
+/// Background bounds: an async crawl may roam a whole docs
+/// site, still hard-capped.
 const BG_MAX_PAGES: usize = 500;
 const BG_MAX_DEPTH: usize = 5;
 

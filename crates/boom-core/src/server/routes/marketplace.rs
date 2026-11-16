@@ -20,7 +20,7 @@ use super::super::{
 use crate::server::split_marketplace_id;
 
 // ---------------------------------------------------------------------------
-// Category mapping (ported from agent/src/marketplace.py keyword rules).
+// Category mapping: keyword rules over the entry's text.
 // ---------------------------------------------------------------------------
 
 const CATEGORY_RULES: &[(&str, &[&str])] = &[

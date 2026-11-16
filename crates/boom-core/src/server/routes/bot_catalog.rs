@@ -1,5 +1,4 @@
-//! Community bot catalog (Marketplace Đường A, DESIGN
-//! `boom-ts-bridges/marketplace-open/DESIGN.md` §8): the app-side
+//! Community bot catalog (Marketplace): the app-side
 //! consumer for the `bots.json` index + `packages/` files served
 //! from the first-party `TheOwlOps/BoomMarketplace` repo — the same
 //! raw-GitHub, last-good-cache pattern the MCP catalog and the

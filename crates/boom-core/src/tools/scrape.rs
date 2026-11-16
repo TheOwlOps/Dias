@@ -1,5 +1,5 @@
-//! `web_scrape` — Firecrawl-style single/batch URL scraping, written
-//! natively for Boom: fetch a page and convert it to clean Markdown
+//! `web_scrape` — native single/batch URL scraping: fetch a page
+//! and convert it to clean Markdown
 //! (headings, links, lists, code blocks, tables), plain text, and/or
 //! a link list. Includes a small DOM-lite parser and an HTML→Markdown
 //! renderer — no external scraping service, no API key.

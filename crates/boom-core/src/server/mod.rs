@@ -1,6 +1,6 @@
 //! Axum HTTP server: router construction, CORS, and `serve()`.
 //!
-//! Route inventory (ported from `gateway/api.py`):
+//! Route inventory:
 //!
 //! ```text
 //! GET    /api/health  /api/version  /api/updates/check  /api/logs

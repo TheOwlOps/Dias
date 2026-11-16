@@ -1,4 +1,4 @@
-//! Ready-made bot templates (Grok-style starter pack).
+//! Ready-made bot templates: a starter pack of focused bots.
 //!
 //! `GET /api/bot-templates` → `{templates, count}`. Each template is a
 //! complete bot recipe: name, Vietnamese description + system prompt,

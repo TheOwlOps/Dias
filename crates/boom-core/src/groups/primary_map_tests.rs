@@ -1,4 +1,4 @@
-//! Role-map store tests (Primary Bot design §7-P2): watermark
+//! Role-map store tests: watermark
 //! counting semantics (exactly-once for in-turn and late outcomes),
 //! window pruning, per-primary isolation of the file, note writes,
 //! and the roster-line rendering. Path-parameterised throughout —

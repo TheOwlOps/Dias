@@ -96,8 +96,8 @@ pub enum ToolError {
 
 /// On Windows, a console process spawned from the GUI app gets its
 /// own black console window — the browser sidecar's node.exe sat on
-/// the user's screen as an empty black rectangle (Son's report,
-/// 2026-10-23). CREATE_NO_WINDOW keeps every helper process headless.
+/// the user's screen as an empty black rectangle.
+/// CREATE_NO_WINDOW keeps every helper process headless.
 /// No-op on other platforms.
 pub(crate) fn hide_console_window(cmd: &mut tokio::process::Command) {
     #[cfg(windows)]
@@ -253,7 +253,7 @@ impl ToolRegistry {
         reg.register("system", system::DateNow);
         reg.register("system", system::UuidNew);
         reg.register("system", system::MachineInfo);
-        // The bot reads its OWN usage (Grok Bot parity, Q1): identity
+        // The bot reads its OWN usage: identity
         // comes from the turn context, never from a tool argument.
         reg.register("system", usage::MyUsage);
         // Shared workspace (multi-agent groups)
@@ -264,7 +264,7 @@ impl ToolRegistry {
         // Primary Bot role map: the designated primary's note writer
         // (executor refuses every non-primary caller server-side).
         reg.register("dm", primary_note::PrimaryNote);
-        // Bots creating new focused teammate bots (Grok Bot parity)
+        // Bots creating new focused teammate bots
         reg.register("bots", bot_admin::CreateBot);
         // Subagent delegation: fresh isolated turn for substantial subtasks.
         // Real execution is intercepted by the ReAct loop; the registry copy

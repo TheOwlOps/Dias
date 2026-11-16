@@ -1,4 +1,4 @@
-//! Async bot-to-bot DMs inside a group (Grok Bot style).
+//! Async bot-to-bot DMs inside a group.
 //!
 //! ## Why DMs (not just handoffs)
 //!
@@ -121,7 +121,7 @@ impl DmStatus {
 ///
 /// `group_id` is `Some` when the DM was initiated inside a group both bots
 /// belong to — the handoff is then logged to that group's transcript
-/// (visible by design, per xAI). `None` for global DMs (the bots share no
+/// (visible by design). `None` for global DMs (the bots share no
 /// group): those surface only in the DM inbox, not in any transcript.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BotDM {

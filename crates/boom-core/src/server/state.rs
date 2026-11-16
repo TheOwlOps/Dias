@@ -107,8 +107,8 @@ pub struct TurnRequest {
     /// per-bot usage attribution. `None` for the user's main chat.
     pub bot_id: Option<String>,
     /// Force the full agent loop even when the prompt looks like
-    /// chitchat. Set by the 1:1 routes for the Primary Bot's turns
-    /// (design §10.2-S4, Son's decision): the chitchat fast path has
+    /// chitchat. Set by the 1:1 routes for the Primary Bot's turns:
+    /// the chitchat fast path has
     /// no tools, so a delegation-shaped greeting ("ask the team
     /// about X") classified as chitchat would leave the primary
     /// unable to call `dm_bot` that turn. `false` everywhere else —
@@ -394,7 +394,7 @@ pub struct Bot {
     pub is_active: bool,
 }
 
-/// Avatar shapes of the grokbot-web avatar system, in the same
+/// Avatar shapes of the built-in avatar system, in the same
 /// order the frontend uses, followed by legacy shape names from
 /// earlier avatar systems. Legacy names stay accepted so bots
 /// created before this system keep validating; the frontend maps
@@ -402,8 +402,8 @@ pub struct Bot {
 pub const AVATAR_VARIANTS: &[&str] = &[
     "blob", "pebble", "squircle", "tablet", "capsule",
     "cylinder", "hex", "dome", "arch",
-    // Bloub expansion pack v0.2 silhouettes (frontend keys; the
-    // renderer maps them onto bloub's etoile/carre/diamant/…).
+    // Expansion-pack silhouettes (frontend keys; the renderer
+    // maps them onto the avatar engine's etoile/carre/diamant/…).
     // Chosen to never collide with a legacy name below, so a
     // stored variant keeps rendering the shape it was saved with.
     "nova", "square", "diamond", "pentagon", "octagon", "heart",
@@ -414,19 +414,19 @@ pub const AVATAR_VARIANTS: &[&str] = &[
     "teardrop", "leaf",
 ];
 
-/// Avatar faces (eye expressions) of the grokbot-web avatar system,
+/// Avatar faces (eye expressions) of the built-in avatar system,
 /// in the same order the frontend uses. A variant is stored as
 /// `<shape>` or `<shape>.<face>`.
 pub const AVATAR_FACES: &[&str] = &[
     "neutral", "attentive", "surprised", "excited", "happy", "laughing",
     "angry", "sad", "scared", "suspicious", "confused", "curious",
     "proud", "shy", "unimpressed", "sleepy", "playful", "celebrate",
-    // Bloub expansion pack v0.2 expressions (amoureux/bahi/furieux/…).
+    // Expansion-pack expressions (amoureux/bahi/furieux/…).
     "inlove", "amazed", "furious", "disgusted", "sly", "dreamy",
     "sick", "panicked", "zen", "dazzled", "mocking", "determined",
 ];
 
-/// Avatar accessories (Rogue port, 2026-11-14), in the same order
+/// Avatar accessories, in the same order
 /// the frontend uses. A variant may carry one as a third segment:
 /// `<shape>.<face>.<accessory>`. Variants stored before accessories
 /// existed have no third segment and render bare — nothing rewrites
@@ -938,7 +938,7 @@ pub trait Storage: Send + Sync {
             })
             .count() as i64
     }
-    /// Admin kill switch: "Messaging Between Bots" (xAI Grok Bot parity).
+    /// Admin kill switch: "Messaging Between Bots".
     ///
     /// Default ON. When OFF, the `dm_bot` tool is disabled and bots cannot
     /// DM each other. Backed by the `settings.messaging_between_bots` kv
@@ -2044,7 +2044,7 @@ mod tests {
             normalize_avatar_variant(Some("squircle.attentive")),
             Ok(Some("squircle.attentive".to_string()))
         );
-        // The Rogue-port third segment: every catalogue accessory.
+        // The accessory third segment: every catalogue accessory.
         for acc in AVATAR_ACCESSORIES {
             let v = format!("blob.neutral.{acc}");
             assert_eq!(

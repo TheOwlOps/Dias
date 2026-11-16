@@ -1,5 +1,5 @@
-//! Challenge → owner-help wait (CAPTCHA Direction 1, Son's choice
-//! 2026-11-14): when a bot's real browser hits a human check during
+//! Challenge → owner-help wait: when a bot's real browser hits
+//! a human check during
 //! `web_fetch` / `web_scrape`, the tool layer itself raises the
 //! bot's help flag — the same `help_set` the `browser_request_help`
 //! tool uses — parks the calling operation, and waits for the owner

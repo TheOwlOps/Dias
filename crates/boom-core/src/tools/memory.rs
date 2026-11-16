@@ -1,5 +1,5 @@
-//! Per-bot long-term memory — the Claude/Grok-Bot-style "the bot
-//! remembers you across sessions" feature.
+//! Per-bot long-term memory — the bot remembers the user
+//! across sessions.
 //!
 //! Facts live at `$BOOM_HOME/bot_memory.json`:
 //! `{ "<bot_id>": [ {id, text, created_at}, ... ] }`. Bots save facts

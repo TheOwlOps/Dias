@@ -83,7 +83,7 @@ fn turn_error(e: TurnError) -> ApiError {
     }
 }
 
-/// Group size limits (Grok Bot parity: a group holds 2–6 Bots).
+/// Group size limits: a group holds 2–6 Bots.
 pub const GROUP_MIN_BOTS: usize = 2;
 pub const GROUP_MAX_BOTS: usize = 6;
 
@@ -1012,9 +1012,9 @@ const DM_RESULTS_WINDOW_SECS: i64 = 24 * 60 * 60;
 /// waiting (caller drop, boundary race) has the same shape: the
 /// result exists (the DM record, the enriched transcript marker) yet
 /// no bot ever sees it, so the delegation's product silently never
-/// reaches the bot that asked for it. Grok Bot's async model has the
-/// reply land in the conversation the bots share; the Boom analogue
-/// is this block: the results of DMs THIS bot sent in THIS group,
+/// reaches the bot that asked for it. In an async model the reply
+/// has to land somewhere the sender will see it; that is this
+/// block: the results of DMs THIS bot sent in THIS group,
 /// rendered into ITS OWN context prefix on its next group turn —
 /// never into other members' context (a DM stays between the pair;
 /// the shared history block keeps excluding coordination rows
@@ -1263,7 +1263,7 @@ async fn run_dm_bot_turn(
 /// (depth / ping-pong / specificity), persists the DM row, runs the
 /// recipient's turn with the strict DM prompt, and stores the outcome.
 ///
-/// Multi-group scoping (xAI Grok Bot parity):
+/// Multi-group scoping:
 /// - The target is resolved against ALL bots (DMs are bot-to-bot, not
 ///   group-bound).
 /// - When the recipient shares the initiating group, the DM is a *group
@@ -1669,7 +1669,7 @@ impl GroupDmExecutor {
             );
         }
 
-        // 5. Visible handoff (xAI: "You can see the handoff in the conversation").
+        // 5. Visible handoff: the handoff shows in the conversation.
         //    Group DMs get a collapsed marker in the transcript; global DMs don't.
         if let Some(gid) = &dm_group_id {
             let task_preview: String = task.trim().chars().take(120).collect();
@@ -1999,8 +1999,8 @@ impl DmExecutor for GroupDmExecutor {
         context: &str,
     ) -> Result<String, String> {
         // Same guards + persistence as the sync path; only the reply
-        // timing differs (Grok Bot: the receiving Bot wakes, handles
-        // the request, and can reply later — visible in the DM thread).
+        // timing differs: the receiving Bot wakes, handles the
+        // request, and can reply later — visible in the DM thread.
         let prepared = self.prepare_dm(ctx, to_bot_name, task, context).await?;
         let dm_id = prepared.dm_id.clone();
         let _rx = self.spawn_prepared_dm(
@@ -2218,8 +2218,7 @@ async fn invoke_handoff(
 /// `POST /api/bot-groups/{id}/message` — body `{text, from_bot_id?}`.
 ///
 /// **Mention flow** (user message containing `@botname`): each tagged bot
-/// replies directly to the user, in mention order — no chief triage
-/// (Grok Bot / Discord style).
+/// replies directly to the user, in mention order — no chief triage.
 ///
 /// **Chief-of-Staff flow** (user message, no `from_bot_id`, no mentions):
 /// 1. The chief triages the request with the full team roster.
@@ -2539,7 +2538,7 @@ async fn dispatch_group_message_inner(
         .map(|m| m.id.clone());
     if from_bot_id.is_none() {
         // Direct @mentions bypass chief triage: the tagged bots reply
-        // straight to the user (Grok Bot / Discord style). Unknown @names
+        // straight to the user. Unknown @names
         // are ignored — the chief handles the message normally instead.
         let roster_pairs: Vec<(String, String)> = group
             .bot_ids
@@ -2698,9 +2697,9 @@ async fn dispatch_group_message_inner(
 }
 
 /// Direct-mention flow: the user tagged one or more bots with `@name`.
-/// Each mentioned bot replies straight to the user (no chief triage —
-/// Grok Bot / Discord style: "@ one Bot when that teammate owns the
-/// request"). Replies come back in mention order.
+/// Each mentioned bot replies straight to the user (no chief triage:
+/// "@ one Bot when that teammate owns the request"). Replies come
+/// back in mention order.
 async fn mentioned_flow(
     state: &AppState,
     group: &BotGroup,
@@ -3301,8 +3300,8 @@ pub async fn list_global_dms(State(state): State<AppState>) -> Json<Value> {
 }
 
 /// `GET /api/settings/messaging-between-bots` →
-/// 200 `{ok: true, enabled: bool}`. Admin kill switch for bot-to-bot DMs
-/// (xAI Grok Bot parity). Default ON.
+/// 200 `{ok: true, enabled: bool}`. Admin kill switch for bot-to-bot DMs.
+/// Default ON.
 pub async fn get_messaging_between_bots(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
         "ok": true,

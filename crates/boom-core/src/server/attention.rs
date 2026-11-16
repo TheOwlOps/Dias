@@ -1,5 +1,4 @@
-//! Attention economy policy for background work (IDEA 3).
-//! Design: `~/workspace/boom-ts-bridges/attention/DESIGN.md`.
+//! Attention economy policy for background work.
 //!
 //! ONE pure evaluator ([`decide`]) classifies every candidate
 //! outbound item on background paths:

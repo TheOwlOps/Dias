@@ -1,17 +1,13 @@
 //! Agent execution harness: the think → act → observe machinery.
 //!
-//! Submodules mirror the Python sources they were ported from:
-//!
-//! | module | Python source |
+//! | module | role |
 //! |---|---|
-//! | [`react`] | `agent/src/loop/react.py`, `tool_selector.py`, `smart_turns.py` |
-//! | [`trajectory`] | `agent/src/loop/trajectory.py` |
+//! | [`react`] | the ReAct loop: turn execution, tool selection, turn control |
+//! | [`trajectory`] | turn trajectory recording |
 //! | [`types`] | shared data types + the `LlmClient` / `ToolExecutor` seams |
 //!
-//! (A planner/DAG/reasoning layer ported from the Python
-//! `orchestration/` + `reasoning/` packages was removed on
-//! 2026-10-21: it was never wired into the runtime — every turn has
-//! always run through [`react`] via the wiring layer.)
+//! Every turn runs through [`react`] via the wiring layer — there
+//! is no separate planner/DAG layer in the runtime.
 
 pub mod cancel;
 pub mod council;

@@ -933,7 +933,7 @@ async fn broker_park_blocks_ticket_and_decision_unblocks() {
 
 #[tokio::test]
 async fn payments_only_seeded_grants_gate_nothing() {
-    // Remembered approvals retired (owner directive 2026-11-07): a
+    // Remembered approvals retired: a
     // seeded exact grant changes NOTHING. A shell call auto-allows
     // by POLICY (audit source "policy", never "grant"), and a
     // payment call with an exact grant still parks for a fresh
@@ -1313,8 +1313,8 @@ async fn broker_date_now_passes_without_parking() {
 #[tokio::test]
 async fn payments_only_credential_fill_runs_immediately() {
     // The Phase-5/consent park is retired with the rest of the
-    // prompts (owner directive 2026-11-07, applied verbatim to the
-    // password gate): a saved-login fill resolves at once — first
+    // prompts (applied verbatim to the password gate): a
+    // saved-login fill resolves at once — first
     // fill, same-turn repeat, and new turn alike — with an
     // auto_allowed audit event and no pending ever.
     let dir = tempfile::tempdir().unwrap();
@@ -2592,7 +2592,7 @@ fn save_rules_at_replaces_symlink_instead_of_following_it() {
 }
 
 // ---------------------------------------------------------------------------
-// Payments-only policy (owner directive 2026-11-07): the Payment
+// Payments-only policy: the Payment
 // class is the ONLY one that still parks. Classification by tool
 // name is token-boundary based — these tests pin the exact lists.
 // ---------------------------------------------------------------------------
@@ -2725,7 +2725,7 @@ fn payment_registry_coverage_no_live_tool_slips_through() {
 }
 
 // ---------------------------------------------------------------------------
-// Payments-only policy (owner directive 2026-11-07): EVERY classified
+// Payments-only policy: EVERY classified
 // non-payment call resolves immediately with an audited auto_allowed
 // event — the acceptance sweep over all seven pre-existing classes
 // plus both reviewed classes.

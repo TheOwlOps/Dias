@@ -117,7 +117,7 @@ async fn fire(state: &AppState, job: &CronJob) {
 /// `super::routine_triggers` after its rate-limit check, with the
 /// deterministic ticket for the triggering event. Also the entry
 /// for owner TEST-RUNS (`trigger_source = "test"`, a
-/// `RoutineTest` ticket keyed per click — Wave 3): a test-run is
+/// `RoutineTest` ticket keyed per click): a test-run is
 /// just a fire whose ticket says so; nothing in this path writes
 /// `last_run_at` / `next_run_at`, so a test-run claims no schedule
 /// slot.

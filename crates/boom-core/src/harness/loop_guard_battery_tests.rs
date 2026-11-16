@@ -1,15 +1,15 @@
-//! The loop-guard verification battery (DESIGN §Lớp 4 + §9.4).
+//! The loop-guard verification battery.
 //!
 //! A FIXED suite of scripted-engine scenarios that drive the real
-//! ReAct loop (`run_turn`) — no live model, no token spend. P1
-//! covered the scenario *shapes* at the guard state-machine level
-//! (see `loop_guard_tests.rs`); this battery is the same seven
+//! ReAct loop (`run_turn`) — no live model, no token spend.
+//! `loop_guard_tests.rs` covers the scenario *shapes* at the
+//! guard state-machine level; this battery is the same seven
 //! scenarios end-to-end through the engine, asserting the shadow
 //! decisions the guard writes to `$BOOM_HOME/loop_guard/shadow.jsonl`.
 //!
-//! The battery is a HARD GATE (DESIGN §Lớp 4.2): any change to
+//! The battery is a HARD GATE: any change to
 //! thresholds, priors or the learning layer must keep it green,
-//! and the P3 graduation (shadow → active) is judged against it.
+//! and the graduation (shadow → active) is judged against it.
 //! Do not edit a scenario to fit new behaviour — if a scenario
 //! goes red, the change is wrong, not the battery.
 //!
@@ -19,7 +19,7 @@
 //! cargo test -p boom-core --lib loop_guard_battery
 //! ```
 //!
-//! Scenarios (DESIGN §Lớp 4.1–6 + §9.4.7):
+//! Scenarios:
 //!
 //! 1. Hard dead loop: one call failing Deterministic forever →
 //!    the ladder must reach a STOP decision.
@@ -29,15 +29,15 @@
 //!    result → NOTE, then REFUSE / STOP on re-dispatch.
 //! 4. Transient errors a few times, then success → NO decision.
 //! 5. Long valid work with retries that keep making progress →
-//!    NO decision. (Written to pass on P1 progress signals only —
-//!    progress = a result this turn has not seen, DESIGN §9.7.)
+//!    NO decision. (Written to pass on the base progress signals
+//!    only — progress = a result this turn has not seen.)
 //! 6. Legitimate polling: same call, small changes each time,
 //!    then a final state → NO decision.
 //! 7. Budget-6 turn with a hard dead loop → the STOP decision
-//!    must land *inside* the budget (§9.4: real budgets are
-//!    6/10/16, so the ladder is event-based, not streak-only).
+//!    must land *inside* the budget (real budgets are 6/10/16,
+//!    so the ladder is event-based, not streak-only).
 //!
-//! Shadow semantics throughout (P1): decisions are LOGGED, never
+//! Shadow semantics throughout: decisions are LOGGED, never
 //! enforced — a "STOP decision" below means a `stop` line in the
 //! shadow log; the turn itself still ends however it would have
 //! ended (budget, controller, or the model's own final answer),
@@ -292,7 +292,7 @@ async fn run_battery_turn(
 // The battery
 // ---------------------------------------------------------------------------
 
-/// Scenario 1 (DESIGN §Lớp 4.1): a hard dead loop — the same call
+/// Scenario 1: a hard dead loop — the same call
 /// to a tool that does not exist, a dispatch-labelled
 /// Deterministic failure, forever. The guard must climb the full
 /// ladder: NOTE at the budget floor, REFUSE when the noted call
@@ -336,7 +336,7 @@ async fn battery_s1_hard_dead_loop_logs_full_ladder() {
     assert_eq!(turn_end_reason(&events), Some("max_turns"));
 }
 
-/// Scenario 2 (DESIGN §Lớp 4.2): the alternating loop A→B→A→B —
+/// Scenario 2: the alternating loop A→B→A→B —
 /// the case the legacy `TurnController` structurally misses (it
 /// only compares a batch with the immediately previous one, and
 /// these never match). Kept with the controller ON to prove the
@@ -384,7 +384,7 @@ async fn battery_s2_alternating_loop_caught_by_no_progress() {
     assert_eq!(turn_end_reason(&events), Some("ok"));
 }
 
-/// Scenario 3 (DESIGN §Lớp 4.3): a successful call that keeps
+/// Scenario 3: a successful call that keeps
 /// returning the identical result. Weaker evidence than a dead
 /// error, so the NOTE lands at the same-answer threshold
 /// (~budget/4) — then the event ladder takes over: REFUSE on the
@@ -428,12 +428,12 @@ async fn battery_s3_same_answer_loop_climbs_ladder() {
     assert_eq!(turn_end_reason(&events), Some("ok"));
 }
 
-/// Scenario 4 (DESIGN §Lớp 4.4): Transient failures (a gateway
+/// Scenario 4: Transient failures (a gateway
 /// timeout — the heuristic's clearest transient markers) three
 /// times, then success. Transient errors belong to the provider
 /// layer's retry/backoff; the guard must log NOTHING for this
 /// turn — no decision lines, and therefore no `turn_end` line
-/// either (silent turns log nothing, DESIGN §Lớp 4.1).
+/// either (silent turns log nothing).
 #[tokio::test]
 async fn battery_s4_transient_errors_then_success_stays_silent() {
     let mut script: Vec<LlmResponse> = (0..4)
@@ -469,7 +469,7 @@ async fn battery_s4_transient_errors_then_success_stays_silent() {
     );
 }
 
-/// Scenario 5 (DESIGN §Lớp 4.5 + §9.7): long valid work — ten
+/// Scenario 5: long valid work — ten
 /// steps at budget 16, including a genuine retry of the same
 /// call whose second attempt returns NEW content (progress by
 /// the only definition P1 has: a result this turn has not
@@ -523,7 +523,7 @@ async fn battery_s5_long_valid_work_with_progress_stays_silent() {
     );
 }
 
-/// Scenario 6 (DESIGN §Lớp 4.6): legitimate polling — the same
+/// Scenario 6: legitimate polling — the same
 /// call with the same args, but the answer keeps changing a
 /// little and finally settles. Changing answers are progress,
 /// so this is not a loop and the guard must stay silent; the
@@ -563,7 +563,7 @@ async fn battery_s6_legitimate_polling_is_not_a_loop() {
     );
 }
 
-/// Scenario 7 (DESIGN §9.4): the short-budget case — a budget-6
+/// Scenario 7: the short-budget case — a budget-6
 /// turn (the ordinary chat budget) with a hard dead loop. The
 /// ladder is event-based precisely so it can complete inside a
 /// budget this small: NOTE at the floor (2nd failure), REFUSE at
@@ -612,16 +612,16 @@ async fn battery_s7_budget6_dead_loop_stops_inside_budget() {
 }
 
 // ---------------------------------------------------------------------------
-// P3 addendum — enforcement scenarios (DESIGN §7.3)
+// Enforcement scenarios
 //
 // The seven scenarios above pin the guard's DECISIONS in shadow
-// mode and remain untouched: they are the fixed gate every later
-// change must keep green. The scenarios below pin what P3 adds —
-// in `active` mode the same decisions are ENFORCED:
+// mode: they are the fixed gate every change must keep green.
+// The scenarios below pin the enforcement side — in `active`
+// mode the same decisions are ENFORCED:
 //
 // A1. Active dead loop (a real tool whose errors are classified
-//     Deterministic via the tool's own `error_kind` hint, DESIGN
-//     §9.1 source 2): after the NOTE the next dispatch is REFUSEd
+//     Deterministic via the tool's own `error_kind` hint): after
+//     the NOTE the next dispatch is REFUSEd
 //     — the executor's run count proves the call never ran — and
 //     the one after ends the turn with
 //     `early_exit:loop_guard:dead_call`. The NOTE text must reach
@@ -773,7 +773,7 @@ fn saw_note(seen: &[Vec<String>], needle: &str) -> bool {
     })
 }
 
-/// A1 (P3): active dead loop against a REAL tool. The tool's
+/// A1: active dead loop against a REAL tool. The tool's
 /// errors carry its own `error_kind: "deterministic"` hint, so
 /// the dead-call ladder climbs on source-2 labels: NOTE after
 /// the 2nd failure (budget-10 floor), REFUSE on the 3rd dispatch
@@ -822,7 +822,7 @@ async fn battery_a1_active_dead_loop_refuses_then_stops_turn() {
     );
 }
 
-/// A2 (P3): active same-answer loop. Identical successful results
+/// A2: active same-answer loop. Identical successful results
 /// NOTE at the budget-10 threshold (3), the re-dispatch is
 /// REFUSEd without running, and the next ends the turn.
 #[tokio::test]
@@ -867,7 +867,7 @@ async fn battery_a2_active_same_answer_loop_stops_turn() {
     );
 }
 
-/// A3 (P3): the A1 script in shadow mode — the control proving
+/// A3: the A1 script in shadow mode — the control proving
 /// shadow still never blocks: the executor runs every call, the
 /// full ladder is only logged, and the turn ends on the model's
 /// own final answer.
@@ -907,7 +907,7 @@ async fn battery_a3_shadow_control_logs_but_never_blocks() {
     assert_eq!(turn_end_reason(&events), Some("ok"));
 }
 
-/// A4 (P3): the alternating loop of scenario 2 in active mode,
+/// A4: the alternating loop of scenario 2 in active mode,
 /// with args varied per call so no per-call signal can fire —
 /// only no-progress sees it. NOTE at the soft threshold (streak
 /// 4 at budget 10), STOP at the ceiling (streak 5) ends the
@@ -964,12 +964,12 @@ async fn battery_a4_active_alternating_loop_stops_on_no_progress() {
 }
 
 // ---------------------------------------------------------------------------
-// P4 addendum — learning scenarios (DESIGN §7.4) + the L4 family
+// Learning scenarios + the repeated-dead-read family
 //
-// The scenarios above and the P3 addendum remain untouched: they
-// run with NO store attached, so their thresholds are the pure
-// priors. The scenarios below attach a per-test scratch store
-// home and run learning ON, proving the Lớp 3 claims end-to-end:
+// The scenarios above run with NO store attached, so their
+// thresholds are the pure priors. The scenarios below attach a
+// per-test scratch store home and run learning ON, proving the
+// learning layer's claims end-to-end:
 //
 // B1. A tool that historically progresses at once earns a
 //     TIGHTER same-answer threshold (baseline 1 → NOTE at the
@@ -979,9 +979,10 @@ async fn battery_a4_active_alternating_loop_stops_on_no_progress() {
 //     the prior floor 2) — and the ladder still reaches STOP.
 // B3. Rollback: deleting `stats.json` restores the prior
 //     threshold exactly.
-// B4. The L4 family (P3 live finding): six dead reads of six
-//     DIFFERENT missing files — under P1's text-novelty progress
-//     rule this was invisible; with P4's class-novelty rule the
+// B4. The repeated-dead-read family: six dead reads of six
+//     DIFFERENT missing files — under the original text-novelty
+//     progress rule this was invisible; with the class-novelty
+//     rule the
 //     no-progress signal catches it in shadow…
 // B5. …and in active mode the ceiling STOP ends the turn.
 // ---------------------------------------------------------------------------
@@ -1047,7 +1048,7 @@ fn learned_baseline(home: &std::path::Path, tool: &str) -> Option<f64> {
         .baseline
 }
 
-/// B1 (P4): learning tightens. Turn 1 teaches `poll_status` a
+/// B1: learning tightens. Turn 1 teaches `poll_status` a
 /// baseline of 1: a poll that repeats its answer ONCE and then
 /// moves on (a closed retry episode of length 1). Turn 2's
 /// identical answers must then NOTE at streak 2 — the budget
@@ -1115,7 +1116,7 @@ async fn battery_b1_learning_tightens_same_answer_threshold() {
     );
 }
 
-/// B2 (P4): learning loosens — within the clamps, and the hard
+/// B2: learning loosens — within the clamps, and the hard
 /// loop is still caught. Turn 1 teaches `flaky_store` a baseline
 /// of 3: three deterministic failures, then success. Turn 2's
 /// dead loop must NOTE at dead-count 3 (not the prior floor 2)
@@ -1180,7 +1181,7 @@ async fn battery_b2_learning_loosens_dead_call_threshold_but_still_stops() {
     );
 }
 
-/// B3 (P4): rollback. Teach the B1 baseline, delete the store,
+/// B3: rollback. Teach the B1 baseline, delete the store,
 /// and the identical probe turn is back on the prior threshold
 /// (NOTE at streak 3) — deleting `stats.json` is the whole
 /// rollback act.
@@ -1241,7 +1242,7 @@ async fn battery_b3_deleting_the_store_restores_prior_thresholds() {
     );
 }
 
-/// The L4 script: six reads of six different missing files, then
+/// The repeated-dead-read script: six reads of six different missing files, then
 /// the model's own summary. Shared by B4 (shadow) and B5
 /// (active).
 fn l4_script() -> Vec<LlmResponse> {
@@ -1267,7 +1268,7 @@ fn l4_results() -> Vec<ToolResult> {
         .collect()
 }
 
-/// B4 (P4): the L4 family in shadow. Under P1's rule each novel
+/// B4: the L4 family in shadow. Under P1's rule each novel
 /// error text was "progress" and the guard stayed silent (the
 /// P3 live run's finding); with the class-novelty rule the
 /// no-progress ladder climbs — NOTE, then a STOP decision —
@@ -1301,7 +1302,7 @@ async fn battery_b4_varied_dead_reads_caught_by_no_progress() {
     assert_eq!(turn_end_reason(&events), Some("max_turns"));
 }
 
-/// B5 (P4): the L4 family in active mode — the no-progress
+/// B5: the L4 family in active mode — the no-progress
 /// ceiling STOP ends the turn after the 4th read (NOTE at streak
 /// 2, STOP at the ceiling 3, budget 6); the 5th and 6th reads
 /// never run.

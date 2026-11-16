@@ -1384,8 +1384,8 @@ impl Tool for SocialPost {
 // social_connect_link
 // ---------------------------------------------------------------------------
 
-/// Mint the one-click Meta authorization link for the user (Son's flow:
-/// the bot generates the link, the user approves on facebook.com, and
+/// Mint the one-click Meta authorization link for the user (the
+/// bot generates the link, the user approves on facebook.com, and
 /// Boom's own OAuth callback receives the result — no code pasting).
 pub struct SocialConnectLink;
 

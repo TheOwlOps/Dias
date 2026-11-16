@@ -1,11 +1,10 @@
-//! Unified durable ticket store + effect queue (IDEA 1 core).
+//! Unified durable ticket store + effect queue.
 //!
 //! One persisted work item for every unit of accepted work that
 //! arrives from a channel or a routine: created (intaked) BEFORE
 //! dispatch, so a crash mid-turn no longer loses the work — the
 //! hole the old seen-set-first gate had (it prevented double
-//! replies by sacrificing the work itself). Design:
-//! `boom-ts-bridges/tickets/DESIGN.md`.
+//! replies by sacrificing the work itself).
 //!
 //! Persistence follows crons.json / council: a Mutex-guarded
 //! read-modify-write per operation, pretty JSON at

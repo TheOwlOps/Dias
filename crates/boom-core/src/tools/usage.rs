@@ -1,8 +1,8 @@
 //! `my_usage` — a bot reads its OWN token usage and estimated cost.
 //!
-//! Grok Bot shipped "the bot can access its own usage data, so you
-//! can ask it to optimize some of these flows" (@mattyp, 2026-11-13);
-//! this is Boom's version. The data is Boom's real per-turn ledger
+//! A bot can access its own usage data, so the owner can ask it
+//! to optimize the flows that cost the most. The data is Boom's
+//! real per-turn ledger
 //! (`$BOOM_HOME/usage.jsonl`, aggregated by
 //! `crate::server::usage::bot_usage_detail` — the same path the
 //! owner's per-bot Usage view reads, so the bot's numbers and the

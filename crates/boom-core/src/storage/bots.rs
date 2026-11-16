@@ -1,4 +1,4 @@
-//! User-defined custom bots (Grok-style).
+//! User-defined custom bots.
 //!
 //! Every bot is "active" (available/online) by default. The `active` column
 //! is a legacy availability flag: [`BotStore::create`] inserts new bots as

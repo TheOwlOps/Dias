@@ -849,7 +849,7 @@ pub async fn chat(
     } else {
         prompt.clone()
     };
-    // Auto-compact (Hermes-style): if the stored history outgrew the
+    // Auto-compact: if the stored history outgrew the
     // budget, summarize it in place first so the injected window keeps
     // the summary instead of silently dropping the oldest context.
     // Runs before this turn's message is persisted so the in-flight
@@ -2215,7 +2215,7 @@ mod tests {
             SHARED_TURN_POLICY.contains("Do not narrate your process"),
             "policy: {SHARED_TURN_POLICY}"
         );
-        // Payments-only approvals (owner directive 2026-11-07): the
+        // Payments-only approvals: the
         // model must expect ONLY payments to wait, and must not try
         // to route around a payment's approval.
         assert!(

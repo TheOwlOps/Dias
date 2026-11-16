@@ -1,9 +1,8 @@
-//! Authorization at intake (IDEA 2): ONE shared admission evaluator
+//! Authorization at intake: ONE shared admission evaluator
 //! for every proactive / externally-triggered source of bot work —
 //! routine channel-message triggers, routine webhooks, routine
 //! email triggers, routine web-change triggers, and direct
-//! channel messages to a bound bot. Design:
-//! `~/workspace/boom-ts-bridges/intake-auth/DESIGN.md`.
+//! channel messages to a bound bot.
 //!
 //! The evaluator is pure: it takes the event, the effective config
 //! (per-bot sender allowlist, per-channel-binding sender allowlist,

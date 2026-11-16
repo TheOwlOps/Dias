@@ -1,12 +1,11 @@
-//! Live SSH acceptance tests against the local OpenSSH fixture
-//! (two scratch sshd instances — see
-//! `~/workspace/boom-ts-bridges/ssh-feature/fixture/`).
+//! Live SSH acceptance tests against a local OpenSSH fixture
+//! (two scratch sshd instances from a fixture directory).
 //!
 //! Gated: without `BOOM_SSH_FIXTURE_DIR` set, the test prints a skip
 //! notice and passes, so the normal suite stays green on machines
 //! without the fixture. Run with:
 //!
-//!   BOOM_SSH_FIXTURE_DIR=~/workspace/boom-ts-bridges/ssh-feature/fixture \
+//!   BOOM_SSH_FIXTURE_DIR=<path-to-fixture> \
 //!     cargo test -p boom-core --test ssh_live -- --nocapture --test-threads=1
 //!
 //! Everything runs inside ONE test function, sequentially: the

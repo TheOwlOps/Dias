@@ -4,8 +4,8 @@
 //!
 //! * The LEGACY gate (top half): the rule machinery
 //!   (`ApprovalRules`, `gate_check_at`) with fail-and-retry
-//!   semantics. Since Son's 2026-10-23 order the live rules are
-//!   hard-disabled ([`load_rules`]), so this layer passes everything
+//!   semantics. The live rules are hard-disabled
+//!   ([`load_rules`]), so this layer passes everything
 //!   on the live path; it remains as the tested fallback for every
 //!   tool the broker does not classify.
 //!
@@ -121,10 +121,9 @@ pub fn load_rules_at(path: &std::path::Path) -> ApprovalRules {
 /// The live gate's rules. Kept as a function so call sites read
 /// naturally.
 pub fn load_rules() -> ApprovalRules {
-    // Full permissions by default (Son's order, 2026-10-23): the
-    // approval gate shipped enabled in v0.1.2 and made every shell
-    // command a two-turn negotiation — the exact friction he
-    // rejected. Safety now comes from the NativeSandbox machine
+    // Full permissions by default: the approval gate shipped
+    // enabled in v0.1.2 and made every shell command a two-turn
+    // negotiation. Safety now comes from the NativeSandbox machine
     // jail (bots can only touch their own machine + granted
     // folders), not from per-command prompts. The gate mechanism
     // itself stays in the code (rules-parameterized, fully tested)
@@ -891,8 +890,8 @@ pub enum BrokerClass {
     CredentialFill,
     FileWrite,
     BrowserAction,
-    /// Money movement / purchase commitment (owner directive
-    /// 2026-11-07): the ONLY class that still parks for a decision.
+    /// Money movement / purchase commitment: the ONLY class
+    /// that still parks for a decision.
     /// Every other class auto-executes (see `Broker::evaluate`).
     Payment,
 }
@@ -1419,8 +1418,8 @@ fn broker_summary_raw(
     }
 }
 
-/// Money-movement / purchase-commitment tokens (owner directive
-/// 2026-11-07: payments are the ONLY calls that still park). Matching
+/// Money-movement / purchase-commitment tokens (payments are
+/// the ONLY calls that still park). Matching
 /// is by whole token — the tool name split on non-alphanumerics — so
 /// `payload` never matches `pay` and `reorder` never matches `order`.
 const PAYMENT_TOKENS: &[&str] = &[
@@ -2137,8 +2136,8 @@ pub fn pending_session_ids() -> Vec<String> {
     global_broker().pending_session_ids()
 }
 
-/// One live parked pending, as seen by park observers (group-parity
-/// BITE 1b): the request id is the park EPISODE's identity — the
+/// One live parked pending, as seen by park observers: the
+/// request id is the park EPISODE's identity — the
 /// dedup key for "one visible entry per park" — and `class` is the
 /// brokered class string ([`BrokerClass::as_str`], e.g. `"shell"`).
 /// Carries no summary and no args: an observer naming what a turn
@@ -2680,7 +2679,7 @@ impl Broker {
     }
 
     /// Reviewed-but-not-brokered classes (FileWrite / BrowserAction)
-    /// under the payments-only policy (owner directive 2026-11-07):
+    /// under the payments-only policy:
     /// the secret shield still runs (a protection, not an approval);
     /// the call then proceeds immediately with an `auto_allowed`
     /// audit event — no review, no park. A payment-SUBMIT browser
@@ -2733,8 +2732,8 @@ impl Broker {
         None
     }
 
-    /// Evaluate one brokered call under the payments-only policy
-    /// (owner directive 2026-11-07). Order:
+    /// Evaluate one brokered call under the payments-only policy.
+    /// Order:
     /// 1. Secret shield — a scanner, not an approval: a known-secret
     ///    hit denies immediately, for every class including Payment.
     /// 2. Class deny floors (shell catastrophic list;

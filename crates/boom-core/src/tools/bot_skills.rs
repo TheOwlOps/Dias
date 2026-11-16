@@ -70,8 +70,7 @@ impl SkillBundle {
     }
 }
 
-/// Fetch/storage caps for one candidate skill (aligned with the
-/// reference importer's budget in MausBot's skill-fetch).
+/// Fetch/storage caps for one candidate skill.
 pub const MAX_BUNDLE_FILES: usize = 30;
 pub const MAX_BUNDLE_FILE_BYTES: usize = 256 * 1024;
 pub const MAX_BUNDLE_TOTAL_BYTES: usize = 4 * 1024 * 1024;

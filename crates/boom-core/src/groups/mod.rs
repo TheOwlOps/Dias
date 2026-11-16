@@ -229,7 +229,7 @@ pub fn chief_system_prompt(
     )
 }
 
-/// The Primary Bot's coordination block (Primary Bot design §3.2):
+/// The Primary Bot's coordination block:
 /// appended by the 1:1 routes AFTER the bot's composed system prompt
 /// when — and only when — the turn's bot is the roster's designated
 /// primary. Unlike [`chief_system_prompt`] this returns ONLY the
@@ -242,8 +242,8 @@ pub fn chief_system_prompt(
 /// renders the no-teammates form. The block teaches the whole
 /// coordination contract: delegate by role over `dm_bot`, synthesize
 /// ONE answer, respect the same DM rails every bot lives under (the
-/// primary gets NO exceptions — a deliberate divergence from Grok
-/// Bot, whose bots message each other with no switch and no caps).
+/// primary gets NO exceptions: the same caps and the same kill
+/// switch apply to it as to every other bot).
 pub fn primary_system_block(primary_name: &str, roster: &str) -> String {
     let roster_section = if roster.trim().is_empty() {
         "TEAM ROSTER: you currently have no teammates — you are the only bot. \
@@ -335,18 +335,18 @@ pub fn specialist_group_prompt(
 
 /// Chat etiquette shared by the chief and specialist group prompts.
 ///
-/// The failure this prevents (seen live, 2026-10-26): a specialist pasted
-/// a raw Bing search JSON into the group and the chief quoted the dump
-/// into the synthesis — the thread read as disjointed machine output
-/// instead of teammates talking. Grok Bot's design rule is that
-/// bot-to-group payloads are chat text only; tool output stays internal.
+/// The failure this prevents: a specialist pastes a raw search
+/// JSON dump into the group and the chief quotes the dump into
+/// the synthesis — the thread reads as disjointed machine output
+/// instead of teammates talking. The rule: bot-to-group payloads
+/// are chat text only; tool output stays internal.
 pub const GROUP_CHAT_STYLE: &str = "GROUP CHAT STYLE — this thread is a conversation between teammates, not a report:\n\
 - Write like a teammate chatting: short and natural. A few sentences is the norm; use a list only when the content truly needs one.\n\
 - NEVER paste raw tool output into the group: no JSON, no search-result dumps, no HTML, no logs, no file contents. Summarize what you found in your own words — the 2-4 points that actually matter.\n\
 - Build on the conversation: react to what the previous speaker said (address them as @name) before adding your part. Never restart the topic as if nobody had spoken.\n\
 - One clear owner per stage: when your part is done, hand over conversationally and let the next owner speak.";
 
-/// Work framing for group TASK turns (Phase 1 root cause 2, 2026-11-03):
+/// Work framing for group TASK turns:
 /// appended to the chief/specialist system prompt when the dispatch
 /// classified the user's raw message as a task (action / plan /
 /// deliverable request). Without it, a plan request landed in a purely
@@ -360,8 +360,8 @@ pub const GROUP_WORK_RULE: &str = "WORK MODE — the latest message is a TASK, n
 - Never answer a task with pure small talk or a deflecting question (\"what should we discuss?\") — the task is already defined. If something is ambiguous, make the reasonable assumption, state it in one line, and proceed.\n\
 - Length follows the work: the group chat style's brevity applies to conversation, not to deliverables — a plan or report may be as structured as it needs to be.";
 
-/// Light framing for group FOLLOW-UP turns (group-parity battery
-/// (f), 2026-11-04): a short follow-up revises the immediately
+/// Light framing for group FOLLOW-UP turns: a short follow-up
+/// revises the immediately
 /// preceding artifact by the same bot ("đổi cái đó sang phong cách
 /// trẻ trung hơn đi"). Such a turn replaces [`GROUP_WORK_RULE`] for
 /// the delegated specialist: no plan machinery, no research process —
@@ -375,8 +375,8 @@ pub const GROUP_LIGHT_RULE: &str = "LIGHT FOLLOW-UP — the user is asking for a
 - Keep the reply at the scale of the artifact: a one-line artifact gets its revised one line, plus at most one short sentence around it. Never pad a small revision into an essay, a list of options, an explanation tour or a report.\n\
 - Stay with the same artifact and topic — do not invent a new deliverable, and do not redo work that was not asked to change.";
 
-/// Light framing for SMALL FIRST-TURN group asks (Bite 3, held-out
-/// H1): a one-line ask with a lookup leg ("…gọi API thời tiết miễn
+/// Light framing for SMALL FIRST-TURN group asks: a one-line
+/// ask with a lookup leg ("…gọi API thời tiết miễn
 /// phí — ai biết API nào thì cung cấp, rồi viết code dùng nó")
 /// escalated into a ~3,000-char plan-bearing research survey from
 /// the researcher before the coder even started. The bloat was the
@@ -388,21 +388,21 @@ pub const GROUP_LIGHT_RULE: &str = "LIGHT FOLLOW-UP — the user is asking for a
 /// key facts, and let a real deliverable (the code) be as long as
 /// it needs to be. Light is not lazy: deflecting the ask back at
 /// the user ("send me the function / tell me which API") is
-/// explicitly banned — that was held-out H4's baseline failure.
+/// explicitly banned.
 pub const GROUP_FIRST_LIGHT_RULE: &str = "LIGHT TASK — this is a small, self-contained request, not a project:\n\
 - Do the work directly in this turn: do NOT call update_plan and do NOT open a research process, a survey or a comparison study.\n\
 - If your part needs one fact found (an API, a service, an endpoint, a name), find just that fact and report it concisely: the finding plus the key facts (name, endpoint or URL, whether it is free / needs a key) in a few lines — never a report, a background section, a comparison table or an options tour.\n\
 - Brevity applies to the framing and the research, NOT to the deliverable itself: code or text that IS the requested work product may be as long as it needs to be.\n\
 - Never deflect a small ask back at the user (do not ask them to supply the thing you were asked to find or write, and do not answer with questions instead of work): make the reasonable choice, state it in one line if needed, and deliver.";
 
-/// Chief-triage companion to [`GROUP_FIRST_LIGHT_RULE`] (Bite 3):
+/// Chief-triage companion to [`GROUP_FIRST_LIGHT_RULE`]:
 /// appended to the chief's prompt (after the work framing) when the
 /// user's fresh ask classifies as a small one, so the triage itself
 /// does not open the plan ceremony the specialists are spared.
 pub const GROUP_FIRST_LIGHT_TRIAGE: &str = "SMALL ASK — the user's request above is a small, self-contained one (see its shape): delegate it directly, one handoff per part, with no plan ceremony — do NOT call update_plan for it. Keep any reply of your own at the scale of the ask.";
 
-/// Conversation framing for group SOCIAL turns (group-parity battery
-/// (g), 2026-11-04): appended to the chief's system prompt when the
+/// Conversation framing for group SOCIAL turns: appended to the
+/// chief's system prompt when the
 /// dispatch classified the user's raw message as conversation /
 /// opinion rather than a task. Without it, the chief's triage
 /// protocol ("delegate when a specialist fits better") turned an
@@ -593,11 +593,11 @@ mod tests {
         assert!(block.contains("ONE final synthesized answer"));
         assert!(block.contains("Do NOT paste raw"));
         // The rails are stated as applying to the primary itself —
-        // no exceptions (the deliberate divergence from Grok Bot).
+        // no exceptions — the rails bind the primary too.
         assert!(block.contains("At most 20 cold DMs per day"));
         assert!(block.contains("at most 5 per day to the same teammate"));
         assert!(block.contains("no exceptions"));
-        // Late DM results are background, not news (§3.5 wording).
+        // Late DM results are background, not news.
         assert!(block.contains("not a new request") || block.contains("NOT a new request"));
     }
 

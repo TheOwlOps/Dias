@@ -1,8 +1,8 @@
-//! Anti-loop guard for the ReAct loop ("repeat guard") — P1:
-//! detection + shadow logging; P3: enforcement behind the mode.
+//! Anti-loop guard for the ReAct loop ("repeat guard"):
+//! per-call, cross-step loop detection, shadow logging, and —
+//! behind the `active` mode — enforcement.
 //!
-//! Design: `boom-ts-bridges/repeat-guard/DESIGN.md` (Son,
-//! 2026-11-15). The original [`super::react::TurnController`] only
+//! The original [`super::react::TurnController`] only
 //! compares a step's whole call signature with the immediately
 //! previous step, so alternating loops (A→B→A→B), successful-but-
 //! useless repeats (polling a state that never changes) and
@@ -14,13 +14,13 @@
 //! - every tool call gets a fingerprint (tool name + canonical,
 //!   secret-masked args) and every result a reduced fingerprint;
 //! - a step "progresses" when it produces something this turn has
-//!   not seen — P1 progress sources only (DESIGN §9.7): a result
+//!   not seen. The progress sources are: a result
 //!   fingerprint novel to the whole turn (novelty judged turn-wide,
 //!   so varying the args while the answers stay the same is still
 //!   no progress), an image-bearing result, or the turn's named
 //!   deliverable changing content;
 //! - errors are classified Deterministic / Transient / Unknown
-//!   from three prioritised sources (DESIGN §9.1): a label the
+//!   from three prioritised sources: a label the
 //!   dispatch layer attaches at the source, a hint the tool itself
 //!   declares, or — last and least trusted — a text heuristic
 //!   that can only ever yield Transient or Unknown, so a
@@ -30,11 +30,11 @@
 //!   same-answer (the same call returning the identical result),
 //!   no-progress (consecutive results with no progress bit
 //!   anywhere — the signal that catches alternating loops);
-//! - intervention is a ladder (DESIGN §9.4): NOTE when a streak
+//! - intervention is a ladder: NOTE when a streak
 //!   crosses its soft threshold, REFUSE when the noted fingerprint
 //!   is dispatched again, STOP when it is dispatched yet again.
 //!   Thresholds are *functions* of the turn's step budget plus —
-//!   from P4 — a learned per-(bot, tool) baseline; the only
+//!   a learned per-(bot, tool) baseline; the only
 //!   constants are the prior ratios and the safety floor/ceiling
 //!   in [`PRIORS`], each with its reason stated.
 //!
@@ -43,18 +43,17 @@
 //! `$BOOM_HOME/loop_guard/shadow.jsonl`. In `shadow` mode — the
 //! default, and the mode this code ships with — nothing is
 //! blocked and the old `TurnController` still holds stopping
-//! authority. P3 adds ENFORCEMENT behind `active` only: a NOTE
+//! authority. Enforcement lives behind `active` only: a NOTE
 //! is injected into the conversation as a system note, a REFUSE
 //! blocks the repeated call at dispatch (it never runs; the
 //! model gets the refusal as the call's observation), and a STOP
 //! ends the turn through the existing truthful-abort path with
-//! `early_exit:loop_guard:<signal>` (DESIGN §9.3). Flipping the
-//! persisted default from `shadow` to `active` is the graduation
-//! act of DESIGN §Lớp 4.3 and needs Son's approval of the shadow
-//! report — it is a settings change, not a code change, and it
-//! has NOT been made. The verification battery is P2.
+//! `early_exit:loop_guard:<signal>`. Flipping the persisted
+//! default from `shadow` to `active` is a settings change, not
+//! a code change, and it has NOT been made — the shadow log is
+//! the evidence base for that decision.
 //!
-//! P4 adds the LEARNING layer (DESIGN §Lớp 3): when a store home
+//! The LEARNING layer: when a store home
 //! is attached (the wiring layer attaches `$BOOM_HOME`; tests and
 //! the battery attach a scratch home or none), each clearly-ended
 //! turn leaves a per-(bot, tool, surface) sample — the longest
@@ -65,15 +64,15 @@
 //! floor/ceiling clamp as the priors, so learning can tighten or
 //! loosen a threshold but never past the budget's own bounds;
 //! deleting `stats.json` returns every threshold to its prior.
-//! P4 also settles the L4 question the P3 live run found: an
-//! error result counts as progress only when its error CLASS is
+//! One rule in that layer: an error result counts as progress
+//! only when its error CLASS is
 //! new to the turn — six dead reads of six different missing
 //! files are one piece of information ("this class of call
 //! fails"), not six, so the no-progress streak now sees that
 //! family (see `record_result`).
 //!
-//! State lives per turn in `Shared` behind a `Mutex` (DESIGN
-//! §9.2): dispatch is parallel (JoinSet) and cannot reach the
+//! State lives per turn in `Shared` behind a `Mutex`:
+//! dispatch is parallel (JoinSet) and cannot reach the
 //! `ReActLoop`, so the pre-run check-and-record happens here,
 //! atomically under the lock, on the shared dispatch path every
 //! surface (chat, subagent, council worker) flows through.
@@ -90,7 +89,7 @@ use serde_json::{Map, Value};
 use crate::security::SecretShield;
 
 // ---------------------------------------------------------------------------
-// Mode (DESIGN §4 + §9.5)
+// Mode
 // ---------------------------------------------------------------------------
 
 /// Loop guard mode: `off | shadow | active`.
@@ -130,7 +129,7 @@ impl LoopGuardMode {
         !matches!(self, Self::Off)
     }
 
-    /// Whether decisions are enforced (P3): NOTE injected,
+    /// Whether decisions are enforced: NOTE injected,
     /// REFUSE blocks at dispatch, STOP ends the turn. `shadow`
     /// never enforces — it is the graduation candidate's
     /// observation mode, and the shipped default.
@@ -139,9 +138,8 @@ impl LoopGuardMode {
     }
 }
 
-/// Env var that overrides the persisted mode (DESIGN §9.5 —
-/// exists so VM test runs can flip the mode without touching the
-/// stored setting).
+/// Env var that overrides the persisted mode — exists so test
+/// runs can flip the mode without touching the stored setting.
 pub const MODE_ENV: &str = "BOOM_LOOP_GUARD";
 
 /// The persisted mode store: `$BOOM_HOME/loop_guard/settings.json`
@@ -177,7 +175,7 @@ pub fn resolve_loop_guard_mode_at(home: &Path, env_value: Option<&str>) -> LoopG
     LoopGuardMode::Shadow
 }
 
-/// Resolve the effective mode for this process (DESIGN §9.5):
+/// Resolve the effective mode for this process:
 /// the wiring layer calls this when building each turn's
 /// `HarnessConfig`.
 pub fn resolve_loop_guard_mode() -> LoopGuardMode {
@@ -187,8 +185,8 @@ pub fn resolve_loop_guard_mode() -> LoopGuardMode {
     )
 }
 
-/// Persist a mode (the graduation / rollback act of DESIGN §9.5:
-/// flipping the stored value, no rebuild). Written atomically —
+/// Persist a mode (the graduation / rollback act: flipping
+/// the stored value, no rebuild). Written atomically —
 /// temp file + rename — with owner-only permissions, like the
 /// other stores under `$BOOM_HOME`.
 pub fn set_persisted_mode_at(home: &Path, mode: LoopGuardMode) -> std::io::Result<()> {
@@ -209,9 +207,9 @@ pub fn set_persisted_mode_at(home: &Path, mode: LoopGuardMode) -> std::io::Resul
 }
 
 // ---------------------------------------------------------------------------
-// Prior table (DESIGN §2.1 + §4): the ONLY numbers in this module.
+// Prior table: the ONLY numbers in this module.
 // Every threshold below is a function of the turn's step budget
-// (and, from P4, of a learned baseline clamped by these same
+// (and of a learned baseline clamped by these same
 // bounds). Each ratio carries its reason; there is deliberately
 // no absolute "N times" constant anywhere.
 // ---------------------------------------------------------------------------
@@ -271,7 +269,7 @@ fn clamped(value: usize, max_turns: usize) -> usize {
 
 /// The soft (NOTE) threshold for a signal at this step budget.
 /// `Transient` dead calls have no threshold — they never feed
-/// the dead-call signal at all (DESIGN §3: transient failures
+/// the dead-call signal at all (transient failures
 /// belong to the provider layer's retry/backoff).
 pub fn soft_threshold(signal: Signal, class: ErrorClass, max_turns: usize) -> usize {
     match signal {
@@ -295,9 +293,9 @@ pub fn soft_threshold(signal: Signal, class: ErrorClass, max_turns: usize) -> us
 // Signals, error classes, decisions
 // ---------------------------------------------------------------------------
 
-/// The three loop signals (DESIGN §3, Lớp 1). The string forms
-/// are the `<signal>` segment of the `early_exit:loop_guard:<signal>`
-/// stop reason (DESIGN §9.3) and of the shadow log.
+/// The three loop signals. The string forms are the `<signal>`
+/// segment of the `early_exit:loop_guard:<signal>` stop reason
+/// and of the shadow log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
     DeadCall,
@@ -315,7 +313,7 @@ impl Signal {
     }
 }
 
-/// What kind of failure a tool result is (DESIGN §3, Lớp 1).
+/// What kind of failure a tool result is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorClass {
     /// Retrying the identical call cannot succeed (bad args,
@@ -337,10 +335,9 @@ impl ErrorClass {
     }
 }
 
-/// Where an error classification came from (DESIGN §9.1, in
-/// priority order). Recorded in the shadow log so the P3
-/// graduation report can weigh how much of the evidence is
-/// low-confidence heuristic.
+/// Where an error classification came from, in priority
+/// order. Recorded in the shadow log so the graduation
+/// evidence shows how much of it is low-confidence heuristic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorSource {
     /// Labelled by the dispatch/broker layer at the source.
@@ -348,7 +345,7 @@ pub enum ErrorSource {
     /// Declared by the tool itself in its result.
     ToolHint,
     /// Inferred from the observation text. Never yields
-    /// Deterministic (DESIGN §9.1).
+    /// Deterministic.
     Heuristic,
 }
 
@@ -362,7 +359,7 @@ impl ErrorSource {
     }
 }
 
-/// One rung of the intervention ladder (DESIGN §3, Lớp 2).
+/// One rung of the intervention ladder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionKind {
     Note,
@@ -380,9 +377,9 @@ impl DecisionKind {
     }
 }
 
-/// Which surface a turn belongs to, for the stats namespace
-/// (DESIGN §9.6). P1 only stamps it on shadow lines; P4 keys
-/// learned baselines by `(bot_id, tool, surface)`.
+/// Which surface a turn belongs to, for the stats namespace:
+/// stamped on shadow lines, and the key for learned baselines
+/// by `(bot_id, tool, surface)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuardSurface {
     Chat,
@@ -399,10 +396,10 @@ impl GuardSurface {
 }
 
 // ---------------------------------------------------------------------------
-// Enforcement surface (P3): verdicts, evaluations, model-facing text
+// Enforcement surface: verdicts, evaluations, model-facing text
 // ---------------------------------------------------------------------------
 
-/// What the dispatch path must do with a call (DESIGN §3, Lớp 2).
+/// What the dispatch path must do with a call.
 /// Computed by [`LoopGuard::check_dispatch`] atomically with the
 /// occurrence record. In `shadow` mode the verdict is always
 /// `Proceed` — the ladder rungs are logged, never enforced.
@@ -448,11 +445,11 @@ fn signal_phrase(signal: Signal) -> &'static str {
     }
 }
 
-/// The NOTE text injected into the conversation in active mode
-/// (DESIGN §3, Lớp 2): the concrete evidence, then the ask —
-/// change approach, or say plainly where things are stuck. No
-/// argument values are ever quoted (fingerprints only, DESIGN
-/// §5); the tool name and the streak are the evidence.
+/// The NOTE text injected into the conversation in active mode:
+/// the concrete evidence, then the ask — change approach, or
+/// say plainly where things are stuck. No argument values are
+/// ever quoted (fingerprints only); the tool name and the
+/// streak are the evidence.
 pub fn note_text(signal: Signal, tool: Option<&str>, streak: usize) -> String {
     match signal {
         Signal::DeadCall => format!(
@@ -501,7 +498,7 @@ pub fn refusal_text(signal: Signal, tool: &str, stop: bool) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Error classification (DESIGN §9.1)
+// Error classification
 // ---------------------------------------------------------------------------
 
 /// Classify an error observation. `dispatch` is the label the
@@ -573,7 +570,7 @@ fn fp_hex(fp: u64) -> String {
 
 /// Canonical form of call arguments: object keys sorted
 /// recursively, so the same call serialized with a different key
-/// order fingerprints identically (the MausBot lesson, DESIGN §3).
+/// order fingerprints identically.
 pub fn canonical_args(args: &Value) -> Value {
     match args {
         Value::Object(map) => {
@@ -591,7 +588,7 @@ pub fn canonical_args(args: &Value) -> Value {
 }
 
 /// Fingerprint of one call: tool name + canonical args, with
-/// known secrets masked BEFORE hashing (DESIGN §5): the shield
+/// known secrets masked BEFORE hashing: the shield
 /// replaces every tracked credential value in the serialized
 /// args with its class marker, so the digest input never carries
 /// a raw secret — and two calls that differ only in which
@@ -609,12 +606,12 @@ pub fn call_fingerprint(tool: &str, args: &Value, shield: &SecretShield) -> u64 
     hasher.finish()
 }
 
-/// Result fingerprint after reduction (DESIGN §3): volatile
+/// Result fingerprint after reduction: volatile
 /// bookkeeping fields are dropped from structured results, and
 /// image payloads are removed entirely — a result carrying an
 /// image is NEVER "the same answer" (`fp: None` marks it
 /// always-novel), because two screenshots are different evidence
-/// even when their metadata matches (the MausBot lesson).
+/// even when their metadata matches.
 pub struct ResultPrint {
     pub fp: Option<u64>,
     pub has_image: bool,
@@ -676,12 +673,12 @@ pub fn result_fingerprint(observation: &str) -> ResultPrint {
 }
 
 // ---------------------------------------------------------------------------
-// Shadow log (DESIGN §Lớp 4.1)
+// Shadow log
 // ---------------------------------------------------------------------------
 
 /// One shadow-log line. Only fingerprints, names and counters —
-/// never argument values, never observation content (DESIGN §5:
-/// the log must not become a secret leak with a friendlier name).
+/// never argument values, never observation content (the log
+/// must not become a secret leak with a friendlier name).
 #[derive(Debug, Clone, Serialize)]
 pub struct ShadowEvent {
     pub ts: i64,
@@ -711,12 +708,12 @@ pub struct ShadowEvent {
     /// the false-block estimate in the graduation report.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<String>,
-    /// `turn_end` lines only (P4): how many calls the turn
+    /// `turn_end` lines only: how many calls the turn
     /// dispatched in total — the denominator of the
     /// effectiveness estimate in [`effectiveness_at`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steps: Option<usize>,
-    /// `turn_end` lines only (P4): how many of those dispatches
+    /// `turn_end` lines only: how many of those dispatches
     /// ran AFTER the turn's first STOP decision — the steps an
     /// active guard would have saved on a loop turn, or the work
     /// it would have cut on a turn that went on to complete.
@@ -798,7 +795,7 @@ struct CallState {
     /// Dispatches of this fingerprint so far this turn.
     occurrences: usize,
     /// Deterministic failures of this fingerprint, counted
-    /// across the whole turn (not just consecutively — DESIGN §3).
+    /// across the whole turn (not just consecutively).
     dead_count: usize,
     /// Classification source of the most recent Deterministic
     /// failure counted in `dead_count`.
@@ -809,7 +806,7 @@ struct CallState {
     last_result_fp: Option<u64>,
     last_error_class: Option<ErrorClass>,
     last_error_source: Option<ErrorSource>,
-    /// Ladder state (DESIGN §9.4): which signal NOTE'd this
+    /// Ladder state: which signal NOTE'd this
     /// fingerprint, and whether the REFUSE / STOP rungs have
     /// already been logged for it.
     noted_signal: Option<Signal>,
@@ -824,7 +821,7 @@ struct PendingCall {
 
 /// Per-turn loop guard. All methods are synchronous and cheap;
 /// the owning `Shared` wraps the guard in a `Mutex` and never
-/// holds the lock across an await (DESIGN §9.2).
+/// holds the lock across an await.
 pub struct LoopGuard {
     mode: LoopGuardMode,
     max_turns: usize,
@@ -842,17 +839,17 @@ pub struct LoopGuard {
     /// the post-batch evaluation point.
     pending_stop: Option<Signal>,
     events_emitted: usize,
-    /// Error classes this turn has already produced (P4, the L4
-    /// refinement): an error result is progress only when its
+    /// Error classes this turn has already produced: an error
+    /// result is progress only when its
     /// class is new here — the information is "calls like this
     /// fail this way", learned once, not once per distinct text.
     seen_error_classes: HashSet<ErrorClass>,
-    /// Total dispatches this turn (P4): the effectiveness
+    /// Total dispatches this turn: the effectiveness
     /// denominator on the `turn_end` line.
     total_dispatches: usize,
-    /// Dispatch index of this turn's first STOP decision (P4).
+    /// Dispatch index of this turn's first STOP decision.
     first_stop_at: Option<usize>,
-    /// The store home (P4 learning): `Some` only when the wiring
+    /// The store home (learning): `Some` only when the wiring
     /// layer attached one. `None` = the guard is a pure state
     /// machine — no baselines, no learning — which is how every
     /// unit test and the original battery scenarios run.
@@ -865,8 +862,7 @@ pub struct LoopGuard {
     /// closed retry episode, and the intervention tally per
     /// tool (`[note, refuse, stop]`; the turn-wide signal under
     /// [`TURN_WIDE_TOOL`]). Committed to the store by
-    /// `finish_turn` only when the turn's outcome is clear
-    /// (DESIGN §Lớp 3).
+    /// `finish_turn` only when the turn's outcome is clear.
     turn_samples: HashMap<String, usize>,
     turn_interventions: HashMap<String, [u64; 3]>,
     /// Per-tool open retry episode: consecutive results of the
@@ -911,7 +907,7 @@ impl LoopGuard {
         self.mode
     }
 
-    /// Attach (or detach) the learning store home (P4). The
+    /// Attach (or detach) the learning store home. The
     /// wiring layer attaches `$BOOM_HOME` for production turns;
     /// the battery's learning scenarios attach a scratch home.
     /// Baselines are (re)loaded lazily per (bot, surface), so
@@ -955,9 +951,9 @@ impl LoopGuard {
     /// prior from the budget function, unless a learned baseline
     /// exists for (this bot, this tool, this surface) — then the
     /// baseline, scaled by the same class factor the priors use
-    /// and clamped by the same budget floor/ceiling (DESIGN
-    /// §Lớp 2: `kẹp(baseline, sàn, trần)`). Learning therefore
-    /// moves a threshold only inside the budget's own bounds.
+    /// and clamped by the same budget floor/ceiling. Learning
+    /// therefore moves a threshold only inside the budget's own
+    /// bounds.
     /// The no-progress signal is turn-wide, has no tool key, and
     /// always uses its prior.
     fn soft_threshold_for(&self, signal: Signal, class: ErrorClass, tool: Option<&str>) -> usize {
@@ -977,7 +973,7 @@ impl LoopGuard {
     }
 
     /// Subagent child loops are constructed before their depth is
-    /// applied (DESIGN §9.6: subagent turns run the guard, under
+    /// applied (subagent turns run the guard, under
     /// their own surface).
     pub fn set_surface(&mut self, surface: GuardSurface) {
         self.surface = surface;
@@ -1016,7 +1012,7 @@ impl LoopGuard {
         error: Option<(ErrorClass, ErrorSource)>,
     ) -> ShadowEvent {
         self.events_emitted += 1;
-        // P4 bookkeeping: interventions are tallied per tool (the
+        // Learning bookkeeping: interventions are tallied per tool (the
         // turn-wide no-progress signal under the reserved key) for
         // the stats store, and the first STOP decision's dispatch
         // index is remembered for the effectiveness estimate.
@@ -1052,13 +1048,13 @@ impl LoopGuard {
         }
     }
 
-    /// Pre-run check-and-record (DESIGN §9.2), called on the
+    /// Pre-run check-and-record, called on the
     /// dispatch path before the call executes: the fingerprint's
     /// occurrence is recorded atomically with the ladder check,
     /// so a duplicate inside the SAME parallel batch already
     /// counts as a repetition. Returns the shadow events for the
     /// REFUSE / STOP rungs when a previously NOTE'd fingerprint
-    /// is dispatched again, plus the verdict (P3): in `shadow`
+    /// is dispatched again, plus the verdict: in `shadow`
     /// mode the verdict is always `Proceed` (the rungs are
     /// logged, never enforced); in `active` mode a REFUSE rung
     /// blocks the call, and a STOP rung blocks it and parks the
@@ -1146,7 +1142,7 @@ impl LoopGuard {
     }
 
     /// Attach the dispatch layer's own error label at the source
-    /// (DESIGN §9.1, source 1): malformed args, unknown tool and
+    /// (classification source 1): malformed args, unknown tool and
     /// policy refusals are Deterministic, and the label is
     /// recorded here — where the refusal is produced — rather
     /// than guessed later from the observation text.
@@ -1160,8 +1156,7 @@ impl LoopGuard {
     /// fingerprints, the progress bit and the per-call streaks.
     /// Decisions are NOT taken here — NOTE / STOP-by-streak are
     /// evaluated after the batch at [`Self::evaluate_after_batch`],
-    /// the same point where the old controller is consulted
-    /// (DESIGN §7, P1).
+    /// the same point where the old controller is consulted.
     pub fn record_result(&mut self, call_id: &str, observation: &str, is_error: bool) {
         if !self.mode.is_on() {
             return;
@@ -1172,38 +1167,39 @@ impl LoopGuard {
         let fp = pending.fp;
         let print = result_fingerprint(observation);
         // Classification happens before the progress judgement:
-        // the L4 refinement below needs the class (DESIGN §9.1
-        // sources, in priority order, as before).
+        // the class-novelty refinement below needs the class
+        // (classification sources, in priority order, as before).
         let classification = if is_error {
             Some(classify_error(observation, pending.dispatch_error))
         } else {
             None
         };
 
-        // Progress bit (DESIGN §3 + §9.7 — P1 sources only): the
+        // Progress bit: the
         // result is new TO THIS TURN, or carries an image (always
         // new evidence). Novelty is judged at turn level, not per
         // call: a loop that varies its args slightly each time
         // while the world keeps answering the same thing is
-        // exactly the "different args, going nowhere" case §3
-        // promises to catch, and it only shows up turn-wide.
-        // (The per-call reading of §3's fourth source is subsumed:
+        // exactly the "different args, going nowhere" case the
+        // guard promises to catch, and it only shows up turn-wide.
+        // (The per-call reading of the fourth progress source is
+        // subsumed:
         // a result that differs meaningfully from this call's
         // earlier results has a different reduced fingerprint, so
         // it is turn-novel unless another call already produced
         // it — in which case it brought the turn nothing new.)
         // A blank observation is never progress, however novel.
         //
-        // P4 — the L4 refinement (settled here, from the P3 live
-        // run): an ERROR result is progress only when its error
-        // CLASS is new to this turn. P1's text-novelty rule made
+        // The error-class-novelty refinement: an ERROR result
+        // is progress only when its error CLASS is new to this
+        // turn. The original text-novelty rule made
         // six dead reads of six different missing files look like
         // six steps of progress, because each message names a
         // different file; but the information the turn gained is
         // "reads like this fail this way", learned once. The
         // class is the unit of information, not the text. This
         // changes only what counts as progress — error
-        // classification itself, and with it the §9.1 rule that a
+        // classification itself, and with it the rule that a
         // heuristic-only error can never build a dead-call STOP,
         // is untouched; the no-progress signal is the sanctioned
         // independent path that now sees the family.
@@ -1227,8 +1223,8 @@ impl LoopGuard {
         }
 
         let state = self.calls.entry(fp).or_default();
-        // P4 learning episode (per TOOL, DESIGN §Lớp 3 — the
-        // baseline is keyed by tool, and a retry with tweaked
+        // Learning episode (per TOOL — the baseline is keyed
+        // by tool, and a retry with tweaked
         // args is a new fingerprint but the same tool's episode):
         // a result progresses FOR ITS CALL when it is a success
         // bringing something that call has not returned before
@@ -1288,7 +1284,7 @@ impl LoopGuard {
         }
     }
 
-    /// Post-batch evaluation (DESIGN §7): streaks that crossed
+    /// Post-batch evaluation: streaks that crossed
     /// their soft threshold become NOTE decisions; a no-progress
     /// streak at the ceiling becomes a STOP decision. In `active`
     /// mode the evaluation also carries the NOTE texts for the
@@ -1298,7 +1294,7 @@ impl LoopGuard {
     /// `shadow` mode both stay empty: decisions are logged, the
     /// turn is never touched. `extra_progress` carries the one
     /// progress source dispatch cannot see — the turn's named
-    /// deliverable changed content in this batch (DESIGN §9.7).
+    /// deliverable changed content in this batch.
     pub fn evaluate_after_batch(&mut self, bot_id: &str, extra_progress: bool) -> BatchEvaluation {
         if !self.mode.is_on() {
             return BatchEvaluation {
@@ -1314,7 +1310,7 @@ impl LoopGuard {
         // First pass: decide (immutable reads only). Thresholds
         // come from `soft_threshold_for`: the budget-function
         // prior, or the learned baseline for this (bot, tool,
-        // surface) when one exists (P4) — clamped either way.
+        // surface) when one exists — clamped either way.
         let mut notes: Vec<(
             u64,
             Signal,
@@ -1365,7 +1361,7 @@ impl LoopGuard {
 
         // Second pass: apply ladder state + build events. In
         // active mode each NOTE also yields the text the loop
-        // injects into the conversation (P3); in shadow mode the
+        // injects into the conversation; in shadow mode the
         // decisions are only ever logged.
         let mut events = Vec::new();
         let mut note_texts: Vec<String> = Vec::new();
@@ -1442,7 +1438,7 @@ impl LoopGuard {
         }
     }
 
-    /// End-of-turn reconciliation line (DESIGN §Lớp 4.1): emitted
+    /// End-of-turn reconciliation line: emitted
     /// only when the guard produced at least one decision this
     /// turn, carrying how the turn ACTUALLY ended — a turn that
     /// went on to complete marks its decisions as possible false
@@ -1481,7 +1477,7 @@ impl LoopGuard {
     }
 
     /// Commit this turn's learning evidence to the stats store
-    /// (DESIGN §Lớp 3). Runs only when a store home is attached,
+    ///. Runs only when a store home is attached,
     /// the guard is on, and the turn's outcome is CLEAR (see
     /// [`classify_outcome`]): a user-stopped or otherwise
     /// ambiguous turn teaches nothing and leaves no trace in the
@@ -1559,12 +1555,12 @@ impl LoopGuard {
 }
 
 // ---------------------------------------------------------------------------
-// Learning layer (P4, DESIGN §Lớp 3): stats store, EWMA baselines,
-// adjustments log, and the effectiveness estimate (§Lớp 4.4).
+// Learning layer: stats store, EWMA baselines, adjustments
+// log, and the effectiveness estimate.
 //
 // The store is a single JSON file at `$BOOM_HOME/loop_guard/
-// stats.json`, keyed bot → tool → surface (DESIGN §9.6: surfaces
-// never mix; §5: bots never mix — there is no code path that reads
+// stats.json`, keyed bot → tool → surface (surfaces
+// never mix; bots never mix — there is no code path that reads
 // another bot's entry). It holds only aggregates: an EWMA
 // baseline of "retry-episode length before progress", sample and
 // intervention counters, and per-bot turn-outcome counters. No
@@ -1579,7 +1575,7 @@ impl LoopGuard {
 pub const TURN_WIDE_TOOL: &str = "__turn__";
 
 /// Learning constants — the learning layer's only numbers, each
-/// with its reason, beside the prior table as DESIGN §2.1 rules.
+/// with its reason, beside the prior table.
 struct LearnTable {
     /// EWMA denominator (α = 1/5): each clearly-ended turn moves
     /// a baseline one fifth of the way toward that turn's
@@ -1599,7 +1595,7 @@ const LEARN: LearnTable = LearnTable {
     significant_delta: 0.5,
 };
 
-/// How a turn ended, for learning eligibility (DESIGN §Lớp 3).
+/// How a turn ended, for learning eligibility.
 /// Only clear outcomes teach; a turn the user stopped mid-flight
 /// or that died ambiguously carries no trustworthy label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1682,7 +1678,7 @@ pub struct InterventionCounts {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SurfaceStats {
     /// EWMA baseline: retry-episode length this pair usually
-    /// needs before progress (DESIGN §Lớp 2). `None` until the
+    /// needs before progress. `None` until the
     /// first clear turn leaves a sample.
     #[serde(default)]
     pub baseline: Option<f64>,
@@ -1695,7 +1691,7 @@ pub struct SurfaceStats {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ToolStats {
-    /// Keyed by surface (`chat` | `subagent`, DESIGN §9.6).
+    /// Keyed by surface (`chat` | `subagent`).
     #[serde(default)]
     pub surfaces: HashMap<String, SurfaceStats>,
 }
@@ -1735,7 +1731,7 @@ pub fn adjustments_path_at(home: &Path) -> PathBuf {
 
 /// Read the stats store. A missing or corrupt file reads as an
 /// empty store — learning degrades to priors, never to a crash,
-/// and deleting the file is the rollback (DESIGN §Lớp 3).
+/// and deleting the file is the rollback.
 pub fn load_stats_at(home: &Path) -> GuardStats {
     match std::fs::read_to_string(stats_path_at(home)) {
         Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
@@ -1762,8 +1758,8 @@ pub fn save_stats_at(home: &Path, stats: &GuardStats) -> std::io::Result<()> {
 
 /// One line of `adjustments.jsonl`: a baseline that was created
 /// or moved significantly, with the evidence that moved it
-/// (DESIGN §Lớp 3 — the audit trail that makes a bad adjustment
-/// traceable and the store rollback a deliberate act).
+/// (the audit trail that makes a bad adjustment traceable
+/// and the store rollback a deliberate act).
 #[derive(Debug, Clone, Serialize)]
 pub struct Adjustment {
     pub ts: i64,
@@ -1803,19 +1799,18 @@ fn append_adjustments_at(home: &Path, adjustments: &[Adjustment]) -> std::io::Re
     file.write_all(body.as_bytes())
 }
 
-/// The effectiveness estimate (DESIGN §Lớp 4.4), computed from
+/// The effectiveness estimate, computed from
 /// `shadow.jsonl`: what the guard decided, how its STOPs
 /// reconciled against real turn endings, and the step-denominated
 /// pair — steps an active guard would have saved on loop turns
 /// vs work it would have cut on turns that completed anyway.
 ///
-/// The token-denominated figure DESIGN §Lớp 4.4(a) asks for
-/// cannot be computed exactly from today's logs: `usage.jsonl`
+/// A token-denominated figure cannot be computed exactly
+/// from today's logs: `usage.jsonl`
 /// rows carry a bot id but NO session id, so a turn's token total
 /// cannot be joined to the turn its STOP decision belongs to.
 /// What is missing is precisely that one field; the step pair
-/// below is the computable, graduation-usable form (P3's report
-/// shows the manual per-turn estimate it substitutes for).
+/// below is the computable, graduation-usable form.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct EffectivenessReport {
     /// Sessions in which the guard produced ≥1 decision.
@@ -1826,7 +1821,7 @@ pub struct EffectivenessReport {
     /// STOP decisions in sessions whose `turn_end` is known.
     pub stops_reconciled: usize,
     /// STOPs whose turn went on to complete (`ok`) — possible
-    /// false blocks, by the DESIGN §Lớp 4.1 reconciliation rule.
+    /// false blocks, by the reconciliation rule.
     pub possible_false_blocks: usize,
     /// Σ dispatches after the first STOP decision, over turns
     /// that did NOT complete — work an active guard would have

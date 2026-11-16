@@ -1,18 +1,17 @@
-//! The Primary Bot's role map (Primary Bot design §3.4): the
-//! LEARNED layer over the roster's static `description` layer.
+//! The Primary Bot's role map: the LEARNED layer over the
+//! roster's static `description` layer.
 //!
 //! The static layer (each bot's owner-written `description`) says
 //! what a teammate is FOR. This overlay says what the primary has
 //! LEARNED about delegating to them: how many DMs it sent, how those
 //! ended, and one short durable note per teammate ("slow on big
-//! refactors", "great at log triage"). It is the Boom analogue of
-//! the Grok Bot PM pattern — the point of contact studies the team
-//! and routes smarter over time — built on Boom's rails: the overlay
-//! is the PRIMARY'S OWN data, keyed by the primary's bot id, stored
-//! in its own file, and never shared with or inherited by another
-//! primary (per-bot isolation).
+//! refactors", "great at log triage"). The point of contact studies
+//! the team and routes smarter over time — on Boom's rails: the
+//! overlay is the PRIMARY'S OWN data, keyed by the primary's bot
+//! id, stored in its own file, and never shared with or inherited
+//! by another primary (per-bot isolation).
 //!
-//! Two writers, one module, one lock (design §10.1-Q13):
+//! Two writers, one module, one lock:
 //!
 //! - **The route-layer tally** ([`tally_dms_at`]): at the end of
 //!   each of the primary's owner 1:1 turns, the routes hand this
@@ -53,13 +52,13 @@ use serde::{Deserialize, Serialize};
 use super::dm::{BotDM, DmStatus};
 use crate::server::state::boom_home_dir;
 
-/// Hard cap on one role-map note, in characters (design §3.4/Q12:
-/// longer is REFUSED by the executor, never silently truncated —
-/// the lessons validate-and-refuse discipline).
+/// Hard cap on one role-map note, in characters: longer is
+/// REFUSED by the executor, never silently truncated — the
+/// validate-and-refuse discipline the lessons store uses.
 pub const MAX_NOTE_CHARS: usize = 200;
 
-/// Watermark retention + tally visibility window (design §10.1-Q10:
-/// the two id lists are pruned on a 30-day window). A DM's whole
+/// Watermark retention + tally visibility window: the two id
+/// lists are pruned on a 30-day window. A DM's whole
 /// lifecycle (180 s recipient leash, boot reconcile) is far inside
 /// this window, so pruning can never un-count a live exchange.
 pub const WATERMARK_WINDOW_SECS: i64 = 30 * 24 * 3600;
@@ -118,7 +117,7 @@ pub struct PrimaryOverlay {
 /// The whole file: primary bot id → its overlay. A bot that is not
 /// (or is no longer) primary simply has an entry nobody reads; a
 /// NEW primary starts from its own empty entry — overlays are never
-/// inherited or shared (design §3.4, per-bot isolation).
+/// inherited or shared (per-bot isolation).
 type PrimaryMapFile = HashMap<String, PrimaryOverlay>;
 
 // ---------------------------------------------------------------------------
@@ -184,7 +183,7 @@ pub fn overlay(primary_id: &str) -> PrimaryOverlay {
 }
 
 /// The roster-line suffix rendering one teammate's overlay entry
-/// (design §3.4: the record rides the teammate's roster line in the
+/// (the record rides the teammate's roster line in the
 /// primary's block). `None` when there is nothing learned yet — no
 /// sends and no note — so a fresh primary's roster stays byte-clean.
 pub fn overlay_line_suffix(stats: &TeammateStats) -> Option<String> {
@@ -207,7 +206,7 @@ pub fn overlay_line_suffix(stats: &TeammateStats) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Tally (route layer, design §10.1-Q10/Q11/Q14)
+// Tally (route layer)
 // ---------------------------------------------------------------------------
 
 /// What one tally pass folded in (for tests and logs).
@@ -316,7 +315,7 @@ pub fn tally_dms(primary_id: &str, dms: &[BotDM], now: i64) -> Result<TallyRepor
 }
 
 // ---------------------------------------------------------------------------
-// Notes (written by the executor, design §10.1-Q12)
+// Notes (written by the executor)
 // ---------------------------------------------------------------------------
 
 /// Store `note` as the primary's note on `teammate_id`, replacing

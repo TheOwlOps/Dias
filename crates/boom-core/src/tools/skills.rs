@@ -2,8 +2,8 @@
 //! `approve_skill`, `reject_skill`, `search_skills`, `publish_skill`,
 //! `rate_skill`.
 //!
-//! Philosophy (per Son): **open at publish, strict at install.**
-//! Anyone can publish a skill (like X: no central curation); installing
+//! Philosophy: **open at publish, strict at install.**
+//! Anyone can publish a skill (no central curation); installing
 //! runs a heuristic security scan and ALWAYS requires explicit user
 //! approval — a staged skill is never auto-installed.
 //!

@@ -1,10 +1,8 @@
-//! YouTube tools that need **no API key** (KEYLESS-REPLACEMENTS,
-//! 2026-11-10) — the native replacement for the keyed `youtube` /
-//! `youtube-data` MCP catalog servers, which refuse to run without a
-//! YouTube Data API v3 key.
+//! YouTube tools that need **no API key** — the native
+//! alternative to the keyed `youtube` / `youtube-data` MCP catalog
+//! servers, which refuse to run without a YouTube Data API v3 key.
 //!
-//! Routes (all public, all verified live from a datacenter egress on
-//! 2026-11-10 — see `boom-ts-bridges/keyless/AUDIT.md`):
+//! Routes (all public):
 //!
 //! * **InnerTube with the ANDROID client profile** — YouTube's own
 //!   internal API as used by its Android app. The client key below is

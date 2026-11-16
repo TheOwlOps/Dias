@@ -1,8 +1,8 @@
-//! Tests for the loop guard (DESIGN: `boom-ts-bridges/repeat-guard/`).
+//! Tests for the loop guard.
 //! The state machine is exercised directly — scripted dispatch /
 //! result / evaluate sequences, no model involved. The fixed
-//! verification battery of DESIGN §Lớp 4 is P2's deliverable; the
-//! scenarios here pin the P1 mechanics the battery will rely on.
+//! verification battery lives in `loop_guard_battery_tests.rs`;
+//! the scenarios here pin the mechanics the battery relies on.
 
 use super::*;
 use serde_json::json;
@@ -125,7 +125,7 @@ fn result_fingerprint_marks_images_always_novel() {
     );
 }
 
-// -- error classification (DESIGN §9.1) -------------------------------
+// -- error classification -------------------------------
 
 #[test]
 fn classify_prefers_dispatch_then_hint_then_heuristic() {
@@ -197,7 +197,7 @@ fn thresholds_scale_with_the_turn_budget() {
     }
 }
 
-// -- the ladder (DESIGN §9.4) ------------------------------------------
+// -- the ladder ------------------------------------------
 
 #[test]
 fn dead_call_climbs_note_refuse_stop() {
@@ -235,7 +235,7 @@ fn dead_call_climbs_note_refuse_stop() {
 fn heuristic_only_errors_never_build_a_dead_call_signal() {
     // The same dead-looking error text, four times, but never
     // labelled at dispatch and never declared by the tool: the
-    // classifier can only call it Unknown (§9.1), so the
+    // classifier can only call it Unknown, so the
     // dead-call ladder must stay silent no matter how often it
     // repeats. (The no-progress signal may still speak — that is
     // the sanctioned independent path, not this signal.)
@@ -408,7 +408,7 @@ fn reset_clears_the_ladder() {
     assert!(ev.is_empty(), "ladder leaked across turns: {ev:?}");
 }
 
-// -- enforcement verdicts (P3) ------------------------------------------
+// -- enforcement verdicts ------------------------------------------
 
 fn active_guard(max_turns: usize) -> LoopGuard {
     LoopGuard::new(
@@ -556,15 +556,15 @@ fn mode_resolution_env_beats_file_beats_default() {
     assert_eq!(resolve_loop_guard_mode_at(home, None), LoopGuardMode::Off);
 }
 
-// -- L4: error progress is class novelty, not text novelty (P4) -------
+// -- error progress is class novelty, not text novelty -------
 
 #[test]
 fn varied_dead_reads_are_caught_by_no_progress() {
-    // The P3 live run's L4 shape: six reads of six DIFFERENT
+    // The repeated-dead-read shape: six reads of six DIFFERENT
     // missing files. Every error text is novel, but the class
     // (heuristic Unknown) is learned once — so the no-progress
     // streak climbs: NOTE at the soft threshold (2 at budget 6),
-    // STOP decision at the ceiling (3). And per §9.1 the
+    // STOP decision at the ceiling (3). And the
     // heuristic-only errors still never build a dead-call signal.
     let mut g = guard(6);
     let mut all = Vec::new();
@@ -633,7 +633,7 @@ fn a_new_error_class_is_progress_again() {
     );
 }
 
-// -- learning: stats store, EWMA baselines, adjustments (P4) ----------
+// -- learning: stats store, EWMA baselines, adjustments ----------
 
 fn stored_guard(dir: &std::path::Path, max_turns: usize) -> LoopGuard {
     let mut g = guard(max_turns);
@@ -781,7 +781,7 @@ fn baselines_never_cross_bot_or_surface() {
         g.soft_threshold_for(Signal::DeadCall, ErrorClass::Deterministic, Some("ghost")),
         floor_threshold(10)
     );
-    // …and so does the same bot on the subagent surface (§9.6).
+    // …and so does the same bot on the subagent surface.
     let mut g = stored_guard(dir.path(), 10);
     g.set_surface(GuardSurface::Subagent);
     g.ensure_baselines("bot-a");

@@ -1,9 +1,9 @@
 //! Initiative-lite: ONE proactive suggestion card per conversation,
 //! grown only from durable, already-recorded trouble signals.
 //!
-//! GrokBot 1.0's Initiative has the primary bot "offer first". Boom's
-//! lite version keeps the offer and drops everything that would make
-//! it noisy or unaccountable:
+//! The bot "offers first" — a proactive suggestion, offered
+//! before the owner asks. Boom's lite version keeps the offer and
+//! drops everything that would make it noisy or unaccountable:
 //!
 //! - **Signals are facts, not speculation.** A suggestion is
 //!   materialized only from records the system already persists: a
@@ -47,12 +47,10 @@
 //!   to channels, other people, or other bots.
 //! - **Off switches that actually switch off.** A global default
 //!   (kv `settings.initiative`) plus a per-bot override on the bot
-//!   record, both settable in the bot's panel — unlike GrokBot,
-//!   where Initiative cannot be fully disabled without contacting
-//!   support. The global default is **OFF** (opt-in): the design
-//!   analysis ranked this feature "later" precisely because noise
-//!   is its hard problem, so a proactive surface earns its way on
-//!   per owner, not by default.
+//!   record, both settable in the bot's panel, and either one
+//!   fully disables it. The global default is **OFF** (opt-in):
+//!   noise is this feature's hard problem, so a proactive surface
+//!   earns its way on per owner, not by default.
 
 use std::path::{Path, PathBuf};
 

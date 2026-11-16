@@ -1,4 +1,4 @@
-//! Custom-bot routes (Grok-style): `GET/POST /api/bots`,
+//! Custom-bot routes: `GET/POST /api/bots`,
 //! `POST /api/bots/active`, `GET/PUT/DELETE /api/bots/{id}`,
 //! `POST /api/bots/{id}/message` (one real harness turn as the bot).
 
@@ -796,7 +796,7 @@ async fn run_bot_message_turn_inner(
         None => system_prompt,
     };
     state.storage.touch_session(session_id);
-    // Auto-compact (Hermes-style): if the stored history outgrew the
+    // Auto-compact: if the stored history outgrew the
     // budget, summarize it in place first so the injected window keeps
     // the summary instead of silently dropping the oldest context.
     // Runs before this turn's message is persisted so the in-flight
@@ -1087,8 +1087,8 @@ fn history_time_label(created_at: i64) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// create_bot tool support (Grok Bot parity: bots can create a focused
-// new bot when a job needs a long-lived owner). The executor + scope
+// create_bot tool support: bots can create a focused new bot
+// when a job needs a long-lived owner. The executor + scope
 // helper live here; group turns nest this scope inside their DM scope.
 // ---------------------------------------------------------------------------
 
@@ -1983,7 +1983,7 @@ pub async fn get_bot_subagent_jobs(Path(bot_id): Path<String>) -> Json<Value> {
 
 /// `GET /api/bots/{id}/crons` → the bot's scheduled routines from
 /// `$BOOM_HOME/crons.json` (see `tools::cron`), for the desktop
-/// Routines panel (Grok Bot's Routines panel pattern).
+/// Routines panel.
 pub async fn get_bot_crons(Path(bot_id): Path<String>) -> Json<Value> {
     let jobs = crate::tools::cron::list_jobs_at(
         &crate::server::state::boom_home_dir(),

@@ -269,8 +269,8 @@ impl Default for MemoryStorage {
     }
 }
 
-/// The last message of a group for the embedded `last_message` preview
-/// (preview-design §2.3 parity). MemoryStorage stores messages in
+/// The last message of a group for the embedded `last_message`
+/// preview. MemoryStorage stores messages in
 /// insertion order and `list_bot_group_messages` returns them unsorted,
 /// so `.last()` on the stored vec would be "last inserted", NOT the
 /// last element under the `(created_at ASC, id ASC)` sort that defines

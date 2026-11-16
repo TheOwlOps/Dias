@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS providers (
     updated_at  INTEGER NOT NULL
 );
 
--- User-defined custom bots (Grok-style). Exactly one row may be active;
+-- User-defined custom bots. Exactly one row may be active;
 -- BotStore::set_active enforces that in a transaction.
 CREATE TABLE IF NOT EXISTS bots (
     id            TEXT PRIMARY KEY,

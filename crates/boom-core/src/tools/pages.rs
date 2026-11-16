@@ -1,7 +1,7 @@
 //! Interactive report pages: the `create_page` tool + the on-disk page store.
 //!
-//! Philosophy: a bot should be able to produce a rich visual report (like a
-//! Muse artifact page) instead of dumping a wall of text in chat. The bot
+//! Philosophy: a bot should be able to produce a rich visual report
+//! page instead of dumping a wall of text in chat. The bot
 //! writes a self-contained HTML document; the backend stores it under
 //! `$BOOM_HOME/pages/<slug>/index.html` and serves it back over
 //! `GET /api/pages/<slug>`; the desktop app renders it in a sandboxed

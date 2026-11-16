@@ -1,6 +1,6 @@
 //! `update_plan` — the agent publishes a step-by-step plan for the
 //! task it is working on, and the chat UI renders it as a live
-//! checklist (Claude Code / Grok style): the user watches what the
+//! checklist: the user watches what the
 //! bot intends to do and how far along it is.
 //!
 //! Plans live at `$BOOM_HOME/plans.json`, keyed by session id:

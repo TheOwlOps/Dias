@@ -1,4 +1,4 @@
-//! Bounded turn supervision — the turn watchdog (group-parity BITE 1).
+//! Bounded turn supervision — the turn watchdog.
 //!
 //! The harness already bounds a turn along several axes — the
 //! `max_turns` step budget, the smart-exit guards, the token budget,

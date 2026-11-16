@@ -1,7 +1,7 @@
 //! Bot factory: the machinery behind the `create_bot` tool.
 //!
-//! Grok Bot parity: "Your existing Bots can also suggest or create a
-//! focused Bot when a job should have a long-lived owner." A bot that
+//! A bot can suggest or create a focused new Bot when a job
+//! should have a long-lived owner. A bot that
 //! discovers a missing specialty during a turn calls `create_bot`; the
 //! new bot is a real, durable bot (same store as user-created bots),
 //! optionally added to the caller's group (respecting the 2–6 size

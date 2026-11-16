@@ -33,8 +33,8 @@ use crate::tools::{Tool, ToolError};
 
 pub const TOOL_NAME: &str = "run_council";
 
-/// Hard cap on tasks per council run (design §8 of the pentest-style
-/// review: councils multiply cost, so the DAG stays small and legible).
+/// Hard cap on tasks per council run: councils multiply cost,
+/// so the DAG stays small and legible.
 pub const MAX_COUNCIL_TASKS: usize = 8;
 /// Default per-run budget cap in USD when the Lead does not set one.
 pub const DEFAULT_BUDGET_USD: f64 = 20.0;
@@ -400,7 +400,7 @@ pub fn estimate_cost_usd(tasks: &[CouncilTaskInput], price: (f64, f64)) -> f64 {
     total
 }
 
-/// The council gate (design §3.2): a council must clear a minimum
+/// The council gate: a council must clear a minimum
 /// size — at least [`GATE_MIN_TASKS`] tasks or an estimated
 /// [`GATE_MIN_EST_USD`] spend — unless the Lead explicitly forces it.
 /// With no known price the estimate is `None` and only the task-count
@@ -454,7 +454,7 @@ fn status_is_terminal(status: &str) -> bool {
     status_is_accepted(status) || status_is_terminal_bad(status) || status == ROW_DISPUTED
 }
 
-/// The peer-review record attached to a packet (design §6).
+/// The peer-review record attached to a packet.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ReviewRecord {
     /// `pass` | `fail` | `unavailable`
@@ -684,7 +684,7 @@ fn now_secs() -> i64 {
 // Packets: worker outcomes through the mechanical gate
 // ---------------------------------------------------------------------------
 
-/// Build a task packet from a worker's turn outcome (design §4–§5):
+/// Build a task packet from a worker's turn outcome:
 /// parse the closing-report contract, then apply the mechanical
 /// gates — a report the harness knows failed cannot stand, an
 /// unstructured reply is not a council deliverable, and a task that
@@ -878,7 +878,7 @@ fn cap_chars(text: &str, cap: usize) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Peer review (design §6)
+// Peer review
 // ---------------------------------------------------------------------------
 
 /// What a reviewer concluded, parsed from its closing report.

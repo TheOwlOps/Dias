@@ -579,7 +579,7 @@ async fn extract_memory_facts_after_compact(
 
 /// `POST /api/sessions/{id}/compact` → `{ok: true, summary, extracted_facts}`.
 ///
-/// Hermes-style compaction: summarizes the session's history with the LLM,
+/// Compaction: summarizes the session's history with the LLM,
 /// replaces all messages with the summary (stored as a `system` message).
 /// Needs at least 10 messages; otherwise returns `{ok: false, reason}`.
 /// The summary is namespaced to the session, so no cross-bot leakage.

@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS providers (
     updated_at  INTEGER NOT NULL
 );
 
--- User-defined custom bots (Grok-style). Exactly one row may be active;
+-- User-defined custom bots. Exactly one row may be active;
 -- BotStore::set_active enforces that in a transaction.
 CREATE TABLE IF NOT EXISTS bots (
     id            TEXT PRIMARY KEY,
@@ -130,7 +130,7 @@ CREATE TABLE IF NOT EXISTS bot_group_message_reactions (
     FOREIGN KEY (message_id) REFERENCES bot_group_messages(id) ON DELETE CASCADE
 );
 
--- Private bot-to-bot DMs inside a group (Grok Bot style async DM).
+-- Private bot-to-bot DMs inside a group (async DM).
 -- A DM is a private task request from one bot to another: the recipient
 -- replies to the sender, who synthesizes the answer for the user.
 -- `status`: pending → replied | timeout | failed.
