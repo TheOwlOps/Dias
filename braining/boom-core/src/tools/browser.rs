@@ -2449,6 +2449,21 @@ impl Tool for BrowserRequestHelp {
         let reason = req_str(&args, "reason")?;
         let bot_id = resolve_bot_id(&args)?;
         manager().set_help(&bot_id, Some(reason.as_str())).await?;
+        // Pending-question lifecycle: a model-raised help request
+        // is the same kind of owner question as a challenge park,
+        // so it takes a durable record too (one per bot — the
+        // sidecar flag it mirrors is already one-per-bot; a
+        // re-raise reuses or replaces the record, never stacks).
+        // No core future waits on this one, so the record's 900s
+        // life is its timeout: expiry clears it.
+        crate::server::park_questions::raise(
+            crate::server::park_questions::KIND_CHALLENGE,
+            &bot_id,
+            "",
+            "challenge_help",
+            reason.as_str(),
+            crate::tools::challenge_help::CHALLENGE_HELP_WAIT_SECS as i64,
+        );
         Ok(json!({
             "ok": true,
             "bot_id": bot_id,

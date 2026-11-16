@@ -3106,3 +3106,135 @@ async fn question_refusals_tell_the_model_what_to_do_instead() {
         "names the corrective path: {err}"
     );
 }
+
+// -- Pending-question lifecycle (DSH pass-2 item 4) -----------------
+
+#[tokio::test]
+async fn question_reraise_of_the_same_question_joins_one_pending() {
+    let ident = question_identity();
+    let requests = json!({"color": {"method": "elicitation/create", "params": {"message": "Which color?"}}});
+    let tool = "mcp_fx_ask_dup";
+    let ask1 = {
+        let ident = ident.clone();
+        let requests = requests.clone();
+        tokio::spawn(async move {
+            ask_question(&ident, tool, &requests, std::time::Duration::from_secs(30)).await
+        })
+    };
+    let qid = wait_for_question(tool).await;
+    // The SAME question raised again while the first still stands.
+    let ask2 = {
+        let ident = ident.clone();
+        let requests = requests.clone();
+        tokio::spawn(async move {
+            ask_question(&ident, tool, &requests, std::time::Duration::from_secs(30)).await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    // No duplicate prompt: exactly one live question for the tool,
+    // and it is the original entry.
+    let live: Vec<_> = questions_snapshot()
+        .into_iter()
+        .filter(|q| q["tool"] == tool)
+        .collect();
+    assert_eq!(live.len(), 1, "re-raise must not stack a second question: {live:?}");
+    assert_eq!(live[0]["id"], qid);
+    // One answer resolves BOTH waiters with the same value.
+    assert!(answer_question(&qid, json!({"color": {"answer": "blue"}})));
+    let got1 = ask1.await.unwrap().expect("first waiter resolves Ok");
+    let got2 = ask2.await.unwrap().expect("joined waiter resolves Ok");
+    assert_eq!(got1, json!({"color": {"answer": "blue"}}));
+    assert_eq!(got2, got1);
+}
+
+#[tokio::test]
+async fn question_different_question_replaces_and_withdraws_the_old_one() {
+    let ident = question_identity();
+    let tool = "mcp_fx_ask_swap";
+    let req_a = json!({"color": {"method": "elicitation/create", "params": {"message": "First question?"}}});
+    let ask1 = {
+        let ident = ident.clone();
+        tokio::spawn(async move {
+            ask_question(&ident, tool, &req_a, std::time::Duration::from_secs(30)).await
+        })
+    };
+    let qid_a = wait_for_question(tool).await;
+    // A DIFFERENT question from the same tool in the same slot.
+    let req_b = json!({"size": {"method": "elicitation/create", "params": {"message": "Second question?"}}});
+    let ask2 = {
+        let ident = ident.clone();
+        tokio::spawn(async move {
+            ask_question(&ident, tool, &req_b, std::time::Duration::from_secs(30)).await
+        })
+    };
+    // The old waiter is withdrawn with a superseded error…
+    let err = ask1.await.unwrap().expect_err("superseded waiter fails");
+    assert!(err.contains("replaced"), "withdrawal is named: {err}");
+    // …and only the new question stands.
+    let qid_b = wait_for_question(tool).await;
+    assert_ne!(qid_b, qid_a);
+    let live: Vec<_> = questions_snapshot()
+        .into_iter()
+        .filter(|q| q["tool"] == tool)
+        .collect();
+    assert_eq!(live.len(), 1, "only the replacement stays live: {live:?}");
+    assert_eq!(live[0]["messages"][0], "Second question?");
+    assert!(answer_question(&qid_b, json!({"size": {"answer": "L"}})));
+    let got = ask2.await.unwrap().expect("replacement waiter resolves Ok");
+    assert_eq!(got, json!({"size": {"answer": "L"}}));
+}
+
+#[tokio::test]
+async fn payment_park_raises_one_durable_question_and_resolution_clears_it() {
+    use crate::server::park_questions::{self, KIND_PAYMENT};
+    let bot = "bot_pq_park_unique";
+    // Clean slate for this bot's slot (the registry is the global
+    // home store; the bot id is unique to this test).
+    park_questions::clear(KIND_PAYMENT, bot, "s", "stripe_create_charge");
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = broker_env(dir.path(), 900);
+    // A long park: the registry is the process-global home store,
+    // and sibling tests in a full-suite run swap $BOOM_HOME for
+    // their own duration — the sighting poll below needs a window
+    // that outlasts a brief swap.
+    env.timeout = std::time::Duration::from_millis(1500);
+    let broker = std::sync::Arc::new(Broker::new(env));
+    let b2 = broker.clone();
+    let parked = tokio::spawn(async move {
+        let args = json!({"amount": 100});
+        let classified = b2.classify_call("stripe_create_charge", &args).unwrap();
+        b2.evaluate(&ident(bot, "s", "t"), "stripe_create_charge", &args, &classified, None)
+            .await
+    });
+    // While the payment stands parked, exactly one durable
+    // pending question names it.
+    let mut seen = Vec::new();
+    for _ in 0..140 {
+        seen = park_questions::list()
+            .into_iter()
+            .filter(|r| r.bot_id == bot)
+            .collect::<Vec<_>>();
+        if !seen.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(seen.len(), 1, "one durable question for the park: {seen:?}");
+    assert_eq!(seen[0].kind, KIND_PAYMENT);
+    assert_eq!(seen[0].tool, "stripe_create_charge");
+    // The park times out (deny) — the question clears with it.
+    let err = parked.await.unwrap().unwrap_err();
+    assert!(err.contains("timed out"), "{err}");
+    let mut left = vec![seen[0].clone()];
+    for _ in 0..100 {
+        left = park_questions::list()
+            .into_iter()
+            .filter(|r| r.bot_id == bot)
+            .collect();
+        if left.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(left.is_empty(), "resolution clears the question: {left:?}");
+}

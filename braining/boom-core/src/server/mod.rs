@@ -48,6 +48,7 @@ pub mod goal_runner;
 pub mod initiative;
 pub mod long_runs;
 pub mod plan_gate;
+pub mod park_questions;
 pub mod landing_page;
 pub mod language;
 pub mod oauth_state;

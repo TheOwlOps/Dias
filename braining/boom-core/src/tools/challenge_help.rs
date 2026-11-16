@@ -305,7 +305,21 @@ async fn raise_help_and_wait_with(
         // wait nobody can resolve.
         return HelpWaitOutcome::NotReleased;
     }
-    wait_for_help_with(
+    // Pending-question lifecycle: the help flag is this bot's one
+    // standing owner question (the sidecar already keeps exactly
+    // one per bot — a re-raise replaces the reason in place). The
+    // durable record mirrors it so the question survives ticks and
+    // restarts as data; raising the same reason again reuses the
+    // record, a different reason replaces it.
+    let (pq_record, _pq_outcome) = crate::server::park_questions::raise(
+        crate::server::park_questions::KIND_CHALLENGE,
+        bot_id,
+        "",
+        "challenge_help",
+        reason,
+        CHALLENGE_HELP_WAIT_SECS as i64,
+    );
+    let outcome = wait_for_help_with(
         || async {
             browser::manager()
                 .call("status", json!({}))
@@ -317,7 +331,14 @@ async fn raise_help_and_wait_with(
         wait,
         poll,
     )
-    .await
+    .await;
+    // Resolution (released / skipped) and timeout alike end the
+    // wait, so they clear the question. The sidecar flag itself
+    // may stay standing after a timeout — that is the Goal
+    // Runner's blocker fact, a separate mechanism — but the
+    // pending QUESTION's life is the wait's life.
+    crate::server::park_questions::clear_by_id(&pq_record.id);
+    outcome
 }
 
 // ---------------------------------------------------------------------------

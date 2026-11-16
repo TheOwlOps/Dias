@@ -616,6 +616,10 @@ pub fn snapshot() -> Value {
     // Owner questions (MRTR) ride the same snapshot under their own
     // key — additive; desktops that predate questions ignore it.
     out["questions"] = Value::Array(questions_snapshot());
+    // Durable pending questions for every owner-waiting park
+    // (payment, challenge, tool questions) — additive; surfaces
+    // that predate it ignore it.
+    out["park_questions"] = Value::Array(super::park_questions::snapshot());
     out
 }
 
@@ -643,13 +647,18 @@ struct PendingQuestion {
     input_requests: Value,
     created_at: u64,
     expires_at: u64,
-    responder: Option<tokio::sync::oneshot::Sender<Result<Value, String>>>,
+    /// Every waiter on this question, keyed by a per-waiter token:
+    /// re-raising the SAME question joins the standing entry
+    /// instead of stacking a second prompt (pending-question
+    /// lifecycle — see [`ask_question`]).
+    responders: Vec<(u64, tokio::sync::oneshot::Sender<Result<Value, String>>)>,
 }
 
 #[derive(Default)]
 struct QuestionState {
     pending: Vec<PendingQuestion>,
     seq: u64,
+    waiter_seq: u64,
 }
 
 fn questions_state() -> &'static RwLock<QuestionState> {
@@ -679,15 +688,41 @@ fn question_messages(input_requests: &Value) -> Vec<String> {
     out
 }
 
-/// Removes the question when the asking future goes away without an
-/// answer (turn cancelled, caller dropped): a parked question must
-/// never outlive its asker.
-struct QuestionGuard(String);
+/// Removes THIS waiter when its asking future goes away without
+/// an answer (turn cancelled, caller dropped): a parked question
+/// must never outlive its askers. With several waiters joined on
+/// one question (a re-raised duplicate), only the departing waiter
+/// leaves; the question itself is removed — and its durable
+/// pending-question record cleared — when the last waiter goes.
+struct QuestionGuard {
+    id: String,
+    waiter: u64,
+    bot_id: String,
+    session_id: String,
+    tool: String,
+}
 
 impl Drop for QuestionGuard {
     fn drop(&mut self) {
+        let mut cleared = false;
         if let Ok(mut st) = questions_state().write() {
-            st.pending.retain(|q| q.id != self.0);
+            if let Some(q) = st.pending.iter_mut().find(|q| q.id == self.id) {
+                q.responders.retain(|(w, _)| *w != self.waiter);
+                if q.responders.is_empty() {
+                    cleared = true;
+                }
+            }
+            if cleared {
+                st.pending.retain(|q| q.id != self.id);
+            }
+        }
+        if cleared {
+            super::park_questions::clear(
+                super::park_questions::KIND_QUESTION,
+                &self.bot_id,
+                &self.session_id,
+                &self.tool,
+            );
         }
     }
 }
@@ -696,6 +731,17 @@ impl Drop for QuestionGuard {
 /// Ok resolves with the owner's `inputResponses` value; Err on
 /// timeout, on the owner declining, or if the question is closed
 /// underneath the waiter.
+///
+/// Pending-question lifecycle (one live question per
+/// `(bot, session, tool)` slot):
+/// - re-raising the SAME question (same prompt lines) joins the
+///   standing entry — every waiter resolves with the one answer,
+///   and the owner never sees a duplicate prompt;
+/// - raising a DIFFERENT question in the same slot withdraws the
+///   standing one: its waiters fail as superseded and only the
+///   new question stays live;
+/// - the question is mirrored as a durable record in
+///   [`super::park_questions`] and cleared when it resolves.
 pub async fn ask_question(
     identity: &TurnIdentity,
     tool: &str,
@@ -703,26 +749,79 @@ pub async fn ask_question(
     timeout: Duration,
 ) -> Result<Value, String> {
     let now = now_secs();
+    let messages = question_messages(input_requests);
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let id = {
+    let (id, waiter) = {
         let mut st = questions_state().write().unwrap();
-        st.seq += 1;
-        let id = format!("ques_{now}_{}", st.seq);
+        st.waiter_seq += 1;
+        let waiter = st.waiter_seq;
         st.pending.retain(|q| q.expires_at > now);
-        st.pending.push(PendingQuestion {
-            id: id.clone(),
-            bot_id: identity.bot_id.clone(),
-            session_id: identity.session_id.clone(),
-            tool: tool.to_string(),
-            messages: question_messages(input_requests),
-            input_requests: input_requests.clone(),
-            created_at: now,
-            expires_at: now + timeout.as_secs().max(1),
-            responder: Some(tx),
-        });
-        id
+        let same_slot = |q: &PendingQuestion| {
+            q.bot_id == identity.bot_id && q.session_id == identity.session_id && q.tool == tool
+        };
+        if let Some(existing) = st
+            .pending
+            .iter_mut()
+            .find(|q| same_slot(q) && q.messages == messages)
+        {
+            // Same question again: join the standing entry.
+            existing.responders.push((waiter, tx));
+            (existing.id.clone(), waiter)
+        } else {
+            // A different question in this slot withdraws the
+            // standing one: its waiters fail as superseded and
+            // only the new question stays live.
+            let mut superseded: Vec<tokio::sync::oneshot::Sender<Result<Value, String>>> =
+                Vec::new();
+            let mut i = 0;
+            while i < st.pending.len() {
+                if same_slot(&st.pending[i]) {
+                    let old = st.pending.remove(i);
+                    superseded.extend(old.responders.into_iter().map(|(_, s)| s));
+                } else {
+                    i += 1;
+                }
+            }
+            for sender in superseded {
+                let _ = sender.send(Err(
+                    "this question was replaced by a newer question from the same \
+                     tool before it was answered — the call was not retried. \
+                     Continue with the newer question's answer when it comes, or \
+                     ask the owner directly in your reply what you still need."
+                        .to_string(),
+                ));
+            }
+            st.seq += 1;
+            let id = format!("ques_{now}_{}", st.seq);
+            st.pending.push(PendingQuestion {
+                id: id.clone(),
+                bot_id: identity.bot_id.clone(),
+                session_id: identity.session_id.clone(),
+                tool: tool.to_string(),
+                messages: messages.clone(),
+                input_requests: input_requests.clone(),
+                created_at: now,
+                expires_at: now + timeout.as_secs().max(1),
+                responders: vec![(waiter, tx)],
+            });
+            (id, waiter)
+        }
     };
-    let _guard = QuestionGuard(id);
+    super::park_questions::raise(
+        super::park_questions::KIND_QUESTION,
+        &identity.bot_id,
+        &identity.session_id,
+        tool,
+        &messages.join(" "),
+        timeout.as_secs().max(1) as i64,
+    );
+    let _guard = QuestionGuard {
+        id,
+        waiter,
+        bot_id: identity.bot_id.clone(),
+        session_id: identity.session_id.clone(),
+        tool: tool.to_string(),
+    };
     match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(
@@ -741,17 +840,28 @@ pub async fn ask_question(
 }
 
 fn resolve_question(id: &str, result: Result<Value, String>) -> bool {
-    let responder = {
+    let question = {
         let mut st = questions_state().write().unwrap();
         let Some(pos) = st.pending.iter().position(|q| q.id == id) else {
             return false;
         };
-        st.pending.remove(pos).responder
+        st.pending.remove(pos)
     };
-    match responder {
-        Some(tx) => tx.send(result).is_ok(),
-        None => false,
+    // Resolution clears the durable pending-question record too.
+    super::park_questions::clear(
+        super::park_questions::KIND_QUESTION,
+        &question.bot_id,
+        &question.session_id,
+        &question.tool,
+    );
+    // Every joined waiter resolves with the same outcome.
+    let mut delivered = false;
+    for (_, tx) in question.responders {
+        if tx.send(result.clone()).is_ok() {
+            delivered = true;
+        }
     }
+    delivered
 }
 
 /// The owner answered: hand the `inputResponses` to the waiter.
@@ -2220,6 +2330,10 @@ fn browser_fill_floor(env: &BrokerEnv) -> Option<&'static str> {
 struct ParkGuard<'a> {
     broker: &'a Broker,
     id: String,
+    /// The park's durable pending-question record id
+    /// ([`super::park_questions`]): a dropped park clears its
+    /// record too, so a dead wait never leaves a live question.
+    pq_id: String,
     bot_id: String,
     session_id: String,
     tool: String,
@@ -2231,6 +2345,7 @@ struct ParkGuard<'a> {
 impl Drop for ParkGuard<'_> {
     fn drop(&mut self) {
         if self.armed && self.broker.remove_pending(&self.id) {
+            super::park_questions::clear_by_id(&self.pq_id);
             self.broker.audit(
                 "turn_ended",
                 &self.id,
@@ -2916,9 +3031,25 @@ impl Broker {
         // helper: non-ticket sessions and non-running tickets are
         // untouched.
         super::tickets::block_ticket_for_park(&ident.session_id);
+        // Pending-question lifecycle: this park's question is a
+        // durable record for as long as the park stands. Raising
+        // the SAME question again (an identical parked call in the
+        // same turn) reuses the record — the owner never sees two
+        // live questions for the same parked work — and every
+        // resolution path below clears exactly this record (by id,
+        // so a replacement question is never cleared by mistake).
+        let (pq_record, _pq_outcome) = super::park_questions::raise(
+            super::park_questions::KIND_PAYMENT,
+            &ident.bot_id,
+            &ident.session_id,
+            tool,
+            &classified.summary,
+            self.env.timeout.as_secs() as i64,
+        );
         let mut guard = ParkGuard {
             broker: self,
             id: request_id.clone(),
+            pq_id: pq_record.id.clone(),
             bot_id: ident.bot_id.clone(),
             session_id: ident.session_id.clone(),
             tool: tool.to_string(),
@@ -2946,6 +3077,9 @@ impl Broker {
         // removed it already — removal is idempotent).
         guard.armed = false;
         self.remove_pending(&request_id);
+        // Every resolution (allow / deny / timeout / turn end)
+        // clears the park's durable pending-question record.
+        super::park_questions::clear_by_id(&pq_record.id);
         // IDEA 1 blocked wiring: every resolution path (allow /
         // deny / timeout / turn end) funnels through here — unblock
         // the ticket when this was the session's last live park.
