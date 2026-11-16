@@ -471,7 +471,8 @@ fn bot_group_message_meta_on_returned_message() {
     // add_bot_group_message carries the (normalized) meta that was
     // passed in. Durable column persistence + list round-trip land
     // with the persist-sqlite slice (add/list_messages_with_meta) —
-    // see REPORT-persist-memory.md, "lệch cần integrator xử lý".
+    // (An integrator note in Vietnamese: "the drift is the
+    // integrator's to resolve".)
     use crate::server::state::{GroupMessageMeta as Meta, GroupPlanStep as Step};
     let s = test_storage();
     let bot = s.create_bot(new_bot_input("One")).expect("create bot");

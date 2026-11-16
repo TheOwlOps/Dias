@@ -2522,7 +2522,7 @@ async fn pending_for_session_reports_park_details_and_clears() {
 }
 
 // ---------------------------------------------------------------------------
-// Data-integrity (bughunt 2026-11-05, lane 4): approvals.json holds
+// Data-integrity: approvals.json holds
 // security state (broker grants + auto-review config). Its writes must
 // be atomic (tmp+rename via state::atomic_write_secret) — a direct
 // truncate-write torn by a crash corrupts the grant store — and a

@@ -1047,7 +1047,7 @@ mod tests {
 
     #[test]
     fn install_over_existing_preserves_disabled_tools_and_warns() {
-        // The Hunter-C collision scenario: 'fake' is installed with
+        // The collision scenario: 'fake' is installed with
         // beta toggled off, then a reinstall lands on the same name
         // with new args/env and no disabled_tools. Pre-fix this
         // silently wiped the toggle and reported no warning.

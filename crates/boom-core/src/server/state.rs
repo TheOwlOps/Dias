@@ -592,7 +592,7 @@ pub struct GroupPlanStep {
 /// This is the server-trait twin of `crate::storage::GroupMessageMeta`
 /// (persist-sqlite slice, `storage/bot_groups.rs`): identical field
 /// names, types, serde rules and normalization, so the two unify into a
-/// single type at integration (see REPORT-persist-memory.md).
+/// single type at integration.
 ///
 /// Serialization follows the §1.2 omit-when-empty rule: an empty meta
 /// serializes to `{}`, so a message without a trace stays byte-identical

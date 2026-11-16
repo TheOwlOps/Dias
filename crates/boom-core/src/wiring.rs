@@ -1061,8 +1061,8 @@ impl WiredHarness {
                 _ => "boom-main".to_string(),
             }));
         // Fast path: simple chitchat skips the ReAct loop entirely.
-        // There is NO manual mode any more (Son removed the Chat /
-        // Cowork composer toggle 2026-10-26): the bot reads the
+        // There is NO manual mode any more (the Chat / Cowork
+        // composer toggle was removed): the bot reads the
         // prompt and routes itself. Chitchat (is_chitchat) takes the
         // fast path; EVERYTHING else runs the agent loop with tools.
         // Two signals escalate even a chat-shaped prompt, because the

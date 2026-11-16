@@ -361,11 +361,11 @@ fn is_generated_id(id: &str, prefix: &str) -> bool {
 // call sites swap to `add_message_with_meta` /
 // `list_messages_with_meta` with a field-for-field conversion between
 // the twin metas (they are identical in names/types/serde rules) —
-// exact snippet in REPORT-persist-memory.md, "lệch cần integrator xử
-// lý". Once the twins are unified into one type the conversion is a
+// (an integrator note in Vietnamese: "the drift is the integrator's
+// to resolve"). Once the twins are unified into one type the conversion is a
 // plain pass-through.
 //
-// INTEGRATION DONE (wave-2, main agent): the swaps below now call the
+// INTEGRATION DONE: the swaps below now call the
 // with-meta store entry points via the two converters here.
 // ---------------------------------------------------------------------------
 
