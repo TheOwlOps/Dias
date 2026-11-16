@@ -30,6 +30,9 @@ backend to deploy. Owners bring their own model providers.
 | `docs/` | Documentation; start at `docs/README.md`. | Markdown |
 | `evals/` | Evaluation suites for bot behaviour. | Mixed |
 | `deploy/` | Docker/Podman packaging for running `boom-core-server` 24/7. | Shell |
+| `tools/` | The browser-automation sidecar (`browser-sidecar/`) the core spawns for its `browser_*` tools. | Node |
+| `scripts/` | Release and build helper scripts (checksums, `latest.json`, cross-builds). | Shell / PowerShell |
+| `provider-ui-design/` | Design records for the provider settings UI (design note + capability-parity checklist). | Markdown |
 
 Bot data lives outside the repo in `$BOOM_HOME` (default `~/.boom`):
 rosters, sessions, memory, channel credentials, and the API token.
