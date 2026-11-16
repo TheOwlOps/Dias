@@ -114,6 +114,13 @@ Practical notes:
   stay verbatim.
 - **One commit per logical change**, pushed to `main`. Keep changes
   focused; a docs change does not ride along with a behaviour change.
+- **UI changes ship with before/after evidence.** Any UI change an
+  agent delivers must include before AND after captures of the
+  **same scenario, same viewport, and same theme**, with the base
+  revision and the change revision recorded alongside. After-only
+  evidence counts as incomplete. If a real baseline cannot be
+  captured, declare exactly what evidence is missing and report the
+  work as not fully verified — never as done.
 - **Agents never release.** Version bumps, tags, and release builds
   happen only on the project owner's explicit order.
 - **Use Boom's own terminology** for its concepts (roster, Primary

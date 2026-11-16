@@ -83,6 +83,7 @@ npm run typecheck                       # tsc --noEmit
 ### Before you open a PR
 
 - [ ] Tests pass locally (`cargo test -p boom-core`; `npm test` + `npm run typecheck` in `boom-desktop/`)
+- [ ] UI changes include before AND after evidence of the same scenario, viewport, and theme, with base and change revisions recorded (binding rule in the repo's `AGENTS.md`; after-only counts as incomplete)
 - [ ] Docs updated (if user-facing)
 - [ ] No new dependencies without discussion
 - [ ] Commit messages describe *what changed and why*
