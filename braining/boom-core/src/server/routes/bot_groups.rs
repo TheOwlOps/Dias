@@ -30,9 +30,9 @@ use crate::groups::{
     GROUP_WORK_RULE,
 };
 use crate::groups::dm::{
-    check_cold_dm_caps, dm_ack_text, dm_recipient_prompt, is_acknowledgeable_assignment,
-    register_dm_wait, validate_dm_request, BotDM, DmContext, DmExecutor, DmOrigin, DmStatus,
-    DM_CONTEXT, DM_RECIPIENT_LEASH_SECS,
+    check_cold_dm_caps, dm_ack_text, dm_mandate_block, dm_recipient_prompt,
+    is_acknowledgeable_assignment, register_dm_wait, validate_dm_request, BotDM, DmContext,
+    DmExecutor, DmOrigin, DmStatus, DmStrength, DM_CONTEXT, DM_RECIPIENT_LEASH_SECS,
 };
 use crate::server::TurnError;
 use std::sync::Arc;
@@ -1810,6 +1810,17 @@ impl GroupDmExecutor {
             roster_text,
             crate::groups::dm::dm_tool_instructions(),
         );
+        // Mandate by strength: an assignment whose chain traces to
+        // an inferred origin (routine / initiative / bot chain, not
+        // a direct owner instruction) narrows the recipient's scope
+        // — the block rides the SYSTEM prompt (the primary-block
+        // append pattern), embedding the assignment and the original
+        // request verbatim with its stop-and-report list. Direct
+        // owner-instructed assignments carry no block.
+        let dm_system = match dm_mandate_block(ctx.strength, task.trim(), ctx.origin_request.as_deref()) {
+            Some(block) => format!("{dm_system}\n\n---\n{block}"),
+            None => dm_system,
+        };
         // Multilingual: reply in the task's language.
         let lang = crate::server::language::resolve_language(task, None);
         let lang_rule = crate::server::language::language_directive(lang.as_deref());
@@ -1830,6 +1841,7 @@ impl GroupDmExecutor {
                 &context_capped,
                 dm_depth,
                 dm_group_name.as_deref(),
+                ctx.origin_request.as_deref(),
             ),
             lang_rule,
         );
@@ -1850,6 +1862,11 @@ impl GroupDmExecutor {
             chain,
             reply_to_msg_id: ctx.reply_to_msg_id.clone(),
             origin: ctx.origin,
+            // The chain inherits the root's original request and
+            // strength unchanged: a deeper recipient verifies
+            // against the same source, under the same mandate.
+            origin_request: ctx.origin_request.clone(),
+            strength: ctx.strength,
             executor: ctx.executor.clone(),
         };
         // The ack text is COMPUTED here but POSTED only when the
@@ -2122,6 +2139,42 @@ async fn with_dm_scope<F, T>(
 where
     F: std::future::Future<Output = T>,
 {
+    // Plain form: no root request text carried, owner-instructed
+    // strength (the historical group-turn default).
+    with_dm_scope_origin(
+        state,
+        group,
+        from_bot_id,
+        from_bot_name,
+        reply_to_msg_id,
+        None,
+        DmStrength::OwnerInstructed,
+        f,
+    )
+    .await
+}
+
+/// [`with_dm_scope`] carrying the dispatch's root facts: the
+/// original request text (`origin_request` — the message that
+/// opened this dispatch, verbatim) and the chain's authorisation
+/// `strength` (owner-instructed for owner dispatches, inferred for
+/// bot-originated fan-out). A `dm_bot` call inside inherits both,
+/// so the DM recipient can verify against the source and works
+/// under the right mandate.
+#[allow(clippy::too_many_arguments)]
+async fn with_dm_scope_origin<F, T>(
+    state: &AppState,
+    group: &BotGroup,
+    from_bot_id: &str,
+    from_bot_name: &str,
+    reply_to_msg_id: Option<String>,
+    origin_request: Option<String>,
+    strength: DmStrength,
+    f: F,
+) -> T
+where
+    F: std::future::Future<Output = T>,
+{
     let executor = Arc::new(GroupDmExecutor {
         state: state.clone(),
     });
@@ -2134,6 +2187,8 @@ where
         chain: vec![from_bot_id.to_string()],
         reply_to_msg_id,
         origin: DmOrigin::Group,
+        origin_request,
+        strength,
         executor,
     };
     let group_id = group.id.clone();
@@ -2184,6 +2239,21 @@ pub(crate) fn cold_dm_context(
     from_bot_name: &str,
     origin: DmOrigin,
 ) -> DmContext {
+    cold_dm_context_with_origin(state, from_bot_id, from_bot_name, origin, None)
+}
+
+/// [`cold_dm_context`] carrying the root turn's original request
+/// text (the owner's / channel sender's message, verbatim), so a
+/// cold DM opened from this turn hands the recipient the source to
+/// verify against. Strength derives from the origin (routine →
+/// inferred, direct → owner-instructed).
+pub(crate) fn cold_dm_context_with_origin(
+    state: &AppState,
+    from_bot_id: &str,
+    from_bot_name: &str,
+    origin: DmOrigin,
+    origin_request: Option<String>,
+) -> DmContext {
     DmContext {
         group_id: None,
         from_bot_id: from_bot_id.to_string(),
@@ -2192,6 +2262,8 @@ pub(crate) fn cold_dm_context(
         chain: vec![from_bot_id.to_string()],
         reply_to_msg_id: None,
         origin,
+        origin_request,
+        strength: origin.root_strength(),
         executor: Arc::new(GroupDmExecutor {
             state: state.clone(),
         }),
@@ -2213,10 +2285,26 @@ pub(crate) async fn with_cold_dm_scope<F, T>(
 where
     F: std::future::Future<Output = T>,
 {
+    with_cold_dm_scope_origin(state, from_bot_id, from_bot_name, origin, None, f).await
+}
+
+/// [`with_cold_dm_scope`] carrying the root turn's original request
+/// text (see [`cold_dm_context_with_origin`]).
+pub(crate) async fn with_cold_dm_scope_origin<F, T>(
+    state: &AppState,
+    from_bot_id: &str,
+    from_bot_name: &str,
+    origin: DmOrigin,
+    origin_request: Option<String>,
+    f: F,
+) -> T
+where
+    F: std::future::Future<Output = T>,
+{
     if DM_CONTEXT.try_with(|_| ()).is_ok() {
         return f.await;
     }
-    let ctx = cold_dm_context(state, from_bot_id, from_bot_name, origin);
+    let ctx = cold_dm_context_with_origin(state, from_bot_id, from_bot_name, origin, origin_request);
     DM_CONTEXT.scope(ctx, f).await
 }
 
@@ -2246,6 +2334,32 @@ fn record_cold_dm_admission(ctx: &DmContext, admitted: bool, reason: &str, ticke
     crate::server::admission::record_decision(&record);
 }
 
+/// The root facts a group dispatch hands to its turns' DM scopes:
+/// the original request text that opened the dispatch (verbatim)
+/// and the chain's authorisation strength. Owner dispatches are
+/// owner-instructed; a bot-originated fan-out dispatch is inferred
+/// (its root is a bot's message, not the owner's instruction).
+#[derive(Clone)]
+struct DmRoot {
+    origin_request: Option<String>,
+    strength: DmStrength,
+}
+
+impl DmRoot {
+    fn owner(text: &str) -> Self {
+        DmRoot {
+            origin_request: Some(text.to_string()),
+            strength: DmStrength::OwnerInstructed,
+        }
+    }
+    fn inferred(text: &str) -> Self {
+        DmRoot {
+            origin_request: Some(text.to_string()),
+            strength: DmStrength::Inferred,
+        }
+    }
+}
+
 /// Invoke a handoff target: run the specialist's turn on `task`, persist
 /// the stripped reply, and return `(reply_json, nested_handoffs)`.
 /// Nested handoffs are parsed and returned, not executed here — the
@@ -2264,6 +2378,7 @@ async fn invoke_handoff(
     images: &[crate::harness::types::MessageImage],
     mode: Option<&str>,
     framing: TurnFraming,
+    dm_root: DmRoot,
 ) -> Result<(Value, Vec<crate::groups::Handoff>), ApiError> {
     let bot = state
         .storage
@@ -2297,7 +2412,7 @@ async fn invoke_handoff(
     let prompt = format!(
         "{context}{sender_name} (via chief delegation) asks you to do this task:\n\n{task}\n\nDo it now, then report back to the group as a chat message in your own words — never paste raw tool output. If the task truly belongs to a teammate's expertise, you may hand it off with [HANDOFF:@name] at the end."
     );
-    let (raw, trace) = with_dm_scope(state, group, &bot.id, &bot.name, None, async {
+    let (raw, trace) = with_dm_scope_origin(state, group, &bot.id, &bot.name, None, dm_root.origin_request, dm_root.strength, async {
         run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, handoff_ctx.tool_index_at, progress, images, mode).await
     })
     .await?;
@@ -2723,7 +2838,7 @@ async fn dispatch_group_message_inner(
             group.name, sender_name, text, framing, lang_rule
         );
         ran.insert(bot.id.clone());
-        let (raw, trace) = match with_dm_scope(&state, &group, &bot.id, &bot.name, None, async {
+        let (raw, trace) = match with_dm_scope_origin(&state, &group, &bot.id, &bot.name, None, Some(text.to_string()), DmStrength::Inferred, async {
             run_group_bot_turn(&state, &group.id, &bot, prompt, system_prompt, fan_ctx.tool_index_at, progress.clone(), images, mode).await
         })
         .await
@@ -2768,7 +2883,7 @@ async fn dispatch_group_message_inner(
                 ran.insert(target_id.clone());
                 handoff_count += 1;
                 match invoke_handoff(
-                    &state, &group, &chief_id, &target_id, &h.task, &bot.name, incoming_id.as_deref(), progress.clone(), images, mode, TurnFraming::Work,
+                    &state, &group, &chief_id, &target_id, &h.task, &bot.name, incoming_id.as_deref(), progress.clone(), images, mode, TurnFraming::Work, DmRoot::inferred(text),
                 )
                 .await
                 {
@@ -2873,7 +2988,7 @@ async fn mentioned_flow(
                 group.name, bot.name, text, PERSONALITY_RULE, lang_rule
             )
         };
-        let (raw, trace) = match with_dm_scope(state, group, &bot.id, &bot.name, None, async {
+        let (raw, trace) = match with_dm_scope_origin(state, group, &bot.id, &bot.name, None, Some(text.to_string()), DmStrength::OwnerInstructed, async {
             run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, mention_ctx.tool_index_at, progress.clone(), images, mode).await
         })
         .await
@@ -2918,7 +3033,7 @@ async fn mentioned_flow(
                 invoked.insert(handoff_id.clone());
                 handoff_count += 1;
                 match invoke_handoff(
-                    state, group, &chief_id, &handoff_id, &h.task, &bot.name, exclude_msg_id, progress.clone(), images, mode, if first_light { TurnFraming::LightFirst } else { TurnFraming::Work },
+                    state, group, &chief_id, &handoff_id, &h.task, &bot.name, exclude_msg_id, progress.clone(), images, mode, if first_light { TurnFraming::LightFirst } else { TurnFraming::Work }, DmRoot::owner(text),
                 )
                 .await
                 {
@@ -3003,7 +3118,7 @@ async fn chief_triage_flow(
         chief_prompt.push_str(GROUP_SOCIAL_RULE);
     }
     let chief_context = group_context_prefix(state, &group.id, &chief.id, exclude_msg_id);
-    let (triage_raw, triage_trace) = with_dm_scope(state, group, &chief.id, &chief.name, None, async {
+    let (triage_raw, triage_trace) = with_dm_scope_origin(state, group, &chief.id, &chief.name, None, Some(text.to_string()), DmStrength::OwnerInstructed, async {
         run_group_bot_turn(
             state,
             &group.id,
@@ -3101,7 +3216,7 @@ async fn chief_triage_flow(
             light_targets.insert(target_id.clone());
         }
         let (rj, nested) = match invoke_handoff(
-            state, group, &chief_id, &target_id, &h.task, "user", exclude_msg_id, progress.clone(), images, mode, framing,
+            state, group, &chief_id, &target_id, &h.task, "user", exclude_msg_id, progress.clone(), images, mode, framing, DmRoot::owner(text),
         )
         .await
         {
@@ -3171,7 +3286,7 @@ async fn chief_triage_flow(
             light_targets.insert(target_id.clone());
         }
         let (rj, _deeper) = match invoke_handoff(
-            state, group, &chief_id, &target_id, &h.task, from_name, exclude_msg_id, progress.clone(), images, mode, framing,
+            state, group, &chief_id, &target_id, &h.task, from_name, exclude_msg_id, progress.clone(), images, mode, framing, DmRoot::owner(text),
         )
         .await
         {
@@ -3266,7 +3381,7 @@ async fn chief_triage_flow(
                 let shape = synthesis_shape(&specialist_results, has_failure, explicit_ask);
                 let synth_prompt =
                     synthesis_prompt(&group.name, text, &results_text, shape);
-                match with_dm_scope(state, group, &chief.id, &chief.name, None, async {
+                match with_dm_scope_origin(state, group, &chief.id, &chief.name, None, Some(text.to_string()), DmStrength::OwnerInstructed, async {
                     run_group_bot_turn(
                         state,
                         &group.id,

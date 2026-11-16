@@ -158,6 +158,8 @@ async fn run_as(
                 chain: vec![bot_id.to_string()],
                 reply_to_msg_id: None,
                 origin: DmOrigin::Direct,
+                origin_request: None,
+                strength: crate::groups::dm::DmStrength::OwnerInstructed,
                 executor: Arc::new(StubDmExecutor),
             };
             DM_CONTEXT.scope(dm, run).await

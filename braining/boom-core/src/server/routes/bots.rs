@@ -875,11 +875,12 @@ async fn run_bot_message_turn_inner(
     // turn it passes through — the group owns cancellation there.
     let result = crate::harness::cancel::scope_turn(
         &crate::server::state::bot_turn_key(&bot.id),
-        super::bot_groups::with_cold_dm_scope(
+        super::bot_groups::with_cold_dm_scope_origin(
             state,
             &bot.id,
             &bot.name,
             dm_origin,
+            Some(text.to_string()),
             with_primary_note_scope(
                 state,
                 &bot.id,

@@ -4827,6 +4827,8 @@ async fn dm_ack_not_posted_at_prepare_time_only_at_take_up() {
         chain: vec![b1.clone()],
         reply_to_msg_id: None,
         origin: DmOrigin::Direct,
+        origin_request: None,
+        strength: crate::groups::dm::DmStrength::OwnerInstructed,
         executor: Arc::new(GroupDmExecutor {
             state: state.clone(),
         }),
@@ -4921,6 +4923,151 @@ async fn dm_ack_fires_for_async_take_up_too() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert!(acked, "async recipient acks at take-up");
+}
+
+// ---------------------------------------------------------------------------
+// Recipient self-verification + mandate by strength — the DM
+// recipient turn carries the ORIGINAL request verbatim (the
+// sender's task labelled as the routing note, not the source) and,
+// for inferred-origin chains only, the scope-narrowing mandate
+// block in its system prompt.
+// ---------------------------------------------------------------------------
+
+/// Harness double recording every turn's (bot_id, prompt, system).
+struct DmPromptCaptureHarness {
+    turns: Arc<Mutex<Vec<(String, String, String)>>>,
+}
+
+impl Harness for DmPromptCaptureHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        self.turns.lock().unwrap().push((
+            req.bot_id.clone().unwrap_or_default(),
+            req.prompt.clone(),
+            req.system_prompt.clone().unwrap_or_default(),
+        ));
+        Box::pin(async move {
+            Ok(TurnResult {
+                reply: "recipient reply".to_string(),
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn dm_recipient_turn_carries_original_and_mandate_for_inferred_origin() {
+    use crate::groups::dm::DmOrigin;
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+
+    let turns = Arc::new(Mutex::new(Vec::new()));
+    let (state, b1, b2) = state_two_bots_no_group(Arc::new(DmPromptCaptureHarness {
+        turns: turns.clone(),
+    }));
+    // A routine-origin turn (inferred strength) whose root text is
+    // the routine's instruction, delegating a piece by cold DM.
+    let original = "Every morning, check the staging server and warn me before its disk fills up";
+    let out = with_cold_dm_scope_origin(
+        &state,
+        &b1,
+        "One",
+        DmOrigin::Routine,
+        Some(original.to_string()),
+        async {
+            DmBot
+                .execute(json!({
+                    "to_bot_name": "Two",
+                    "task": "Check the staging server disk usage and report the percentage",
+                    "context": "",
+                }))
+                .await
+                .unwrap()
+        },
+    )
+    .await;
+    assert_eq!(out["ok"], json!(true), "routine cold DM completes: {out}");
+
+    let turns = turns.lock().unwrap();
+    let (_, prompt, system) = turns
+        .iter()
+        .find(|(bot, _, _)| bot == &b2)
+        .expect("recipient turn ran");
+    // Self-verification package: the ORIGINAL request rides verbatim…
+    assert!(prompt.contains(original), "original verbatim in recipient prompt: {prompt}");
+    // …the sender's task is labelled as not-the-source…
+    assert!(
+        prompt.contains("not the source request"),
+        "routing note labelled: {prompt}"
+    );
+    // …and the self-check rule is present.
+    assert!(prompt.contains("TỰ KIỂM CHỨNG"), "self-verification rule: {prompt}");
+    // Mandate by strength: inferred origin → the narrowing block is
+    // in the recipient's SYSTEM prompt, embedding the assignment.
+    assert!(system.contains("SCOPE LIMIT"), "mandate block present: {system}");
+    assert!(system.contains("INFERRED ORIGIN"), "mandate labels origin: {system}");
+    assert!(
+        system.contains("Check the staging server disk usage"),
+        "mandate embeds the assignment verbatim: {system}"
+    );
+    assert!(
+        system.contains("payment-shaped"),
+        "mandate carries the stop-and-report list: {system}"
+    );
+}
+
+#[tokio::test]
+async fn dm_recipient_turn_for_direct_owner_origin_has_no_mandate_block() {
+    use crate::groups::dm::DmOrigin;
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+
+    let turns = Arc::new(Mutex::new(Vec::new()));
+    let (state, b1, b2) = state_two_bots_no_group(Arc::new(DmPromptCaptureHarness {
+        turns: turns.clone(),
+    }));
+    // The owner's own 1:1 instruction (direct strength) delegating
+    // by cold DM — e.g. the Primary Bot pattern.
+    let original = "Please get me a one-page summary of the Q3 report, revenue table kept as-is";
+    let out = with_cold_dm_scope_origin(
+        &state,
+        &b1,
+        "One",
+        DmOrigin::Direct,
+        Some(original.to_string()),
+        async {
+            DmBot
+                .execute(json!({
+                    "to_bot_name": "Two",
+                    "task": "Summarize the Q3 report into one page, keep the revenue table",
+                    "context": "",
+                }))
+                .await
+                .unwrap()
+        },
+    )
+    .await;
+    assert_eq!(out["ok"], json!(true), "direct cold DM completes: {out}");
+
+    let turns = turns.lock().unwrap();
+    let (_, prompt, system) = turns
+        .iter()
+        .find(|(bot, _, _)| bot == &b2)
+        .expect("recipient turn ran");
+    // Self-verification still applies on direct turns…
+    assert!(prompt.contains(original), "original verbatim: {prompt}");
+    assert!(prompt.contains("not the source request"), "routing note labelled: {prompt}");
+    assert!(prompt.contains("TỰ KIỂM CHỨNG"), "self-verification rule: {prompt}");
+    // …but NO mandate narrowing: the owner instructed this directly.
+    assert!(
+        !system.contains("SCOPE LIMIT"),
+        "no mandate block on a direct owner turn: {system}"
+    );
+    assert!(!system.contains("INFERRED ORIGIN"));
 }
 
 /// Test double: answers every turn with the canned echo, but only

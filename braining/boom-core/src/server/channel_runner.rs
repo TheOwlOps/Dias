@@ -1468,11 +1468,12 @@ async fn dispatch_turn(
     // explicitly — the same re-scoping the group DM executor does
     // for its background turns. The cold-DM scope rides along so a
     // channel turn can also open a cold DM to a teammate (`dm_bot`).
-    let result = super::routes::bot_groups::with_cold_dm_scope(
+    let result = super::routes::bot_groups::with_cold_dm_scope_origin(
         state,
         &bot.id,
         &bot.name,
         crate::groups::dm::DmOrigin::Direct,
+        Some(msg.text.clone()),
         super::routes::bots::with_primary_note_scope(
             state,
             &bot.id,

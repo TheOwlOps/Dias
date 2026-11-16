@@ -799,11 +799,12 @@ pub async fn chat(
         .filter(|id| !id.is_empty())
         .and_then(|id| {
             state.storage.get_bot(id).map(|bot| {
-                super::bot_groups::cold_dm_context(
+                super::bot_groups::cold_dm_context_with_origin(
                     &state,
                     id,
                     &bot.name,
                     crate::groups::dm::DmOrigin::Direct,
+                    Some(prompt.clone()),
                 )
             })
         });
