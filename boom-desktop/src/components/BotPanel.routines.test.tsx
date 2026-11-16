@@ -428,13 +428,22 @@ function installFetch() {
 let container: HTMLDivElement;
 let root: Root;
 
-async function renderRoutines(channels: string[] = [], routineDraftSignal?: string | null) {
+async function renderRoutines(
+  channels: string[] = [],
+  routineDraftSignal?: string | null,
+  isPrimary?: boolean,
+) {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => {
     root.render(
-      <BotRoutines botId="bot-1" channels={channels} routineDraftSignal={routineDraftSignal} />,
+      <BotRoutines
+        botId="bot-1"
+        channels={channels}
+        routineDraftSignal={routineDraftSignal}
+        isPrimary={isPrimary}
+      />,
     );
   });
 }
@@ -990,5 +999,53 @@ describe("BotRoutines Wave 3 rendering", () => {
       (i) => i.placeholder === "botPanel.routine.namePlaceholder",
     );
     expect(nameInput?.value).toBe("Evening digest");
+  });
+});
+
+describe("BotRoutines Primary Bot P3 (tier-B team digest prefill)", () => {
+  it("DG-01: the digest offer exists only on the primary's panel", async () => {
+    await renderRoutines();
+    expect(container.textContent).not.toContain("botPanel.routine.digestButton");
+    await act(async () => root.unmount());
+    container.remove();
+    await renderRoutines([], null, false);
+    expect(container.textContent).not.toContain("botPanel.routine.digestButton");
+  });
+
+  it("DG-02: the digest button opens the create form prefilled; Save posts the digest routine", async () => {
+    createResponseJob = { ...SCHEDULE_JOB, id: "job-digest", name: "Team digest" };
+    await renderRoutines([], null, true);
+    await click(buttonByText("botPanel.routine.digestButton"));
+    // Prefilled: name + prompt template from the locale strings
+    // (this harness renders keys), schedule = daily at 08:00, and
+    // NO draft banner — this is a fresh prefill, not a chat draft.
+    expect(container.textContent).not.toContain("botPanel.routine.draftBanner");
+    const nameInput = [...container.querySelectorAll<HTMLInputElement>("input")].find(
+      (i) => i.placeholder === "botPanel.routine.namePlaceholder",
+    );
+    expect(nameInput?.value).toBe("botPanel.routine.digestName");
+    const prompt = container.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="botPanel.routine.promptPlaceholder"]',
+    );
+    expect(prompt?.value).toBe("botPanel.routine.digestPrompt");
+    const timeInput = container.querySelector<HTMLInputElement>('input[type="time"]');
+    expect(timeInput?.value).toBe("08:00");
+    await click(buttonByText("common.save"));
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({
+      name: "botPanel.routine.digestName",
+      prompt: "botPanel.routine.digestPrompt",
+      schedule: { kind: "daily_at", time: "08:00" },
+    });
+    expect(posted[0].trigger).toBeUndefined();
+  });
+
+  it("DG-03: cancelling the prefilled form creates nothing", async () => {
+    await renderRoutines([], null, true);
+    await click(buttonByText("botPanel.routine.digestButton"));
+    await click(buttonByText("common.cancel"));
+    expect(posted).toHaveLength(0);
+    // The offer is still there afterwards (nothing was consumed).
+    expect(container.textContent).toContain("botPanel.routine.digestButton");
   });
 });

@@ -12,7 +12,16 @@
 //!   a routine whose latest recorded run errored (or that
 //!   auto-disabled after repeated failures). No extra model call, no
 //!   transcript scraping, no speculation about what the owner
-//!   "might" want. In-conversation turn-end suggestions are
+//!   "might" want.
+//! - **Primary Bot signals (P3).** Two more fact-grown signals ride
+//!   this same machinery for the roster's designated primary bot: a
+//!   DM it delegated has finished (one card per DM, ever), and one
+//!   teammate has timed out repeatedly (one card per episode). The
+//!   primary gets NO exception from the gates below — the signals
+//!   are gathered only for the designated primary, attach only to
+//!   its canonical DM conversation, and surface only when
+//!   Initiative is enabled for it exactly like every other bot
+//!   (design §10.2-S1: the default stays OFF). In-conversation turn-end suggestions are
 //!   deliberately OUT of this slice: they would need either a second
 //!   model call per turn or fragile heuristics over tool results.
 //! - **Lazy materialization.** Nothing is generated in the
@@ -143,6 +152,14 @@ pub enum SuggestionKind {
     /// (CAPTCHA) the owner has not cleared — the task is
     /// unfinished and the unblocking step is the owner's.
     RunBlockedOnChallenge,
+    /// Primary Bot P3: a DM the primary delegated has finished
+    /// (replied / timeout / failed) — the result is already in the
+    /// primary's context via the DM-results return path, so the
+    /// offer is to synthesize a report for the owner.
+    PrimaryDmDone,
+    /// Primary Bot P3: one teammate has timed out repeatedly when
+    /// the primary handed it work — the offer is to check on it.
+    PrimaryDmTimeouts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -660,6 +677,159 @@ pub fn signals_from_long_run_challenge_blocks(
                 fact.task
             ),
             at: fact.ended_at,
+        });
+    }
+    out
+}
+
+/// One DM the primary bot sent, in the plain shape the signal
+/// fns consume (the `BotDM` store type stays the groups module's
+/// — the Initiative route maps between the two). `status` is the
+/// DM lifecycle string (`pending` / `replied` / `timeout` /
+/// `failed`); `created_at` is the only timestamp a DM row
+/// carries, so it is the event time for both signals below.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrimaryDmFact {
+    pub dm_id: String,
+    pub to_bot_id: String,
+    pub to_bot_name: String,
+    pub task: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
+/// How many timeouts to the same teammate inside the shared
+/// 7-day window make the "teammate not answering" episode
+/// (Primary Bot design §3.6 tier A.2).
+pub const PRIMARY_DM_TIMEOUT_EPISODE_MIN: usize = 2;
+
+/// Primary Bot P3 — "a delegated DM finished": one signal per
+/// terminal DM the primary sent, so the owner can be offered a
+/// synthesized report while the result is still fresh in the
+/// primary's DM-results context. A bot-level signal: it attaches
+/// only to the primary's canonical DM conversation, and the
+/// route only gathers facts for the currently designated
+/// primary — the DM id is the dedupe key, so one DM can produce
+/// at most one card in its life (design §10.1-Q15). Whether the
+/// primary has actually synthesized anything is NOT knowable
+/// without reading transcripts, so it is never part of the
+/// signal (the Initiative doctrine).
+pub fn signals_from_primary_dm_done(
+    facts: &[(String, PrimaryDmFact)],
+    bot_id: &str,
+    session_id: &str,
+    now: i64,
+) -> Vec<Signal> {
+    if session_id != format!("botmsg_{bot_id}") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (fact_bot, fact) in facts {
+        if fact_bot != bot_id {
+            continue;
+        }
+        if now - fact.created_at > SIGNAL_MAX_AGE_S || fact.created_at > now {
+            continue;
+        }
+        let outcome = match fact.status.as_str() {
+            "replied" => "got a reply — its result is already in your context \
+                          with your recent DM results",
+            "timeout" => "timed out with no reply",
+            "failed" => "failed before a reply came back",
+            _ => continue,
+        };
+        let task = excerpt(&fact.task, 80);
+        out.push(Signal {
+            kind: SuggestionKind::PrimaryDmDone,
+            dedupe_key: format!("primary_dm_done:{}", fact.dm_id),
+            title: format!("Delegated work finished: {}", fact.to_bot_name),
+            detail: format!(
+                "The DM you sent {} (\"{task}\") {outcome}.",
+                fact.to_bot_name
+            ),
+            prompt: format!(
+                "A task I delegated to {} by DM (\"{task}\") has finished \
+                 with status: {}. The outcome was delivered into your \
+                 context with your recent DM results. Please give me a \
+                 short synthesized report: what was asked, what came back \
+                 (or that nothing did), and anything still open. Do not \
+                 start new work or re-delegate unless I ask.",
+                fact.to_bot_name, fact.status
+            ),
+            at: fact.created_at,
+        });
+    }
+    out
+}
+
+/// Primary Bot P3 — "a teammate keeps timing out": the same
+/// recipient reaching [`PRIMARY_DM_TIMEOUT_EPISODE_MIN`] timeouts
+/// inside the 7-day window is one episode and yields ONE signal,
+/// keyed by the newest timeout of the latest pair (design
+/// §10.1-Q17): once that card is decided, only a LATER timeout —
+/// a new episode's second strike — can card again. Canonical DM
+/// conversation only, like every bot-level signal.
+pub fn signals_from_primary_dm_timeouts(
+    facts: &[(String, PrimaryDmFact)],
+    bot_id: &str,
+    session_id: &str,
+    now: i64,
+) -> Vec<Signal> {
+    if session_id != format!("botmsg_{bot_id}") {
+        return Vec::new();
+    }
+    // This primary's in-window timeouts, grouped by recipient.
+    let mut by_teammate: std::collections::BTreeMap<&str, Vec<&PrimaryDmFact>> =
+        std::collections::BTreeMap::new();
+    for (fact_bot, fact) in facts {
+        if fact_bot != bot_id || fact.status != "timeout" {
+            continue;
+        }
+        if now - fact.created_at > SIGNAL_MAX_AGE_S || fact.created_at > now {
+            continue;
+        }
+        by_teammate
+            .entry(fact.to_bot_id.as_str())
+            .or_default()
+            .push(fact);
+    }
+    let mut out = Vec::new();
+    for strikes in by_teammate.into_values() {
+        if strikes.len() < PRIMARY_DM_TIMEOUT_EPISODE_MIN {
+            continue;
+        }
+        let mut strikes = strikes;
+        strikes.sort_by_key(|f| f.created_at);
+        // The episode's card is keyed by the second strike of the
+        // latest pair — the newest timeout in the window.
+        let newest = strikes[strikes.len() - 1];
+        let count = strikes.len();
+        let task = excerpt(&newest.task, 80);
+        out.push(Signal {
+            kind: SuggestionKind::PrimaryDmTimeouts,
+            dedupe_key: format!(
+                "primary_dm_timeouts:{}:{}",
+                newest.to_bot_id, newest.dm_id
+            ),
+            title: format!("Teammate not answering: {}", newest.to_bot_name),
+            detail: format!(
+                "{} has timed out {count} times in the last 7 days when you \
+                 handed it work by DM (most recently on \"{task}\"). It may \
+                 be stuck, misconfigured, or working on something that \
+                 never finishes.",
+                newest.to_bot_name
+            ),
+            prompt: format!(
+                "{} has timed out {count} times in the last 7 days when I \
+                 delegated work to it by DM. Please check what you know \
+                 about its state from your delegation record and recent DM \
+                 results, and tell me plainly: what it was asked, what \
+                 might be wrong, and what you recommend I do (check its \
+                 panel, reassign its work, or leave it). Do not re-delegate \
+                 the same work to it until I decide.",
+                newest.to_bot_name
+            ),
+            at: newest.created_at,
         });
     }
     out

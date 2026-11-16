@@ -320,6 +320,23 @@ pub(crate) fn tally_primary_overlay(storage: &dyn super::super::state::Storage, 
     )
 }
 
+/// Every DM row `bot_id` SENT — the global list plus the rows of
+/// each group it belongs to. The one gather shared by the two
+/// primary consumers that read across both lists: the role-map
+/// tally below and the Initiative route's primary signals (P3).
+pub(crate) fn primary_sent_dm_rows(
+    storage: &dyn super::super::state::Storage,
+    bot_id: &str,
+) -> Vec<crate::groups::dm::BotDM> {
+    let mut dms = storage.list_global_dms();
+    for group in storage.list_bot_groups() {
+        if group.bot_ids.iter().any(|id| id == bot_id) {
+            dms.extend(storage.list_bot_dms(&group.id));
+        }
+    }
+    dms
+}
+
 /// [`tally_primary_overlay`] with the store path supplied (tests).
 pub(crate) fn tally_primary_overlay_at(
     storage: &dyn super::super::state::Storage,
@@ -329,12 +346,7 @@ pub(crate) fn tally_primary_overlay_at(
     if storage.primary_bot_id().as_deref() != Some(bot_id) {
         return;
     }
-    let mut dms = storage.list_global_dms();
-    for group in storage.list_bot_groups() {
-        if group.bot_ids.iter().any(|id| id == bot_id) {
-            dms.extend(storage.list_bot_dms(&group.id));
-        }
-    }
+    let dms = primary_sent_dm_rows(storage, bot_id);
     if dms.is_empty() {
         return;
     }

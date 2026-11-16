@@ -978,6 +978,60 @@ async fn primary_note_outside_a_bot_turn_refuses() {
     assert!(out.is_err(), "got: {out:?}");
 }
 
+// ---------------------------------------------------------------------------
+// P3 — tier-A Initiative gate (design §3.6, §10.2-S1)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn primary_gets_no_initiative_exception() {
+    // S1, proven at the route: the primary's tier-A signals ride
+    // the ORDINARY Initiative gate. With the global default OFF
+    // and no per-bot override, the designated primary's canonical
+    // conversation gets `enabled: false` and NO card — even with a
+    // finished delegated DM sitting in its rows, the designation
+    // alone never surfaces anything. (The disabled path returns
+    // before any home-based signal source is read, so this test
+    // touches no BOOM_HOME state.)
+    let (state, storage, _seen) = test_state();
+    let (alpha, beta) = make_bots(&state);
+    let router = router_for(&state);
+    storage.set_primary_bot_id(Some(&alpha.id)).unwrap();
+    // A terminal delegated DM: the tier-A fact source, present.
+    let dm = seed_dm(&*storage, &alpha, &beta, "check the deploy status please");
+    storage
+        .resolve_bot_dm(&dm.id, Some("done"), crate::groups::dm::DmStatus::Replied)
+        .unwrap();
+
+    let (status, v) = call(
+        router.clone(),
+        "GET",
+        &format!(
+            "/api/bots/{}/initiative?session=botmsg_{}",
+            alpha.id, alpha.id
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["enabled"], json!(false), "primary is not exempt from the default OFF");
+    assert_eq!(v["suggestion"], Value::Null, "no card while Initiative is off");
+
+    // Control: a non-primary bot reads the same way.
+    let (status, v) = call(
+        router.clone(),
+        "GET",
+        &format!(
+            "/api/bots/{}/initiative?session=botmsg_{}",
+            beta.id, beta.id
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["enabled"], json!(false));
+    assert_eq!(v["suggestion"], Value::Null);
+}
+
 #[test]
 fn role_map_block_mentions_the_note_tool() {
     // The coordination block is how the primary learns the role

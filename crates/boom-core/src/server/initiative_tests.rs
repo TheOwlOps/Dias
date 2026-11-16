@@ -555,6 +555,230 @@ fn long_run_challenge_block_cards_once_per_run() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Signal projection — Primary Bot P3 (tier-A: DM done + repeat timeouts)
+// ---------------------------------------------------------------------------
+
+fn primary_dm(
+    sender: &str,
+    dm_id: &str,
+    to_bot_id: &str,
+    status: &str,
+    created_at: i64,
+) -> (String, PrimaryDmFact) {
+    (
+        sender.to_string(),
+        PrimaryDmFact {
+            dm_id: dm_id.to_string(),
+            to_bot_id: to_bot_id.to_string(),
+            to_bot_name: format!("Bot {to_bot_id}"),
+            task: format!("task for {dm_id}"),
+            status: status.to_string(),
+            created_at,
+        },
+    )
+}
+
+#[test]
+fn primary_dm_done_signals_for_terminal_dms_only() {
+    let now = NOW;
+    let facts = vec![
+        primary_dm("bot_p", "dm_1", "bot_b", "replied", now - 100),
+        primary_dm("bot_p", "dm_2", "bot_c", "timeout", now - 200),
+        primary_dm("bot_p", "dm_3", "bot_d", "failed", now - 300),
+        primary_dm("bot_p", "dm_4", "bot_e", "pending", now - 50),
+        // Another bot's sent DM is not the primary's delegation.
+        primary_dm("bot_x", "dm_5", "bot_b", "replied", now - 100),
+    ];
+    let signals = signals_from_primary_dm_done(&facts, "bot_p", "botmsg_bot_p", now);
+    assert_eq!(signals.len(), 3, "terminal only, own sends only");
+    let keys: Vec<&str> = signals.iter().map(|s| s.dedupe_key.as_str()).collect();
+    assert!(keys.contains(&"primary_dm_done:dm_1"));
+    assert!(keys.contains(&"primary_dm_done:dm_2"));
+    assert!(keys.contains(&"primary_dm_done:dm_3"));
+    assert!(signals
+        .iter()
+        .all(|s| s.kind == SuggestionKind::PrimaryDmDone));
+    let replied = signals
+        .iter()
+        .find(|s| s.dedupe_key == "primary_dm_done:dm_1")
+        .unwrap();
+    assert!(replied.title.contains("Bot bot_b"), "title: {}", replied.title);
+    assert!(replied.detail.contains("got a reply"), "detail: {}", replied.detail);
+    assert!(replied.prompt.contains("Bot bot_b"), "prompt: {}", replied.prompt);
+    let timed_out = signals
+        .iter()
+        .find(|s| s.dedupe_key == "primary_dm_done:dm_2")
+        .unwrap();
+    assert!(
+        timed_out.detail.contains("timed out with no reply"),
+        "detail: {}",
+        timed_out.detail
+    );
+}
+
+#[test]
+fn primary_dm_done_is_canonical_only_and_recency_bounded() {
+    let now = NOW;
+    let facts = vec![primary_dm("bot_p", "dm_1", "bot_b", "replied", now - 100)];
+    // Bot-level signal: any other conversation of the primary is quiet.
+    assert!(signals_from_primary_dm_done(&facts, "bot_p", "sess_other", now).is_empty());
+    assert!(
+        signals_from_primary_dm_done(&facts, "bot_p", "botmsg_bot_p_extra", now).is_empty()
+    );
+    // The bot itself as another bot's session: quiet (facts are the
+    // primary's sends; the evaluating bot is not the sender).
+    assert!(signals_from_primary_dm_done(&facts, "bot_b", "botmsg_bot_b", now).is_empty());
+    // Past the shared max age the finished DM is history, not a card.
+    let stale = vec![primary_dm(
+        "bot_p",
+        "dm_old",
+        "bot_b",
+        "replied",
+        now - SIGNAL_MAX_AGE_S - 1,
+    )];
+    assert!(signals_from_primary_dm_done(&stale, "bot_p", "botmsg_bot_p", now).is_empty());
+    // A future-dated row (clock skew) never signals.
+    let future = vec![primary_dm("bot_p", "dm_f", "bot_b", "replied", now + 60)];
+    assert!(signals_from_primary_dm_done(&future, "bot_p", "botmsg_bot_p", now).is_empty());
+}
+
+#[test]
+fn primary_dm_timeouts_need_two_strikes_on_one_teammate() {
+    let now = NOW;
+    // One strike: quiet.
+    let one = vec![primary_dm("bot_p", "dm_1", "bot_b", "timeout", now - 100)];
+    assert!(signals_from_primary_dm_timeouts(&one, "bot_p", "botmsg_bot_p", now).is_empty());
+    // Two strikes split across two teammates: quiet.
+    let split = vec![
+        primary_dm("bot_p", "dm_1", "bot_b", "timeout", now - 100),
+        primary_dm("bot_p", "dm_2", "bot_c", "timeout", now - 90),
+    ];
+    assert!(signals_from_primary_dm_timeouts(&split, "bot_p", "botmsg_bot_p", now).is_empty());
+    // Replies and failures are not strikes.
+    let mixed = vec![
+        primary_dm("bot_p", "dm_1", "bot_b", "timeout", now - 100),
+        primary_dm("bot_p", "dm_2", "bot_b", "replied", now - 90),
+        primary_dm("bot_p", "dm_3", "bot_b", "failed", now - 80),
+    ];
+    assert!(signals_from_primary_dm_timeouts(&mixed, "bot_p", "botmsg_bot_p", now).is_empty());
+    // Another sender's strikes never count toward the primary's map.
+    let foreign = vec![
+        primary_dm("bot_x", "dm_1", "bot_b", "timeout", now - 100),
+        primary_dm("bot_x", "dm_2", "bot_b", "timeout", now - 90),
+    ];
+    assert!(
+        signals_from_primary_dm_timeouts(&foreign, "bot_p", "botmsg_bot_p", now).is_empty()
+    );
+    // Two strikes on one teammate: exactly one signal, keyed by the
+    // SECOND (newest) strike of the pair (design Q17).
+    let two = vec![
+        primary_dm("bot_p", "dm_1", "bot_b", "timeout", now - 500),
+        primary_dm("bot_p", "dm_2", "bot_b", "timeout", now - 100),
+    ];
+    let signals = signals_from_primary_dm_timeouts(&two, "bot_p", "botmsg_bot_p", now);
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].kind, SuggestionKind::PrimaryDmTimeouts);
+    assert_eq!(signals[0].dedupe_key, "primary_dm_timeouts:bot_b:dm_2");
+    assert!(signals[0].title.contains("Bot bot_b"), "title: {}", signals[0].title);
+    assert!(signals[0].detail.contains("2 times"), "detail: {}", signals[0].detail);
+    assert_eq!(signals[0].at, now - 100);
+    // Canonical DM only.
+    assert!(signals_from_primary_dm_timeouts(&two, "bot_p", "sess_x", now).is_empty());
+}
+
+#[test]
+fn primary_dm_timeouts_window_and_episode_progression() {
+    let now = NOW;
+    // Two strikes but the older fell out of the 7-day window: quiet.
+    let spread = vec![
+        primary_dm("bot_p", "dm_old", "bot_b", "timeout", now - SIGNAL_MAX_AGE_S - 1),
+        primary_dm("bot_p", "dm_new", "bot_b", "timeout", now - 100),
+    ];
+    assert!(
+        signals_from_primary_dm_timeouts(&spread, "bot_p", "botmsg_bot_p", now).is_empty()
+    );
+    // Episode progression: strikes 1+2 card keyed by dm_2; once that
+    // card is decided, a THIRD strike re-keys the episode to dm_3 —
+    // a new dedupe key, so the planner may card again (next
+    // day-part / later evaluation), while strikes 1+2 alone keep
+    // producing the OLD key and stay decided.
+    let mut data = InitiativeData::default();
+    let facts12 = vec![
+        primary_dm("bot_p", "dm_1", "bot_b", "timeout", now - 500),
+        primary_dm("bot_p", "dm_2", "bot_b", "timeout", now - 100),
+    ];
+    let signals = signals_from_primary_dm_timeouts(&facts12, "bot_p", "botmsg_bot_p", now);
+    let created = match plan(&data, "bot_p", "botmsg_bot_p", &signals, now) {
+        Plan::Create(s, mark) => {
+            data.suggestions.push(s.clone());
+            data.surfaced.push(mark);
+            s
+        }
+        _ => panic!("the first timeout episode must materialize a card"),
+    };
+    assert_eq!(created.dedupe_key, "primary_dm_timeouts:bot_b:dm_2");
+    decide(&mut data, "bot_p", &created.id, false, now + 10)
+        .expect("the episode card must be decidable");
+    // Same two strikes, later day: the old key is remembered forever.
+    let later = now + 2 * 86_400;
+    let signals = signals_from_primary_dm_timeouts(&facts12, "bot_p", "botmsg_bot_p", later);
+    match plan(&data, "bot_p", "botmsg_bot_p", &signals, later) {
+        Plan::None => {}
+        _ => panic!("a decided timeout episode must never resurface"),
+    }
+    // A third strike (fresh, in-window at the later time) opens a
+    // NEW episode keyed by dm_3.
+    let facts123 = vec![
+        primary_dm("bot_p", "dm_2", "bot_b", "timeout", now - 100),
+        primary_dm("bot_p", "dm_3", "bot_b", "timeout", later - 60),
+    ];
+    let signals = signals_from_primary_dm_timeouts(&facts123, "bot_p", "botmsg_bot_p", later);
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].dedupe_key, "primary_dm_timeouts:bot_b:dm_3");
+    match plan(&data, "bot_p", "botmsg_bot_p", &signals, later) {
+        Plan::Create(s, _) => assert_eq!(s.dedupe_key, "primary_dm_timeouts:bot_b:dm_3"),
+        _ => panic!("a new timeout episode must be able to card again"),
+    }
+}
+
+#[test]
+fn primary_dm_done_card_fires_at_most_once_per_dm() {
+    // The §7-P3 acceptance shape: a DM-done card materializes once;
+    // after ANY decision the same DM never produces a card again,
+    // however often the signal is re-evaluated (dismiss memory is
+    // the dedupe key, remembered forever).
+    let now = NOW;
+    let facts = vec![primary_dm("bot_p", "dm_1", "bot_b", "replied", now - 100)];
+    let signals = signals_from_primary_dm_done(&facts, "bot_p", "botmsg_bot_p", now);
+    let mut data = InitiativeData::default();
+    let created = match plan(&data, "bot_p", "botmsg_bot_p", &signals, now) {
+        Plan::Create(s, mark) => {
+            data.suggestions.push(s.clone());
+            data.surfaced.push(mark);
+            s
+        }
+        _ => panic!("the DM-done signal must materialize a card"),
+    };
+    assert_eq!(created.kind, SuggestionKind::PrimaryDmDone);
+    assert_eq!(created.dedupe_key, "primary_dm_done:dm_1");
+    // While pending, the planner serves the SAME card, never a twin.
+    match plan(&data, "bot_p", "botmsg_bot_p", &signals, now + 30) {
+        Plan::Existing(s) => assert_eq!(s.id, created.id),
+        _ => panic!("a pending DM-done card must be served as-is"),
+    }
+    decide(&mut data, "bot_p", &created.id, true, now + 60)
+        .expect("the card must be decidable");
+    // Accepted or dismissed alike: decided is forever (a later
+    // day-part does not resurrect it).
+    match plan(&data, "bot_p", "botmsg_bot_p", &signals, now + 86_400) {
+        Plan::None => {}
+        _ => panic!("a decided DM-done event must never resurface"),
+    }
+    // The kind serializes snake_case like the existing kinds.
+    assert_eq!(created.view()["kind"], "primary_dm_done");
+}
+
 #[test]
 fn new_kinds_ride_the_planner_and_stay_decided() {
     // Both new signals flow through the same planner discipline:

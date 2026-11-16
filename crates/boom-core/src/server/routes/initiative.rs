@@ -134,6 +134,38 @@ pub async fn get_bot_initiative(
         signals.extend(ini::signals_from_long_run_challenge_blocks(
             &blocked_runs, &bot_id, &session_id, now,
         ));
+        // Primary Bot P3: the two tier-A signals (a delegated DM
+        // finished; a teammate keeps timing out). Facts are
+        // gathered ONLY when this bot is the currently designated
+        // primary — and they ride this route's ordinary gate
+        // above: the primary gets no Initiative exception, so
+        // with Initiative off for it (the default) nothing here
+        // is even read (design §10.2-S1).
+        if state.storage.primary_bot_id().as_deref() == Some(bot_id.as_str()) {
+            let dm_facts: Vec<(String, ini::PrimaryDmFact)> =
+                super::bots::primary_sent_dm_rows(&*state.storage, &bot_id)
+                    .into_iter()
+                    .map(|dm| {
+                        (
+                            dm.from_bot_id.clone(),
+                            ini::PrimaryDmFact {
+                                dm_id: dm.id,
+                                to_bot_id: dm.to_bot_id,
+                                to_bot_name: dm.to_bot_name,
+                                task: dm.task,
+                                status: dm.status.as_str().to_string(),
+                                created_at: dm.created_at,
+                            },
+                        )
+                    })
+                    .collect();
+            signals.extend(ini::signals_from_primary_dm_done(
+                &dm_facts, &bot_id, &session_id, now,
+            ));
+            signals.extend(ini::signals_from_primary_dm_timeouts(
+                &dm_facts, &bot_id, &session_id, now,
+            ));
+        }
         match ini::plan(&data, &bot_id, &session_id, &signals, now) {
             ini::Plan::Existing(existing) => Some(existing.view()),
             ini::Plan::Create(created, mark) => {

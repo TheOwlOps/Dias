@@ -14,7 +14,7 @@
  * editable here — it is the bot's stored identity.
  */
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft, RotateCw, ChevronRight, FileText, Users, Activity, KeyRound, ClipboardList } from "lucide-react";
+import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft, RotateCw, ChevronRight, FileText, Users, Activity, KeyRound, ClipboardList, Newspaper } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, listPages, deletePage, getBotSubagentJobs, type BrowserBotStatus, type BotSubagentJob } from "../lib/api";
 import {
@@ -984,6 +984,7 @@ export function BotRoutines({
   channels,
   routineDraftSignal,
   routineDraftSignalNonce,
+  isPrimary,
 }: {
   botId: string;
   channels: string[];
@@ -993,6 +994,12 @@ export function BotRoutines({
   /** Wave 4: nonce paired with the signal — a fresh nonce re-opens
    *  the form for the same draft id (transcript card clicks). */
   routineDraftSignalNonce?: number;
+  /** Primary Bot P3 (design §3.6 tier B): this bot currently holds
+   *  the roster's primary designation — only its Routines panel
+   *  offers the prefilled "Team digest" routine form. The routine
+   *  itself is an ordinary owner-created routine: nothing is
+   *  created until the owner reviews the prefill and saves. */
+  isPrimary?: boolean;
 }) {
   const { t } = useLanguage();
   const [jobs, setJobs] = useState<CronJobView[] | null>(null);
@@ -1220,6 +1227,44 @@ export function BotRoutines({
     }
     await load();
   };
+
+  /* ---------------- Primary Bot P3: tier-B digest prefill ------- */
+
+  // Open the ordinary create form prefilled as the "Team digest"
+  // routine (design §3.6 tier B): a daily scheduled routine whose
+  // prompt template has the primary compose a team status digest
+  // from the cross-session sources it can actually see (its own
+  // plan, its delegation record, team goals/routine states, and
+  // one short status DM per unclear teammate — design Q26: the
+  // digest promises those sources, never a full view of every
+  // bot's private work). Prefill ONLY — the owner edits and saves
+  // through the normal create flow, or cancels and nothing exists.
+  const openDigestForm = useCallback(() => {
+    setName(t("botPanel.routine.digestName"));
+    setPrompt(t("botPanel.routine.digestPrompt"));
+    setTriggerKind("schedule");
+    setPreset("daily");
+    setTime("08:00");
+    setWeekdaySel([1]);
+    setMinutes("30");
+    setChannel("");
+    setChatId("");
+    setSender("");
+    setKeyword("");
+    setEmailAccount("");
+    setEmailFrom("");
+    setEmailSubject("");
+    setWebUrl("");
+    setWebOnlyMain(true);
+    setAllowBotMessages(false);
+    setAcceptMode("auto");
+    setLoadedDraft(null);
+    setDraftUnmapped(false);
+    setSelectedJobId(null);
+    setFormError(null);
+    setCreated(false);
+    setFormOpen(true);
+  }, [t]);
 
   /* ---------------- Create form (existing contract) ---------------- */
 
@@ -2162,6 +2207,16 @@ export function BotRoutines({
             <Plus size={14} aria-hidden="true" />
             {t("botPanel.routine.createButton")}
           </button>
+          {isPrimary && (
+            <button
+              type="button"
+              className="botpanel-pill-btn botpanel-digest-routine-btn"
+              onClick={openDigestForm}
+            >
+              <Newspaper size={14} aria-hidden="true" />
+              {t("botPanel.routine.digestButton")}
+            </button>
+          )}
           {created && (
             <p className="botpanel-routine-created">
               <Check size={13} aria-hidden="true" />
@@ -3055,7 +3110,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
                 )}
 
             {/* Wave 3: Routines sit ABOVE the System prompt section. */}
-            <BotRoutines botId={bot.id} channels={channels} routineDraftSignal={routineDraftSignal} routineDraftSignalNonce={routineDraftSignalNonce} />
+            <BotRoutines botId={bot.id} channels={channels} routineDraftSignal={routineDraftSignal} routineDraftSignalNonce={routineDraftSignalNonce} isPrimary={bot.is_primary === true} />
 
             {/* Subagent design W3: delegated background work, next to Routines. */}
             <BotSubagents botId={bot.id} />
