@@ -30,8 +30,9 @@ use crate::groups::{
     GROUP_WORK_RULE,
 };
 use crate::groups::dm::{
-    check_cold_dm_caps, dm_recipient_prompt, register_dm_wait, validate_dm_request, BotDM,
-    DmContext, DmExecutor, DmOrigin, DmStatus, DM_CONTEXT, DM_RECIPIENT_LEASH_SECS,
+    check_cold_dm_caps, dm_ack_text, dm_recipient_prompt, is_acknowledgeable_assignment,
+    register_dm_wait, validate_dm_request, BotDM, DmContext, DmExecutor, DmOrigin, DmStatus,
+    DM_CONTEXT, DM_RECIPIENT_LEASH_SECS,
 };
 use crate::server::TurnError;
 use std::sync::Arc;
@@ -1502,6 +1503,81 @@ fn record_dm_coordination(
         .unwrap_or(false)
 }
 
+/// Opener of the ack segment appended to a `__dm__` marker when the
+/// recipient takes up the assignment. Doubles as its dedup key,
+/// exactly like [`DM_RESULT_SEGMENT_OPENER`] for the result segment:
+/// a marker already carrying an ack segment is never enriched
+/// twice. The durable dedup is the DM row's `ack_text` claim (see
+/// [`record_dm_ack`]); this is the transcript-layer mirror of it.
+const DM_ACK_SEGMENT_OPENER: &str = " ✓ ";
+
+/// Record the recipient's assignment acknowledgement for one DM —
+/// the take-up seam, called at the START of `run_prepared_dm` (the
+/// moment the recipient's turn actually begins), never from
+/// `prepare_dm`: an assignment merely persisted / queued is not yet
+/// taken up, and a queued-but-never-started DM must not claim an
+/// ack. `prepared.ack_text` is `None` for non-work assignments
+/// (chatter, automated noise — see
+/// [`is_acknowledgeable_assignment`]), which are never acked.
+///
+/// The ack lives on the EXISTING DM rails and nowhere else:
+/// - it is a field on the DM row itself (the DM inbox the owner and
+///   the sender already read), claimed atomically first-writer-wins
+///   via `record_bot_dm_ack` — durable in SQLite, so a restart or a
+///   re-delivered assignment can never produce a second ack;
+/// - for a group DM it is ALSO mirrored onto the exchange's
+///   existing `__dm__` transcript marker (in place, like the result
+///   segment — no second transcript row);
+/// - it creates NO new DM row and never passes through `dm_bot`,
+///   so it cannot count against the cold-DM daily caps (the caps
+///   count DM rows) and cannot be used to burn a teammate's budget;
+/// - the kill switch is re-checked here: if the owner has turned
+///   bot messaging off since the DM was prepared, no ack is posted;
+/// - the ack text passes the send-side secret shield first: on a
+///   hit the ack is skipped entirely (fail closed — the assignment
+///   itself still runs; only the confirmation is withheld).
+fn record_dm_ack(state: &AppState, prepared: &PreparedDm) {
+    let Some(ack_text) = prepared.ack_text.as_deref() else {
+        return;
+    };
+    if !state.storage.messaging_between_bots() {
+        return;
+    }
+    if crate::server::channel_runner::shield_dm_send(
+        ack_text,
+        &prepared.to_bot.id,
+        &prepared.session_id,
+    )
+    .is_err()
+    {
+        return;
+    }
+    let claimed = state.storage.record_bot_dm_ack(
+        &prepared.dm_id,
+        ack_text,
+        crate::server::state::now_epoch(),
+    );
+    if !matches!(claimed, Ok(true)) {
+        // Already acked (re-delivery / restart) or a backend without
+        // persisted DMs: the first ack stands, nothing more to do.
+        return;
+    }
+    if let Some(gid) = prepared.dm_group_id.as_deref() {
+        let messages = state.storage.list_bot_group_messages(gid);
+        if let Some(marker) = messages
+            .iter()
+            .find(|m| m.bot_id == DM_TRANSCRIPT_MARKER && m.dm_id.as_deref() == Some(&prepared.dm_id))
+        {
+            if !marker.text.contains(DM_ACK_SEGMENT_OPENER) {
+                let new_text = format!("{}{DM_ACK_SEGMENT_OPENER}{ack_text}", marker.text);
+                let _ = state
+                    .storage
+                    .update_dm_marker_text(gid, &prepared.dm_id, &new_text);
+            }
+        }
+    }
+}
+
 /// A DM that passed every guard and is persisted as pending: the row,
 /// the recipient, and everything needed to run the recipient's turn.
 /// Shared by the synchronous path (run it now, return the reply) and
@@ -1513,6 +1589,12 @@ struct PreparedDm {
     to_bot_name: String,
     prompt: String,
     dm_system: String,
+    /// The recipient's one-time ack text for this assignment,
+    /// computed at prepare time (see [`dm_ack_text`]); `None` when
+    /// the assignment is not acknowledgeable (chatter / automated
+    /// noise). Posted by [`record_dm_ack`] when the recipient's
+    /// turn actually starts — preparation alone never acks.
+    ack_text: Option<String>,
     /// Stable-region end of the recipient's base prompt (the
     /// ToolDeck index seat) — the DM system appends after the base,
     /// so the offset carries over unchanged.
@@ -1770,6 +1852,15 @@ impl GroupDmExecutor {
             origin: ctx.origin,
             executor: ctx.executor.clone(),
         };
+        // The ack text is COMPUTED here but POSTED only when the
+        // recipient's turn actually starts (`record_dm_ack` at the
+        // top of `run_prepared_dm`): prepare is queueing, not
+        // take-up. Non-work assignments get no ack at all.
+        let ack_text = if is_acknowledgeable_assignment(task) {
+            Some(dm_ack_text(&ctx.from_bot_name, task.trim()))
+        } else {
+            None
+        };
         Ok(PreparedDm {
             dm_id: dm.id.clone(),
             from_bot_name: ctx.from_bot_name.clone(),
@@ -1777,6 +1868,7 @@ impl GroupDmExecutor {
             to_bot_name: to_bot_name_real,
             prompt,
             dm_system,
+            ack_text,
             tool_index_at: dm_ctx.tool_index_at,
             session_id,
             nested_ctx,
@@ -1786,6 +1878,11 @@ impl GroupDmExecutor {
 
     /// Run a prepared DM's recipient turn and persist the outcome.
     async fn run_prepared_dm(&self, prepared: PreparedDm) -> Result<String, String> {
+        // Take-up: the recipient's turn is actually starting NOW
+        // (this runs inside the detached worker, sync and async
+        // alike), so the assignment ack fires here — exactly once,
+        // durably claimed on the DM row (see `record_dm_ack`).
+        record_dm_ack(&self.state, &prepared);
         let to_bot_name_real = prepared.to_bot_name.clone();
         let turn_result = DM_CONTEXT
             .scope(

@@ -151,6 +151,8 @@ CREATE TABLE IF NOT EXISTS bot_dms (
     depth         INTEGER NOT NULL DEFAULT 1,
     reply_to_msg_id TEXT,
     created_at    INTEGER NOT NULL,
+    ack_text      TEXT,
+    ack_at        INTEGER,
     FOREIGN KEY (group_id) REFERENCES bot_groups(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_bot_dms_group

@@ -138,6 +138,19 @@ pub struct BotDM {
     pub depth: u8,
     pub reply_to_msg_id: Option<String>,
     pub created_at: i64,
+    /// The recipient's one-time assignment acknowledgement (see
+    /// [`dm_ack_text`]): the short confirmation the recipient posts
+    /// when it actually takes up the work. `None` until acked (and
+    /// forever for assignments that are not acknowledgeable — see
+    /// [`is_acknowledgeable_assignment`]). Recorded atomically,
+    /// first-writer-wins, on this row — durable across restarts, so
+    /// a re-delivered assignment can never produce a second ack.
+    #[serde(default)]
+    pub ack_text: Option<String>,
+    /// When the ack was recorded (epoch seconds), with
+    /// [`Self::ack_text`].
+    #[serde(default)]
+    pub ack_at: Option<i64>,
 }
 
 /// Where the turn that may initiate a DM is running. Only consulted
@@ -395,6 +408,122 @@ pub fn check_cold_dm_caps(sent_today: i64, pair_today: i64) -> Result<(), String
         ));
     }
     Ok(())
+}
+
+/// Social / non-work phrases: a DM whose whole text is one of these
+/// is chatter (thanks, greetings, praise, sign-offs), not a work
+/// assignment — it is never acknowledged. Matched case-insensitively
+/// as substrings, but only against SHORT tasks (see
+/// [`is_acknowledgeable_assignment`]): a real assignment that happens
+/// to end with "thanks!" is still an assignment.
+const CHATTER_PHRASES: &[&str] = &[
+    "cảm ơn",
+    "cam on",
+    "cám ơn",
+    "thank you",
+    "thanks",
+    "thank u",
+    "thx",
+    "tks",
+    "good job",
+    "well done",
+    "great job",
+    "làm tốt lắm",
+    "làm tốt",
+    "tốt lắm",
+    "giỏi lắm",
+    "ok rồi",
+    "okay rồi",
+    "được rồi đó",
+    "xong rồi nhé",
+    "xin chào",
+    "chào bạn",
+    "chào buổi",
+    "hello there",
+    "good morning",
+    "good afternoon",
+    "good evening",
+    "tạm biệt",
+    "bye bye",
+];
+
+/// Markers of automated / system-generated text: a DM carrying one
+/// of these is machine noise (a notice, a relayed marker, a status
+/// broadcast), not a person-or-bot work request — never acknowledged.
+const AUTOMATED_MARKERS: &[&str] = &[
+    "[system",
+    "[automated",
+    "[notification",
+    "automated message",
+    "system notice",
+    "tin nhắn tự động",
+    "đây là thông báo tự động",
+    "__dm__",
+    "[dm:",
+    "[park:",
+];
+
+/// A task at most this long can be pure chatter; longer texts are
+/// judged assignments even if they contain a social phrase.
+const CHATTER_MAX_CHARS: usize = 48;
+
+/// Should the recipient acknowledge this DM assignment before
+/// starting the work? Only genuine WORK assignments are acked:
+///
+/// - the task must clear the same specificity floor validation
+///   enforces ([`MIN_TASK_CHARS`]) — anything shorter is not an
+///   assignment at all;
+/// - automated / system-generated text is never acked;
+/// - a short task that is wholly social (thanks, greetings, praise)
+///   is never acked.
+///
+/// When in doubt, NO ack: a missing ack costs nothing, a spurious
+/// one is noise in the sender's thread. The executor calls this at
+/// prepare time; the ack itself fires only when the recipient's
+/// turn actually starts (see `run_prepared_dm` in the routes).
+pub fn is_acknowledgeable_assignment(task: &str) -> bool {
+    let task = task.trim();
+    if task.chars().count() < MIN_TASK_CHARS {
+        return false;
+    }
+    let lower = task.to_lowercase();
+    if AUTOMATED_MARKERS.iter().any(|m| lower.contains(m)) {
+        return false;
+    }
+    if task.chars().count() <= CHATTER_MAX_CHARS
+        && CHATTER_PHRASES.iter().any(|p| lower.contains(p))
+    {
+        return false;
+    }
+    true
+}
+
+/// Max characters of the task restated inside an ack: the ack names
+/// the concrete object + intended outcome, it does not re-send the
+/// whole assignment.
+pub const ACK_TASK_MAX_CHARS: usize = 140;
+
+/// The one acknowledgement text for an assignment: a single short
+/// line restating WHAT was taken up (the task itself, whitespace
+/// collapsed, first clause, capped) and WHO it is being done for.
+/// Deterministic in `(from_bot_name, task)` — a retry or re-delivery
+/// recomputes the same text, and the durable first-writer-wins
+/// record (see `BotDM::ack_text`) keeps the FIRST text regardless.
+pub fn dm_ack_text(from_bot_name: &str, task: &str) -> String {
+    let collapsed = task.split_whitespace().collect::<Vec<_>>().join(" ");
+    let first_clause = collapsed
+        .split(['.', '!', '?', '\n'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches(',');
+    let restated: String = if first_clause.chars().count() > ACK_TASK_MAX_CHARS {
+        let cut: String = first_clause.chars().take(ACK_TASK_MAX_CHARS).collect();
+        format!("{}…", cut.trim_end())
+    } else {
+        first_clause.to_string()
+    };
+    format!("Đã nhận việc từ {from_bot_name}: {restated} — đang bắt đầu làm.")
 }
 
 /// System prompt for the bot RECEIVING a DM. Strict and narrow: do the
@@ -700,9 +829,80 @@ mod tests {
             depth: 1,
             reply_to_msg_id: None,
             created_at: 123,
+            ack_text: None,
+            ack_at: None,
         };
         let v = serde_json::to_value(&dm).expect("serialize");
         assert_eq!(v["status"], serde_json::json!("pending"));
         assert_eq!(v["depth"], serde_json::json!(1));
+    }
+
+    #[test]
+    fn ack_only_for_real_work_assignments() {
+        // Concrete work assignments are acknowledged.
+        assert!(is_acknowledgeable_assignment(
+            "Write a Python function parse_csv(path) returning list of dicts"
+        ));
+        assert!(is_acknowledgeable_assignment(
+            "Tóm tắt file báo cáo Q3 thành 3 gạch đầu dòng cho team"
+        ));
+        // A real assignment that happens to end politely is still
+        // an assignment (the chatter rule only judges SHORT texts).
+        assert!(is_acknowledgeable_assignment(
+            "Please review the deployment script for the staging server and list every risky step, thanks!"
+        ));
+    }
+
+    #[test]
+    fn ack_never_for_chatter_or_system_noise() {
+        // Thanks / praise / greetings: not work, no ack.
+        assert!(!is_acknowledgeable_assignment("cảm ơn bạn nhiều nhé!"));
+        assert!(!is_acknowledgeable_assignment("Thank you so much!"));
+        assert!(!is_acknowledgeable_assignment("Good job on that fix"));
+        assert!(!is_acknowledgeable_assignment("xin chào, bạn khỏe không"));
+        assert!(!is_acknowledgeable_assignment("làm tốt lắm, cảm ơn nhé"));
+        // Too short to be an assignment at all.
+        assert!(!is_acknowledgeable_assignment("ok"));
+        assert!(!is_acknowledgeable_assignment("done rồi"));
+        // Automated / system-generated text: no ack, however long.
+        assert!(!is_acknowledgeable_assignment(
+            "[system] The nightly backup completed successfully at 03:00"
+        ));
+        assert!(!is_acknowledgeable_assignment(
+            "This is an automated message: your scheduled report is ready"
+        ));
+        assert!(!is_acknowledgeable_assignment(
+            "[dm:bdm_1] 💬 Private DM (depth 1): relayed marker text here"
+        ));
+    }
+
+    #[test]
+    fn ack_text_restates_the_assignment_once() {
+        let ack = dm_ack_text("Lead", "Write the release notes for v2. Include the changelog.");
+        // Names the sender, restates the concrete first clause only,
+        // and is one short line.
+        assert!(ack.contains("Lead"), "names the assigner: {ack}");
+        assert!(
+            ack.contains("Write the release notes for v2"),
+            "restates the object + outcome: {ack}"
+        );
+        assert!(
+            !ack.contains("changelog"),
+            "first clause only, not the whole task: {ack}"
+        );
+        assert!(!ack.contains('\n'), "single line: {ack}");
+        // Deterministic: a re-delivery recomputes the same text.
+        assert_eq!(
+            ack,
+            dm_ack_text("Lead", "Write the release notes for v2. Include the changelog.")
+        );
+        // Long tasks are capped with an explicit ellipsis.
+        let long = format!("Investigate {}", "the flaky deploy pipeline ".repeat(20));
+        let ack = dm_ack_text("Lead", &long);
+        assert!(ack.chars().count() <= ACK_TASK_MAX_CHARS + 60, "capped: {ack}");
+        assert!(ack.contains('…'), "truncation is explicit: {ack}");
+        // Whitespace runs collapse so the ack stays one clean line.
+        let ack = dm_ack_text("Lead", "Fix   the\n\nlogin   bug on staging");
+        assert!(ack.contains("Fix the login bug on staging"), "collapsed: {ack}");
     }
 }

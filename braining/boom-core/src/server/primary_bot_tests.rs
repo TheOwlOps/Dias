@@ -748,6 +748,8 @@ fn role_map_overlay_rides_only_the_owning_primarys_block() {
         depth: 1,
         reply_to_msg_id: None,
         created_at: now_epoch(),
+        ack_text: None,
+        ack_at: None,
     }];
     tally_dms_at(&path, &alpha.id, &rows, now_epoch()).unwrap();
     set_note_at(&path, &alpha.id, &beta.id, "slow on big refactors").unwrap();

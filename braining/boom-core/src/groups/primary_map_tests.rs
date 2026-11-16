@@ -34,6 +34,8 @@ fn dm(id: &str, from: &str, to: &str, status: DmStatus, created_at: i64) -> BotD
         depth: 1,
         reply_to_msg_id: None,
         created_at,
+        ack_text: None,
+        ack_at: None,
     }
 }
 

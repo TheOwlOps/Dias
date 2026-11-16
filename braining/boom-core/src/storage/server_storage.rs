@@ -1053,6 +1053,18 @@ impl ApiStorage for SqliteStorage {
             .map_err(api_error)
     }
 
+    fn record_bot_dm_ack(
+        &self,
+        dm_id: &str,
+        ack_text: &str,
+        ack_at: i64,
+    ) -> Result<bool, ApiError> {
+        self.db
+            .bot_groups()
+            .try_record_dm_ack(dm_id, ack_text, ack_at)
+            .map_err(api_error)
+    }
+
     fn update_dm_marker_text(
         &self,
         group_id: &str,

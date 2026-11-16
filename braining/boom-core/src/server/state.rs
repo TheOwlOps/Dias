@@ -896,6 +896,19 @@ pub trait Storage: Send + Sync {
         reply: Option<&str>,
         status: crate::groups::dm::DmStatus,
     ) -> Result<bool, StorageError>;
+    /// Record the recipient's assignment acknowledgement on a DM
+    /// row, first-writer-wins (see
+    /// `BotGroupStore::try_record_dm_ack`): `true` only for the one
+    /// call that recorded it. Default no-op for backends without
+    /// persisted DMs.
+    fn record_bot_dm_ack(
+        &self,
+        _dm_id: &str,
+        _ack_text: &str,
+        _ack_at: i64,
+    ) -> Result<bool, StorageError> {
+        Ok(false)
+    }
     /// Rewrite the text of a group's `__dm__` transcript marker for
     /// one DM (group-parity BITE 4: enrich the marker in place with
     /// the completed exchange's result). `false` when no such marker

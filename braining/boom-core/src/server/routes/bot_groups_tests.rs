@@ -4503,6 +4503,8 @@ fn sample_dm(
         depth: 1,
         reply_to_msg_id: None,
         created_at,
+        ack_text: None,
+        ack_at: None,
     }
 }
 
@@ -4747,6 +4749,178 @@ async fn cold_dm_opens_delivers_and_reply_round_trips() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert!(replied, "async cold DM reply lands in the thread");
+}
+
+// ---------------------------------------------------------------------------
+// Assignment ack — the recipient confirms take-up exactly once,
+// when its turn actually starts (never at queue time, never for
+// chatter), durably on the DM row.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn dm_ack_fires_when_recipient_takes_up_group_work() {
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(EchoHarness));
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    let out = with_dm_scope(&state, &group, &b1, "One", None, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "Summarize the attached launch notes into three bullets",
+                "context": "Launch is next Tuesday",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true));
+
+    // The DM row carries exactly one ack: it restates the assignment
+    // and names the assigner, with a timestamp.
+    let dms = state.storage.list_bot_dms(&gid);
+    assert_eq!(dms.len(), 1);
+    let ack = dms[0].ack_text.as_deref().expect("work DM is acked");
+    assert!(ack.contains("One"), "ack names the assigner: {ack}");
+    assert!(
+        ack.contains("Summarize the attached launch notes"),
+        "ack restates the assignment: {ack}"
+    );
+    assert!(dms[0].ack_at.is_some(), "ack is timestamped");
+
+    // The group marker mirrors the same single ack (one segment).
+    let markers = dm_markers(&state, &gid);
+    assert_eq!(markers.len(), 1);
+    assert_eq!(
+        markers[0].text.matches(DM_ACK_SEGMENT_OPENER).count(),
+        1,
+        "exactly one ack segment on the marker: {}",
+        markers[0].text
+    );
+    assert!(markers[0].text.contains(ack), "marker carries the ack text");
+
+    // A re-delivery / restart re-claim is refused and the FIRST
+    // ack stands untouched.
+    assert!(!state
+        .storage
+        .record_bot_dm_ack(&dms[0].id, "a second ack", 9_999_999)
+        .unwrap());
+    let after = state.storage.list_bot_dms(&gid);
+    assert_eq!(after[0].ack_text.as_deref(), Some(ack));
+    assert_eq!(after[0].ack_at, dms[0].ack_at);
+}
+
+#[tokio::test]
+async fn dm_ack_not_posted_at_prepare_time_only_at_take_up() {
+    use crate::groups::dm::DmOrigin;
+
+    let (state, b1, _b2, _gid) = state_with_group(Arc::new(EchoHarness));
+    let executor = GroupDmExecutor {
+        state: state.clone(),
+    };
+    let ctx = crate::groups::dm::DmContext {
+        group_id: None,
+        from_bot_id: b1.clone(),
+        from_bot_name: "One".to_string(),
+        depth: 0,
+        chain: vec![b1.clone()],
+        reply_to_msg_id: None,
+        origin: DmOrigin::Direct,
+        executor: Arc::new(GroupDmExecutor {
+            state: state.clone(),
+        }),
+    };
+    // Prepare = validated + persisted as pending (queued). No ack yet.
+    let prepared = executor
+        .prepare_dm(&ctx, "Two", "Write a haiku about deployment pipelines", "")
+        .await
+        .expect("prepare");
+    let dm_id = prepared.dm_id.clone();
+    let queued = state.storage.list_global_dms();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].status.as_str(), "pending");
+    assert!(
+        queued[0].ack_text.is_none(),
+        "a merely-queued assignment is not acked"
+    );
+    // Take-up: the recipient's turn actually starts → the ack lands.
+    executor
+        .run_prepared_dm(prepared)
+        .await
+        .expect("recipient turn runs");
+    let done = state.storage.list_global_dms();
+    assert_eq!(done[0].id, dm_id);
+    assert_eq!(done[0].status.as_str(), "replied");
+    assert!(
+        done[0].ack_text.is_some(),
+        "ack fires when the recipient takes up the work"
+    );
+}
+
+#[tokio::test]
+async fn dm_ack_never_for_chatter_assignments() {
+    use crate::groups::dm::DmOrigin;
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+
+    let (state, b1, _b2) = state_two_bots_no_group(Arc::new(EchoHarness));
+    // A thanks/praise DM passes DM validation (specific enough not
+    // to be "vague") but is not work — it must complete with NO ack.
+    let out = with_cold_dm_scope(&state, &b1, "One", DmOrigin::Direct, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "cảm ơn bạn nhiều nhé, làm tốt lắm",
+                "context": "",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true), "chatter DM still delivers: {out}");
+    let dms = state.storage.list_global_dms();
+    assert_eq!(dms.len(), 1);
+    assert_eq!(dms[0].status.as_str(), "replied");
+    assert!(
+        dms[0].ack_text.is_none(),
+        "chatter is never acknowledged: {:?}",
+        dms[0].ack_text
+    );
+    assert!(dms[0].ack_at.is_none());
+}
+
+#[tokio::test]
+async fn dm_ack_fires_for_async_take_up_too() {
+    use crate::groups::dm::DmOrigin;
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+
+    let (state, b1, _b2) = state_two_bots_no_group(Arc::new(EchoHarness));
+    let out = with_cold_dm_scope(&state, &b1, "One", DmOrigin::Direct, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "List two risks of a Friday deploy, one line each",
+                "async": true,
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true));
+    // The background worker acks when IT starts, not when the
+    // sender's call returned — poll for the ack to land.
+    let mut acked = false;
+    for _ in 0..100 {
+        let dms = state.storage.list_global_dms();
+        if dms.len() == 1 && dms[0].ack_text.is_some() {
+            acked = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(acked, "async recipient acks at take-up");
 }
 
 /// Test double: answers every turn with the canned echo, but only

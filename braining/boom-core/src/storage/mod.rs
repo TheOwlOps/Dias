@@ -190,6 +190,10 @@ impl Storage {
         // empty GroupMessageMeta. Idempotent; runs on every open.
         migrate_bot_group_message_columns(&conn);
 
+        // Assignment-ack columns on bot_dms: same additive pattern.
+        // Old rows read back with NULL ack columns (never acked).
+        migrate_bot_dm_columns(&conn);
+
         #[cfg(unix)]
         {
             // Belt and suspenders on top of the 0700 directory: the DB file
@@ -300,6 +304,31 @@ fn migrate_bot_group_message_columns(conn: &Connection) {
         if !existing.iter().any(|c| c == name) {
             let _ = conn.execute(
                 &format!("ALTER TABLE bot_group_messages ADD COLUMN {name} {decl}"),
+                [],
+            );
+        }
+    }
+}
+
+/// Additive migration for the `bot_dms` assignment-ack columns.
+/// Same discipline as [`migrate_bot_group_message_columns`]: probe
+/// once, ALTER in each missing column, ignore failures so opening a
+/// database can never be blocked by it.
+fn migrate_bot_dm_columns(conn: &Connection) {
+    const ACK_COLUMNS: [(&str, &str); 2] = [("ack_text", "TEXT"), ("ack_at", "INTEGER")];
+    let existing: Vec<String> = conn
+        .prepare("PRAGMA table_info(bot_dms)")
+        .and_then(|mut stmt| {
+            let cols = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(cols)
+        })
+        .unwrap_or_default();
+    for (name, decl) in ACK_COLUMNS {
+        if !existing.iter().any(|c| c == name) {
+            let _ = conn.execute(
+                &format!("ALTER TABLE bot_dms ADD COLUMN {name} {decl}"),
                 [],
             );
         }

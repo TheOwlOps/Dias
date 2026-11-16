@@ -898,6 +898,8 @@ impl Storage for MemoryStorage {
             // initiations by `created_at`, and a 0 would make every
             // memory-backed DM invisible to them.
             created_at: now_epoch(),
+            ack_text: None,
+            ack_at: None,
         };
         // Global DMs go under the "" key in the memory store.
         let key = group_id.unwrap_or("").to_string();
@@ -923,6 +925,30 @@ impl Storage for MemoryStorage {
             if let Some(dm) = dms.iter_mut().find(|d| d.id == dm_id) {
                 dm.reply = reply.map(|s| s.to_string());
                 dm.status = status;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn record_bot_dm_ack(
+        &self,
+        dm_id: &str,
+        ack_text: &str,
+        ack_at: i64,
+    ) -> Result<bool, StorageError> {
+        // Same first-writer-wins claim as the SQLite store.
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
+        for dms in inner.bot_dms.values_mut() {
+            if let Some(dm) = dms.iter_mut().find(|d| d.id == dm_id) {
+                if dm.ack_text.is_some() {
+                    return Ok(false);
+                }
+                dm.ack_text = Some(ack_text.to_string());
+                dm.ack_at = Some(ack_at);
                 return Ok(true);
             }
         }

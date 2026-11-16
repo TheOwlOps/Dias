@@ -778,6 +778,8 @@ impl<'a> BotGroupStore<'a> {
             depth: row.get::<_, i64>(10)? as u8,
             reply_to_msg_id: row.get(11)?,
             created_at: row.get(12)?,
+            ack_text: row.get(13)?,
+            ack_at: row.get(14)?,
         })
     }
 
@@ -834,6 +836,8 @@ impl<'a> BotGroupStore<'a> {
                         depth,
                         reply_to_msg_id: reply_to_msg_id.map(|s| s.to_string()),
                         created_at,
+                        ack_text: None,
+                        ack_at: None,
                     })
                 }
                 Err(e) if is_constraint_violation(&e) => last_err = Some(e),
@@ -859,6 +863,27 @@ impl<'a> BotGroupStore<'a> {
         let changed = self.lock().execute(
             "UPDATE bot_dms SET reply = ?1, status = ?2 WHERE id = ?3",
             params![reply, status.as_str(), dm_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Record the recipient's assignment acknowledgement on a DM
+    /// row, FIRST-WRITER-WINS: the `WHERE ack_text IS NULL` guard
+    /// makes the claim atomic, so exactly one ack is ever recorded
+    /// per DM — across duplicate deliveries, retries, and process
+    /// restarts (the record is durable in this table, not in
+    /// memory). Returns `true` only for the call that recorded it;
+    /// a later call keeps the FIRST text and timestamp untouched
+    /// and returns `false`.
+    pub fn try_record_dm_ack(
+        &self,
+        dm_id: &str,
+        ack_text: &str,
+        ack_at: i64,
+    ) -> Result<bool> {
+        let changed = self.lock().execute(
+            "UPDATE bot_dms SET ack_text = ?1, ack_at = ?2 WHERE id = ?3 AND ack_text IS NULL",
+            params![ack_text, ack_at, dm_id],
         )?;
         Ok(changed > 0)
     }
@@ -906,7 +931,7 @@ impl<'a> BotGroupStore<'a> {
     pub fn get_dm(&self, dm_id: &str) -> Result<Option<BotDM>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, group_id, from_bot_id, from_bot_name, to_bot_id, to_bot_name, task, context, status, reply, depth, reply_to_msg_id, created_at
+            "SELECT id, group_id, from_bot_id, from_bot_name, to_bot_id, to_bot_name, task, context, status, reply, depth, reply_to_msg_id, created_at, ack_text, ack_at
              FROM bot_dms WHERE id = ?1",
         )?;
         let mut rows = stmt.query(params![dm_id])?;
@@ -920,7 +945,7 @@ impl<'a> BotGroupStore<'a> {
     pub fn list_dms(&self, group_id: &str) -> Result<Vec<BotDM>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, group_id, from_bot_id, from_bot_name, to_bot_id, to_bot_name, task, context, status, reply, depth, reply_to_msg_id, created_at
+            "SELECT id, group_id, from_bot_id, from_bot_name, to_bot_id, to_bot_name, task, context, status, reply, depth, reply_to_msg_id, created_at, ack_text, ack_at
              FROM bot_dms WHERE group_id = ?1
              ORDER BY created_at ASC, id ASC",
         )?;
@@ -934,7 +959,7 @@ impl<'a> BotGroupStore<'a> {
     pub fn list_global_dms(&self) -> Result<Vec<BotDM>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, group_id, from_bot_id, from_bot_name, to_bot_id, to_bot_name, task, context, status, reply, depth, reply_to_msg_id, created_at
+            "SELECT id, group_id, from_bot_id, from_bot_name, to_bot_id, to_bot_name, task, context, status, reply, depth, reply_to_msg_id, created_at, ack_text, ack_at
              FROM bot_dms WHERE group_id IS NULL
              ORDER BY created_at ASC, id ASC",
         )?;
@@ -1211,6 +1236,70 @@ mod tests {
         // Deleting the group cascades DMs away.
         assert!(store.delete(&g.id).expect("delete"));
         assert!(store.list_dms(&g.id).expect("list after delete").is_empty());
+    }
+
+    #[test]
+    fn dm_ack_is_recorded_exactly_once_first_text_wins() {
+        let db = open_test_db();
+        let store = db.bot_groups();
+        let dm = store
+            .create_dm(
+                None, "a", "Coder", "b", "Writer",
+                "Write a parser for CSV files", "", 1, None,
+            )
+            .expect("create dm");
+        assert!(dm.ack_text.is_none());
+        assert!(dm.ack_at.is_none());
+
+        // First record wins.
+        assert!(store
+            .try_record_dm_ack(&dm.id, "Đã nhận việc từ Coder: Write a parser", 1_000)
+            .expect("record ack"));
+        // A re-delivery (even with different wording / a later
+        // timestamp) records nothing and changes nothing.
+        assert!(!store
+            .try_record_dm_ack(&dm.id, "different wording", 2_000)
+            .expect("record ack again"));
+        let fetched = store.get_dm(&dm.id).expect("get").expect("exists");
+        assert_eq!(
+            fetched.ack_text.as_deref(),
+            Some("Đã nhận việc từ Coder: Write a parser")
+        );
+        assert_eq!(fetched.ack_at, Some(1_000));
+        // Unknown DM records nothing.
+        assert!(!store
+            .try_record_dm_ack("nope", "ack", 3_000)
+            .expect("record ack unknown"));
+    }
+
+    #[test]
+    fn dm_ack_survives_a_reopen_so_a_restart_cannot_re_ack() {
+        use crate::storage::Storage;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("boom.db");
+        let dm_id = {
+            let storage = Storage::open(&db_path).expect("open");
+            let store = storage.bot_groups();
+            let dm = store
+                .create_dm(
+                    None, "a", "Coder", "b", "Writer",
+                    "Write a parser for CSV files", "", 1, None,
+                )
+                .expect("create dm");
+            assert!(store
+                .try_record_dm_ack(&dm.id, "first ack text", 1_000)
+                .expect("record ack"));
+            dm.id
+        };
+        // Simulated restart: a brand-new Storage over the same file.
+        let storage = Storage::open(&db_path).expect("reopen");
+        let store = storage.bot_groups();
+        assert!(!store
+            .try_record_dm_ack(&dm_id, "second ack after restart", 2_000)
+            .expect("record ack after restart"));
+        let fetched = store.get_dm(&dm_id).expect("get").expect("exists");
+        assert_eq!(fetched.ack_text.as_deref(), Some("first ack text"));
+        assert_eq!(fetched.ack_at, Some(1_000));
     }
 
     #[test]
