@@ -2,12 +2,7 @@
 members = [
     "crates/boom-core",
     "plugins/boom-mcp",
-    "crates/gateway",
     "crates/cli",
-    "crates/perf/search",
-    "crates/perf/chunker",
-    "crates/perf/hasher",
-    "crates/perf/textutil",
     "boom-desktop/src-tauri"
 ]
 resolver = "2"

@@ -660,14 +660,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "boom-chunk"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "boom-core"
 version = "0.1.0"
 dependencies = [
@@ -720,15 +712,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "boom-hash"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
 name = "boom-mcp"
 version = "0.1.0"
 dependencies = [
@@ -747,23 +730,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "zip",
-]
-
-[[package]]
-name = "boom-search"
-version = "0.1.0"
-dependencies = [
- "regex",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "boom-text"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -2718,18 +2684,6 @@ dependencies = [
  "slab",
  "tokio",
  "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "harness_gateway"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "serde",
- "serde_json",
- "tokio",
  "tracing",
 ]
 

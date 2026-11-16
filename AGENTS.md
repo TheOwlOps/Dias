@@ -21,8 +21,6 @@ backend to deploy. Owners bring their own model providers.
 |---|---|---|
 | `crates/boom-core/` | The agent engine: agent loop (`harness/`), LLM providers (`providers/`), service connectors (`connectors/`), the tool registry (`tools/`), the local HTTP API (`server/`), storage, groups, security, SSH, proxy. Also builds the headless `boom-core-server` binary. | Rust |
 | `crates/cli/` | Command-line front-end for the core. | Rust |
-| `crates/gateway/` | Channel-adapter framework (events, queue, adapters). | Rust |
-| `crates/perf/` | Small performance utilities (chunker, hasher, search, textutil). | Rust |
 | `boom-desktop/` | The desktop app: React UI in `src/`, Tauri shell in `src-tauri/`. This is the shipped product. | TypeScript + React, Tauri 2 |
 | `boom-mobile/` | A dependency-free PWA at the root, plus the native Android app in `android/`. | HTML/JS; Kotlin + Compose |
 | `channels/` | Standalone channel bridges that run beside the core: `facebook-personal/`, `whatsapp-node/`, `zalo-node/`. (Built-in channels live in `crates/boom-core/src/server/channels/`.) | Node / Python |
