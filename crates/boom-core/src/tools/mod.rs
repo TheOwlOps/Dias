@@ -52,6 +52,7 @@ pub mod plan;
 pub mod research;
 pub mod retrieval;
 pub mod scrape;
+pub mod session_scope;
 pub mod session_search;
 pub mod speech;
 pub mod vision;
