@@ -53,7 +53,6 @@ pub mod combo;
 pub mod combo_client;
 #[cfg(test)]
 mod combo_client_tests;
-pub mod credentials;
 pub mod fallback;
 pub mod executors;
 pub mod middleware;
