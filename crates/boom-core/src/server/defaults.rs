@@ -207,6 +207,9 @@ struct MemoryInner {
     bot_dms: HashMap<String, Vec<crate::groups::dm::BotDM>>,
     /// `None` = default ON. `Some(false)` = admin killed the switch.
     messaging_between_bots: Option<bool>,
+    /// The roster's Primary Bot id (see `Storage::primary_bot_id`).
+    /// `None` = no primary designated.
+    primary_bot_id: Option<String>,
     sidebar_order: Vec<String>,
     /// The user's stated location (see `Storage::user_location`).
     user_location: Option<String>,
@@ -492,6 +495,11 @@ impl Storage for MemoryStorage {
                         if group.chief_bot_id.as_deref() == Some(id) {
                             group.chief_bot_id = None;
                         }
+                    }
+                    // Clear the Primary Bot designation if it pointed
+                    // at this bot (mirrors SqliteStorage).
+                    if inner.primary_bot_id.as_deref() == Some(id) {
+                        inner.primary_bot_id = None;
                     }
                 }
                 deleted
@@ -990,6 +998,45 @@ impl Storage for MemoryStorage {
             .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
         inner.messaging_between_bots = Some(enabled);
         Ok(())
+    }
+
+    fn primary_bot_id(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .map(|inner| inner.primary_bot_id.clone())
+            .unwrap_or_default()
+    }
+
+    fn set_primary_bot_id(&self, id: Option<&str>) -> Result<(), StorageError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
+        inner.primary_bot_id = id
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+        Ok(())
+    }
+
+    fn reconcile_stale_pending_dms(&self, now: i64, max_age_secs: i64) -> usize {
+        use crate::groups::dm::DmStatus;
+        let cutoff = now.saturating_sub(max_age_secs);
+        self.inner
+            .lock()
+            .map(|mut inner| {
+                let mut resolved = 0;
+                for dms in inner.bot_dms.values_mut() {
+                    for dm in dms.iter_mut() {
+                        if dm.status == DmStatus::Pending && dm.created_at <= cutoff {
+                            dm.status = DmStatus::Timeout;
+                            resolved += 1;
+                        }
+                    }
+                }
+                resolved
+            })
+            .unwrap_or(0)
     }
 
     fn sidebar_order(&self) -> Vec<String> {

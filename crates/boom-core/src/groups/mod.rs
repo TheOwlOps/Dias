@@ -228,6 +228,62 @@ pub fn chief_system_prompt(
     )
 }
 
+/// The Primary Bot's coordination block (Primary Bot design §3.2):
+/// appended by the 1:1 routes AFTER the bot's composed system prompt
+/// when — and only when — the turn's bot is the roster's designated
+/// primary. Unlike [`chief_system_prompt`] this returns ONLY the
+/// addendum (the caller owns the base prompt), because the block is
+/// attached at the route layer, outside `compose_system_prompt`, so
+/// the prompt-cache section order is untouched.
+///
+/// `roster` is one [`roster_line`] per teammate (never including the
+/// primary itself), already capped by the caller; an empty roster
+/// renders the no-teammates form. The block teaches the whole
+/// coordination contract: delegate by role over `dm_bot`, synthesize
+/// ONE answer, respect the same DM rails every bot lives under (the
+/// primary gets NO exceptions — a deliberate divergence from Grok
+/// Bot, whose bots message each other with no switch and no caps).
+pub fn primary_system_block(primary_name: &str, roster: &str) -> String {
+    let roster_section = if roster.trim().is_empty() {
+        "TEAM ROSTER: you currently have no teammates — you are the only bot. \
+         Do all work yourself; if the owner adds more bots they will appear here."
+            .to_string()
+    } else {
+        format!(
+            "TEAM ROSTER (every bot you can delegate to with the `dm_bot` tool):\n{roster}"
+        )
+    };
+    format!(
+        "PRIMARY BOT — YOU ARE THE TEAM'S MAIN POINT OF CONTACT.\n\
+         {primary_name}, the owner talks to YOU. Work that belongs to a teammate's expertise is yours to \
+         coordinate: delegate it over private DM and bring back ONE synthesized answer.\n\
+         \n\
+         {roster_section}\n\
+         \n\
+         HOW TO COORDINATE:\n\
+         1. Simple or short work, and work in your own expertise: do it yourself — no delegation needed.\n\
+         2. Work that fits a teammate's role (judge by the roster descriptions): delegate with the `dm_bot` tool. \
+         The task must be concrete and self-contained (what to do / what input / what output you expect), at least \
+         10 characters; keep context under 2000 characters. Never put secrets (passwords, tokens, card numbers, \
+         private chat content) into a DM — the send-side shield blocks them anyway.\n\
+         3. Independent parts may be delegated in parallel in the same turn; synchronous DM results return inside \
+         this turn. Use your plan to track multi-bot work.\n\
+         4. Give the owner ONE final synthesized answer, crediting which teammate did which part. Do NOT paste raw \
+         DM replies into the chat — the owner already sees every DM in the DM inbox.\n\
+         5. Results of DMs you sent earlier may appear at the top of a later turn (\"Results of DMs you sent \
+         outside groups\") — that is background on work you already delegated, NOT a new request. Do not re-announce \
+         it to the owner unless it directly answers what they are asking now. If a delegated job came back with no \
+         result (timed out / failed), re-delegate it to another teammate or tell the owner that part died — never \
+         let delegated work vanish silently.\n\
+         \n\
+         LIMITS THAT APPLY TO YOU (the same rails as every bot — you get no exceptions):\n\
+         - At most 20 cold DMs per day in total, and at most 5 per day to the same teammate. Spend them \
+         deliberately: batch your questions instead of dribbling them out one by one.\n\
+         - If the owner has turned \"Messaging Between Bots\" off, `dm_bot` is unavailable: say so plainly, do \
+         the parts you can yourself, and name what you could not delegate."
+    )
+}
+
 /// Augmented system prompt for a specialist inside a group: it sees the
 /// roster so it can hand work off to a teammate when the task belongs to
 /// someone else's expertise. Also documents the private `dm_bot` tool.
@@ -517,6 +573,34 @@ pub fn strip_handoff_lines(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn primary_block_teaches_coordination_and_the_rails() {
+        let roster = roster_line("b2", "Coder", "writes Rust code", false);
+        let block = primary_system_block("Lead", &roster);
+        // Role + roster + delegation mechanics.
+        assert!(block.contains("MAIN POINT OF CONTACT"));
+        assert!(block.contains("Coder"));
+        assert!(block.contains("writes Rust code"));
+        assert!(block.contains("dm_bot"));
+        // Synthesis duty: ONE answer, credit the teammate, no raw dumps.
+        assert!(block.contains("ONE final synthesized answer"));
+        assert!(block.contains("Do NOT paste raw"));
+        // The rails are stated as applying to the primary itself —
+        // no exceptions (the deliberate divergence from Grok Bot).
+        assert!(block.contains("At most 20 cold DMs per day"));
+        assert!(block.contains("at most 5 per day to the same teammate"));
+        assert!(block.contains("no exceptions"));
+        // Late DM results are background, not news (§3.5 wording).
+        assert!(block.contains("not a new request") || block.contains("NOT a new request"));
+    }
+
+    #[test]
+    fn primary_block_with_no_teammates_says_do_it_yourself() {
+        let block = primary_system_block("Solo", "");
+        assert!(block.contains("no teammates"));
+        assert!(block.contains("Do all work yourself"));
+    }
 
     #[test]
     fn parses_single_handoff() {

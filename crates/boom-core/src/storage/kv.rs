@@ -39,6 +39,14 @@ pub const ATTENTION_ECONOMY_KEY: &str = "settings.attention_economy";
 /// `server::initiative::InitiativeConfig`).
 pub const INITIATIVE_KEY: &str = "settings.initiative";
 
+/// kv key holding the roster's Primary Bot designation: the bot id
+/// of the one bot the owner picked as the team's main point of
+/// contact (Primary Bot design §3.1). Absent key = no primary, the
+/// feature is fully off. Owner-API only (`PUT|DELETE
+/// /api/bots/{id}/primary`); no bot tool names it, and deleting the
+/// designated bot clears the key (see `SqliteStorage::delete_bot`).
+pub const PRIMARY_BOT_ID_KEY: &str = "roster.primary_bot_id";
+
 /// kv key holding the AUTO-detected user location record (JSON, see
 /// [`UserLocationAuto`]): where the user's machine detected itself —
 /// via the OS (reported by the desktop shell), the bot browser's

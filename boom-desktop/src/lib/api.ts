@@ -803,6 +803,7 @@ export function parseBot(v: unknown): Bot {
     model: typeof v.model === 'string' ? v.model : null,
     sender_allowlist: parseAllowedSenders(v.sender_allowlist),
     initiative_enabled: typeof v.initiative_enabled === 'boolean' ? v.initiative_enabled : null,
+    is_primary: v.is_primary === true,
     is_active: v.is_active === true,
   };
 }
@@ -2113,6 +2114,35 @@ export function setBotInitiativeOverride(
     `/api/bots/${encodeURIComponent(botId)}`,
     (v) => parseBotBody(v, 'PUT /api/bots/:id (initiative)'),
     { initiative_enabled: enabled },
+    { auth: true },
+  );
+}
+
+/**
+ * PUT /api/bots/{id}/primary — designate this bot as the roster's
+ * Primary Bot (the team's main point of contact), replacing any
+ * previous designation. Owner action only; no bot tool can do this.
+ */
+export function setBotPrimary(botId: string): Promise<Bot> {
+  return sendJson(
+    'PUT',
+    `/api/bots/${encodeURIComponent(botId)}/primary`,
+    (v) => parseBotBody(v, 'PUT /api/bots/:id/primary'),
+    undefined,
+    { auth: true },
+  );
+}
+
+/**
+ * DELETE /api/bots/{id}/primary — clear the Primary Bot designation
+ * when this bot holds it (no-op when another bot is primary).
+ */
+export function clearBotPrimary(botId: string): Promise<Bot> {
+  return sendJson(
+    'DELETE',
+    `/api/bots/${encodeURIComponent(botId)}/primary`,
+    (v) => parseBotBody(v, 'DELETE /api/bots/:id/primary'),
+    undefined,
     { auth: true },
   );
 }

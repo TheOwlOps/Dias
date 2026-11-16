@@ -399,6 +399,7 @@
     "confirmDeleteNamed": "Confirm delete {name}",
     "cannotUndo": "Cannot be undone",
     "online": "Online",
+    "primaryBadge": "Primary",
     "offline": "Offline",
     "deleteBot": "Delete bot",
     "deleteBotNamed": "Delete bot {name}",
@@ -1806,6 +1807,16 @@
       "allBots": "Default for all bots",
       "overrideNote": "This bot uses its own setting, different from the default.",
       "resetDefault": "Use default"
+    },
+    "primary": {
+      "title": "Primary Bot",
+      "note": "The primary bot is the team's main point of contact: you talk to this bot, it hands work to the right specialist over direct message and brings back one synthesized answer.",
+      "set": "Make primary bot",
+      "unset": "Remove primary role",
+      "statusIsPrimary": "This bot is the primary bot.",
+      "statusOther": "{name} is currently the primary bot.",
+      "statusNone": "No bot is currently designated as primary.",
+      "error": "Could not update the primary bot. Please try again."
     },
     "screenOf": "{name}'s screen",
     "openScreen": "Open screen",

@@ -39,6 +39,7 @@ import { formatSmartTime, formatFullTime } from "../lib/formatTime";
 import { formatReadableUrl, tierLocaleKey } from "../lib/browserDisplay";
 import BotMarketplaceCard from "./BotMarketplaceCard";
 import { BotInitiative } from "./BotInitiative";
+import BotPrimary from "./BotPrimary";
 import { BotGoalPanel } from "./BotGoalPanel";
 import { BotUsageSection } from "./BotUsageSection";
 import ShareTemplateDialog from "./ShareTemplateDialog";
@@ -59,6 +60,10 @@ export interface BotPanelProps {
   routineDraftSignalNonce?: number;
   /** Called after the bot is updated — parent refreshes the roster. */
   onBotUpdated(bot: Bot): void;
+  /** Called when a change affects the WHOLE roster, not just this
+   * bot (Primary Bot designation moves between bots) — the parent
+   * refetches the full roster so the previous holder's badge flips. */
+  onRosterRefresh?(): void;
 }
 
 /** Editor field values backing the BotPanel edit form. */
@@ -2768,7 +2773,7 @@ function BotPanelDialog({
   );
 }
 
-export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSignal, routineDraftSignalNonce }: BotPanelProps) {
+export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, routineDraftSignal, routineDraftSignalNonce }: BotPanelProps) {
   const { t } = useLanguage();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(bot.name);
@@ -3059,6 +3064,10 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
                 default + this bot's override), next to the job record
                 whose failures feed the suggestions. */}
             <BotInitiative botId={bot.id} initialOverride={bot.initiative_enabled ?? null} />
+
+            {/* Primary Bot (design §3.1): the roster's main point of
+                contact — designated here, by the owner, only. */}
+            <BotPrimary bot={bot} onBotUpdated={onBotUpdated} onRosterRefresh={onRosterRefresh} />
             <BotGoalPanel botId={bot.id} />
 
             {/* Q1: the bot's own usage — same ledger its my_usage

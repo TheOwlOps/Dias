@@ -703,6 +703,14 @@ impl ApiStorage for SqliteStorage {
                     let _ = self.db.bot_groups().clear_chief(&group.id);
                 }
             }
+            // If the bot was the roster's Primary Bot, clear the
+            // designation (Primary Bot design §3.1/Q28 — same
+            // don't-leave-dirty-data rule as the chief pointer;
+            // readers also resolve defensively, but the key must not
+            // outlive the bot).
+            if self.primary_bot_id().as_deref() == Some(id) {
+                let _ = self.set_primary_bot_id(None);
+            }
         }
         deleted
     }
@@ -1245,6 +1253,42 @@ impl ApiStorage for SqliteStorage {
                 .map(|_| ())
                 .map_err(api_error),
         }
+    }
+
+    fn primary_bot_id(&self) -> Option<String> {
+        // kv key `roster.primary_bot_id`: the designated bot's id,
+        // absent = no primary.
+        self.db
+            .kv()
+            .get(crate::storage::PRIMARY_BOT_ID_KEY)
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty())
+    }
+
+    fn set_primary_bot_id(&self, id: Option<&str>) -> Result<(), ApiError> {
+        match id.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(value) => self
+                .db
+                .kv()
+                .set(crate::storage::PRIMARY_BOT_ID_KEY, value)
+                .map_err(api_error),
+            // Clearing removes the key entirely (absent = no primary).
+            None => self
+                .db
+                .kv()
+                .delete(crate::storage::PRIMARY_BOT_ID_KEY)
+                .map(|_| ())
+                .map_err(api_error),
+        }
+    }
+
+    fn reconcile_stale_pending_dms(&self, now: i64, max_age_secs: i64) -> usize {
+        let cutoff = now.saturating_sub(max_age_secs);
+        self.db
+            .bot_groups()
+            .resolve_stale_pending_dms(cutoff)
+            .unwrap_or(0)
     }
 
     // -- sessions --

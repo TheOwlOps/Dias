@@ -724,6 +724,21 @@ pub async fn chat(
     validate_chat_session(&client_session_id, bot_id.as_deref())?;
     let bot_ctx = resolve_bot_context(&state, bot_id.as_deref(), Some(&prompt))?;
     let (bot_system_prompt, bot_tools) = (bot_ctx.system_prompt, bot_ctx.tools);
+    // Primary Bot (design §3.2/Q5): when the selected bot is the
+    // roster's designated primary, its coordination block is
+    // appended AFTER the composed prompt (route layer — the
+    // prompt-cache section order is untouched) and its turns always
+    // take the agent path (S4). The bot-less main chat (S3) never
+    // gets the block: there is no bot to coordinate as.
+    let primary_block = bot_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .and_then(|id| super::bots::primary_block_for_turn(&state, id));
+    let force_agent = primary_block.is_some();
+    let bot_system_prompt = match &primary_block {
+        Some(block) => super::bots::with_primary_block(bot_system_prompt, block),
+        None => bot_system_prompt,
+    };
     // Vision input: images attached to this turn. New images are
     // persisted for the session; a turn without images re-attaches
     // the session's latest batch so follow-ups still see the picture.
@@ -848,7 +863,19 @@ pub async fn chat(
     // while behind it the (anchored, append-only) history keeps its
     // prefix and only the plan + current message are re-billed.
     let plan_block = crate::tools::plan::open_plan_block(&session_id);
-    let prompt = format!("{history_block}{plan_block}{prompt}");
+    // DM results return path (design §3.5/Q6): the terminal results
+    // of this bot's GLOBAL DMs ride the prompt prefix between the
+    // history and plan blocks — the same relative order as the group
+    // prefix — so an async or late cold-DM reply reaches the sender
+    // in its 1:1 chat instead of silently never surfacing. Empty
+    // for the bot-less main chat and when nothing is deliverable.
+    let dm_block = bot_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map_or(String::new(), |id| {
+            super::bot_groups::global_dm_results_block(&state, id)
+        });
+    let prompt = format!("{history_block}{dm_block}{plan_block}{prompt}");
 
     let req = TurnRequest {
         prompt,
@@ -861,6 +888,7 @@ pub async fn chat(
             provider_override: None,
         mode,
         bot_id: bot_id.clone(),
+        force_agent,
         images,
     };
 

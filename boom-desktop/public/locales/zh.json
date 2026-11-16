@@ -399,6 +399,7 @@
     "confirmDeleteNamed": "确认删除 {name}",
     "cannotUndo": "无法撤销",
     "online": "在线",
+    "primaryBadge": "主 Bot",
     "offline": "离线",
     "deleteBot": "删除机器人",
     "deleteBotNamed": "删除机器人 {name}",
@@ -1806,6 +1807,16 @@
       "allBots": "所有 Bot 的默认设置",
       "overrideNote": "此 Bot 使用了与默认设置不同的单独设置。",
       "resetDefault": "使用默认设置"
+    },
+    "primary": {
+      "title": "主 Bot",
+      "note": "主 Bot 是整个团队的对接窗口：你与它对话，它会通过私信把合适的工作交给专长 Bot，并带回一份汇总答复。",
+      "set": "设为主 Bot",
+      "unset": "取消主 Bot 角色",
+      "statusIsPrimary": "此 Bot 当前是主 Bot。",
+      "statusOther": "{name} 当前是主 Bot。",
+      "statusNone": "当前没有 Bot 被指定为主 Bot。",
+      "error": "无法更新主 Bot，请重试。"
     },
     "screenOf": "{name} 的屏幕",
     "openScreen": "打开屏幕",

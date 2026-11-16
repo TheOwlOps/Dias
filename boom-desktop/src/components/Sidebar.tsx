@@ -482,7 +482,14 @@ const TeammateRow = memo(function TeammateRow({
         />
       </span>
       <span className="teammate-meta">
-        <span className="teammate-name">{bot.name}</span>
+        <span className="teammate-name-row">
+          <span className="teammate-name">{bot.name}</span>
+          {/* Primary Bot (design §3.1): display only — the
+              designation itself is set in the bot's panel. */}
+          {bot.is_primary && (
+            <span className="teammate-primary-badge">{t("sidebar.primaryBadge")}</span>
+          )}
+        </span>
         {/* Second-line priority (Wave 0 item 5): (1) needs attention
             — the bot is parked on the user; (2) working; (3) the
             default description preview. A waiting bot must never

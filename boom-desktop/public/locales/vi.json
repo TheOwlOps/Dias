@@ -399,6 +399,7 @@
     "confirmDeleteNamed": "Xác nhận xóa {name}",
     "cannotUndo": "Không thể hoàn tác",
     "online": "Online",
+    "primaryBadge": "Chính",
     "offline": "Offline",
     "deleteBot": "Xóa bot",
     "deleteBotNamed": "Xóa bot {name}",
@@ -1806,6 +1807,16 @@
       "allBots": "Mặc định cho mọi bot",
       "overrideNote": "Bot này đang dùng cài đặt riêng, khác với mặc định.",
       "resetDefault": "Dùng mặc định"
+    },
+    "primary": {
+      "title": "Bot chính",
+      "note": "Bot chính là đầu mối của cả đội: bạn nói chuyện với bot này, nó sẽ giao việc cho đúng bot chuyên trách qua tin nhắn riêng và mang về một câu trả lời tổng hợp.",
+      "set": "Đặt làm bot chính",
+      "unset": "Bỏ vai bot chính",
+      "statusIsPrimary": "Bot này đang là bot chính.",
+      "statusOther": "{name} hiện đang là bot chính.",
+      "statusNone": "Chưa có bot nào được đặt làm bot chính.",
+      "error": "Không cập nhật được bot chính. Vui lòng thử lại."
     },
     "screenOf": "Màn hình của {name}",
     "openScreen": "Mở màn hình",

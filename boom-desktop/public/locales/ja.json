@@ -399,6 +399,7 @@
     "confirmDeleteNamed": "{name} の削除を確認",
     "cannotUndo": "元に戻せません",
     "online": "オンライン",
+    "primaryBadge": "プライマリ",
     "offline": "オフライン",
     "deleteBot": "ボットを削除",
     "deleteBotNamed": "ボット「{name}」を削除",
@@ -1806,6 +1807,16 @@
       "allBots": "すべてのボットの既定",
       "overrideNote": "このボットは既定と異なる独自の設定を使っています。",
       "resetDefault": "既定に戻す"
+    },
+    "primary": {
+      "title": "プライマリBot",
+      "note": "プライマリBotはチームの窓口です。このBotに話しかけると、適切な専門BotへDMで仕事を割り振り、1つの回答にまとめて返します。",
+      "set": "プライマリBotに設定",
+      "unset": "プライマリの役割を解除",
+      "statusIsPrimary": "このBotがプライマリBotです。",
+      "statusOther": "現在、{name}がプライマリBotです。",
+      "statusNone": "現在、プライマリBotは指定されていません。",
+      "error": "プライマリBotを更新できませんでした。もう一度お試しください。"
     },
     "screenOf": "{name}の画面",
     "openScreen": "画面を開く",

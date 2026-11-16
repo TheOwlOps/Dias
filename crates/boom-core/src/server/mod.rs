@@ -27,6 +27,8 @@ pub mod admission;
 pub mod attention;
 #[cfg(test)]
 mod attention_rig_tests;
+#[cfg(test)]
+mod primary_bot_tests;
 pub mod attachments;
 pub mod auth;
 pub mod approvals;
@@ -497,6 +499,15 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
                 .delete(bots::delete_bot),
         )
         .route("/api/bots/{id}/message", post(bots::message_bot))
+        // Primary Bot designation (design §3.1): owner-only
+        // PUT = designate this bot (replacing any previous),
+        // DELETE = clear it if this bot holds it. No bot tool can
+        // reach this — designation is the owner's alone.
+        .route(
+            "/api/bots/{id}/primary",
+            axum::routing::put(bots::set_bot_primary)
+                .delete(bots::unset_bot_primary),
+        )
         .route(
             "/api/bots/{id}/machine-grants",
             get(bots::get_machine_grants).put(bots::put_machine_grants),
@@ -1001,6 +1012,10 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     // Work-until-done boot reconciliation (P2): same verdict for
     // long runs the previous process left `running`.
     crate::server::long_runs::reconcile_long_runs();
+    // Bot-to-bot DM boot reconciliation (Primary Bot design §3.5):
+    // DM rows the previous process left `pending` past the
+    // recipient leash become `timeout`.
+    routes::bot_groups::reconcile_stale_dms_at_boot(&state);
     // Meeting watches never survive a restart: sessions the index
     // still calls active become `interrupted`, notes kept.
     crate::tools::meeting::reconcile_on_boot();
@@ -1130,6 +1145,8 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
     crate::harness::subagent::warm_global_store();
     crate::server::goal_runner::reconcile_goal_runner();
     crate::server::long_runs::reconcile_long_runs();
+    // Bot-to-bot DM boot reconciliation — same gating as serve_on_port.
+    routes::bot_groups::reconcile_stale_dms_at_boot(&state);
     crate::tools::meeting::reconcile_on_boot();
     crate::tools::crawl::warm_crawl_job_store();
     // Portable Node.js runtime: provisioned automatically in the

@@ -863,6 +863,24 @@ impl<'a> BotGroupStore<'a> {
         Ok(changed > 0)
     }
 
+    /// Boot reconciliation sweep: every DM row still `pending` with
+    /// `created_at <= cutoff` becomes `timeout`. A pending row's
+    /// resolution is owned by a detached executor task; when the
+    /// process dies mid-DM that task dies with it and nothing else
+    /// ever resolves the row — the sender's results block only
+    /// carries terminal outcomes, so the dead delegation would stay
+    /// invisible forever. The cutoff is the recipient leash: a row
+    /// younger than that may still legitimately be in flight (the
+    /// sweep runs at boot, before any new DM exists, so in practice
+    /// every pending row qualifies). Returns the rows resolved.
+    pub fn resolve_stale_pending_dms(&self, cutoff: i64) -> Result<usize> {
+        let changed = self.lock().execute(
+            "UPDATE bot_dms SET status = 'timeout' WHERE status = 'pending' AND created_at <= ?1",
+            params![cutoff],
+        )?;
+        Ok(changed)
+    }
+
     /// Rewrite the text of a group's `__dm__` transcript marker for one
     /// DM (group-parity BITE 4: the marker written at DM start is
     /// enriched in place with the exchange's result when the DM

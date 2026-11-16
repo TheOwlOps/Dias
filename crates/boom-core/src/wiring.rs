@@ -1079,7 +1079,10 @@ impl WiredHarness {
         let needs_live = needs_live_data(&req.prompt);
         let depth = classify_research_depth(&req.prompt);
         let wants_deep = depth == ResearchDepth::Deep;
-        let force_agent = needs_live || wants_deep;
+        // `req.force_agent`: the caller pinned this turn to the agent
+        // path (Primary Bot turns, §10.2-S4 — the primary must always
+        // be able to call `dm_bot`, and the fast path has no tools).
+        let force_agent = needs_live || wants_deep || req.force_agent;
         if !force_agent && is_chitchat(&req.prompt) {
             let (result, usage) = self.run_chitchat_turn(&adapter, &req).await?;
             // Persistent usage/cost ledger: the fast path records with

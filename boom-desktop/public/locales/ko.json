@@ -399,6 +399,7 @@
     "confirmDeleteNamed": "{name} 삭제 확인",
     "cannotUndo": "되돌릴 수 없습니다",
     "online": "온라인",
+    "primaryBadge": "주요",
     "offline": "오프라인",
     "deleteBot": "봇 삭제",
     "deleteBotNamed": "봇 {name} 삭제",
@@ -1806,6 +1807,16 @@
       "allBots": "모든 봇의 기본값",
       "overrideNote": "이 봇은 기본값과 다른 자체 설정을 사용 중입니다.",
       "resetDefault": "기본값 사용"
+    },
+    "primary": {
+      "title": "주요 봇",
+      "note": "주요 봇은 팀의 창구입니다. 이 봇에게 말하면 적절한 전문 봇에게 DM으로 작업을 맡기고 하나의 답변으로 정리해 돌려줍니다.",
+      "set": "주요 봇으로 설정",
+      "unset": "주요 역할 해제",
+      "statusIsPrimary": "이 봇이 주요 봇입니다.",
+      "statusOther": "현재 {name}이(가) 주요 봇입니다.",
+      "statusNone": "현재 주요 봇으로 지정된 봇이 없습니다.",
+      "error": "주요 봇을 업데이트하지 못했습니다. 다시 시도해 주세요."
     },
     "screenOf": "{name}의 화면",
     "openScreen": "화면 열기",

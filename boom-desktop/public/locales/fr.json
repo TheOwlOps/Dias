@@ -399,6 +399,7 @@
     "confirmDeleteNamed": "Confirmer la suppression de {name}",
     "cannotUndo": "Action irréversible",
     "online": "En ligne",
+    "primaryBadge": "Principal",
     "offline": "Hors ligne",
     "deleteBot": "Supprimer le bot",
     "deleteBotNamed": "Supprimer le bot {name}",
@@ -1806,6 +1807,16 @@
       "allBots": "Par défaut pour tous les bots",
       "overrideNote": "Ce bot utilise un réglage propre, différent du réglage par défaut.",
       "resetDefault": "Utiliser le défaut"
+    },
+    "primary": {
+      "title": "Bot principal",
+      "note": "Le bot principal est le point de contact de l'équipe : vous parlez à ce bot, il confie le travail adapté au bot spécialiste par message direct et rapporte une seule réponse de synthèse.",
+      "set": "Définir comme bot principal",
+      "unset": "Retirer le rôle principal",
+      "statusIsPrimary": "Ce bot est le bot principal.",
+      "statusOther": "{name} est actuellement le bot principal.",
+      "statusNone": "Aucun bot n'est actuellement désigné comme principal.",
+      "error": "Impossible de mettre à jour le bot principal. Veuillez réessayer."
     },
     "screenOf": "Écran de {name}",
     "openScreen": "Ouvrir l'écran",

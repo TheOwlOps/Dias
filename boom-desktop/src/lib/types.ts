@@ -55,6 +55,9 @@ export interface Bot {
   /** Initiative-lite per-bot override: true/false = explicit opt-in/out;
    * null/absent = follow the global default (itself default off). */
   initiative_enabled?: boolean | null;
+  /** Roster Primary Bot designation (server-joined `is_primary` on bot
+   * responses): this bot is the team's main point of contact. */
+  is_primary?: boolean;
   /** SSH host ids (host book) this bot may use; empty/absent = no SSH access. */
   ssh_host_ids?: string[];
   is_active: boolean;

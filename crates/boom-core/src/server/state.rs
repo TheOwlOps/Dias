@@ -106,6 +106,14 @@ pub struct TurnRequest {
     /// The bot this turn speaks as, when it belongs to one — used for
     /// per-bot usage attribution. `None` for the user's main chat.
     pub bot_id: Option<String>,
+    /// Force the full agent loop even when the prompt looks like
+    /// chitchat. Set by the 1:1 routes for the Primary Bot's turns
+    /// (design §10.2-S4, Son's decision): the chitchat fast path has
+    /// no tools, so a delegation-shaped greeting ("ask the team
+    /// about X") classified as chitchat would leave the primary
+    /// unable to call `dm_bot` that turn. `false` everywhere else —
+    /// routing stays fully automatic.
+    pub force_agent: bool,
     /// Images the user attached to this turn's message (vision input).
     /// Empty for text-only turns.
     pub images: Vec<crate::harness::types::MessageImage>,
@@ -942,6 +950,37 @@ pub trait Storage: Send + Sync {
     /// don't persist settings keep the in-memory field instead).
     fn set_messaging_between_bots(&self, _enabled: bool) -> Result<(), StorageError> {
         Ok(())
+    }
+    /// The roster's Primary Bot: the id of the one bot the owner
+    /// designated as the team's main point of contact, or `None`
+    /// when no bot is designated (the feature is then fully off and
+    /// every bot behaves exactly as before). Backed by the
+    /// `roster.primary_bot_id` kv key. Read at the top of every 1:1
+    /// turn, so a designation change takes effect on the next turn.
+    /// The id is NOT validated here — a hand-edited DB may name a
+    /// deleted bot; readers resolve defensively (unknown id = no
+    /// primary), and `delete_bot` clears the key when the
+    /// designated bot is deleted.
+    fn primary_bot_id(&self) -> Option<String> {
+        None
+    }
+    /// Designate (`Some`) or clear (`None`) the Primary Bot.
+    /// Owner-API only — no bot tool may call this (mirrors
+    /// `initiative_enabled` / `sender_allowlist`). Default no-op for
+    /// backends that don't persist settings.
+    fn set_primary_bot_id(&self, _id: Option<&str>) -> Result<(), StorageError> {
+        Ok(())
+    }
+    /// Boot reconciliation for bot-to-bot DMs: rows still `pending`
+    /// older than `max_age_secs` (the recipient leash) are resolved
+    /// to `timeout` — their detached executor task died with the
+    /// previous process, so no one will ever resolve them, and a
+    /// permanently-pending row is invisible to the sender's DM
+    /// results block (only terminal outcomes ride it). Returns how
+    /// many rows were resolved. Default: no rows (backends without
+    /// persisted DMs).
+    fn reconcile_stale_pending_dms(&self, _now: i64, _max_age_secs: i64) -> usize {
+        0
     }
     /// Sidebar drag-and-drop order: `"<kind>:<id>"` entries (`"bot:…"` /
     /// `"group:…"`), top to bottom. Backed by the `ui.sidebar_order` kv key

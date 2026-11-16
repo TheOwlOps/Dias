@@ -629,6 +629,7 @@ fn turn_request() -> sstate::TurnRequest {
         provider_override: None,
         mode: None,
         bot_id: None,
+        force_agent: false,
         images: Vec::new(),
     }
 }
@@ -645,6 +646,27 @@ async fn wired_harness_runs_react_turn() {
     let result = harness.run_turn(turn_request()).await.unwrap();
     assert_eq!(result.reply, "final answer here");
     assert_eq!(result.strategy, "react");
+}
+
+#[tokio::test]
+async fn wired_harness_force_agent_skips_the_chitchat_fast_path() {
+    // S4 (Primary Bot design §10.2): a greeting-shaped prompt
+    // normally takes the tool-less chitchat fast path; a caller that
+    // pins `force_agent` (the primary's 1:1 routes) must get the
+    // full agent loop instead, so `dm_bot` stays callable.
+    let harness = WiredHarness::new(
+        script_factory("agent answer"),
+        "test-model",
+        Arc::new(tools::ToolRegistry::with_builtins()),
+    );
+    let mut req = turn_request();
+    req.prompt = wrapped("hello");
+    let fast = harness.run_turn(req.clone()).await.unwrap();
+    assert_eq!(fast.strategy, "chitchat", "baseline: greeting takes the fast path");
+    req.force_agent = true;
+    let agent = harness.run_turn(req).await.unwrap();
+    assert_eq!(agent.strategy, "react", "force_agent pins the agent loop");
+    assert_eq!(agent.reply, "agent answer");
 }
 
 #[tokio::test]

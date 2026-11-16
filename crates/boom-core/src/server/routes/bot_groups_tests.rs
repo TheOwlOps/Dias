@@ -4507,6 +4507,32 @@ fn sample_dm(
 }
 
 #[test]
+fn dm_results_block_global_variant_uses_the_outside_groups_header() {
+    // Primary Bot §3.5: the 1:1 return path renders the SAME rows
+    // through the parameterized renderer with the global header —
+    // and the group header stays byte-identical for group turns.
+    let now = 1_800_000_000;
+    let dms = vec![sample_dm(
+        "b-one",
+        "Two",
+        DmStatus::Replied,
+        Some("global result"),
+        now - 60,
+    )];
+    let global = dm_results_block_with_header(
+        &dms,
+        "b-one",
+        now,
+        "Results of your recent bot-to-bot DMs outside groups (already delivered — \
+         background for this turn, not new requests):\n",
+    );
+    assert!(global.starts_with("Results of your recent bot-to-bot DMs outside groups"), "{global}");
+    assert!(global.contains("Two replied to you: global result"), "{global}");
+    let group = dm_results_block(&dms, "b-one", now);
+    assert!(group.starts_with("Results of your recent bot-to-bot DMs in this group"), "{group}");
+}
+
+#[test]
 fn dm_results_block_delivers_terminal_results_to_the_sender_only() {
     let now = 1_800_000_000;
     let dms = vec![

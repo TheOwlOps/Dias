@@ -773,6 +773,7 @@ function AppContent() {
                 prev.map((b) => (b.id === updated.id ? updated : b))
               );
             }}
+            onRosterRefresh={() => void handleBotsChanged()}
           />
         );
       })()}

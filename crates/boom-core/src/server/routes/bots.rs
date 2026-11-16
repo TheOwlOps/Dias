@@ -19,7 +19,7 @@ use super::super::{
     ApiError, JsonBody, StorageError,
 };
 use super::chat::{friendly_turn_error, resolve_bot_context, NOT_CONFIGURED_MESSAGE, PERSONALITY_RULE};
-use crate::groups::sanitize_group_text;
+use crate::groups::{primary_system_block, roster_line, sanitize_group_text};
 use crate::harness::types::MessageImage;
 use crate::server::TurnError;
 
@@ -34,10 +34,32 @@ fn storage_error(e: StorageError, fallback_500: &str) -> ApiError {
     }
 }
 
+/// Serialize a bot for an API response, joining the roster-level
+/// Primary Bot designation (Primary Bot design §3.1/Q2: `is_primary`
+/// is a route join over the `roster.primary_bot_id` key, never a
+/// field on the stored `Bot` struct — the designation is roster
+/// state, not bot state).
+fn bot_response_json(bot: &Bot, primary_id: Option<&str>) -> Value {
+    let mut v = serde_json::to_value(bot).unwrap_or(Value::Null);
+    if let Value::Object(map) = &mut v {
+        map.insert(
+            "is_primary".to_string(),
+            json!(primary_id == Some(bot.id.as_str())),
+        );
+    }
+    v
+}
+
 /// `GET /api/bots` → `{bots, count}` (active bot first).
 pub async fn list_bots(State(state): State<AppState>) -> Json<Value> {
     let bots = state.storage.list_bots();
-    Json(json!({ "bots": bots, "count": bots.len() }))
+    let primary_id = state.storage.primary_bot_id();
+    let bots: Vec<Value> = bots
+        .iter()
+        .map(|b| bot_response_json(b, primary_id.as_deref()))
+        .collect();
+    let count = bots.len();
+    Json(json!({ "bots": bots, "count": count }))
 }
 
 fn opt_string(body: &serde_json::Map<String, Value>, key: &str) -> Result<String, ApiError> {
@@ -123,9 +145,134 @@ pub async fn get_bot(
         return Err(ApiError::not_found("not found"));
     }
     match state.storage.get_bot(&bot_id) {
-        Some(bot) => Ok(Json(json!({ "ok": true, "bot": bot }))),
+        Some(bot) => {
+            let primary_id = state.storage.primary_bot_id();
+            Ok(Json(json!({
+                "ok": true,
+                "bot": bot_response_json(&bot, primary_id.as_deref()),
+            })))
+        }
         None => Err(ApiError::not_found(format!("bot not found: '{bot_id}'"))),
     }
+}
+
+/// `PUT /api/bots/{id}/primary` → 200 `{ok: true, bot}`.
+///
+/// Designate this bot as the roster's Primary Bot (Primary Bot
+/// design §3.1), replacing any previous designation — there is at
+/// most one primary at a time. Owner-only: no bot tool can reach
+/// this (mirrors `initiative_enabled` / `sender_allowlist`).
+/// Unknown bot → 404.
+pub async fn set_bot_primary(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if bot_id.is_empty() || bot_id == "active" {
+        return Err(ApiError::not_found("not found"));
+    }
+    let bot = state
+        .storage
+        .get_bot(&bot_id)
+        .ok_or_else(|| ApiError::not_found(format!("bot not found: '{bot_id}'")))?;
+    state
+        .storage
+        .set_primary_bot_id(Some(&bot_id))
+        .map_err(|e| storage_error(e, "failed to designate primary bot"))?;
+    Ok(Json(json!({
+        "ok": true,
+        "bot": bot_response_json(&bot, Some(bot_id.as_str())),
+    })))
+}
+
+/// `DELETE /api/bots/{id}/primary` → 200 `{ok: true, bot}`.
+///
+/// Clear the Primary Bot designation when this bot holds it;
+/// a no-op (still 200) when another bot is primary or none is.
+/// Unknown bot → 404.
+pub async fn unset_bot_primary(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if bot_id.is_empty() || bot_id == "active" {
+        return Err(ApiError::not_found("not found"));
+    }
+    let bot = state
+        .storage
+        .get_bot(&bot_id)
+        .ok_or_else(|| ApiError::not_found(format!("bot not found: '{bot_id}'")))?;
+    if state.storage.primary_bot_id().as_deref() == Some(bot_id.as_str()) {
+        state
+            .storage
+            .set_primary_bot_id(None)
+            .map_err(|e| storage_error(e, "failed to clear primary bot"))?;
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "bot": bot_response_json(&bot, None),
+    })))
+}
+
+/// Roster cap for the Primary Bot's prompt block (design §3.2/Q27):
+/// the DM executor resolves names against the whole roster, so bots
+/// past the cap stay reachable by name even though they are not
+/// listed in the block.
+pub(crate) const PRIMARY_ROSTER_CAP: usize = 20;
+
+/// Build the Primary Bot coordination block for a 1:1 turn of
+/// `bot_id`, or `None` when that bot is not the currently designated
+/// primary (design §3.2/Q3: assembled at the route layer from fresh
+/// storage reads, so a designation change or a `description` edit
+/// applies on the very next turn). The roster is read fresh from
+/// `list_bots()` — the merged bot type that carries `description` —
+/// one [`roster_line`] per teammate, capped at
+/// [`PRIMARY_ROSTER_CAP`] with an overflow line; a name shared by
+/// two or more bots is marked on its line, because DM routing
+/// resolves by first name match (§3.2/Q29).
+pub(crate) fn primary_block_for_turn(state: &AppState, bot_id: &str) -> Option<String> {
+    let primary_id = state.storage.primary_bot_id()?;
+    if primary_id != bot_id {
+        return None;
+    }
+    let me = state.storage.get_bot(bot_id)?;
+    let bots = state.storage.list_bots();
+    let mut name_counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for b in &bots {
+        *name_counts.entry(b.name.as_str()).or_default() += 1;
+    }
+    let teammates: Vec<&Bot> = bots.iter().filter(|b| b.id != bot_id).collect();
+    let mut lines: Vec<String> = teammates
+        .iter()
+        .take(PRIMARY_ROSTER_CAP)
+        .map(|b| {
+            let mut line = roster_line(&b.id, &b.name, &b.description, false);
+            if name_counts.get(b.name.as_str()).copied().unwrap_or(0) > 1 {
+                line.push_str(" [duplicate name — dm_bot resolves the first match]");
+            }
+            line
+        })
+        .collect();
+    if teammates.len() > PRIMARY_ROSTER_CAP {
+        lines.push(format!(
+            "- …and {} more bots — still reachable by name via `dm_bot`.",
+            teammates.len() - PRIMARY_ROSTER_CAP
+        ));
+    }
+    Some(primary_system_block(&me.name, &lines.join("\n")))
+}
+
+/// Append the primary block to a composed system prompt (route
+/// layer, AFTER `compose_system_prompt` — the prompt-cache section
+/// order is untouched, design §3.2/Q4). A missing base prompt
+/// degrades to the block alone.
+pub(crate) fn with_primary_block(system_prompt: Option<String>, block: &str) -> Option<String> {
+    Some(match system_prompt {
+        Some(mut p) => {
+            p.push_str("\n\n");
+            p.push_str(block);
+            p
+        }
+        None => block.to_string(),
+    })
 }
 
 /// `PUT /api/bots/{id}` — partial update → 200 `{ok: true, bot}`.
@@ -546,6 +693,23 @@ async fn run_bot_message_turn_inner(
     let bot_ctx = resolve_bot_context(state, Some(&bot.id), Some(text))
         .map_err(|e| BotTurnError::Failed(e.message().to_string()))?;
     let (system_prompt, tools) = (bot_ctx.system_prompt, bot_ctx.tools);
+    // Primary Bot (design §3.2/Q5): on the owner's 1:1 turns of this
+    // dispatch (session NOT `cron_` — the same gate that picks
+    // `DmOrigin` below), the designated primary gets its
+    // coordination block appended after the composed prompt, and
+    // its turns always take the agent path (S4). Routine turns get
+    // neither: a routine does not turn into coordination on its own.
+    let is_direct = !session_id.starts_with("cron_");
+    let primary_block = if is_direct {
+        primary_block_for_turn(state, &bot.id)
+    } else {
+        None
+    };
+    let force_agent = primary_block.is_some();
+    let system_prompt = match &primary_block {
+        Some(block) => with_primary_block(system_prompt, block),
+        None => system_prompt,
+    };
     state.storage.touch_session(session_id);
     // Auto-compact (Hermes-style): if the stored history outgrew the
     // budget, summarize it in place first so the injected window keeps
@@ -573,6 +737,16 @@ async fn run_bot_message_turn_inner(
     // in motion) leads the prompt, so the bot resumes it instead of
     // starting cold. Empty when there is no open plan.
     let plan_block = crate::tools::plan::open_plan_block(session_id);
+    // DM results return path (design §3.5/Q6): on owner 1:1 turns,
+    // the terminal results of this bot's GLOBAL DMs ride the prompt
+    // prefix between history and plan — the 1:1 equivalent of the
+    // group prefix, and the only inbox a cold DM sent from here had
+    // been missing. Empty when there is nothing to deliver.
+    let dm_block = if is_direct {
+        super::bot_groups::global_dm_results_block(state, &bot.id)
+    } else {
+        String::new()
+    };
     // Multilingual: resolve reply language (text detection; no metadata for 1:1)
     let lang = crate::server::language::resolve_language(text, None);
     let lang_rule = crate::server::language::language_directive(lang.as_deref());
@@ -585,8 +759,10 @@ async fn run_bot_message_turn_inner(
     let req = TurnRequest {
         // History before plan (cache seating, as in routes::chat):
         // the plan block churns as steps check off; the anchored
-        // history block in front of it keeps its cached prefix.
-        prompt: format!("{history_block}{plan_block}{from_name} says:\n\n{text}\n\nReply as yourself, naturally and in character.\n\n{PERSONALITY_RULE}\n\n{lang_rule}"),
+        // history block in front of it keeps its cached prefix. The
+        // DM results block sits between them, in the same relative
+        // order as the group prefix (history → DM → plan).
+        prompt: format!("{history_block}{dm_block}{plan_block}{from_name} says:\n\n{text}\n\nReply as yourself, naturally and in character.\n\n{PERSONALITY_RULE}\n\n{lang_rule}"),
         strategy: "auto".to_string(),
         session_id: session_id.to_string(),
         system_prompt,
@@ -596,6 +772,7 @@ async fn run_bot_message_turn_inner(
         provider_override,
         mode,
         bot_id: Some(bot.id.clone()),
+        force_agent,
         images,
     };
     // Cold-DM scope: in a 1:1 / routine turn the bot may open a

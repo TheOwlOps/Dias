@@ -1459,6 +1459,7 @@ async fn dispatch_turn(
         provider_override,
         mode: None,
         bot_id: Some(bot.id.clone()),
+        force_agent: false,
         images: msg.images.clone(),
     };
     // The runner lives in a spawned task: task-locals set by the

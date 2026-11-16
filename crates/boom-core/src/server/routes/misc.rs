@@ -337,6 +337,7 @@ pub(crate) async fn compact_session_history(
             provider_override: None,
         mode: None,
         bot_id: None,
+        force_agent: false,
         images: Vec::new(),
     };
     let result = state.harness.run_turn(req).await?;
@@ -548,6 +549,7 @@ async fn extract_memory_facts_after_compact(
         provider_override,
         mode: None,
         bot_id: Some(bot_id.clone()),
+        force_agent: false,
         images: Vec::new(),
     };
     match state.harness.run_turn(req).await {

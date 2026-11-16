@@ -198,6 +198,22 @@
   white-space: nowrap;
 }
 
+/* Primary Bot badge: quiet, flat, white-on-dark per the Grok
+   palette — a label, not a decoration. */
+.teammate-primary-badge {
+  flex-shrink: 0;
+  font-size: var(--text-micro-size);
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 6px;
+  white-space: nowrap;
+}
+
 .teammate-preview {
   font-size: var(--text-caption-size);
   /* Addendum #13: preview is 13/18 — it previously inherited the

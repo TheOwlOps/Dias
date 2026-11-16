@@ -399,6 +399,7 @@
     "confirmDeleteNamed": "Löschen von {name} bestätigen",
     "cannotUndo": "Kann nicht rückgängig gemacht werden",
     "online": "Online",
+    "primaryBadge": "Primär",
     "offline": "Offline",
     "deleteBot": "Bot löschen",
     "deleteBotNamed": "Bot {name} löschen",
@@ -1806,6 +1807,16 @@
       "allBots": "Standard für alle Bots",
       "overrideNote": "Dieser Bot nutzt eine eigene Einstellung, abweichend vom Standard.",
       "resetDefault": "Standard verwenden"
+    },
+    "primary": {
+      "title": "Primärer Bot",
+      "note": "Der primäre Bot ist die zentrale Anlaufstelle des Teams: Sie sprechen mit diesem Bot, er übergibt passende Aufgaben per Direktnachricht an den zuständigen Bot und bringt eine zusammengefasste Antwort zurück.",
+      "set": "Als primären Bot festlegen",
+      "unset": "Primärrolle entfernen",
+      "statusIsPrimary": "Dieser Bot ist der primäre Bot.",
+      "statusOther": "{name} ist derzeit der primäre Bot.",
+      "statusNone": "Derzeit ist kein Bot als primär festgelegt.",
+      "error": "Der primäre Bot konnte nicht aktualisiert werden. Bitte versuchen Sie es erneut."
     },
     "screenOf": "Bildschirm von {name}",
     "openScreen": "Bildschirm öffnen",

@@ -38,7 +38,7 @@ describe("whisper locale guard", () => {
     }
   });
 
-  it("flattened key sets are identical across all 8 locale files (1853 keys)", () => {
+  it("flattened key sets are identical across all 8 locale files (1862 keys)", () => {
     const sets = LOCALES.map((loc) => flatten(load(loc)));
     // 1488 at the Wave 1 mark; +28 in the 2026-11-05 bughunt (3 app.*
     // aria labels, 15 approvals.ticket*, 10 botPanel.admission.reason.*);
@@ -121,7 +121,11 @@ describe("whisper locale guard", () => {
     // section in BotPanel: title, three window labels, stat labels,
     // estimate note, empty state).
     // Count re-anchored by measurement at 1853.
-    expect(sets[0].length).toBe(1853);
+    // +9 in the Primary Bot P1 wave (botPanel.primary.* — the
+    // BotPanel designation section: title, note, set, unset, three
+    // status lines, error — plus sidebar.primaryBadge).
+    // Count re-anchored by measurement at 1862.
+    expect(sets[0].length).toBe(1862);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

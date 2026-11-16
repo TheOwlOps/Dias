@@ -516,6 +516,7 @@ async fn run_group_bot_turn(
         provider_override: bot_provider_override(bot),
         mode: mode.map(str::to_string),
         bot_id: Some(bot.id.clone()),
+        force_agent: false,
         images: images.to_vec(),
     };
     let reply = state
@@ -1021,6 +1022,41 @@ const DM_RESULTS_WINDOW_SECS: i64 = 24 * 60 * 60;
 /// the transcript segment). Only terminal outcomes ride: a pending
 /// DM has no result to deliver.
 fn dm_results_block(dms: &[BotDM], bot_id: &str, now: i64) -> String {
+    dm_results_block_with_header(
+        dms,
+        bot_id,
+        now,
+        "Results of your recent bot-to-bot DMs in this group (already delivered — \
+         background for this turn, not new requests):\n",
+    )
+}
+
+/// The sender-side DM results block for a bot's 1:1 turns (Primary
+/// Bot design §3.5/Q6): the same delivery as [`dm_results_block`],
+/// fed by the bot's GLOBAL DMs (every DM it sent outside a group —
+/// from a 1:1 chat, a channel turn, a routine, or toward an
+/// out-of-group bot) instead of one group's DMs. Until this existed,
+/// an async or late global DM result was stored yet never shown to
+/// the sender again — the 1:1 conversation had no equivalent of the
+/// group prefix. Serves every bot that cold-DMs, not only the
+/// primary. Empty when the bot has no recent terminal global DM.
+pub(crate) fn global_dm_results_block(state: &AppState, bot_id: &str) -> String {
+    let dms = state.storage.list_global_dms();
+    dm_results_block_with_header(
+        &dms,
+        bot_id,
+        crate::server::state::now_epoch(),
+        "Results of your recent bot-to-bot DMs outside groups (already delivered — \
+         background for this turn, not new requests):\n",
+    )
+}
+
+/// Shared renderer behind [`dm_results_block`] and
+/// [`global_dm_results_block`]: the sender's own terminal DM
+/// outcomes, newest [`DM_RESULTS_IN_CONTEXT`] within the window,
+/// under a caller-supplied header (the group text is a shipped
+/// behavior and stays byte-identical).
+fn dm_results_block_with_header(dms: &[BotDM], bot_id: &str, now: i64, header: &str) -> String {
     let mut mine: Vec<&BotDM> = dms
         .iter()
         .filter(|d| d.from_bot_id == bot_id)
@@ -1033,10 +1069,7 @@ fn dm_results_block(dms: &[BotDM], bot_id: &str, now: i64) -> String {
     if mine.is_empty() {
         return String::new();
     }
-    let mut out = String::from(
-        "Results of your recent bot-to-bot DMs in this group (already delivered — \
-         background for this turn, not new requests):\n",
-    );
+    let mut out = String::from(header);
     for d in mine {
         match d.status {
             DmStatus::Replied => {
@@ -1215,6 +1248,7 @@ async fn run_dm_bot_turn(
         // inheriting any mode the outer group message carried.
         mode: None,
         bot_id: Some(bot.id.clone()),
+        force_agent: false,
         images: Vec::new(),
     };
     state
@@ -2030,6 +2064,27 @@ where
 /// applies the cold guards (send shield, daily caps, routine
 /// admission audit). The chain starts with the sender, exactly like
 /// a group scope.
+/// Boot reconciliation for bot-to-bot DMs (Primary Bot design
+/// §3.5/Q24, mirroring `goal_runner::reconcile_at`): DM rows still
+/// `pending` past the recipient leash are resolved to `timeout`.
+/// The detached task that would have resolved them died with the
+/// previous process; without this sweep the row stays `pending`
+/// forever and the sender's results block (terminal outcomes only)
+/// never shows it — a dead delegation would be silently invisible.
+/// Called from the real serve paths only, like every other boot
+/// reconciliation.
+pub(crate) fn reconcile_stale_dms_at_boot(state: &AppState) {
+    let resolved = state.storage.reconcile_stale_pending_dms(
+        crate::server::state::now_epoch(),
+        DM_RECIPIENT_LEASH_SECS as i64,
+    );
+    if resolved > 0 {
+        eprintln!(
+            "[boom-core] boot reconcile: resolved {resolved} stale pending bot DM(s) to timeout"
+        );
+    }
+}
+
 pub(crate) fn cold_dm_context(
     state: &AppState,
     from_bot_id: &str,
