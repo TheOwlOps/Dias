@@ -38,7 +38,7 @@ describe("whisper locale guard", () => {
     }
   });
 
-  it("flattened key sets are identical across all 8 locale files (1865 keys)", () => {
+  it("flattened key sets are identical across all 8 locale files (1869 keys)", () => {
     const sets = LOCALES.map((loc) => flatten(load(loc)));
     // 1488 at the Wave 1 mark; +28 in the 2026-11-05 regression pass (3 app.*
     // aria labels, 15 approvals.ticket*, 10 botPanel.admission.reason.*);
@@ -129,7 +129,10 @@ describe("whisper locale guard", () => {
     // digestName/digestPrompt — the tier-B prefilled team-digest
     // routine form in the primary's Routines panel).
     // Count re-anchored by measurement at 1865.
-    expect(sets[0].length).toBe(1865);
+    // +4 in the voice-polish wave (composer.voiceCancel /
+    // voiceMicStarting / voiceTooShort / voiceNoSpeech).
+    // Count re-anchored by measurement at 1869.
+    expect(sets[0].length).toBe(1869);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }
