@@ -475,8 +475,12 @@ function useAudioRecorder(finish: (blob: Blob) => Promise<void>) {
   // Release the mic if the composer unmounts mid-recording. The
   // recorder's onstop still fires, but finishRecording sees the
   // disposed flag and drops the take instead of delivering it.
-  useEffect(
-    () => () => {
+  // The setup RESETS the flag: StrictMode mounts, unmounts and
+  // remounts effects in dev, and a flag left set by the simulated
+  // unmount would silently disable recording for the real mount.
+  useEffect(() => {
+    disposedRef.current = false;
+    return () => {
       disposedRef.current = true;
       clearTimers();
       try {
@@ -486,9 +490,8 @@ function useAudioRecorder(finish: (blob: Blob) => Promise<void>) {
       }
       stopStream();
       stopMeter();
-    },
-    [],
-  );
+    };
+  }, []);
 
   const finishRecording = async (mimeType: string) => {
     stopStream();

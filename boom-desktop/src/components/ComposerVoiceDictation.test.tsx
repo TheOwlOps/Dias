@@ -9,7 +9,7 @@
  * cancel throws the take away, and thrown server errors surface
  * as ONE sentence via `voiceErrorText`.
  */
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -205,6 +205,30 @@ describe("ComposerVoiceButton (dictation)", () => {
     expect(mocks.transcribeAudio).not.toHaveBeenCalled();
     expect(transcripts).toEqual([]);
     expect(voiceButton().getAttribute("aria-label")).toBe(en.composer.voice);
+  });
+
+  it("records under React.StrictMode (simulated remount keeps the recorder live)", async () => {
+    // Regression: the unmount cleanup marks the recorder disposed;
+    // StrictMode's simulated unmount must not leave that flag set
+    // for the real mount, or every take silently aborts. Same
+    // mount as mount(), wrapped in StrictMode (as the app is).
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <StrictMode>
+          <LanguageProvider>
+            <ComposerVoiceButton />
+          </LanguageProvider>
+        </StrictMode>,
+      );
+    });
+    await flush();
+    await recordAndStop();
+    await vi.waitFor(() => {
+      expect(transcripts).toEqual(["xin chào"]);
+    });
   });
 
   it("a long server error surfaces as its first sentence only", async () => {
