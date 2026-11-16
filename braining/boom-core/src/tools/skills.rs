@@ -890,7 +890,10 @@ pub fn stage_skill(source: &str, name_override: Option<&str>) -> Result<StagedMe
         let findings = verdict.findings().to_vec();
         remove_dir_tree(&tmp);
         return Err(ToolError::Blocked(format!(
-            "skill '{}' BLOCKED by security scan (dangerous, not installable): {}",
+            "skill '{}' BLOCKED by security scan (dangerous, not installable): {}. \
+             Nothing was staged. Do not retry the same source or try to work around \
+             the scan — remove the flagged content from the skill and stage the \
+             cleaned version, or pick a different source.",
             name,
             findings.join("; ")
         )));
@@ -977,7 +980,9 @@ pub fn stage_skill_content(
         let verdict = scan_skill_dir(&scratch);
         if matches!(verdict, ScanVerdict::Dangerous(_)) {
             return Err(ToolError::Blocked(format!(
-                "skill '{name}' BLOCKED by security scan (dangerous, not stageable): {}",
+                "skill '{name}' BLOCKED by security scan (dangerous, not stageable): {}. \
+                 Nothing was staged. Rewrite the instructions without the flagged \
+                 content and try again — do not try to work around the scan.",
                 verdict.findings().join("; ")
             )));
         }
@@ -1058,7 +1063,9 @@ pub fn approve_staged_skill(name: &str) -> Result<SkillInfo, ToolError> {
     let meta = read_staged_meta(name)?;
     if meta.scan_verdict == "dangerous" {
         return Err(ToolError::Blocked(format!(
-            "skill '{}' has a dangerous scan verdict and cannot be approved",
+            "skill '{}' has a dangerous scan verdict and cannot be approved. \
+             Reject it and stage a cleaned version without the flagged content \
+             instead — a dangerous verdict has no approval override.",
             meta.name
         )));
     }

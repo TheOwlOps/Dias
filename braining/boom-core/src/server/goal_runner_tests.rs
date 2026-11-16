@@ -402,6 +402,7 @@ fn concurrent_finish_and_config_never_lose_records() {
                     &format!("grun_race_{i}"),
                     Err(BotTurnError::NotConfigured),
                     false,
+                    false,
                 );
             });
         }
@@ -485,5 +486,63 @@ fn challenge_pause_episode_and_run_journal_round_trip() {
     );
     // Bot B has no episode and no runs — nothing leaks across.
     assert!(loaded.pauses.get("bot_b").is_none());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+// -- Result gate (DSH pass-2 item 3b): a run may only be reported
+// `done` when the goal itself is terminal-complete.
+
+#[test]
+fn verdict_gate_claims_done_only_when_the_goal_is_complete() {
+    // Complete goal + clean turn → the completion claim stands.
+    let (status, _) = run_verdict_gated(&turn_outcome("All steps done.", None), false, true);
+    assert_eq!(status, "done");
+    // Open goal + clean turn → NOT claimed as complete: the run
+    // ended, the goal did not, and the journal says so.
+    let (status, excerpt) =
+        run_verdict_gated(&turn_outcome("Made progress on step 1.", None), false, false);
+    assert_eq!(status, "stopped");
+    let excerpt = excerpt.unwrap();
+    assert!(excerpt.contains("still open"), "excerpt: {excerpt}");
+    assert!(excerpt.contains("NOT complete"), "excerpt: {excerpt}");
+    // A real failure keeps its verdict either way — the gate only
+    // withdraws completion claims, it never manufactures them.
+    let (status, _) =
+        run_verdict_gated(&turn_outcome("boom", Some("provider down")), false, false);
+    assert_eq!(status, "failed");
+    let (status, _) =
+        run_verdict_gated(&turn_outcome("boom", Some("provider down")), false, true);
+    assert_eq!(status, "failed");
+    // The challenge verdict likewise passes through untouched.
+    let (status, excerpt) =
+        run_verdict_gated(&turn_outcome("stuck at the check", None), true, false);
+    assert_eq!(status, "stopped");
+    assert!(excerpt.unwrap().contains("human check"));
+}
+
+#[test]
+fn goal_terminal_complete_reads_the_goal_store() {
+    use crate::tools::goals::{progress_at, set_goal_at};
+    let home = temp_home("gate-store");
+    let goals_file = home.join("goals.json");
+    let goal = set_goal_at(
+        &goals_file,
+        "bot_gate",
+        "Gated goal",
+        "",
+        &["step one".to_string(), "step two".to_string()],
+    )
+    .unwrap();
+    // Active with open steps → not complete.
+    assert!(!goal_terminal_complete(&home, "bot_gate", &goal.id));
+    // Every step done but still active → complete in substance.
+    progress_at(&goals_file, "bot_gate", &[1, 2], &[], None, None, &[]).unwrap();
+    assert!(goal_terminal_complete(&home, "bot_gate", &goal.id));
+    // Closed done → complete.
+    progress_at(&goals_file, "bot_gate", &[], &[], None, Some("done"), &[]).unwrap();
+    assert!(goal_terminal_complete(&home, "bot_gate", &goal.id));
+    // Unknown goal / unknown bot → never complete.
+    assert!(!goal_terminal_complete(&home, "bot_gate", "goal_missing"));
+    assert!(!goal_terminal_complete(&home, "bot_other", &goal.id));
     let _ = std::fs::remove_dir_all(&home);
 }

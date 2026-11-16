@@ -725,9 +725,16 @@ pub async fn ask_question(
     let _guard = QuestionGuard(id);
     match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err("the question was closed before it was answered".to_string()),
+        Ok(Err(_)) => Err(
+            "the question was closed before it was answered — the call was not \
+             retried. Continue without the extra input if you can, or ask the \
+             owner directly in your reply what you still need."
+                .to_string(),
+        ),
         Err(_) => Err(format!(
-            "no answer from the owner within {}s — the call was not retried",
+            "no answer from the owner within {}s — the call was not retried. \
+             Continue without the extra input if you can, or ask the owner \
+             directly in your reply what you still need.",
             timeout.as_secs()
         )),
     }
@@ -759,7 +766,12 @@ pub fn answer_question(id: &str, input_responses: Value) -> bool {
 pub fn deny_question(id: &str) -> bool {
     resolve_question(
         id,
-        Err("the owner declined to answer the tool's question".to_string()),
+        Err(
+            "the owner declined to answer the tool's question — the call was \
+             not retried. Continue without the extra input if you can, or \
+             explain in your reply what you needed and why."
+                .to_string(),
+        ),
     )
 }
 
@@ -2687,7 +2699,7 @@ impl Broker {
         let request_id = { let mut inner = self.lock(); inner.seq += 1; format!("brok_{}_{}", now_secs(), inner.seq) };
         if let Some(store) = crate::security::shield().first_hit(&args.to_string()) {
             self.audit_secret_egress(&request_id, ident, tool, store);
-            return Err(format!("blocked: outbound content contains a known {} secret (secret_egress); tool '{tool}' was not executed.", store.label()));
+            return Err(format!("blocked: outbound content contains a known {} secret (secret_egress); tool '{tool}' was not executed. Boom never sends its own stored secrets out — rewrite the content without the secret value (refer to the credential by name if it matters) and try again.", store.label()));
         }
         self.audit(
             "auto_allowed",
@@ -2799,7 +2811,10 @@ impl Broker {
             );
             return Err(format!(
                 "approval broker: this call is denied by the safety floor ({rule}); \
-                 no approval can override it."
+                 no approval can override it. Do not retry it or rephrase it to \
+                 get around the floor — drop the destructive part, continue with \
+                 a safe alternative that stays inside the bot's own workspace, \
+                 or tell the owner plainly what could not be done."
             ));
         }
         // Payments-only: every non-payment class auto-allows here.
@@ -2829,7 +2844,10 @@ impl Broker {
                 match verdict.verdict {
                     ReviewVerdictKind::Deny => {
                         return Err(format!(
-                            "auto review denied this call: {} (tool '{tool}' was not executed)",
+                            "auto review denied this call: {} (tool '{tool}' was not executed). \
+                             Do not retry it as-is — change what the review objected to \
+                             (amount, recipient, or the payment itself), or tell the owner \
+                             what was blocked and let them decide how to proceed.",
                             verdict.reason
                         ));
                     }
@@ -2982,7 +3000,10 @@ impl Broker {
                 );
                 Err(format!(
                     "approval request for tool '{tool}' was dismissed because the \
-                     turn ended before a decision was made; the call was not executed."
+                     turn ended before a decision was made; the call was not executed. \
+                     Do not retry it in this turn — tell the owner the payment is \
+                     still outstanding; if they still want it, they can ask again \
+                     and a fresh approval card will be shown."
                 ))
             }
             ParkOutcome::Timeout => {
@@ -3000,7 +3021,10 @@ impl Broker {
                 );
                 Err(format!(
                     "approval timed out after {} minutes with no decision: tool \
-                     '{tool}' was not executed.",
+                     '{tool}' was not executed. Do not retry it in this turn — \
+                     tell the owner the payment is still outstanding; if they \
+                     still want it, they can ask again and a fresh approval \
+                     card will be shown.",
                     self.env.timeout.as_secs() / 60
                 ))
             }

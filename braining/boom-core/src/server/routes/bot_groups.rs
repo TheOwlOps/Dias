@@ -1252,12 +1252,34 @@ async fn run_dm_bot_turn(
         force_agent: false,
         images: Vec::new(),
     };
-    state
-        .harness
-        .run_turn(req)
-        .await
-        .map(|r| r.reply)
-        .map_err(turn_error)
+    let result = state.harness.run_turn(req).await.map_err(turn_error)?;
+    dm_reply_or_failure(&result).map_err(|msg| {
+        ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, msg)
+    })
+}
+
+/// Result gate for a DM recipient's turn: the harness reports a
+/// turn that stopped WITHOUT completing (watchdog cut, budget /
+/// max-turns abort, cancellation) in the result's `errors` map
+/// while still carrying a reply string — the truthful-abort text.
+/// That text is not a DM result: handing it to the sender as a
+/// reply would let `run_prepared_dm` resolve the DM `Replied`
+/// and the sender (and later the DM-results context block) would
+/// treat unfinished work as delivered. Only a turn with no such
+/// marker yields its reply; anything marked resolves the DM as
+/// failed instead.
+fn dm_reply_or_failure(
+    result: &crate::server::state::TurnResult,
+) -> Result<String, String> {
+    for key in ["watchdog", "unsuccessful", "cancelled"] {
+        if let Some(reason) = result.errors.get(key) {
+            let reason = reason.as_str().unwrap_or("turn did not complete");
+            return Err(format!(
+                "the DM recipient's turn did not complete ({reason})"
+            ));
+        }
+    }
+    Ok(result.reply.clone())
 }
 
 /// `DmExecutor` implementation: resolves the target, validates the DM

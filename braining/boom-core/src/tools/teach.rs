@@ -135,7 +135,9 @@ fn no_recorded_turns_error(session_id: &str) -> ToolError {
     ToolError::Other(format!(
         "no recorded agent turns for session '{session_id}' — teach-by-demonstration \
          needs a session where the task was actually performed (only agent turns \
-         record evidence digests; chitchat turns don't)"
+         record evidence digests; chitchat turns don't). Do this instead: omit \
+         session_id to use the current session, or perform the task first in a \
+         session of your own and call this again from that session."
     ))
 }
 

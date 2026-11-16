@@ -3023,3 +3023,86 @@ fn approvals_snapshot_carries_questions_key() {
         "snapshot carries the additive questions key"
     );
 }
+
+// -- Refusals as corrective instructions (DSH pass-2 item 3a) -------
+// A refusal the model hits must say what to do instead, not only
+// "no": each audited high-traffic message carries its next action.
+
+#[tokio::test]
+async fn floor_deny_message_tells_the_model_what_to_do_instead() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = json!({"cmd": "rm -rf /"});
+    let broker = broker_in(dir.path());
+    let classified = broker.classify_call("shell_run", &args).unwrap();
+    let err = broker
+        .evaluate(&ident("bot_corr_floor", "s", "t"), "shell_run", &args, &classified, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("safety floor"), "still a floor deny: {err}");
+    assert!(err.contains("Do not retry"), "names the stop: {err}");
+    assert!(
+        err.contains("safe alternative"),
+        "names the corrective path: {err}"
+    );
+}
+
+#[tokio::test]
+async fn park_timeout_message_tells_the_model_what_to_do_instead() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = broker_env(dir.path(), 900);
+    env.timeout = std::time::Duration::from_millis(60);
+    let broker = Broker::new(env);
+    let args = json!({"amount": 100});
+    let classified = broker.classify_call("stripe_create_charge", &args).unwrap();
+    let err = broker
+        .evaluate(&ident("bot_corr_timeout", "s", "t"), "stripe_create_charge", &args, &classified, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("timed out"), "still a timeout: {err}");
+    assert!(err.contains("Do not retry"), "names the stop: {err}");
+    assert!(
+        err.contains("still outstanding"),
+        "names the truth to report: {err}"
+    );
+}
+
+#[tokio::test]
+async fn question_refusals_tell_the_model_what_to_do_instead() {
+    // Owner-declined: the waiter fails with the corrective attached.
+    let ident = question_identity();
+    let requests = json!({"color": {"method": "elicitation/create", "params": {"message": "Pick"}}});
+    let ask = tokio::spawn(async move {
+        ask_question(
+            &ident,
+            "mcp_fx_ask_corr_deny",
+            &requests,
+            std::time::Duration::from_secs(30),
+        )
+        .await
+    });
+    let qid = wait_for_question("mcp_fx_ask_corr_deny").await;
+    assert!(deny_question(&qid));
+    let err = ask.await.unwrap().expect_err("denied question resolves Err");
+    assert!(err.contains("declined"), "still a decline: {err}");
+    assert!(
+        err.contains("Continue without"),
+        "names the corrective path: {err}"
+    );
+
+    // Timeout: same discipline.
+    let ident = question_identity();
+    let requests = json!({"color": {"method": "elicitation/create", "params": {"message": "Pick"}}});
+    let err = ask_question(
+        &ident,
+        "mcp_fx_ask_corr_timeout",
+        &requests,
+        std::time::Duration::from_millis(60),
+    )
+    .await
+    .expect_err("unanswered question times out");
+    assert!(err.contains("no answer from the owner"), "{err}");
+    assert!(
+        err.contains("Continue without"),
+        "names the corrective path: {err}"
+    );
+}

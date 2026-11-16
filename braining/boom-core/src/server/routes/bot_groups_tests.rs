@@ -5848,3 +5848,44 @@ async fn group_fanout_turn_injects_the_repliers_own_lessons() {
         "replier's lesson missing from its fan-out prompt: {sys}"
     );
 }
+
+// -- Result gate (DSH pass-2 item 3b): a DM recipient turn that
+// stopped without completing must not resolve the DM as replied.
+
+fn turn_result(reply: &str, error_keys: &[(&str, &str)]) -> crate::server::state::TurnResult {
+    let mut errors = serde_json::Map::new();
+    for (k, v) in error_keys {
+        errors.insert(k.to_string(), serde_json::json!(v));
+    }
+    crate::server::state::TurnResult {
+        reply: reply.to_string(),
+        strategy: "react".to_string(),
+        errors,
+    }
+}
+
+#[test]
+fn dm_result_gate_passes_a_clean_reply() {
+    let out = dm_reply_or_failure(&turn_result("the endpoint is X", &[])).unwrap();
+    assert_eq!(out, "the endpoint is X");
+}
+
+#[test]
+fn dm_result_gate_rejects_unfinished_turns() {
+    // Watchdog cut, unsuccessful abort, and cancellation all carry
+    // a reply string (the truthful-abort text) — none of them is a
+    // DM result the sender may treat as delivered work.
+    for (key, reason) in [
+        ("watchdog", "watchdog: no progress"),
+        ("unsuccessful", "max_turns"),
+        ("cancelled", "cancelled"),
+    ] {
+        let err = dm_reply_or_failure(&turn_result("partial text", &[(key, reason)]))
+            .unwrap_err();
+        assert!(
+            err.contains("did not complete"),
+            "{key} must fail the gate: {err}"
+        );
+        assert!(err.contains(reason), "{key} names the reason: {err}");
+    }
+}

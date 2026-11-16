@@ -46,7 +46,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::tools::goals::{active_goal_at, BotGoal};
+use crate::tools::goals::{active_goal_at, goals_at, BotGoal};
 
 use super::routes::bots::{run_bot_message_turn_full, BotTurnError};
 use super::state::{boom_home_dir, bot_turn_key, now_epoch, AppState, Bot};
@@ -661,8 +661,34 @@ fn spawn_continuation(state: AppState, bot: Bot, goal: BotGoal, run: RunnerRun) 
         // clearing the check is what unblocks the goal.
         let challenge_blocked =
             crate::tools::challenge_help::standing_challenge_help(&bot.id).await;
-        finish_run(&run_id, outcome, challenge_blocked);
+        // Result gate: a clean turn is not a completed goal. The
+        // verdict may only claim completion when the goal itself
+        // is in a terminal-complete state at finish time.
+        let goal_complete =
+            goal_terminal_complete(&boom_home_dir(), &bot.id, &run.goal_id);
+        finish_run(&run_id, outcome, challenge_blocked, goal_complete);
     });
+}
+
+/// Is `goal_id` in a terminal-complete state in the goal store at
+/// `home`? True only when the goal record is closed `done`, or
+/// still active with every step marked done (the work is finished
+/// in substance; the next tick reads zero open steps and stops).
+/// A goal that is still active with open steps, was dropped, or
+/// cannot be found is NOT complete — a continuation run that ends
+/// there must not be reported as a completion.
+pub fn goal_terminal_complete(home: &Path, bot_id: &str, goal_id: &str) -> bool {
+    let goals_file = home.join("goals.json");
+    let Some(goal) = goals_at(&goals_file, bot_id)
+        .into_iter()
+        .find(|g| g.id == goal_id)
+    else {
+        return false;
+    };
+    if goal.status == "done" {
+        return true;
+    }
+    goal.status == "active" && goal.steps.iter().all(|s| s.done)
 }
 
 /// The verdict a finished continuation run is journaled with,
@@ -730,12 +756,45 @@ fn verdict_for_outcome(
     (status, excerpt)
 }
 
+/// [`run_verdict`] behind the result gate: a verdict of `done`
+/// is a completion claim, and it stands only when the goal itself
+/// is terminal-complete ([`goal_terminal_complete`]). A clean run
+/// whose goal is still open is journaled `stopped` with the truth
+/// stated — the run ended, the goal did not — so the Tasks feed
+/// and the run journal never present unfinished work as finished.
+/// Every non-`done` verdict (failed / stopped / skipped) passes
+/// through unchanged: the gate only ever withdraws a completion
+/// claim, it never manufactures one.
+fn run_verdict_gated(
+    outcome: &Result<super::routes::bots::BotTurnOutcome, BotTurnError>,
+    challenge_blocked: bool,
+    goal_complete: bool,
+) -> (&'static str, Option<String>) {
+    let (status, excerpt) = run_verdict(outcome, challenge_blocked);
+    if status != "done" || goal_complete {
+        return (status, excerpt);
+    }
+    let closing = match outcome {
+        Ok(out) => out.reply.trim().to_string(),
+        Err(_) => String::new(),
+    };
+    let text: String = format!(
+        "This run ended but the goal is still open — it is NOT complete, and \
+         nothing is reported as finished. The bot's closing message: {closing}"
+    )
+    .chars()
+    .take(OUTCOME_CHARS)
+    .collect();
+    ("stopped", Some(text))
+}
+
 fn finish_run(
     run_id: &str,
     outcome: Result<super::routes::bots::BotTurnOutcome, BotTurnError>,
     challenge_blocked: bool,
+    goal_complete: bool,
 ) {
-    let (status, excerpt) = run_verdict(&outcome, challenge_blocked);
+    let (status, excerpt) = run_verdict_gated(&outcome, challenge_blocked, goal_complete);
     finish_run_at(&boom_home_dir(), run_id, status, excerpt);
 }
 

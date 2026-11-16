@@ -83,6 +83,12 @@ impl Tool for SessionSearch {
         let storage = Storage::open(&db_path)
             .map_err(|e| ToolError::Other(format!("session db open failed: {e}")))?;
         let sessions = storage.sessions();
+        // Whether this search ran inside a bot's scope (and, on a
+        // bot-requested surface, without its owner-private sessions):
+        // an empty scoped result must say so, or "nothing found"
+        // reads as "it never happened" when the conversation simply
+        // sits outside this bot's scope.
+        let mut scope_note: Option<String> = None;
         let hits = match context_bot_id() {
             // Owner surface (no bot identity in this turn): the
             // legacy global search — the owner reads their own data.
@@ -120,9 +126,29 @@ impl Tool for SessionSearch {
                     current.as_deref(),
                     owner_direct,
                 );
-                sessions
+                let found = sessions
                     .search_messages_scoped(&query, limit, &allowed)
-                    .map_err(|e| ToolError::Other(format!("session search failed: {e}")))?
+                    .map_err(|e| ToolError::Other(format!("session search failed: {e}")))?;
+                if found.is_empty() {
+                    scope_note = Some(if owner_direct {
+                        "No matches in YOUR OWN conversations. This search only covers \
+                         this bot's own sessions — never another bot's chats and never \
+                         the owner's chats elsewhere — so a conversation held with a \
+                         different bot will not appear here. Try the conversation's own \
+                         wording, or ask the owner to check with that bot."
+                            .to_string()
+                    } else {
+                        "No matches in the conversations open to you on this surface. \
+                         On a bot-requested turn (a DM from another bot, a group, a \
+                         routine) your owner-private 1:1 history is out of scope and \
+                         other bots' chats are never searched — an empty result here \
+                         does not mean the conversation never happened. Work from the \
+                         context you were given, or ask the requesting bot / the owner \
+                         for the detail instead of searching wider."
+                            .to_string()
+                    });
+                }
+                found
             }
         };
         let hits: Vec<Value> = hits
@@ -136,12 +162,16 @@ impl Tool for SessionSearch {
                 })
             })
             .collect();
-        Ok(json!({
+        let mut out = json!({
             "ok": true,
             "query": query,
             "count": hits.len(),
             "hits": hits,
-        }))
+        });
+        if let Some(note) = scope_note {
+            out["note"] = json!(note);
+        }
+        Ok(out)
     }
 }
 

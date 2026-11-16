@@ -132,7 +132,9 @@ impl Tool for McpTool {
                 store,
             );
             return Err(ToolError::Blocked(format!(
-                "blocked: outbound content contains a known {} secret (secret_egress); the MCP call was not dispatched",
+                "blocked: outbound content contains a known {} secret (secret_egress); the MCP call was not dispatched. \
+                 Boom never sends its own stored secrets out — remove the secret value from the arguments \
+                 (refer to the credential by name if it matters) and call again.",
                 store.label()
             )));
         }
@@ -178,7 +180,9 @@ impl Tool for McpTool {
             }
             Ok(McpCallOutcome::InputRequired { .. }) => Err(ToolError::Other(format!(
                 "mcp: tool '{}' needs more input from the owner to continue, and the \
-                 owner could not be asked on this surface",
+                 owner could not be asked on this surface. Ask the owner directly in \
+                 your reply what the tool needs, then call it again once with their \
+                 answer included — do not guess the missing input.",
                 self.def.boom_name
             ))),
             Err(e) => Err(ToolError::from(e)),
