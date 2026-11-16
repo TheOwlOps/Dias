@@ -8,7 +8,7 @@ Every technology in Boom, component by component — for contributors who want t
 
 ---
 
-## 🦉 Core — `crates/boom-core` (Rust)
+## 🦉 Core — `braining/boom-core` (Rust)
 
 | Crate | Version | Purpose |
 |-------|---------|---------|
@@ -29,7 +29,7 @@ Every technology in Boom, component by component — for contributors who want t
 > [!TIP]
 > **Why Rust?** One in-process engine with no runtime to install, memory-safe concurrency for the agent loops, and SQLite/TLS with no system dependencies — the desktop app installs with zero friction.
 
-The workspace also contains `crates/cli/` (command-line entry point), `crates/gateway/`, `crates/perf/` (search, chunker, hasher, text utilities), and `plugins/boom-mcp/` (the MCP plugin host).
+The workspace also contains `braining/cli/` (command-line entry point), `braining/gateway/`, `braining/perf/` (search, chunker, hasher, text utilities), and `plugins/boom-mcp/` (the MCP plugin host).
 
 ---
 
@@ -84,7 +84,7 @@ The Zalo and Facebook Personal bridges ship **bundled in the desktop installer**
 
 ## 🤖 LLM Providers
 
-Boom talks to providers through `crates/boom-core/src/providers/`. Model lists are discovered from each provider at runtime, so new models appear without a Boom update.
+Boom talks to providers through `braining/boom-core/src/providers/`. Model lists are discovered from each provider at runtime, so new models appear without a Boom update.
 
 | Provider | Auth |
 |----------|------|

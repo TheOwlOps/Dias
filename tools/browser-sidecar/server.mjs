@@ -4,7 +4,7 @@
 // A persistent JSON-RPC 2.0 process over stdio (one JSON object per
 // line, the hand-rolled style of channels/facebook-personal/server.js)
 // spawned lazily by boom-core's browser tools
-// (crates/boom-core/src/tools/browser.rs), which own its lifecycle:
+// (braining/boom-core/src/tools/browser.rs), which own its lifecycle:
 // the sidecar exits when stdin closes.
 //
 // v1 of this sidecar drove ONE browser with ONE page shared by every
@@ -2205,7 +2205,7 @@ function findLoginFieldsInPage() {
 // SSRF navigation guard (A3-N28) — the header comment above carries
 // the full policy, scope decision, exemption rationale and the
 // remaining-residual wording. The BlockList below mirrors boom-core's
-// blocked_nets() / ip_is_blocked() (crates/boom-core/src/tools/mod.rs)
+// blocked_nets() / ip_is_blocked() (braining/boom-core/src/tools/mod.rs)
 // range for range; keep the two in sync.
 // ---------------------------------------------------------------------------
 const SSRF_BLOCK_LIST = (() => {

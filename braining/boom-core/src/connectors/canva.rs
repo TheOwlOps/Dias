@@ -21,7 +21,7 @@
 //!
 //! ## Merge note for the coordinator
 //!
-//! Drop this file at `crates/boom-core/src/connectors/canva.rs`, declare
+//! Drop this file at `braining/boom-core/src/connectors/canva.rs`, declare
 //! `pub mod canva;` in `src/connectors/mod.rs`, and register
 //! `CanvaConnector::new()` in `ConnectorRegistry::new()` (also extend
 //! `ALL_CONNECTOR_IDS`). It uses only the shared contract from the parent

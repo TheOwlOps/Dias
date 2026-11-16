@@ -8,7 +8,7 @@ Mọi công nghệ trong Boom, chia theo từng thành phần. Không có gì tr
 
 ---
 
-## 🦉 Core — `crates/boom-core` (Rust)
+## 🦉 Core — `braining/boom-core` (Rust)
 
 | Crate | Phiên bản | Để làm gì |
 |---|---|---|
@@ -29,7 +29,7 @@ Mọi công nghệ trong Boom, chia theo từng thành phần. Không có gì tr
 > [!NOTE]
 > **Vì sao Rust?** Một binary tĩnh duy nhất, không cần cài runtime, concurrency an toàn bộ nhớ cho vòng lặp agent, SQLite/TLS không phụ thuộc hệ thống — app desktop cài là chạy, không ma sát.
 
-Repo còn ba crate hỗ trợ: `crates/cli/` (công cụ dòng lệnh), `crates/gateway/` và `crates/perf/`.
+Repo còn ba crate hỗ trợ: `braining/cli/` (công cụ dòng lệnh), `braining/gateway/` và `braining/perf/`.
 
 ---
 

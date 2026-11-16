@@ -1,8 +1,8 @@
 [workspace]
 members = [
-    "crates/boom-core",
+    "braining/boom-core",
     "plugins/boom-mcp",
-    "crates/cli",
+    "braining/cli",
     "boom-desktop/src-tauri"
 ]
 resolver = "2"

@@ -1,6 +1,6 @@
 //! Gmail connector — Google OAuth2 + `gmail_search` / `gmail_read` / `gmail_send`.
 //!
-//! Target path: `crates/boom-core/src/connectors/gmail.rs`
+//! Target path: `braining/boom-core/src/connectors/gmail.rs`
 //!
 //! Auth: standard Google OAuth2 (authorization-code flow with offline access).
 //! The user opens the URL from [`Connector::connect_url`], authorizes the app

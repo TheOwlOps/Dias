@@ -2662,7 +2662,7 @@ export function BotAllowedSenders({
 
 /**
  * Locale key for an admission reason CODE. The server's reason is a
- * snake_case code from the closed set in crates/boom-core
+ * snake_case code from the closed set in braining/boom-core
  * admission.rs — it is mapped to a plain-language phrase and NEVER
  * rendered raw; an unmapped code degrades to
  * the generic phrase. The raw ticket_id is likewise never rendered:

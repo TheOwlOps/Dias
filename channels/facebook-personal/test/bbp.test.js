@@ -987,7 +987,7 @@ test("bridge.json capabilities deep-equal the in-code constant (+ manifest shape
 
 test("bridge.json deep-equals the core builtin manifest on EVERY field", () => {
   // The expected value is builtin_facebook_personal() from
-  // crates/boom-core/src/server/channels/model.rs (core @b47a1c9),
+  // braining/boom-core/src/server/channels/model.rs (core @b47a1c9),
   // transcribed field by field. Rust serializes Option::None as an
   // ABSENT key (skip_serializing_if) — so runtime has no `entry`,
   // transport has no `default_port`, and there is no top-level

@@ -1,5 +1,5 @@
 //! Connector HTTP endpoints (merge target:
-//! `crates/boom-core/src/server/routes/connectors.rs`).
+//! `braining/boom-core/src/server/routes/connectors.rs`).
 //!
 //! ```text
 //! GET  /api/connectors               → {connectors: [{id, name, description, auth_kind, connected}]}

@@ -1,4 +1,4 @@
-# Kế hoạch tích hợp `crates/boom-core` vào Tauri desktop
+# Kế hoạch tích hợp `braining/boom-core` vào Tauri desktop
 
 Worker: **core-integrate** · 2026-10-16
 Repo: `/home/hatch/workspace/boom_git` (HEAD `887adcb`)
@@ -6,9 +6,9 @@ Output: `~/workspace/boom-mods/rust-core/core-integrate/` (patches + docs; KHÔN
 
 ## 0. Phát hiện quan trọng khi khảo sát repo
 
-1. **`crates/boom-core` CHƯA TỒN TẠI trong repo.** Hiện chỉ có `crates/core`
-   (package `harness_core`: ipc, sandbox), `crates/gateway`, `crates/cli`,
-   `crates/perf/*`. Các patch ở đây **giả định** crate `boom-core` sẽ được tạo
+1. **`braining/boom-core` CHƯA TỒN TẠI trong repo.** Hiện chỉ có `braining/core`
+   (package `harness_core`: ipc, sandbox), `braining/gateway`, `braining/cli`,
+   `braining/perf/*`. Các patch ở đây **giả định** crate `boom-core` sẽ được tạo
    bởi track rust-core với API contract ở mục 4. Cho đến khi crate đó land,
    `Cargo.toml.patch` sẽ làm `cargo build` fail ở bước resolve dependency
    (đây là fail có chủ đích, dễ thấy — xem bước 1).
@@ -22,7 +22,7 @@ Output: `~/workspace/boom-mods/rust-core/core-integrate/` (patches + docs; KHÔN
    TRƯỚC KHI xóa đường Python (xem rollout ở mục 5).
 3. Deps axum/tokio/tower-http/reqwest trong `src-tauri/Cargo.toml` hiện KHÔNG
    được code nào dùng (code backend cũ đã bị revert xóa). Sau khi boom-core
-   land, các dep này thuộc về `crates/boom-core/Cargo.toml`, có thể prune
+   land, các dep này thuộc về `braining/boom-core/Cargo.toml`, có thể prune
    khỏi src-tauri (ghi chú ở mục 6, không làm trong patch để giữ patch tối thiểu).
 
 ## 1. Đề xuất: Option (a) — in-process
@@ -65,7 +65,7 @@ connection; chỉ panic trong `serve()` setup mới nguy hiểm) + giữ health 
 
 ## 2. Thứ tự thực hiện
 
-**Bước 0 — PREREQUISITE (track rust-core): tạo `crates/boom-core`.**
+**Bước 0 — PREREQUISITE (track rust-core): tạo `braining/boom-core`.**
 API contract tối thiểu mà patch `lib.rs` yêu cầu (xem mục 4):
 
 ```rust
@@ -82,13 +82,13 @@ pub mod server {
 }
 ```
 
-Thêm `"crates/boom-core"` vào `[workspace] members` trong root `Cargo.toml`
+Thêm `"braining/boom-core"` vào `[workspace] members` trong root `Cargo.toml`
 (không bắt buộc để build — path dep vẫn resolve — nhưng cần cho lockfile
 thống nhất và `cargo test --workspace`).
 
 **Bước 1 — Áp patch (thứ tự):**
 
-1. `Cargo.toml.patch` — thêm `boom-core = { path = "../../crates/boom-core" }`.
+1. `Cargo.toml.patch` — thêm `boom-core = { path = "../../braining/boom-core" }`.
 2. `lib.rs.patch` — thay toàn bộ backend-sidecar bằng in-process boom-core.
 3. `tauri.conf.json.patch` — xóa `externalBin`.
 4. `capabilities-default.json.patch` — xóa quyền `shell:allow-spawn` sidecar.
@@ -113,7 +113,7 @@ cùng lúc → instance 2 adopt external (không crash).
 
 | Rủi ro | Mức | Giảm thiểu |
 |---|---|---|
-| `crates/boom-core` chưa tồn tại / API khác contract | Cao | Patch có NOTE trong Cargo.toml; contract ở mục 4 là spec cho track rust-core |
+| `braining/boom-core` chưa tồn tại / API khác contract | Cao | Patch có NOTE trong Cargo.toml; contract ở mục 4 là spec cho track rust-core |
 | boom-core chưa parity `/api/*` → UI gọi API lỗi | Cao | Parity gate bước 2; giữ `gateway/api.py` nguyên trong repo |
 | Port 18080 bị process lạ chiếm → app báo lỗi startup | Trung bình | Đã giữ logic squat-detection + message rõ ràng, UI retry được qua `start_backend` |
 | Panic trong server task kéo sập app | Thấp–TB | axum isolate per-connection; `serve()` chỉ fail ở bước bind (đã handle) |
@@ -143,7 +143,7 @@ chỉ thực hiện SAU KHI verify nên rollback luôn an toàn.
 | File | Patch trên repo | Thay đổi |
 |---|---|---|
 | `boom-desktop/src-tauri/src/lib.rs` | `lib.rs.patch` | +198/−487: xóa toàn bộ spawn sidecar Python (`BackendChild`, `StderrBuffer`, `spawn_sidecar`, `spawn_python_fallback`, `resolve_python_binary`, `resolve_gateway_script`, `wait_for_backend_ready`, `stop_backend_process`); thay bằng `BackendState` + `start_backend_server`/`stop_backend_server` gọi `boom_core::server::serve()`; giữ nguyên tên 3 commands (`get_backend_status`, `start_backend`, `get_backend_error`) để `BackendStatus.tsx` không phải sửa; giữ port-adoption + squat detection; gỡ `.plugin(tauri_plugin_shell::init())` |
-| `boom-desktop/src-tauri/Cargo.toml` | `Cargo.toml.patch` | +6/−0: thêm `boom-core = { path = "../../crates/boom-core" }` (+NOTE prerequisite) |
+| `boom-desktop/src-tauri/Cargo.toml` | `Cargo.toml.patch` | +6/−0: thêm `boom-core = { path = "../../braining/boom-core" }` (+NOTE prerequisite) |
 | `boom-desktop/src-tauri/tauri.conf.json` | `tauri.conf.json.patch` | +1/−1: xóa `"externalBin":["../../../gateway/binaries/boom-backend"]` |
 | `boom-desktop/src-tauri/capabilities/default.json` | `capabilities-default.json.patch` | +1/−11: xóa quyền `shell:allow-spawn` sidecar (không còn dùng; đã validate JSON) |
 | `.github/workflows/desktop.yml` | `desktop.yml.patch` | +4/−31: xóa step `Set up Python` + `Build Python backend` (PyInstaller); comment giải thích boom-core build qua `npx tauri build` |
@@ -153,7 +153,7 @@ nhưng là bắt buộc đi kèm (quyền sidecar trỏ tới binary không còn
 
 ## 6. Việc cần làm tay (không nằm trong patch)
 
-1. **Tạo `crates/boom-core`** đúng contract mục 4 + thêm vào workspace members.
+1. **Tạo `braining/boom-core`** đúng contract mục 4 + thêm vào workspace members.
 2. Sau khi build xanh: prune `tauri-plugin-shell`, `axum`, `tower-http`,
    `reqwest` khỏi `boom-desktop/src-tauri/Cargo.toml` nếu không còn dùng
    trực tiếp (hiện tại dep axum/tokio/tower-http/reqwest là dead — code dùng
@@ -181,5 +181,5 @@ git apply --check trên HEAD 887adcb (repo sạch, không sửa gì):
 Kiểm tra thêm: apply `lib.rs.patch` vào bản copy trong /tmp → brace/paren
 cân bằng, 440 dòng (từ ~720), không còn reference nào tới
 `BackendChild`/`StderrBuffer`/`spawn_sidecar`/`tauri_plugin_shell`/`AppHandle`.
-`cargo check` CHƯA chạy được vì `crates/boom-core` chưa tồn tại (expected —
+`cargo check` CHƯA chạy được vì `braining/boom-core` chưa tồn tại (expected —
 bước 0).

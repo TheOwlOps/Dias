@@ -145,7 +145,7 @@ test("error response also carries CORS for allowlisted origin", async () => {
 // Tauri v2 on Windows serves the app from `http://tauri.localhost` (plain
 // http, no port) — NOT `tauri://localhost` (macOS/Linux) and NOT
 // `https://tauri.localhost`. The core backend's own origin check accepts
-// it (crates/boom-core/src/server/auth.rs); the bridge must too, or every
+// it (braining/boom-core/src/server/auth.rs); the bridge must too, or every
 // webview fetch is CORS-blocked on Windows and the connect panel reports
 // "offline" / spins on "Starting…" while the bridge is up (owner report
 // 2026-11-06, v0.4.0).

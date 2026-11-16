@@ -4,7 +4,7 @@ Scope: `boom-desktop/src/components/ProviderSettings.tsx` (919 lines, current UI
 Companion: `CAPABILITY-PARITY.md` (52 capabilities, C01–C52). Backend contracts are **frozen**; everything below works
 against the existing endpoints only. Sources: ProviderSettings.tsx, OAuthConnect.tsx, ProviderSwitcher.tsx,
 ProviderLogo.tsx, `src/lib/api.ts` (providers block L404–466, wizard block L1204–1251, Ollama L1282–1303),
-backend `crates/boom-core/src/server/routes/{providers,oauth}.rs`, `provider_defs.rs`, `file_providers.rs`.
+backend `braining/boom-core/src/server/routes/{providers,oauth}.rs`, `provider_defs.rs`, `file_providers.rs`.
 
 **Settled data flow (do not change):** Settings configures providers/models/effort once; the chat composer
 (ComposerMenu / HeaderModelPill / CommandPalette, via `getProvidersState` / `setProviderModel` / `setProviderEffort`

@@ -22,7 +22,7 @@ tauri-build = { version = "2.7.3", features = [] }
 # In-process Rust backend (replaces the Python/PyInstaller sidecar):
 # boom-core serves the same /api/* surface as gateway/api.py from inside the
 # Tauri process via boom_core::server::spawn_server.
-boom-core = { path = "../../crates/boom-core" }
+boom-core = { path = "../../braining/boom-core" }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"

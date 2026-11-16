@@ -9,7 +9,7 @@
 //!
 //! ## Merge note for the coordinator
 //!
-//! Drop this file at `crates/boom-core/src/connectors/tickets.rs`, declare
+//! Drop this file at `braining/boom-core/src/connectors/tickets.rs`, declare
 //! `pub mod tickets;` in `src/connectors/mod.rs`, and call
 //! `TicketmasterConnector::new().register_tools(&mut reg)` from wherever
 //! connectors are wired in. Everything the file needs (the `Connector` trait,

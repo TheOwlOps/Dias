@@ -3,7 +3,7 @@
 <img alt="Status: historical" src="https://img.shields.io/badge/status-historical-9e9e9e" />
 
 > [!CAUTION]
-> **Historical record.** This document describes Boom's earlier Python implementation, which has been replaced by the Rust core in `crates/boom-core`. It is kept for the record and does not describe the current system. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
+> **Historical record.** This document describes Boom's earlier Python implementation, which has been replaced by the Rust core in `braining/boom-core`. It is kept for the record and does not describe the current system. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
 
 Record of a Python-era integration test run (`test_integration.py`, 39/39 passing) and the two suspected bugs it investigated. Kept as the record of that run.
 

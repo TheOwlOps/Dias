@@ -86,7 +86,7 @@ Bundles land under `boom-desktop/src-tauri/target/release/bundle/`:
 
 ---
 
-## 4. Rust backend (`crates/boom-core`)
+## 4. Rust backend (`braining/boom-core`)
 
 The Tauri window ships the **frontend** (the Vite build in `../dist`) plus the **boom-core** Rust backend, which runs in-process (default `:18080`) — no separate process, no Python. The server starts automatically with the app via `boom_core::server::spawn_server`, and the desktop attaches the per-install API token (`$BOOM_HOME/.api_token`) to its core calls. See [API.md](API.md) for the served surface.
 

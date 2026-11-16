@@ -8,7 +8,7 @@ Thanks for helping make Boom better. This guide covers the essentials: setting u
 
 ## Development setup
 
-Boom is a Rust + TypeScript project: the core is Rust (`crates/boom-core`), the desktop UI is React + Tauri (`boom-desktop/`). There is no Python backend to install.
+Boom is a Rust + TypeScript project: the core is Rust (`braining/boom-core`), the desktop UI is React + Tauri (`boom-desktop/`). There is no Python backend to install.
 
 **Option 1 — Devbox (recommended, reproducible):**
 

@@ -4,7 +4,7 @@
  *
  * The admission decisions list rendered the server's snake_case
  * reason code verbatim (not_on_allowlist, mode_off, bot_sender, …
- * — the closed set written by crates/boom-core admission.rs) and a
+ * — the closed set written by braining/boom-core admission.rs) and a
  * truncated raw ticket_id ("tkt_…12 chars…"). Both are internal
  * identifiers/codes, the Wave 0 leak class. The decision itself was
  * already localized (botPanel.admission.decision.*); the reason was

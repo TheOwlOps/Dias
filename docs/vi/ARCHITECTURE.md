@@ -18,7 +18,7 @@ Boom/
 │   └── public/                    # Locale UI (8 ngôn ngữ, JSON lồng nhau), âm thanh, icon
 ├── boom-mobile/                   # PWA ở thư mục gốc + app Android
 │   └── android/                   # Kotlin + Jetpack Compose (Android native)
-├── crates/
+├── braining/
 │   ├── boom-core/                 # 🦉 BỘ NÃO — Rust, chạy in-process trong app desktop
 │   │   └── src/
 │   │       ├── harness/           # Vòng lặp agent, sub-agent, loop guard

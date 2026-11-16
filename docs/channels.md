@@ -8,7 +8,7 @@ stored, and tokens live in `$BOOM_HOME/channels/<id>.json` (mode `0600`).
 
 ## Design principles
 
-All channels are implemented in the core (`crates/boom-core/src/server/channels/`,
+All channels are implemented in the core (`braining/boom-core/src/server/channels/`,
 routes in `server/routes/channels.rs`) and share one contract:
 
 - **One contract for every platform.** Connect, verify, send, and receive

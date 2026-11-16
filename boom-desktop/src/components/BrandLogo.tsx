@@ -372,7 +372,7 @@ const PLAID_GLYPH_PATH =
 const PLAID_VIEWBOX = "0 0 28 29";
 
 /* Google Fit ("health" connector — Google Fit REST, see
- * crates/boom-core/src/connectors/health.rs): official multi-color
+ * braining/boom-core/src/connectors/health.rs): official multi-color
  * mark as distributed by homarr-labs/dashboard-icons
  * (`svg/google-fit.svg`), geometry + fills kept verbatim, own
  * viewBox. Like Feishu, monochrome mode collapses to currentColor. */
@@ -459,7 +459,7 @@ export function hasConnectorLogo(connectorId: string): boolean {
 /**
  * Connector ids that are genuinely generic — no brand exists to show.
  * `email` is a plain IMAP account/password sign-in (see
- * crates/boom-core/src/connectors/email.rs), so its cards get a clean
+ * braining/boom-core/src/connectors/email.rs), so its cards get a clean
  * generic icon instead of a letter tile. Any OTHER connector id
  * missing from the mark set is a bug — BrandLogo.test pins every
  * catalog id to a real mark or this registry.

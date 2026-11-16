@@ -1,6 +1,6 @@
 # 🔌 API Reference — Boom Core Server
 
-The HTTP API served by Boom's Rust core: the Axum server in `crates/boom-core/src/server/` (route table in `server/mod.rs`, authentication in `server/auth.rs`). This is the API the desktop app, the mobile client, and scripts talk to.
+The HTTP API served by Boom's Rust core: the Axum server in `braining/boom-core/src/server/` (route table in `server/mod.rs`, authentication in `server/auth.rs`). This is the API the desktop app, the mobile client, and scripts talk to.
 
 <img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -19,7 +19,7 @@ http://127.0.0.1:18080
 |---|---|
 | Bind address | `127.0.0.1` only — never exposed to the external network by the server itself |
 | Port | `BOOM_API_PORT` environment variable, default `18080` (`server::resolve_port`) |
-| Implementation | Axum server in `crates/boom-core/src/server/`; binary `boom-core-server`, also embedded in-process by the desktop app |
+| Implementation | Axum server in `braining/boom-core/src/server/`; binary `boom-core-server`, also embedded in-process by the desktop app |
 | Request body cap | 12 MiB global cap (`MAX_BODY_BYTES`); JSON bodies must be a JSON object |
 | Content-Type | JSON endpoints require `Content-Type: application/json`; a non-JSON content type, or a non-empty body with no content type, is rejected with `415` |
 
@@ -70,7 +70,7 @@ Rules, as implemented in `server/auth.rs`:
 
 ## Endpoint overview
 
-The routes below are the stable core surface. The full route table lives in `crates/boom-core/src/server/mod.rs` — that file is the source of truth, and this document follows it.
+The routes below are the stable core surface. The full route table lives in `braining/boom-core/src/server/mod.rs` — that file is the source of truth, and this document follows it.
 
 | # | Method | Path | Description |
 |---|---|---|---|

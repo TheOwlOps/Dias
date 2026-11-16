@@ -3,7 +3,7 @@
 <img alt="Status: design spec" src="https://img.shields.io/badge/status-design%20spec-7c3aed" />
 
 > [!NOTE]
-> **Design specification.** This document records the design of Boom's system architecture and turn execution lifecycle — the reasoning loop, context construction, and tool execution cycle. The current implementation lives in the Rust core in `crates/boom-core` (the agent harness in `crates/boom-core/src/harness/`); file paths and module names in the body refer to the original design stack. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
+> **Design specification.** This document records the design of Boom's system architecture and turn execution lifecycle — the reasoning loop, context construction, and tool execution cycle. The current implementation lives in the Rust core in `braining/boom-core` (the agent harness in `braining/boom-core/src/harness/`); file paths and module names in the body refer to the original design stack. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
 
 
 ---

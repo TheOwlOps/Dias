@@ -10,13 +10,13 @@ How to build each Boom target locally: the desktop app, the standalone core serv
 
 | Target | Directory | What it produces |
 |---|---|---|
-| Desktop app | `boom-desktop/` | Tauri bundle — the Rust core (`crates/boom-core`) runs in-process; no separate backend install needed |
-| Core server (headless) | `crates/boom-core/` | `boom-core-server` binary (plus the `boom-mcp` binary from the same package) serving the API on `127.0.0.1:18080` |
+| Desktop app | `boom-desktop/` | Tauri bundle — the Rust core (`braining/boom-core`) runs in-process; no separate backend install needed |
+| Core server (headless) | `braining/boom-core/` | `boom-core-server` binary (plus the `boom-mcp` binary from the same package) serving the API on `127.0.0.1:18080` |
 | Mobile | `boom-mobile/` | A no-build-step web client (`index.html`) and the Android app sources in `boom-mobile/android/` (Kotlin + Compose) |
 | Docker image | repo root | `boom-core-server` + browser sidecar as one container — see [docker-deploy.md](docker-deploy.md) |
 
 > [!NOTE]
-> There is no Python backend target. The core, the desktop shell, and the gateway crates (`crates/gateway`, `crates/cli`, `crates/perf/*`) are Rust; the workspace members are listed in the root `Cargo.toml`.
+> There is no Python backend target. The core, the desktop shell, and the gateway crates (`braining/gateway`, `braining/cli`, `braining/perf/*`) are Rust; the workspace members are listed in the root `Cargo.toml`.
 
 ---
 

@@ -3,7 +3,7 @@
 <img alt="Area: desktop" src="https://img.shields.io/badge/area-desktop-24c8db" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 The native desktop app for Boom: a Tauri 2 shell with a React +
-TypeScript UI, and the Boom core (`crates/boom-core`) running
+TypeScript UI, and the Boom core (`braining/boom-core`) running
 **in-process** — the agent engine, tools, providers, and the local HTTP
 API all live in the same process as the window. There is no separate
 backend to start and no Python sidecar.

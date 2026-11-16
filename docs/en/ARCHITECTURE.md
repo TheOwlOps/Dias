@@ -19,7 +19,7 @@ Boom/
 ├── boom-mobile/                   # Mobile client
 │   ├── index.html                 # PWA at the root
 │   └── android/                   # Kotlin + Jetpack Compose (native Android)
-├── crates/
+├── braining/
 │   ├── boom-core/                 # The engine — pure Rust, runs in-process
 │   │   └── src/
 │   │       ├── harness/           # Agent loop, sub-agents, council runs

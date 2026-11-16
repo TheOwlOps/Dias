@@ -3,7 +3,7 @@
 <img alt="Status: historical" src="https://img.shields.io/badge/status-historical-9e9e9e" />
 
 > [!CAUTION]
-> **Historical record.** This document describes Boom's earlier Python implementation, which has been replaced by the Rust core in `crates/boom-core`. It is kept for the record and does not describe the current system. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
+> **Historical record.** This document describes Boom's earlier Python implementation, which has been replaced by the Rust core in `braining/boom-core`. It is kept for the record and does not describe the current system. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
 
 A high-level view of Boom's earlier Python-era architecture, following one message from entry to exit. For the current Rust system, see [Architecture (EN)](en/ARCHITECTURE.md).
 
@@ -64,7 +64,7 @@ A high-level view of Boom's earlier Python-era architecture, following one messa
  │  audit/: append-only journal + middleware; every tool event is logged │
  │  lifecycle/: shutdown, log, circuit breaker, ratelimit, validate,    │
  │      timeout                                                         │
- │  Rust sandbox (crates/): spawn argv directly, symlink-aware cwd       │
+ │  Rust sandbox (braining/): spawn argv directly, symlink-aware cwd       │
  │      confinement, env allowlist, kill process group — via sandbox_exec│
  └──────────────────────────────┬───────────────────────────────────────┘
                                 │ read/write state
@@ -111,7 +111,7 @@ Around the brain: `loop/selfheal.py` (self-healing loop), `context_compressor.py
 
 ### Layer 4 — Security (control gate)
 
-Every dangerous tool passes multiple gates: `security/guardrail.py` + `approval.py` (ApprovalGate — `gmail_send` is absent from SAFE_TOOLS so it's always prompted before sending for real; Telegram approval via Approve/Reject buttons, SQLite store), `cmdval.py` (command validation), `sanitize.py` (prompt-injection detection, path validation), `secretscan.py`, `ratelimit.py` (token bucket, `check_rate_limit`), `redact.py` (auto-redacts secrets in AuditStore.log), `toolsandbox.py`. `authz/` is RBAC with 3 roles (admin/operator/viewer) and wildcard permissions; `audit/` is an append-only journal with middleware; `lifecycle/` handles shutdown/circuit/timeout/validate. The hardest layer: the Rust sandbox (`crates/`) — spawns argv directly, symlink-aware cwd confinement, env allowlist, kills the whole process group — reached via the `sandbox_exec` tool.
+Every dangerous tool passes multiple gates: `security/guardrail.py` + `approval.py` (ApprovalGate — `gmail_send` is absent from SAFE_TOOLS so it's always prompted before sending for real; Telegram approval via Approve/Reject buttons, SQLite store), `cmdval.py` (command validation), `sanitize.py` (prompt-injection detection, path validation), `secretscan.py`, `ratelimit.py` (token bucket, `check_rate_limit`), `redact.py` (auto-redacts secrets in AuditStore.log), `toolsandbox.py`. `authz/` is RBAC with 3 roles (admin/operator/viewer) and wildcard permissions; `audit/` is an append-only journal with middleware; `lifecycle/` handles shutdown/circuit/timeout/validate. The hardest layer: the Rust sandbox (`braining/`) — spawns argv directly, symlink-aware cwd confinement, env allowlist, kills the whole process group — reached via the `sandbox_exec` tool.
 
 ### Layer 5 — Memory
 

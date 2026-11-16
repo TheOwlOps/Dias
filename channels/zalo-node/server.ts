@@ -118,7 +118,7 @@ function isAllowedCorsOrigin(origin: string): boolean {
   }
   // Tauri v2 WebView2 on Windows serves the app from
   // `http://tauri.localhost` (plain http — the core backend's origin
-  // check in crates/boom-core/src/server/auth.rs accepts the same
+  // check in braining/boom-core/src/server/auth.rs accepts the same
   // host); https + optional port kept for parity. The host part is
   // anchored, so lookalikes (`tauri.localhost.evil.com`) never match.
   if (/^https?:\/\/tauri\.localhost(?::\d+)?$/.test(origin)) {

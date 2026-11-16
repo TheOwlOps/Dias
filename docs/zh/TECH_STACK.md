@@ -8,7 +8,7 @@ Boom 的全部技术，按组件划分。没有装饰性条目——每一项都
 
 ---
 
-## 🦉 核心 —— `crates/boom-core`（Rust）
+## 🦉 核心 —— `braining/boom-core`（Rust）
 
 | Crate | 版本 | 用途 |
 |---|---|---|
@@ -27,7 +27,7 @@ Boom 的全部技术，按组件划分。没有装饰性条目——每一项都
 | [async-trait](https://github.com/dtolnay/async-trait) | 0.1 | 异步 trait（连接器、渠道） |
 
 > [!NOTE]
-> **为什么用 Rust？** 单个静态二进制、无需安装运行时、内存安全的并发 Agent 循环、SQLite/TLS 零系统依赖——桌面端装完即用，零摩擦。同仓库还有 `crates/cli`（命令行入口）、`crates/gateway` 与 `crates/perf`。
+> **为什么用 Rust？** 单个静态二进制、无需安装运行时、内存安全的并发 Agent 循环、SQLite/TLS 零系统依赖——桌面端装完即用，零摩擦。同仓库还有 `braining/cli`（命令行入口）、`braining/gateway` 与 `braining/perf`。
 
 ---
 

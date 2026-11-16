@@ -18,7 +18,7 @@ Boom/
 │   └── public/                    # 语言包、Boomi 吉祥物视频、音效、图标
 ├── boom-mobile/                   # 移动端：根目录 PWA + android/ Kotlin 应用
 │   └── android/                   # Kotlin + Jetpack Compose（原生安卓）
-├── crates/
+├── braining/
 │   ├── boom-core/                 # 🦉 核心——纯 Rust，进程内运行
 │   │   └── src/
 │   │       ├── harness/           # ReAct 循环、子代理、循环防护

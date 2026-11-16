@@ -1,7 +1,7 @@
 //! Google Places connector — place search & details via the Places API (New).
 //!
 //! **Staging location:** `~/workspace/boom-mods/connectors/places/places.rs`
-//! **Destination:** `crates/boom-core/src/connectors/places.rs`
+//! **Destination:** `braining/boom-core/src/connectors/places.rs`
 //! (the merge coordinator moves this file; see `REPORT.md` in this dir).
 //!
 //! Auth: a Google Cloud API key sent as the `X-Goog-Api-Key` header. The

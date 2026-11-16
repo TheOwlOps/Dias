@@ -15,7 +15,7 @@ Boom has three current extension surfaces — **skills**, **MCP servers**, and *
 |---|---|---|---|---|
 | Skills | Directory with `SKILL.md` | No — guidance the model reads | `skills/` (shipped) and `$BOOM_HOME/skills` (installed) | `install_skill` / `install_skill_pack` tools, skill registry, per-bot custom-skill flow |
 | MCP servers | A server process speaking the Model Context Protocol | Yes — as its own process, driven by the `boom-mcp` runtime | Configured servers in Boom's storage; runtime in `plugins/boom-mcp/` | Marketplace catalog install, manual add, or config import — with review |
-| Connectors | A Rust module implementing the connector trait | Yes — in-process in the core | `crates/boom-core/src/connectors/` | Built into the core; the owner connects an account in the app |
+| Connectors | A Rust module implementing the connector trait | Yes — in-process in the core | `braining/boom-core/src/connectors/` | Built into the core; the owner connects an account in the app |
 | Marketplace bots | A bot package (template + skills + configuration) | The bot runs on the normal harness | Community catalog + local install state | In-app Marketplace install |
 
 ---
@@ -26,7 +26,7 @@ A skill is a directory containing a `SKILL.md`: YAML frontmatter (`name`, `descr
 
 - Discovery and reading: `list_skills`, `view_skill`, `search_skills`.
 - Installing: `install_skill` (from a skills.sh link, a GitHub repo, or a Gist) and `install_skill_pack` stage the candidate first; `approve_skill` / `approve_all_staged_skills` / `reject_skill` are the review gate before it becomes active.
-- Per-bot custom skills: a skill pasted or linked for one bot is previewed, security-reviewed, and installed per bot through `crates/boom-core/src/tools/bot_skills.rs` and the `/api/bots/{id}/custom-skills` routes. A per-bot custom skill starts disabled until the owner enables it for that bot.
+- Per-bot custom skills: a skill pasted or linked for one bot is previewed, security-reviewed, and installed per bot through `braining/boom-core/src/tools/bot_skills.rs` and the `/api/bots/{id}/custom-skills` routes. A per-bot custom skill starts disabled until the owner enables it for that bot.
 - The shipped catalog (61 skills) is catalogued in [SKILLS.md](SKILLS.md).
 
 ---
@@ -40,7 +40,7 @@ How a server flows through Boom:
 1. **Discover** — the in-app catalog (`GET /api/mcp/catalog`) serves the bundled catalog from `plugins/boom-mcp/catalog.json` (77 entries), layered with a last-good remote refresh: the effective catalog starts as the embedded snapshot, may be replaced by the on-disk cache, and is refreshed in the background from the community catalog repository. A failed refresh keeps serving the last-good catalog.
 2. **Validate and install** — `POST /api/mcp/validate` checks a server definition; `POST /api/mcp/install` installs from the catalog; servers can also be added manually or brought in via `POST /api/mcp/import/preview` + install. OAuth-capable servers connect through `/api/mcp/oauth/url` → `/api/mcp/oauth/callback`, with the client registered via `/api/mcp/oauth/client`.
 3. **Review** — a newly added server is not silently trusted: the server routes expose an approval step (`/api/mcp/servers/{name}/approval`, `/api/mcp/servers/{name}/approve`) before its tools are served to bots.
-4. **Run** — once running, the server's tools are bridged into the tool registry's dispatch path (`crates/boom-core/src/tools/mcp_adapter.rs`) alongside the 150 built-ins, and appear in `GET /api/tools`. `GET /api/mcp/servers/{name}/tools` lists what a running server offers; `/api/mcp/servers/{name}/refresh` re-reads it.
+4. **Run** — once running, the server's tools are bridged into the tool registry's dispatch path (`braining/boom-core/src/tools/mcp_adapter.rs`) alongside the 150 built-ins, and appear in `GET /api/tools`. `GET /api/mcp/servers/{name}/tools` lists what a running server offers; `/api/mcp/servers/{name}/refresh` re-reads it.
 5. **Manage** — `GET /api/mcp/servers`, `GET`/`DELETE /api/mcp/servers/{name}`, and `GET /api/mcp/servers/export` cover listing, removal, and export. Boom also exposes itself as an MCP server (`GET /api/mcp/boom-server`).
 
 > [!NOTE]
@@ -50,7 +50,7 @@ How a server flows through Boom:
 
 ## 3. Connectors — built-in service integrations
 
-Connectors are first-party integrations compiled into the core. Each lives in `crates/boom-core/src/connectors/<id>.rs` and implements the shared connector trait in `crates/boom-core/src/connectors/mod.rs`: a stable `id()`, a display name, and an OAuth or token connect flow. Tokens are stored one JSON file per connector at `$BOOM_HOME/connectors/<id>.json`, written atomically with mode `0600`.
+Connectors are first-party integrations compiled into the core. Each lives in `braining/boom-core/src/connectors/<id>.rs` and implements the shared connector trait in `braining/boom-core/src/connectors/mod.rs`: a stable `id()`, a display name, and an OAuth or token connect flow. Tokens are stored one JSON file per connector at `$BOOM_HOME/connectors/<id>.json`, written atomically with mode `0600`.
 
 The 18 connector ids in `ALL_CONNECTOR_IDS`:
 
@@ -86,7 +86,7 @@ For orientation only — none of this exists in the current tree:
 |---|---|---|
 | `plugin.json` + `entry.py` directories | Python code plugins loaded in-process with full agent privileges | MCP servers (separate processes, §2) |
 | `PluginManifest` / `PluginManager` / `PluginSandbox` under `agent/src/extensibility/` | Manifest validation, lifecycle (`install → enable → disable → uninstall`), and a declared-permissions sandbox (`network`, `filesystem`, `shell`, `env`) | Staging + approval review for skills and MCP servers; the permission broker for tool calls |
-| `skill_loader.py` / `skills_hub.py` / `plugin_registry.py` | The two pre-unification loaders the design was meant to merge | `crates/boom-core/src/tools/skills.rs` and the registry in `crates/boom-core/src/tools/mod.rs` |
+| `skill_loader.py` / `skills_hub.py` / `plugin_registry.py` | The two pre-unification loaders the design was meant to merge | `braining/boom-core/src/tools/skills.rs` and the registry in `braining/boom-core/src/tools/mod.rs` |
 | Proposed tools `list_plugins`, `enable_plugin`, `install_plugin`, … | Plugin lifecycle as agent tools | Never shipped; the skill and MCP tool families in [TOOLS.md](TOOLS.md) cover the space |
 
 The design's instincts — declare what an extension needs, review before it runs, never let an extension silently gain reach — survive in the current model; the mechanism moved from in-process Python to staged review plus separate MCP processes.

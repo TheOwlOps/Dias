@@ -1,11 +1,11 @@
 # 🧰 Tools Reference — Boom Tool Registry
 
-Every tool a Boom bot can call, as registered in the Rust core. The source of truth is `ToolRegistry::with_builtins()` in `crates/boom-core/src/tools/mod.rs` — this page is a map of that registry by module and toolset, not a second catalog to keep in sync by hand.
+Every tool a Boom bot can call, as registered in the Rust core. The source of truth is `ToolRegistry::with_builtins()` in `braining/boom-core/src/tools/mod.rs` — this page is a map of that registry by module and toolset, not a second catalog to keep in sync by hand.
 
 <img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 > [!NOTE]
-> **Total: 150 built-in tools.** The count is locked by tests in `crates/boom-core/src/tools/mod.rs` (`tool_names().len() == 150`). Tools served by connected MCP servers are additional and dynamic — they are not built-ins and are not counted here.
+> **Total: 150 built-in tools.** The count is locked by tests in `braining/boom-core/src/tools/mod.rs` (`tool_names().len() == 150`). Tools served by connected MCP servers are additional and dynamic — they are not built-ins and are not counted here.
 
 ---
 
@@ -13,16 +13,16 @@ Every tool a Boom bot can call, as registered in the Rust core. The source of tr
 
 - Each tool implements the `Tool` trait (`name`, `description`, JSON-Schema `schema`, `execute`) and registers under exactly one **toolset** in `ToolRegistry`.
 - `GET /api/tools` lists the live registry; `POST /api/tools/run` dispatches one tool by name (see [API.md](API.md)).
-- **ToolDeck** (`crates/boom-core/src/harness/react/deck.rs`) selects the per-turn subset the model is shown: a small core set is presented with full schemas, the rest are listed by name in an index, and the `search_tools` meta-tool loads a tool's full schema on demand when a turn needs it. Presentation is not reachability — a direct call by name is still validated and executed against the full scoped list.
+- **ToolDeck** (`braining/boom-core/src/harness/react/deck.rs`) selects the per-turn subset the model is shown: a small core set is presented with full schemas, the rest are listed by name in an index, and the `search_tools` meta-tool loads a tool's full schema on demand when a turn needs it. Presentation is not reachability — a direct call by name is still validated and executed against the full scoped list.
 - A bot can only search and call within its own scoped tool list; a subagent child's deck covers only its inherited list.
 
 ---
 
 ## Toolsets at a glance
 
-Counts below are the `reg.register(...)` calls in `crates/boom-core/src/tools/mod.rs`, plus `channels::register_all` in `crates/boom-core/src/tools/channels.rs` and the final `search_tools` registration.
+Counts below are the `reg.register(...)` calls in `braining/boom-core/src/tools/mod.rs`, plus `channels::register_all` in `braining/boom-core/src/tools/channels.rs` and the final `search_tools` registration.
 
-| Toolset | Tools | Module(s) in `crates/boom-core/src/tools/` |
+| Toolset | Tools | Module(s) in `braining/boom-core/src/tools/` |
 |---|---:|---|
 | `web` | 19 | `web.rs`, `research.rs`, `youtube.rs`, `github.rs`, `scrape.rs`, `crawl.rs`, `http.rs` |
 | `channels` | 25 | `channels.rs` |
@@ -33,7 +33,7 @@ Counts below are the `reg.register(...)` calls in `crates/boom-core/src/tools/mo
 | `data` | 9 | `data.rs` |
 | `terminal` | 8 | `shell.rs`, `ssh.rs` |
 | `system` | 6 | `system.rs`, `usage.rs` |
-| `subagent` | 6 | `crates/boom-core/src/harness/subagent.rs`, `crates/boom-core/src/harness/council.rs` |
+| `subagent` | 6 | `braining/boom-core/src/harness/subagent.rs`, `braining/boom-core/src/harness/council.rs` |
 | `planning` | 4 | `plan.rs`, `goals.rs` |
 | `cron` | 4 | `cron.rs` |
 | `knowledge` | 4 | `knowledge.rs` |
@@ -99,7 +99,7 @@ Subagent delegation: `spawn_subagent`, `run_council`, `subagent_status`, `subage
 
 ## Supporting modules
 
-Some files under `crates/boom-core/src/tools/` support the registry without registering a toolset of their own:
+Some files under `braining/boom-core/src/tools/` support the registry without registering a toolset of their own:
 
 | Module | Role |
 |---|---|
@@ -112,7 +112,7 @@ Some files under `crates/boom-core/src/tools/` support the registry without regi
 | `bot_skills.rs` | Per-bot custom-skill storage and review behind the `/api/bots/{id}/custom-skills` routes |
 
 > [!TIP]
-> To check the catalog yourself, call `GET /api/tools` on a running core, or read the registrations in `crates/boom-core/src/tools/mod.rs` — if this page and the registry ever disagree, the registry wins.
+> To check the catalog yourself, call `GET /api/tools` on a running core, or read the registrations in `braining/boom-core/src/tools/mod.rs` — if this page and the registry ever disagree, the registry wins.
 
 ---
 

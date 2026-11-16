@@ -1,7 +1,7 @@
 /**
  * Per-message feedback (like / dislike) — module store + React hook.
  *
- * Backend contract (crates/boom-core, routes/message_feedback.rs):
+ * Backend contract (braining/boom-core, routes/message_feedback.rs):
  *   GET  /api/messages/{id}/feedback → {ok, feedback:{value: "like"|"dislike"|null}}
  *   POST /api/messages/{id}/feedback   {value} → replaces the verdict.
  * There is NO clear/delete value: clicking the active verdict again is

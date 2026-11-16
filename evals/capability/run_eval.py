@@ -24,7 +24,7 @@ one session and ask in a brand-new one.
 
 Bot file tools are jailed to the bot's machine workspace:
 $BOOM_HOME/bots/<bot_id>/machine/workspace (see
-crates/boom-core/src/tools/fs.rs). The runner seeds and verifies
+braining/boom-core/src/tools/fs.rs). The runner seeds and verifies
 files there directly; --home must point at the server's BOOM_HOME.
 
 Case schema (cases.json): each case is

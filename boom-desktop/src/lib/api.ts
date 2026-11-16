@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 /**
- * Thin HTTP client for the Boom gateway API (`crates/boom-core (Rust)`, see API_CONTRACT.md).
+ * Thin HTTP client for the Boom gateway API (`braining/boom-core (Rust)`, see API_CONTRACT.md).
  * No retries, no caching — failures surface honestly.
  * Every response is validated at runtime (unknown + narrowing); wrong shapes throw.
  * Failure taxonomy: transport failures (network errors, timeouts — the
@@ -2401,7 +2401,7 @@ export function approveMcpServer(name: string): Promise<void> {
 /* ---------------- Provider setup wizard ----------------------------------- */
 
 /**
- * Backend contract (crates/boom-core (Rust), extends webui API_CONTRACT.md):
+ * Backend contract (braining/boom-core (Rust), extends webui API_CONTRACT.md):
  *   POST /api/providers/config -> { provider_id, api_key, model, base_url? } -> { ok: true }
  *   POST /api/providers/test   -> { provider_id } -> { ok: boolean, message: string }
  *
@@ -2438,7 +2438,7 @@ export function saveProviderConfig(providerId: string, draft: ProviderConfigDraf
 /**
  * Exact `error` string the gateway returns from POST /api/chat when the
  * backend runs degraded because no AI provider key is configured
- * (`self._error(503, "agent brain not configured")` in crates/boom-core (Rust) —
+ * (`self._error(503, "agent brain not configured")` in braining/boom-core (Rust) —
  * see `build_real_api`). The error-body reader keeps it intact on
  * `ApiHttpError.serverMessage`.
  */
@@ -2461,7 +2461,7 @@ export function isProviderNotConfiguredError(err: unknown): err is ApiHttpError 
 /* ---------------- Ollama ----------------------------------------------- */
 
 /**
- * Backend contract (crates/boom-core (Rust), extends webui API_CONTRACT.md):
+ * Backend contract (braining/boom-core (Rust), extends webui API_CONTRACT.md):
  *   GET /api/providers/ollama/status -> { running: boolean, models: string[] }
  *
  * Always answers 200 — `running: false` means Ollama is not installed,
@@ -3103,7 +3103,7 @@ export interface ApprovalQuestionRequest {
  * input mid-call. NOT an approval — answering sends the owner's
  * input back so the call can retry; declining fails the call.
  * Mirrors `questions_snapshot()` in
- * crates/boom-core/src/server/approvals.rs.
+ * braining/boom-core/src/server/approvals.rs.
  */
 export interface ApprovalQuestion {
   id: string;

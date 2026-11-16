@@ -13,7 +13,7 @@
 //!
 //! ## Merge note for the coordinator
 //!
-//! Drop this file at `crates/boom-core/src/connectors/github.rs` and declare
+//! Drop this file at `braining/boom-core/src/connectors/github.rs` and declare
 //! `pub mod github;` in `src/connectors/mod.rs`. Everything it needs (the
 //! `Connector` trait, the token helpers) is defined in the "Shared connector
 //! contract" section below so it compiles standalone inside `boom-core`

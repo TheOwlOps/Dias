@@ -3,7 +3,7 @@
 <img alt="Status: design spec" src="https://img.shields.io/badge/status-design%20spec-7c3aed" />
 
 > [!NOTE]
-> **Design specification.** This document records the design of Boom's plugin extensibility and Agent Client Protocol (ACP) support as designed for the original stack. The Python `register(ctx)` contract in the body is that original design and is not the current extension interface; the current implementation lives in the Rust core in `crates/boom-core`. For current extension documentation see [Plugins](PLUGINS.md) and [Skills](SKILLS.md).
+> **Design specification.** This document records the design of Boom's plugin extensibility and Agent Client Protocol (ACP) support as designed for the original stack. The Python `register(ctx)` contract in the body is that original design and is not the current extension interface; the current implementation lives in the Rust core in `braining/boom-core`. For current extension documentation see [Plugins](PLUGINS.md) and [Skills](SKILLS.md).
 
 
 ---

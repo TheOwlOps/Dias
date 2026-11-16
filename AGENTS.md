@@ -19,11 +19,11 @@ backend to deploy. Owners bring their own model providers.
 
 | Path | What lives there | Stack |
 |---|---|---|
-| `crates/boom-core/` | The agent engine: agent loop (`harness/`), LLM providers (`providers/`), service connectors (`connectors/`), the tool registry (`tools/`), the local HTTP API (`server/`), storage, groups, security, SSH, proxy. Also builds the headless `boom-core-server` binary. | Rust |
-| `crates/cli/` | Command-line front-end for the core. | Rust |
+| `braining/boom-core/` | The agent engine: agent loop (`harness/`), LLM providers (`providers/`), service connectors (`connectors/`), the tool registry (`tools/`), the local HTTP API (`server/`), storage, groups, security, SSH, proxy. Also builds the headless `boom-core-server` binary. | Rust |
+| `braining/cli/` | Command-line front-end for the core. | Rust |
 | `boom-desktop/` | The desktop app: React UI in `src/`, Tauri shell in `src-tauri/`. This is the shipped product. | TypeScript + React, Tauri 2 |
 | `boom-mobile/` | A dependency-free PWA at the root, plus the native Android app in `android/`. | HTML/JS; Kotlin + Compose |
-| `channels/` | Standalone channel bridges that run beside the core: `facebook-personal/`, `whatsapp-node/`, `zalo-node/`. (Built-in channels live in `crates/boom-core/src/server/channels/`.) | Node / Python |
+| `channels/` | Standalone channel bridges that run beside the core: `facebook-personal/`, `whatsapp-node/`, `zalo-node/`. (Built-in channels live in `braining/boom-core/src/server/channels/`.) | Node / Python |
 | `plugins/boom-mcp/` | The MCP runtime the core uses to host MCP servers. | Rust |
 | `skills/` | Bundled skills — one directory per skill, each with a `SKILL.md`. | Markdown |
 | `assets/` | Brand assets (logo). | — |
@@ -92,7 +92,7 @@ Practical notes:
   switch. A designated **Primary Bot** coordinates the roster through
   these same rails — it gets no exceptions and no extra access.
 - **Tool registry.** Bots act through the registry in
-  `crates/boom-core/src/tools/` (150 tools). ToolDeck selects the
+  `braining/boom-core/src/tools/` (150 tools). ToolDeck selects the
   subset a turn actually needs; register new tools there rather than
   wiring ad-hoc calls.
 - **Locales are nested JSON.** UI strings live in

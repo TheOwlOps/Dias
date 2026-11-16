@@ -2,7 +2,7 @@
 # Boom Docker entrypoint.
 #
 # Why the relay exists: boom-core-server binds 127.0.0.1 ONLY, by design
-# (crates/boom-core/src/server/mod.rs — "Serve the API on 127.0.0.1
+# (braining/boom-core/src/server/mod.rs — "Serve the API on 127.0.0.1
 # (localhost-only)"). A published container port delivers traffic to the
 # container's network interface, never to its loopback, so the core would
 # be unreachable from the host. This relay listens on all container

@@ -1,8 +1,8 @@
 //! Social connector — one connector for Facebook, Instagram and Threads,
 //! all through the Meta Graph API.
 //!
-//! Target path: `crates/boom-core/src/connectors/social.rs`
-//! (registered from `crates/boom-core/src/connectors/mod.rs` by the coordinator).
+//! Target path: `braining/boom-core/src/connectors/social.rs`
+//! (registered from `braining/boom-core/src/connectors/mod.rs` by the coordinator).
 //!
 //! # Auth
 //! Standard Meta OAuth2 authorization-code flow. Two ways to complete it:

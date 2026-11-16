@@ -70,7 +70,7 @@ jobs:
       - name: Install frontend deps
         run: npm install --no-audit --no-fund
 
-      # Desktop backend is now pure Rust (crates/boom-core), built in-process
+      # Desktop backend is now pure Rust (braining/boom-core), built in-process
       # by Tauri. No Python/PyInstaller sidecar needed.
 
       # The Tauri updater cannot be disabled and every update is verified

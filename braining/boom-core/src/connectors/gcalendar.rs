@@ -1,6 +1,6 @@
 //! Google Calendar connector for boom-core.
 //!
-//! **Destination:** `crates/boom-core/src/connectors/gcalendar.rs`
+//! **Destination:** `braining/boom-core/src/connectors/gcalendar.rs`
 //! (module `crate::connectors::gcalendar`).
 //!
 //! Implements the shared [`Connector`] trait (OAuth2 authorization-code flow):

@@ -1659,7 +1659,7 @@ mod tests {
         }
         assert!(validate_subagent_request(
             0,
-            "Refactor crates/boom-core/src/tools/fs.rs: split FileRead into its own module",
+            "Refactor braining/boom-core/src/tools/fs.rs: split FileRead into its own module",
             ""
         )
         .is_ok());

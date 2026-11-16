@@ -1,9 +1,9 @@
 //! Google Drive connector for Boom.
 //!
-//! Drop-in target: `crates/boom-core/src/connectors/gdrive.rs`.
+//! Drop-in target: `braining/boom-core/src/connectors/gdrive.rs`.
 //!
 //! Implements the shared [`Connector`] contract (`super::Connector`, defined
-//! by the connectors framework in `crates/boom-core/src/connectors/mod.rs`):
+//! by the connectors framework in `braining/boom-core/src/connectors/mod.rs`):
 //! OAuth2 connect flow, token persistence under
 //! `$BOOM_HOME/connectors/gdrive.json` (0600), automatic access-token refresh,
 //! and three tools: `gdrive_list`, `gdrive_download`, `gdrive_upload`.

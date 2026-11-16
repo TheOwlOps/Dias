@@ -3,7 +3,7 @@
 <img alt="Status: design spec" src="https://img.shields.io/badge/status-design%20spec-7c3aed" />
 
 > [!NOTE]
-> **Design specification.** This document records the design of Boom's tool execution engine and its safety guardrails. The current implementation lives in the Rust core in `crates/boom-core` (built-in tools in `crates/boom-core/src/tools/`); file paths and module names in the body refer to the original design stack. For the current tool set see [Tools](TOOLS.md).
+> **Design specification.** This document records the design of Boom's tool execution engine and its safety guardrails. The current implementation lives in the Rust core in `braining/boom-core` (built-in tools in `braining/boom-core/src/tools/`); file paths and module names in the body refer to the original design stack. For the current tool set see [Tools](TOOLS.md).
 
 
 ---

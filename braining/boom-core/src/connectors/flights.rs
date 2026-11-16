@@ -1,6 +1,6 @@
 //! Flights connectors for Boom — drop-in file for
-//! `crates/boom-core/src/connectors/flights.rs` (coordinator merges; do not
-//! edit `crates/boom-core/` directly).
+//! `braining/boom-core/src/connectors/flights.rs` (coordinator merges; do not
+//! edit `braining/boom-core/` directly).
 //!
 //! Implements the [`Connector`](super::Connector) contract from
 //! `crate::connectors` with two API-key connectors:

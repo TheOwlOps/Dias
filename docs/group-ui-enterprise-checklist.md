@@ -49,7 +49,7 @@ Checklist nghiệm thu (acceptance checklist) cho giao diện nhóm bot của Bo
 | Mention / nội dung tin nhắn group | `boom-desktop/src/components/GroupMessageParts.tsx` (`MentionDropdown`, `getMentionQuery`, `GroupMessageBody`) | `.tc-mention*`, `.tc-quote` trong `teamchat.css` |
 | DM handoff card | `boom-desktop/src/components/DmHandoffCard.tsx` | `.dm-handoff-*`, `.dm-status-*` trong `teamchat.css` |
 | Plan / Thoughts (chat 1:1 — chuẩn đối chiếu cho group) | `boom-desktop/src/components/PlanCard.tsx`, `boom-desktop/src/components/Thoughts.tsx` | `boom-desktop/src/components/ChatView.tsx` |
-| API group | `boom-desktop/src/lib/botGroups.ts` | Backend: `crates/boom-core/src/server/routes/bot_groups.rs`, route đăng ký ở `crates/boom-core/src/server/mod.rs` |
+| API group | `boom-desktop/src/lib/botGroups.ts` | Backend: `braining/boom-core/src/server/routes/bot_groups.rs`, route đăng ký ở `braining/boom-core/src/server/mod.rs` |
 | i18n | `boom-desktop/src/lib/language.tsx` + `boom-desktop/public/locales/{vi,en,zh,ja,ko,es,fr,de}.json` | 8 locale, xem mục 8 |
 | Theme | `boom-desktop/src/lib/useTheme.ts` (`data-theme` trên `<html>`) | `boom-desktop/src/tokens/theme.css` |
 
@@ -174,7 +174,7 @@ chọn chief và preview đội hình là **gap đã biết** (xem trạng thái
   `POST /api/bot-groups` với 7 `bot_ids` và kỳ vọng bị từ chối.
   *Trạng thái tĩnh:* MỘT PHẦN — phía UI: `toggle` bỏ qua lặng lẽ khi đã đủ 6
   (không có thông báo "đã đủ 6" cho người dùng); phía backend: cần kiểm
-  chứng runtime (route ở `crates/boom-core/src/server/routes/bot_groups.rs`).
+  chứng runtime (route ở `braining/boom-core/src/server/routes/bot_groups.rs`).
 - [ ] **Danh sách chọn member:** mỗi dòng là checkbox + avatar 24px + tên
   bot; vùng danh sách cuộn độc lập (`max-h-56 overflow-y-auto`); chưa có bot
   nào thì hiện `group.noBotsYet` thay vì danh sách trống.
@@ -222,7 +222,7 @@ Settings riêng cho bot group** — đừng nghiệm thu theo một surface khô
   `POST/GET /api/bot-groups`, `GET/DELETE /api/bot-groups/{id}`,
   `POST /api/bot-groups/{id}/bots`, `DELETE …/bots/{bot_id}`,
   `POST …/message`, `PUT …/chief`, `POST …/messages/{msg_id}/reactions`,
-  `GET …/dms` (`crates/boom-core/src/server/mod.rs`). Tên group hiện là
+  `GET …/dms` (`braining/boom-core/src/server/mod.rs`). Tên group hiện là
   text tĩnh ở mọi surface. **Tiêu chí này phải để trống cho tới khi có API
   rename (đề xuất `PATCH /api/bot-groups/{id}`) + UI đi kèm — không được
   tích dựa trên rename của bot lẻ trong `Sidebar.tsx`.**
@@ -1000,7 +1000,7 @@ Surface: `[data-theme="light"]` trong `theme.css`, `useTheme.ts`
 |---|---|---|---|---|
 | G1 | Modal nhóm chưa có focus trap / Escape / trả focus | Cao (a11y) | 9 | `ModalShell` trong `BotGroupManager.tsx` không có handler phím/trap |
 | G2 | Mention chưa đủ mẫu combobox ARIA (`role="combobox"`, `aria-activedescendant`, `id` cho option) | Trung bình (a11y) | 9 | `GroupChatView.tsx`, `MentionDropdown` trong `GroupMessageParts.tsx` |
-| G3 | Rename nhóm: **chưa có backend API** và chưa có UI | Cao (thiếu tính năng) | 3 | Không có route/UI rename trong `botGroups.ts`, `crates/boom-core/src/server/mod.rs` |
+| G3 | Rename nhóm: **chưa có backend API** và chưa có UI | Cao (thiếu tính năng) | 3 | Không có route/UI rename trong `botGroups.ts`, `braining/boom-core/src/server/mod.rs` |
 | G4 | Tạo nhóm chưa chọn được chief, chưa có preview đội hình; modal là một màn hình, chưa phải wizard nhiều bước | Trung bình | 2 | `NewGroupModal`, `apiCreateGroup(name, botIds)` |
 | G5 | Hàng group ở sidebar chưa có chief badge và chưa có chỉ dấu đang hoạt động | Trung bình | 1 | `GroupRow` trong `Sidebar.tsx` |
 | G6 | `/help` của group liệt kê `/compact`, `/resume` nhưng group không xử lý hai lệnh này (rơi vào "unknown") | Trung bình | 5 | `SLASH_COMMANDS` (`slashCommands.ts`) vs nhánh xử lý trong `GroupChatView.tsx` |
