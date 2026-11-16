@@ -107,14 +107,6 @@ pub fn load_index() -> BotTemplateIndex {
     load_index_at(&default_index_path())
 }
 
-pub fn save_index(index: &BotTemplateIndex) -> std::io::Result<()> {
-    save_index_at(&default_index_path(), index)
-}
-
-pub fn list_user_templates() -> Vec<UserBotTemplate> {
-    load_index().templates
-}
-
 pub fn find_user_template(key: &str) -> Option<UserBotTemplate> {
     load_index().templates.into_iter().find(|t| t.key == key)
 }

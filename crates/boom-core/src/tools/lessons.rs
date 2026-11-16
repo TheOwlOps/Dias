@@ -669,10 +669,6 @@ pub fn lessons_prompt_block_at(path: &Path, bot_id: &str, query: &str) -> Option
     Some(block.trim_end().to_string())
 }
 
-pub fn lessons_prompt_block(bot_id: &str, query: &str) -> Option<String> {
-    lessons_prompt_block_at(&lessons_path(), bot_id, query)
-}
-
 /// One-line "learning is on but empty" hint, injected when a bot has
 /// no active lessons yet so the model knows `record_lesson` exists —
 /// the same discoverability pattern as memory's empty hint.

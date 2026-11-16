@@ -97,11 +97,6 @@ pub(crate) const SHARED_TURN_POLICY: &str = "TURN POLICY (always):\n- Verify bef
 /// [`SHARED_TURN_POLICY`] follows it.
 pub(crate) const NO_BOT_BASE_PROMPT: &str = "You are Boom's built-in assistant, talking with the user in the main chat (no custom bot is selected). You have Boom's full tool set available to you in this conversation — web search and page fetch, files, shell, memory, scheduling, and more — and you should use it whenever it makes an answer true or a task actually done, rather than guessing or describing what you would do.";
 
-/// The full system prompt for a bot-less turn: base + shared policy.
-fn no_bot_system_prompt() -> String {
-    format!("{NO_BOT_BASE_PROMPT}\n\n{SHARED_TURN_POLICY}")
-}
-
 /// One-line statement of the current local date and time, rendered
 /// fresh at prompt-assembly time. [`resolve_bot_context`] injects it
 /// into EVERY turn context (bot and bot-less alike) as the LAST

@@ -184,16 +184,6 @@ pub fn list_knowledge() -> Result<Vec<KbDoc>, ToolError> {
     Ok(out)
 }
 
-pub fn knowledge_stats() -> (usize, usize) {
-    match list_knowledge() {
-        Ok(docs) => (
-            docs.len(),
-            docs.iter().map(|d| d.chunks.max(0) as usize).sum(),
-        ),
-        Err(_) => (0, 0),
-    }
-}
-
 /// The per-turn prompt block: present only when the base has documents,
 /// so bots learn the base exists and which tool reads it.
 pub fn knowledge_prompt_block() -> Option<String> {
@@ -633,17 +623,6 @@ fn parse_tounicode_cmap(data: &[u8]) -> std::collections::HashMap<u32, String> {
         }
     }
     map
-}
-
-fn pdf_resolve_dict<'a>(
-    doc: &'a lopdf::Document,
-    obj: &'a lopdf::Object,
-) -> Option<&'a lopdf::Dictionary> {
-    match obj {
-        lopdf::Object::Dictionary(d) => Some(d),
-        lopdf::Object::Reference(id) => doc.get_dictionary(*id).ok(),
-        _ => None,
-    }
 }
 
 /// A page's font resources resolved to their ToUnicode CMaps:

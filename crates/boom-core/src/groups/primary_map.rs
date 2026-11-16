@@ -310,10 +310,6 @@ pub fn tally_dms_at(
     Ok(report)
 }
 
-pub fn tally_dms(primary_id: &str, dms: &[BotDM], now: i64) -> Result<TallyReport, String> {
-    tally_dms_at(&primary_map_path(), primary_id, dms, now)
-}
-
 // ---------------------------------------------------------------------------
 // Notes (written by the executor)
 // ---------------------------------------------------------------------------
@@ -337,10 +333,6 @@ pub fn set_note_at(
         .or_default()
         .note = note.to_string();
     save_map_at(path, &map)
-}
-
-pub fn set_note(primary_id: &str, teammate_id: &str, note: &str) -> Result<(), String> {
-    set_note_at(&primary_map_path(), primary_id, teammate_id, note)
 }
 
 // ---------------------------------------------------------------------------

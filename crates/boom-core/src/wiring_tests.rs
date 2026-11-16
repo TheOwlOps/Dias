@@ -817,7 +817,6 @@ async fn wired_harness_end_to_end_tool_loop() {
 /// One recorded LLM invocation from the clock probes.
 #[derive(Debug)]
 struct ProbeHit {
-    streamed: bool,
     tools_offered: Vec<String>,
 }
 
@@ -843,7 +842,7 @@ struct ContextClockProvider {
 }
 
 impl ContextClockProvider {
-    fn answer_for(&self, req: &providers::ChatRequest, streamed: bool) -> String {
+    fn answer_for(&self, req: &providers::ChatRequest, _streamed: bool) -> String {
         let sys = req
             .messages
             .iter()
@@ -855,10 +854,7 @@ impl ContextClockProvider {
             .as_ref()
             .map(|ts| ts.iter().map(|t| t.name.clone()).collect())
             .unwrap_or_default();
-        self.hits.lock().unwrap().push(ProbeHit {
-            streamed,
-            tools_offered,
-        });
+        self.hits.lock().unwrap().push(ProbeHit { tools_offered });
         match clock_facts_from_context(&sys) {
             Some((weekday, date)) => format!("Hôm nay là {weekday}, {date}."),
             None => "CONTEXT LINE MISSING".to_string(),

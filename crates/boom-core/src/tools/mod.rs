@@ -383,11 +383,6 @@ impl ToolRegistry {
         self.mcp = Some(manager);
     }
 
-    /// The attached MCP manager, if any.
-    pub fn mcp_manager(&self) -> Option<Arc<boom_mcp::McpManager>> {
-        self.mcp.clone()
-    }
-
     /// Look up a tool by name (builtins first, then cached MCP tools).
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         if let Some(tool) = self.tools.get(name) {

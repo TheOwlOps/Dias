@@ -33,8 +33,6 @@ use super::hosts::{
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const AUTH_TIMEOUT: Duration = Duration::from_secs(20);
-pub const DEFAULT_EXEC_TIMEOUT: Duration = Duration::from_secs(60);
-pub const MAX_EXEC_TIMEOUT: Duration = Duration::from_secs(600);
 /// Per-transfer size cap for SFTP up/download (64 MiB).
 pub const MAX_TRANSFER_BYTES: u64 = 64 * 1024 * 1024;
 

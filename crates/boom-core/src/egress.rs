@@ -126,17 +126,6 @@ fn is_http_proxy(url: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether `host` is exempted by the `NO_PROXY`/`no_proxy` env
-/// (comma/space separated; suffix match; `*` exempts everything).
-pub fn no_proxy_matches(host: &str) -> bool {
-    let raw = std::env::var("NO_PROXY")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| std::env::var("no_proxy").ok())
-        .unwrap_or_default();
-    no_proxy_matches_in(&raw, host)
-}
-
 fn no_proxy_matches_in(list: &str, host: &str) -> bool {
     let host = host.trim().trim_start_matches('.').to_lowercase();
     for entry in list.split(|c| c == ',' || c == ' ') {

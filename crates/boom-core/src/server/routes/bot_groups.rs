@@ -2011,11 +2011,6 @@ impl DmExecutor for GroupDmExecutor {
     }
 }
 
-/// Back-compat alias: the DM recipient budget now lives in ONE place
-/// ([`DM_RECIPIENT_LEASH_SECS`]) shared by the worker leash and the
-/// synchronous sender's wait, so the two can never drift apart again.
-pub const DM_ASYNC_TIMEOUT_SECS: u64 = DM_RECIPIENT_LEASH_SECS;
-
 /// Build the `DmContext` + executor for a group turn, then run `f` inside
 /// its scope. Every group turn (chief triage, specialist, mention, fan-out)
 /// goes through here so `dm_bot` is always available with correct guards.

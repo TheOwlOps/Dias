@@ -168,10 +168,6 @@ impl SqliteStorage {
         Ok(meta.unwrap_or_default())
     }
 
-    fn save_bot_meta(&self, id: &str, meta: &BotMeta) -> StoreResult<()> {
-        self.db.kv().set_json(&bot_meta_key(id), meta)
-    }
-
     /// Combine one `bots` table row with its kv metadata blob into the
     /// API-facing [`ApiBot`].
     fn to_api_bot(&self, row: super::Bot) -> StoreResult<ApiBot> {

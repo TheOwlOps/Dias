@@ -17,7 +17,7 @@
 //! discards one. There is deliberately NO HTTP create — the tool
 //! writes in-process.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use axum::{extract::Path as AxumPath, Json};
@@ -61,10 +61,6 @@ pub struct RoutineDraft {
 struct DraftFile {
     #[serde(default)]
     drafts: Vec<RoutineDraft>,
-}
-
-pub fn drafts_path() -> PathBuf {
-    boom_home_dir().join("routine-drafts.json")
 }
 
 fn load_drafts_at(path: &Path) -> Vec<RoutineDraft> {

@@ -1,16 +1,13 @@
-//! Centralized OAuth credential manager — 9Router-style.
+//! OAuth credential state and refresh-policy predicates.
 //!
-//! Single place that decides WHEN to refresh tokens:
-//! - **Proactive refresh**: refresh before expiry (5-min lead by default).
-//! - **Refresh locks**: concurrent calls share one refresh (no stampede).
-//! - **Stale detection**: refresh tokens unused too long are proactively renewed.
+//! [`CredentialState`] carries one provider's tokens and answers the
+//! policy questions: should the access token be refreshed now
+//! (proactive refresh, 5-min lead by default), and is the refresh
+//! token itself stale (unused too long).
 //!
 //! Mirrors 9Router (`open-sse/services/oauthCredentialManager.js`).
-//! The per-provider refresh HTTP lives in `providers/oauth.rs`; this module
-//! decides policy.
+//! The per-provider refresh HTTP lives in `providers/oauth.rs`.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Lead time before expiry to trigger proactive refresh.
@@ -60,69 +57,12 @@ impl CredentialState {
         }
     }
 
-    pub fn mark_refreshed(&mut self, access_token: String, expires_at: u64) {
-        self.access_token = Some(access_token);
-        self.expires_at = Some(expires_at);
-        self.last_refresh_at = Some(Self::now_secs());
-    }
-
     pub fn clear(&mut self) {
         self.access_token = None;
         self.refresh_token = None;
         self.expires_at = None;
         self.last_refresh_at = None;
         self.email = None;
-    }
-}
-
-/// Central registry: provider_id → credential state.
-/// Refresh locks prevent concurrent refresh stampedes.
-static REGISTRY: OnceLock<Mutex<HashMap<String, CredentialState>>> = OnceLock::new();
-static LOCKS: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
-
-fn registry() -> &'static Mutex<HashMap<String, CredentialState>> {
-    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn locks() -> &'static Mutex<HashMap<String, bool>> {
-    LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Get a snapshot of a provider's credential state.
-pub fn get_state(provider_id: &str) -> Option<CredentialState> {
-    registry().lock().ok()?.get(provider_id).cloned()
-}
-
-/// Store/update a provider's credential state.
-pub fn set_state(provider_id: &str, state: CredentialState) {
-    if let Ok(mut reg) = registry().lock() {
-        reg.insert(provider_id.to_string(), state);
-    }
-}
-
-/// Clear a provider's credentials (on unrecoverable refresh failure).
-pub fn clear_state(provider_id: &str) {
-    if let Ok(mut reg) = registry().lock() {
-        reg.remove(provider_id);
-    }
-}
-
-/// Try to acquire the refresh lock. Returns false if already refreshing.
-pub fn try_acquire_refresh(provider_id: &str) -> bool {
-    if let Ok(mut l) = locks().lock() {
-        if l.get(provider_id).copied().unwrap_or(false) {
-            return false;
-        }
-        l.insert(provider_id.to_string(), true);
-        return true;
-    }
-    false
-}
-
-/// Release the refresh lock.
-pub fn release_refresh(provider_id: &str) {
-    if let Ok(mut l) = locks().lock() {
-        l.remove(provider_id);
     }
 }
 

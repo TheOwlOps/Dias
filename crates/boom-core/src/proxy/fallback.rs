@@ -239,11 +239,6 @@ impl AccountCooldown {
         keys
     }
 
-    /// Revive one exact key.
-    pub fn unpark_member(&mut self, provider_id: &str) {
-        self.parked.remove(provider_id);
-    }
-
     /// Revive every member of a provider: keys equal to the provider
     /// id or starting with `"{provider}/"`. Called when the owner
     /// successfully re-tests/reconnects that provider.

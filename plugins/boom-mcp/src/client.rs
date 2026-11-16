@@ -2022,11 +2022,6 @@ async fn post_stream_reply(
     let _ = req.send().await;
 }
 
-/// Connect to an HTTP MCP server and run the handshake.
-async fn connect_http(cfg: &McpServerConfig) -> Result<HttpServer, McpError> {
-    connect_http_with_hint(cfg, None).await
-}
-
 /// [`connect_http`] with an era-cache hint. Without a hint the
 /// connection opens with a `server/discover` probe sent in the
 /// modern posture (`_meta` envelope + routing headers): a modern

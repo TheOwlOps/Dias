@@ -100,15 +100,6 @@ pub struct ParsedSkillMd {
     pub body: String,
 }
 
-const SPEC_FIELDS: [&str; 6] = [
-    "name",
-    "description",
-    "license",
-    "compatibility",
-    "metadata",
-    "allowed-tools",
-];
-
 fn is_key_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '-' || c == '_'
 }
@@ -1764,7 +1755,6 @@ async fn assert_fetchable(url: &reqwest::Url) -> Result<(), String> {
 }
 
 struct Fetched {
-    status: u16,
     body: Vec<u8>,
 }
 
@@ -1825,7 +1815,7 @@ async fn guarded_get(
             }
             body.extend_from_slice(&chunk);
         }
-        return Ok(Fetched { status, body });
+        return Ok(Fetched { body });
     }
     Err(format!("too many redirects fetching {start_url}"))
 }

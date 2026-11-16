@@ -160,10 +160,6 @@ pub fn save_rules_at(path: &std::path::Path, rules: &ApprovalRules) -> std::io::
     atomic_write_at(path, &body).map_err(std::io::Error::other)
 }
 
-pub fn save_rules(rules: &ApprovalRules) -> std::io::Result<()> {
-    save_rules_at(&rules_path(), rules)
-}
-
 fn rule_matches(rules: &[String], tool: &str) -> bool {
     rules.iter().any(|r| {
         if let Some(prefix) = r.strip_suffix('*') {
@@ -1930,7 +1926,6 @@ struct PendingBroker {
     summary: String,
     /// Structured payment facts for the card (Payment class only).
     payment: Option<PaymentDetails>,
-    args_sha256: String,
     created_at: u64,
     expires_at: u64,
     sender: Option<tokio::sync::oneshot::Sender<Decision>>,
@@ -2878,7 +2873,6 @@ impl Broker {
                 kind,
                 summary: classified.summary.clone(),
                 payment: classified.payment.clone(),
-                args_sha256: args_sha256(args),
                 created_at: now,
                 expires_at: now + self.env.timeout.as_secs(),
                 sender: Some(tx),
@@ -3134,11 +3128,6 @@ impl Broker {
     /// broker timeout. Returns how many were resolved.
     pub fn deny_bot_pendings(&self, bot_id: &str) -> usize {
         self.deny_pendings_matching(|p| p.bot_id == bot_id)
-    }
-
-    /// Resolve every parked pending to Deny (broker teardown).
-    pub fn deny_all_pendings(&self) -> usize {
-        self.deny_pendings_matching(|_| true)
     }
 
     fn deny_pendings_matching(&self, pred: impl Fn(&PendingBroker) -> bool) -> usize {

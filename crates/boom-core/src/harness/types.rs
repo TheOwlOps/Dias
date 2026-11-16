@@ -8,8 +8,6 @@
 //!   provider with native function calling can override it.
 //! - [`ToolExecutor`] — tool execution (core-tools).
 
-use std::collections::HashMap;
-
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -467,15 +465,6 @@ pub fn parse_toolcall_fences(text: &str) -> (String, Vec<ParsedToolCall>) {
     }
     content.push_str(rest);
     (content.trim().to_string(), calls)
-}
-
-/// Convenience: name → schema index over a schema slice (first wins).
-pub fn schema_index(schemas: &[ToolSchema]) -> HashMap<&str, &ToolSchema> {
-    let mut index = HashMap::new();
-    for s in schemas {
-        index.entry(s.name.as_str()).or_insert(s);
-    }
-    index
 }
 
 #[cfg(test)]

@@ -338,11 +338,6 @@ pub(crate) fn resolve_bridge_program_for(
     None
 }
 
-/// The Zalo resolution (P1 signature, kept for existing callers).
-pub(crate) fn resolve_bridge_program(boom_home: &Path) -> Option<BridgeProgram> {
-    resolve_bridge_program_for(boom_home, &zalo_spec())
-}
-
 /// Locate the spec's dev script the way the Tauri launcher does
 /// (walk up from the executable), extended with a cwd walk
 /// mirroring `default_skills_dir`'s candidate order.
@@ -515,10 +510,6 @@ impl BridgeSupervisor {
             deferred_registration: false,
             gate_logged_for: None,
         }
-    }
-
-    fn channel_id(&self) -> &'static str {
-        self.spec.channel_id
     }
 
     /// The registration gate (risk-ack specs only; always open for

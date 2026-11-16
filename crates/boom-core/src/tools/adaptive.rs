@@ -148,9 +148,6 @@ impl AttrSet {
     fn get(&self, name: &str) -> Option<&str> {
         attr(&self.0, name)
     }
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -325,13 +325,6 @@ impl SubagentReport {
         self.to_json().to_string()
     }
 
-    /// Whether the parent must treat this report's contents as
-    /// UNCONFIRMED: the child stopped early (`partial`) or never
-    /// produced a parseable closing report at all (`unstructured`).
-    pub fn is_unverified(&self) -> bool {
-        matches!(self.status, ReportStatus::Partial | ReportStatus::Unstructured)
-    }
-
     /// Whether the parent tool call should be flagged as an error:
     /// exactly when the run (per contract, after harness overrides)
     /// failed. Mirrors the old semantics — an unsuccessful or

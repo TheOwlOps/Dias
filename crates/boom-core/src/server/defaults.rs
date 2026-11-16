@@ -248,19 +248,6 @@ impl MemoryStorage {
         Self { inner: Mutex::new(MemoryInner::default()) }
     }
 
-    /// Test helper: register a group directly.
-    pub fn insert_group(&self, group: Group) {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.groups.insert((group.channel.clone(), group.group_id.clone()), group);
-        }
-    }
-
-    /// Test helper: register an installed plugin directly.
-    pub fn insert_plugin(&self, plugin: PluginMeta) {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.plugins.insert(plugin.name.clone(), plugin);
-        }
-    }
 }
 
 impl Default for MemoryStorage {

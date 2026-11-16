@@ -809,8 +809,6 @@ const BG_CRAWL_TIMEOUT_SECS: u64 = 30 * 60;
 /// Storage bound for finished crawl jobs (running jobs are never
 /// pruned), mirroring the subagent store's bound.
 const MAX_STORED_FINISHED_CRAWL_JOBS: usize = 200;
-/// How many jobs [`list_crawl_jobs`] returns at most.
-const MAX_LISTED_CRAWL_JOBS: usize = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CrawlJobStatus {
@@ -986,6 +984,7 @@ pub(crate) struct CrawlJobStore {
 }
 
 impl CrawlJobStore {
+
     pub(crate) fn new() -> Self {
         Self {
             jobs: Mutex::new(Vec::new()),
@@ -1207,16 +1206,6 @@ pub fn warm_crawl_job_store() {
 
 pub(crate) fn crawl_job_snapshot(id: &str) -> Option<CrawlJob> {
     crawl_job_store().get(id)
-}
-
-pub(crate) fn list_crawl_jobs() -> Vec<CrawlJob> {
-    crawl_job_store()
-        .lock()
-        .iter()
-        .rev()
-        .take(MAX_LISTED_CRAWL_JOBS)
-        .cloned()
-        .collect()
 }
 
 /// Spawn one background crawl job and return its id. The crawl

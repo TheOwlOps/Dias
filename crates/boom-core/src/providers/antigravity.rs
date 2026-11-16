@@ -31,8 +31,6 @@ const CLIENT_SECRET: &str = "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";
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const API_BASE: &str = "https://daily-cloudcode-pa.googleapis.com";
-/// Where the Boom backend listens for the OAuth callback.
-pub const CALLBACK_PORT: u16 = 18081;
 pub const CALLBACK_PATH: &str = "/api/providers/antigravity/callback";
 
 const SCOPES: &[&str] = &[

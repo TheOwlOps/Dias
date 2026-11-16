@@ -129,21 +129,6 @@ pub fn is_zero_content(body: &serde_json::Value) -> bool {
     false
 }
 
-/// Detect required capabilities from a request body.
-/// Currently: vision (image content), pdf.
-pub fn detect_capabilities(messages: &serde_json::Value) -> Vec<String> {
-    let mut caps = Vec::new();
-    let text = messages.to_string().to_lowercase();
-    // Heuristic: image_url or base64 image data in the payload.
-    if text.contains("image_url") || text.contains("data:image/") {
-        caps.push("vision".to_string());
-    }
-    if text.contains("data:application/pdf") {
-        caps.push("pdf".to_string());
-    }
-    caps
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
