@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="../../assets/boom-computer.png" alt="A Boom bot at work on its computer" width="640" />
+  <img src="../boom-computer.png" alt="A Boom bot at work on its computer" width="640" />
 </p>
 
 ## What is Boom?
@@ -103,4 +103,4 @@ and run the test suites (`cargo test -p boom-core`, `npm test` in
 
 ## License
 
-MIT — see [LICENSE]../../LICENSE.
+MIT — see [LICENSE](../../LICENSE).

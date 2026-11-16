@@ -1,308 +1,119 @@
-# Boom — Tools Reference
+# 🧰 Tools Reference — Boom Tool Registry
 
-The complete tool catalog registered in `agent/src/environment.py` (`AgentEnvironment._init_tools()`), covering directly registered tools plus tools loaded from `build_tools()` modules (web, cron, browser, artifacts, goals, people, digest, research, tasks, verify, triggers, OCR, authz, audit, broadcast, the refactored `tools.web` / `tools.code` / `tools.security` / `tools.db` packages, the connector registry, and the plugin registry).
+Every tool a Boom bot can call, as registered in the Rust core. The source of truth is `ToolRegistry::with_builtins()` in `crates/boom-core/src/tools/mod.rs` — this page is a map of that registry by module and toolset, not a second catalog to keep in sync by hand.
 
-> **Verification source:** counted directly in Python — `AgentEnvironment(root_dir=..., yolo=True).get_tools()` on `main` (commit `f4ed006`).
-> **Total: 158 tools.**
+<img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
-| Group | Tool count |
-|-------|-----------|
-| filesystem | 13 |
-| terminal | 13 |
-| git | 11 |
-| web | 28 |
-| code | 11 |
-| security | 12 |
-| db | 3 |
-| legacy & extended | 67 |
+> [!NOTE]
+> **Total: 150 built-in tools.** The count is locked by tests in `crates/boom-core/src/tools/mod.rs` (`tool_names().len() == 150`). Tools served by connected MCP servers are additional and dynamic — they are not built-ins and are not counted here.
 
 ---
 
-## 1. filesystem (13)
+## How the registry works
 
-Safe file operations (safe path resolution, path traversal blocked). The `fs_*` set is the new refactored version; the older set (`read_file`, `write_file`, `patch_file`, `edit_file`, `append_file`, `file_info`) is kept for backward compatibility.
-
-| Tool name | Description |
-|-----------|-------------|
-| `fs_read` | Read a file; returns numbered lines. Binary files report their type instead of being dumped. Blocks path traversal. |
-| `fs_write` | Write new content to a file in full (overwrite). |
-| `fs_edit` | Edit a file via exact-match replacement. |
-| `fs_append` | Append text to the end of a file. |
-| `fs_delete` | Permanently delete a file; not undoable. |
-| `fs_list` | List directory contents; supports recursion. |
-| `fs_info` | File metadata: size, mtime, line count. |
-| `read_file` | (legacy) Read a file; returns numbered lines; supports offset/limit pagination. |
-| `write_file` | (legacy) Write new content to a file in full (overwrite). |
-| `patch_file` | (legacy) Exact-string replacement in a file — for small edits. |
-| `edit_file` | (legacy) Edit a file via exact-match; creates a `.bak` backup; fails on 0 or >1 matches. |
-| `append_file` | (legacy) Append text to the end of a file. |
-| `file_info` | (legacy) File metadata: size, mtime, line count. |
+- Each tool implements the `Tool` trait (`name`, `description`, JSON-Schema `schema`, `execute`) and registers under exactly one **toolset** in `ToolRegistry`.
+- `GET /api/tools` lists the live registry; `POST /api/tools/run` dispatches one tool by name (see [API.md](API.md)).
+- **ToolDeck** (`crates/boom-core/src/harness/react/deck.rs`) selects the per-turn subset the model is shown: a small core set is presented with full schemas, the rest are listed by name in an index, and the `search_tools` meta-tool loads a tool's full schema on demand when a turn needs it. Presentation is not reachability — a direct call by name is still validated and executed against the full scoped list.
+- A bot can only search and call within its own scoped tool list; a subagent child's deck covers only its inherited list.
 
 ---
 
-## 2. terminal (13)
+## Toolsets at a glance
 
-Run shell commands, manage background processes, and execute dynamic code.
+Counts below are the `reg.register(...)` calls in `crates/boom-core/src/tools/mod.rs`, plus `channels::register_all` in `crates/boom-core/src/tools/channels.rs` and the final `search_tools` registration.
 
-| Tool name | Description |
-|-----------|-------------|
-| `shell_run` | Run a shell command with a timeout (default 30s); no shell=True; blocks dangerous commands. |
-| `shell_bg` | Run a command in the background; returns a `job_id`. |
-| `shell_status` | Check the status of a background job. |
-| `shell_kill` | Kill a background job. |
-| `shell_forget` | Drop a finished background job from the registry to free memory. |
-| `process_start` | Start a long-running background process tracked via session_id; stdout/stderr buffered until polled. |
-| `process_poll` | Poll a background process for new stdout/stderr and status. |
-| `process_list` | List tracked background processes. |
-| `process_kill` | Stop a background process; returns unpolled output. |
-| `sandbox_exec` | Run a command via the Rust sandbox core over IPC; returns stdout + exit code. |
-| `execute_code` | Run Python code in-process with the tool registry exposed; returns stdout. |
-| `fuzzy_patch` | Fault-tolerant find-and-replace text patching: exact → CRLF → Unicode → whitespace-trim → fuzzy ≥ 0.85. |
-| `rewind` | Undo this session's file edits: restore modified files, delete created files (dry_run to preview). |
-
----
-
-## 3. git (11)
-
-6 local git tools + 5 GitHub tools (via token).
-
-| Tool name | Description |
-|-----------|-------------|
-| `git_status` | Git status --porcelain: staged/unstaged per file. |
-| `git_diff` | View git diff: per-file stats + raw diff text (capped); staged=true diffs the index. |
-| `git_log` | Recent commit history: hash, author, date, subject. |
-| `git_diff_summary` | Diff summary: files changed, +/- lines, functions touched. |
-| `git_safe_commit` | Commit staged files only when the message is non-empty and no secret is detected; refuses on protected branches. |
-| `git_branch_guard` | Check whether the current branch is protected (main/master) — the agent must create a feature branch. |
-| `github_list_issues` | List repo issues (excluding PRs). |
-| `github_get_issue` | Read a single issue with its body and first comments. |
-| `github_list_prs` | List repo pull requests. |
-| `github_read_file` | Read a text file from a repo at a given ref (branch/tag/commit, default main). |
-| `github_search_code` | Search code across repos the token can access. |
+| Toolset | Tools | Module(s) in `crates/boom-core/src/tools/` |
+|---|---:|---|
+| `web` | 19 | `web.rs`, `research.rs`, `youtube.rs`, `github.rs`, `scrape.rs`, `crawl.rs`, `http.rs` |
+| `channels` | 25 | `channels.rs` |
+| `browser` | 15 | `browser.rs`, `meeting.rs` |
+| `file` | 14 | `fs.rs`, `archive.rs` |
+| `skills` | 12 | `skills.rs`, `teach.rs` |
+| `memory` | 9 | `memory.rs`, `lessons.rs`, `brief.rs`, `session_search.rs` |
+| `data` | 9 | `data.rs` |
+| `terminal` | 8 | `shell.rs`, `ssh.rs` |
+| `system` | 6 | `system.rs`, `usage.rs` |
+| `subagent` | 6 | `crates/boom-core/src/harness/subagent.rs`, `crates/boom-core/src/harness/council.rs` |
+| `planning` | 4 | `plan.rs`, `goals.rs` |
+| `cron` | 4 | `cron.rs` |
+| `knowledge` | 4 | `knowledge.rs` |
+| `speech` | 3 | `speech.rs` (+ `speech/` backends) |
+| `documents` | 3 | `documents.rs` |
+| `media` | 2 | `image.rs`, `vision.rs` |
+| `shared` | 2 | `shared.rs` |
+| `dm` | 2 | `dm.rs`, `primary_note.rs` |
+| `bots` | 1 | `bot_admin.rs` |
+| `artifacts` | 1 | `pages.rs` |
+| `discovery` | 1 | `discovery.rs` |
+| **Total** | **150** | |
 
 ---
 
-## 4. web (28)
+## Toolsets in detail
 
-Search, fetch, extract, real headless browser, scraping, news, and weather.
+### `file` — files and archives (14)
 
-| Tool name | Description |
-|-----------|-------------|
-| `web_search` | Search the web via DuckDuckGo HTML; returns a list of {title, url, snippet}. |
-| `web_fetch` | Fetch a URL, return text; has timeout, retry, circuit breaker. |
-| `web_extract` | Extract the main content of a URL, stripping nav/footer/scripts. |
-| `web_extract_many` | Fetch multiple URLs in parallel; a failing URL fails only its own slot. |
-| `crawl_site` | BFS-crawl a single site (same domain only); polite: delay between fetches, backoff on 429. |
-| `read_sitemap` | Parse sitemap.xml into [{url, lastmod}]; supports sitemapindex (recursive, max 5). |
-| `browser_navigate` | Open a URL in headless Chrome/Edge; the browser stays open for other browser tools. |
-| `browser_click` | Click an element via CSS selector using a real mouse event. |
-| `browser_fill` | Type text into an input/textarea, firing input/change events. |
-| `browser_eval` | Run JavaScript on the current page; returns the value. |
-| `browser_screenshot` | Capture a PNG of the full page or one element via CSS selector. |
-| `browser_tabs` | List open tabs and the active tab. |
-| `browser_open_tab` | Open a URL in a new tab and switch to it. |
-| `browser_use_tab` | Switch to the tab at the given index. |
-| `browser_close_tab` | Close the tab at the given index. |
-| `browser_close` | Close the browser, its process, and temp profile. |
-| `browser_wait_for` | Wait until a CSS selector matches (no guessing durations). |
-| `browser_network` | List requests the page has made (method, url, type, status). |
-| `scrape_basic` | Scrape a static HTML page structurally: each element matching item_selector becomes one item. |
-| `scrape_list` | Crawl a paginated listing page, extracting fields via CSS selectors; JS pages auto-fallback to the headless browser. |
-| `scrape_product` | Extract a detail page (name, price, images, description) via a {field: selector} schema. |
-| `scrape_table` | Extract an HTML table into [{column: value}] rows. |
-| `news_headlines` | Latest news from VnExpress RSS (latest, business, sports) or a custom RSS feed. |
-| `news_search` | Search VnExpress news by keyword (case-insensitive title match). |
-| `research_brief` | Build a cited research brief [1], [2] from already-gathered sources; fetches nothing new. |
-| `watch_url` | Snapshot a page (SHA256) and report changes vs. the previous run — designed for daily cron (e.g. price tracking). |
-| `weather_now` | Current weather at coordinates: temperature, humidity, wind (e.g. Hanoi 21.0285, 105.8542). |
-| `weather_daily` | Daily forecast at coordinates: max/min temperature and a short description. |
+`fs.rs`: `file_read`, `file_write`, `file_edit`, `file_append`, `file_info`, `file_delete`, `file_copy`, `file_move`, `file_exists`, `dir_list`, `glob`, `grep`. `archive.rs`: `archive_extract`, `archive_create`. File tools run inside the calling bot's filesystem jail — paths outside the bot's workspace are refused.
 
----
+### `terminal` — shell and SSH (8)
 
-## 5. code (11)
+`shell.rs`: `shell_run`, `shell_bg`, `process_list`, `process_output`, `process_kill`. `ssh.rs`: `ssh_exec`, `ssh_upload`, `ssh_download` — SSH runs only against hosts from Boom's host book that are enabled for the calling bot.
 
-Code analysis, review, verification, and agent coordination.
+### `web` — search, fetch, scrape, crawl (19)
 
-| Tool name | Description |
-|-----------|-------------|
-| `ast_inspect` | Parse a Python file; list imports/classes/functions without running code. |
-| `ast_parse` | Parse a single Python file with AST: returns classes/functions/imports with line numbers. |
-| `code_review` | Static review of a Python file: complexity, dead code, bare except, TODO; returns a Markdown report (in Vietnamese). |
-| `dep_cycles` | Find circular imports under a directory. |
-| `dep_impact` | Find modules affected when a given file changes (reverse-dependency BFS). |
-| `verify_code` | Verify Python code for real: run in a subprocess, auto-debug errors with the LLM over a few rounds, then adversarial critique. |
-| `verify_text` | Verify text/fact/plan with an adversarial critic + Self-Refine; the 'fact' kind verifies claims via search_fn. |
-| `optimize_workflow` | Find a better multi-agent workflow for a repeated goal type; the winning workflow is saved to memories/workflows.json. |
-| `delegate_task` | Run a subtask as separate subagents (own transcripts); subtasks with depends_on run after and receive the previous subtask's result. Roles: planner, coder, reviewer, critic, learner. |
-| `search_tools` | Find a tool by keyword at runtime (name, description, toolset); returns results with schemas. Use instead of guessing tool names. |
-| `list_toolsets` | List all registered toolsets and the tool names in each. |
+`http.rs`: `http_get`, `http_post`, `download_file`. `web.rs`: `web_search`, `web_fetch`. `research.rs`: `deep_research` (see [DEEPSEARCH.md](DEEPSEARCH.md)). `scrape.rs`: `web_scrape`. `crawl.rs`: `web_map`, `web_crawl`, `web_crawl_status`, `web_crawl_result`, `web_crawl_cancel`. `youtube.rs`: `youtube_video`, `youtube_transcript`, `youtube_search`, `youtube_channel`, `youtube_playlist`, `youtube_comments`. `github.rs`: `github_trending`.
+
+### `browser` — the bot's own browser (15)
+
+`browser.rs`: `browser_open`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_dialog`, `browser_upload`, `browser_wait`, `browser_close_tab`, `browser_close`, `browser_status`, `browser_request_help`, `browser_fill_saved_login`. `meeting.rs`: `meeting_join`, `meeting_status`, `meeting_leave`. Each bot browses in its own isolated browser context and on-disk profile.
+
+### `channels` — channel operations (25)
+
+`channels.rs` registers the send/edit/inspect operations for the connected channels: Telegram (`telegram_send_photo`, `telegram_send_document`, `telegram_send_sticker`, `telegram_edit_message`, `telegram_delete_message`, `telegram_get_chat_info`, `telegram_get_chat_members`, `telegram_pin_message`), Discord (`discord_send_embed`, `discord_edit_message`, `discord_delete_message`, `discord_add_reaction`, `discord_get_channel_info`, `discord_get_guild_info`, `discord_list_members`), Messenger (`messenger_send_image`, `messenger_send_quick_replies`, `messenger_send_buttons`, `messenger_get_user_profile`, `messenger_set_typing`), and Slack (`slack_send_blocks`, `slack_update_message`, `slack_delete_message`, `slack_list_channels`, `slack_get_user_info`).
+
+### `memory` — memory, lessons, session history (9)
+
+`memory.rs`: `remember_fact`, `recall_facts`, `forget_fact`, `set_user_location`, `get_current_location`. `lessons.rs`: `record_lesson`, `list_lessons`. `brief.rs`: `bot_brief`. `session_search.rs`: `session_search` — scoped to the calling bot's own sessions and to the surface the turn runs on, so a delegated bot cannot reach the owner's private history through another bot.
+
+### `planning` and `cron` — plans, goals, routines (8)
+
+`plan.rs`: `update_plan`. `goals.rs`: `goal_set`, `goal_progress`, `goal_get`. `cron.rs`: `cron_add`, `cron_list`, `cron_remove`, `routine_draft`.
+
+### `knowledge`, `documents`, `data` (16)
+
+`knowledge.rs`: `ingest_knowledge`, `search_knowledge`, `list_knowledge`, `delete_knowledge_doc`. `documents.rs`: `create_docx`, `create_xlsx`, `create_pdf`. `data.rs`: `json_parse`, `json_query`, `base64_encode`, `base64_decode`, `hash_sha256`, `hash_md5`, `read_sheet`, `sqlite_query`, `calculate`.
+
+### `skills` — skill lifecycle (12)
+
+`skills.rs`: `list_skills`, `view_skill`, `install_skill`, `install_skill_pack`, `approve_skill`, `approve_all_staged_skills`, `reject_skill`, `search_skills`, `publish_skill`, `rate_skill`, `learn_from_conversation`. `teach.rs`: `skill_teach_from_session`. See [SKILLS.md](SKILLS.md).
+
+### `speech`, `media`, `system` (11)
+
+`speech.rs`: `speech_speak`, `speech_voices`, `speech_transcribe`. `image.rs` / `vision.rs`: `generate_image`, `analyze_image`. `system.rs`: `env_get`, `env_list`, `date_now`, `uuid_new`, `machine_info`. `usage.rs`: `my_usage`.
+
+### `subagent`, `dm`, `bots`, `shared`, `artifacts`, `discovery` (13)
+
+Subagent delegation: `spawn_subagent`, `run_council`, `subagent_status`, `subagent_result`, `subagent_list`, `subagent_cancel`. Bot-to-bot messaging: `dm_bot` (`dm.rs`), `primary_note` (`primary_note.rs`). Bot administration: `create_bot` (`bot_admin.rs`). Shared scratch space: `shared_write`, `shared_read`. Report pages: `create_page` (`pages.rs`). Discovery: `search_tools` (`discovery.rs`) — keyword search over the full built-in catalog, returning matching tools with their schemas; it is registered last because it searches a snapshot of everything registered before it.
 
 ---
 
-## 6. security (12)
+## Supporting modules
 
-Secret scanning, input sanitization, RBAC authorization, and audit.
+Some files under `crates/boom-core/src/tools/` support the registry without registering a toolset of their own:
 
-| Tool name | Description |
-|-----------|-------------|
-| `secret_scan` | Scan files/directories for leaked secrets (API keys, tokens, private keys); previews are masked. |
-| `sanitize_input` | Sanitize args before a tool call: strip control characters, truncate, detect prompt injection, validate paths against traversal. |
-| `check_rate_limit` | Check a token-bucket rate limit for a key; strict=true for dangerous tools. |
-| `authz_check` | Check whether a user is authorized; returns allowed=true/false. |
-| `authz_add_user` | Add a new user (optional roles, which must exist). |
-| `authz_assign_role` | Assign a role to a user. |
-| `authz_revoke_role` | Remove a role from a user. |
-| `authz_create_role` | Create a custom role (must not clash with builtin names). |
-| `authz_list_roles` | List all roles (builtin + custom). |
-| `authz_list_users` | List all users with their roles. |
-| `audit_get` | Get one audit event by id. |
-| `audit_query` | Search the append-only audit log (who did what, when). |
+| Module | Role |
+|---|---|
+| `adaptive.rs` | Self-healing element relocation for selector-driven extraction in `web_scrape` |
+| `challenge_help.rs` | The browser help-request flow behind `browser_request_help` |
+| `extract.rs`, `json_schema.rs`, `retrieval.rs` | Structured extraction and retrieval helpers used by scrape/research tools |
+| `geolocate.rs` | Location lookup behind the memory location tools |
+| `hidden_instructions.rs` | Detection of instructions planted in fetched content; warnings ride on tool results |
+| `mcp_adapter.rs`, `mcp_tasks.rs` | Bridging MCP server tools into the registry's dispatch path |
+| `bot_skills.rs` | Per-bot custom-skill storage and review behind the `/api/bots/{id}/custom-skills` routes |
+
+> [!TIP]
+> To check the catalog yourself, call `GET /api/tools` on a running core, or read the registrations in `crates/boom-core/src/tools/mod.rs` — if this page and the registry ever disagree, the registry wins.
 
 ---
 
-## 7. db (3)
-
-Safe SQLite: whitelisted tables only, parameterized queries, no raw SQL.
-
-| Tool name | Description |
-|-----------|-------------|
-| `db_query` | Read-only SELECT on whitelisted tables; where only allows 'col OP ?' joined by AND/OR. |
-| `db_insert` | INSERT one row {column: value} into a whitelisted table; returns rowid. |
-| `db_update` | UPDATE a whitelisted table; WHERE is mandatory (guards against full-table updates). |
-
----
-
-## 8. legacy & extended (67)
-
-Legacy tools (kept for compatibility) and domain-extended tools.
-
-### Skills (3)
-
-| Tool name | Description |
-|-----------|-------------|
-| `list_skills` | List available Agent Skills with names and descriptions. |
-| `view_skill` | Read a skill's full documentation (optionally a specific file inside). |
-| `install_skill` | Install a skill by name from the skills hub. |
-
-### Email — Gmail (5)
-
-| Tool name | Description |
-|-----------|-------------|
-| `gmail_search` | Search Gmail messages; returns a list of id/snippet, no body. |
-| `gmail_read` | Read one Gmail message: headers, snippet, plain-text body. |
-| `gmail_draft` | Create a LOCAL draft (does not send, no Gmail API call); returns draft_id + preview. |
-| `gmail_send` | Send a draft created with gmail_draft. DANGEROUS: sends for real, always requires approval. |
-| `gmail_discard` | Discard a local draft without sending. |
-
-### Connectors: calendar, drive, spotify, status (9)
-
-| Tool name | Description |
-|-----------|-------------|
-| `calendar_list` | List events on the primary calendar between two ISO 8601 timestamps. |
-| `calendar_create` | Create an event on the primary calendar (default timezone Asia/Ho_Chi_Minh). |
-| `calendar_delete` | Delete an event by id. |
-| `drive_list` | List Google Drive files (newest first). |
-| `drive_search` | Find Drive files by name. |
-| `drive_download` | Download a Drive file's content (text inlined, up to 200k characters). |
-| `drive_upload` | Upload text as a new Drive file. |
-| `spotify_search` | Search tracks/artists/albums on Spotify. |
-| `spotify_now_playing` | What's playing on Spotify; honestly returns {"playing": false} when nothing is. |
-| `spotify_play` | Play a track URI on the active Spotify device. |
-| `spotify_pause` | Pause Spotify playback. |
-| `connector_status` | Which connectors are connected/disconnected + setup hints; config check only, no network calls. |
-
-### Memory & learning (5)
-
-| Tool name | Description |
-|-----------|-------------|
-| `memory` | Read/write durable memory notes shown in the system prompt. |
-| `session_search` | Full-text search old chat sessions in SQLite. |
-| `learn_from_conversation` | Extract durable learnings (preference, fact, correction) from a conversation and store them. |
-| `recall_learned` | Find stored learnings, ordered by confidence. |
-| `forget_learning` | Permanently delete one learning by id. |
-
-### Goals (6)
-
-| Tool name | Description |
-|-----------|-------------|
-| `goal_add` | Record a new long-term goal (saves to memories/goals.json + timestamped progress log). |
-| `goal_get` | Get one goal with its full progress log. |
-| `goal_list` | List goals, filtered by status (active/paused/completed). |
-| `goal_log` | Append a timestamped progress note to a goal's log. |
-| `goal_pause` | Pause a goal without deleting it. |
-| `goal_complete` | Mark a goal complete. |
-
-### Tasks (5)
-
-| Tool name | Description |
-|-----------|-------------|
-| `task_create` | Create a durable task from a goal; the goal is broken into steps via the LLM planner (fallback: 1 step). |
-| `task_status` | Get one task with its steps and each step's status/result. |
-| `task_list` | List tasks, filtered by status. |
-| `task_resume` | Run/continue a task step by step via the brain engine; finished steps are skipped; each step checkpoints to SQLite. |
-| `task_cancel` | Mark a task cancelled without deleting it. |
-
-### People (5)
-
-| Tool name | Description |
-|-----------|-------------|
-| `person_add` | Remember a person: name, relationship, initial notes; if the name is already known (case-insensitive), updates instead. |
-| `person_get` | Get a person's record by name. |
-| `person_list` | List everyone in the people ledger in the order added. |
-| `person_note` | Add a note to an existing person in the ledger. |
-| `person_search` | Find people by keyword over names and notes (case-insensitive). |
-
-### Cron & triggers (8)
-
-| Tool name | Description |
-|-----------|-------------|
-| `cron_add` | Schedule a prompt on a 5-field cron expression (supports @hourly/@daily/...). Jobs are stored in memories/cron_jobs.json; with deliver_to ({channel, target}) the result is pushed to the channel when the job finishes. |
-| `cron_list` | List cron jobs: expression, last run, run count, status. |
-| `cron_remove` | Delete a cron job by id. |
-| `cron_run` | Run a job now through the agent loop, regardless of schedule. |
-| `trigger_create` | Create a trigger: a condition checked periodically by the runner, running an action when fired. Kinds: gmail_new, price_below, keyword_news, webhook. |
-| `trigger_list` | List triggers, optionally only enabled ones. |
-| `trigger_toggle` | Enable/disable a trigger. |
-| `trigger_delete` | Delete a trigger by id. |
-
-### Artifacts (4)
-
-| Tool name | Description |
-|-----------|-------------|
-| `artifact_markdown` | Build a Markdown report file under artifacts/ (filename inferred from the title if not given). |
-| `artifact_json` | Build a pretty-printed JSON file under artifacts/. |
-| `artifact_csv` | Build a CSV table under artifacts/ from a list of dicts (header = ordered union of keys). |
-| `artifact_html` | Build a complete standalone HTML page under artifacts/. |
-
-### OCR (3)
-
-| Tool name | Description |
-|-----------|-------------|
-| `ocr_image` | Extract text from a local image file with local Tesseract OCR; returns {text, lang, char_count}. |
-| `ocr_image_url` | Download an image (max 10MB) and extract text with Tesseract OCR. |
-| `ocr_image_queued` | OCR via a bounded worker queue: safe under load (limited concurrent tesseract, repeated-image cache). |
-
-### Vietnam e-commerce (5)
-
-| Tool name | Description |
-|-----------|-------------|
-| `tiki_search` | Search Tiki products by keyword: id, name, price, url, seller, brand, rating. |
-| `tiki_product` | Tiki product details by id/URL: price, rating, stock. |
-| `shopee_search` | Search Shopee products by keyword (best-effort: Shopee's anti-bot usually blocks non-browser clients). |
-| `shopee_product` | Shopee product details from a URL (best-effort, same anti-bot caveat). |
-| `lazada_search` | Search Lazada products by keyword (best-effort: JS-rendered pages so plain fetch often finds no data). |
-
-### Notifications & utilities (7)
-
-| Tool name | Description |
-|-----------|-------------|
-| `broadcast_send` | Send one text message to many channel targets (rate-limit friendly); dry_run to preview. |
-| `broadcast_history` | List sent broadcasts (newest first). |
-| `captcha_balance` | Check a 2captcha account balance (needs BOOM_2CAPTCHA_KEY). |
-| `captcha_solve_image` | Solve an image CAPTCHA via the paid 2captcha service (polls up to 120s). |
-| `digest_preview` | Render a proactive Markdown briefing from sections to preview exactly what the cron job will send. |
-| `sample_echo` | Plugin sample tool: echoes input back to the caller. |
-
----
-
-*Updated 2026-10-16 from `main` (commit `f4ed006` — 139 → 158 tools). Numbers obtained by actually running `AgentEnvironment.get_tools()` — not estimated.*
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

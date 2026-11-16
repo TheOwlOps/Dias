@@ -1,44 +1,49 @@
-# 🧰 Boom Tech Stack (English)
+# 🧰 Boom Tech Stack
 
 > 🌐 [Tiếng Việt](../vi/TECH_STACK.md) · **English** · [中文](../zh/TECH_STACK.md)
 
-Every technology in Boom, component by component. Nothing decorative — each entry is on a real execution path.
+Every technology in Boom, component by component — for contributors who want to know which stack a change belongs to before they start.
+
+<img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 ---
 
-## 🦉 Core — `crates/boom-core` (Rust 1.85)
+## 🦉 Core — `crates/boom-core` (Rust)
 
 | Crate | Version | Purpose |
 |-------|---------|---------|
 | [tokio](https://tokio.rs) | 1.x (full) | Async runtime — server, harness, channel polling |
-| [axum](https://github.com/tokio-rs/axum) | 0.8 | HTTP server (`127.0.0.1:18080`) |
+| [axum](https://github.com/tokio-rs/axum) | 0.8 | HTTP server (`127.0.0.1`, port `BOOM_API_PORT`, default 18080) |
 | [tower](https://github.com/tower-rs/tower) / tower-http | 0.5 / 0.6 | Middleware: CORS, body limits |
-| [reqwest](https://github.com/seanmonstar/reqwest) | 0.12 | HTTP client — **pure-Rust TLS** (`rustls-tls-native-roots`, no OpenSSL), honors `HTTP(S)_PROXY` |
+| [reqwest](https://github.com/seanmonstar/reqwest) | 0.12 | HTTP client — **pure-Rust TLS** (`rustls-tls-native-roots`, no OpenSSL), honours `HTTP(S)_PROXY` |
 | [rusqlite](https://github.com/rusqlite/rusqlite) | 0.40 (bundled) | SQLite, amalgamation — zero system deps |
-| [serde](https://serde.rs) / serde_json | 1.x | Serialization everywhere |
-| [rustls](https://github.com/rustls/rustls) | 0.23 | TLS (IMAP/SMTP for email connector, HTTPS) |
-| [async-imap](https://github.com/djc/async-imap) / [lettre](https://lettre.rs) | — | Email connector: IMAP inbox + SMTP send |
+| [serde](https://serde.rs) / serde_json | 1.x | Serialisation everywhere |
+| [rustls](https://github.com/rustls/rustls) | 0.23 (via tokio-rustls 0.26) | TLS (IMAP/SMTP for the email connector, HTTPS) |
+| [lettre](https://lettre.rs) | 0.11 | Email connector: SMTP send (IMAP is handled in the connector module) |
 | [keyring](https://github.com/hwchen/keyring) | 4.x | OS keychain for secret storage (tier 1) |
 | [aes-gcm](https://github.com/RustCrypto/AEADs) | — | AES-256-GCM encrypted secret fallback (tier 2) |
 | [hmac](https://github.com/RustCrypto/MACs) / sha2 | — | Webhook signature verification |
-| [thiserror](https://github.com/dtolnay/thiserror) / anyhow-style | 2.x | Error handling |
+| [thiserror](https://github.com/dtolnay/thiserror) | 2.x | Error handling |
 | [async-trait](https://github.com/dtolnay/async-trait) | 0.1 | Async traits (connectors, channels) |
 
-**Why Rust?** One static binary, no runtime to install, memory-safe concurrency for the agent loops, and SQLite/TLS with no system dependencies — the desktop app installs with zero friction.
+> [!TIP]
+> **Why Rust?** One in-process engine with no runtime to install, memory-safe concurrency for the agent loops, and SQLite/TLS with no system dependencies — the desktop app installs with zero friction.
+
+The workspace also contains `crates/cli/` (command-line entry point), `crates/gateway/`, `crates/perf/` (search, chunker, hasher, text utilities), and `plugins/boom-mcp/` (the MCP plugin host).
 
 ---
 
-## 🖥️ Desktop — `desktop`
+## 🖥️ Desktop — `boom-desktop`
 
-### Shell (Rust)
+### Shell (Rust, `boom-desktop/src-tauri/`)
 
 | Crate | Version | Purpose |
 |-------|---------|---------|
 | [tauri](https://tauri.app) | 2.12 | Native window, system tray, auto-updater |
 | tauri-plugin-updater | 2.x | Signed auto-updates via `latest.json` |
-| tauri-plugin-process / opener / log | 2.x | Process control, open URLs, logging |
+| tauri-plugin-process / opener / log / deep-link | 2.x | Process control, open URLs, logging, deep links |
 
-### UI (TypeScript)
+### UI (TypeScript, `boom-desktop/src/`)
 
 | Package | Version | Purpose |
 |---------|---------|---------|
@@ -46,50 +51,52 @@ Every technology in Boom, component by component. Nothing decorative — each en
 | [TypeScript](https://www.typescriptlang.org) | 5.x | Type safety |
 | [@tauri-apps/api](https://tauri.app) | 2.12 | Frontend ↔ Rust bridge |
 | [vite](https://vite.dev) | 5.x | Dev server & bundler |
-| [tailwindcss](https://tailwindcss.com) | 3.x | Utility styling (+ custom CSS vars) |
+| [tailwindcss](https://tailwindcss.com) | 3.x | Utility styling (+ custom CSS vars in `src/tokens/theme.css`) |
 | [lucide-react](https://lucide.dev) | 0.400 | Icons (monochrome set) |
-| [react-markdown](https://github.com/remarkjs/react-markdown) + remark-gfm | 10.x | Chat markdown rendering |
-| [@xyflow/react](https://reactflow.dev) | 12.x | DAG workflow viewer |
+| [react-markdown](https://github.com/remarkjs/react-markdown) + remark-gfm | 10.x / 4.x | Chat markdown rendering |
 
-**Design language:** monochrome (`#1a1a1a` dark), iMessage-style chat, color reserved for bot avatars, brand logos, and the Boomi owl mascot.
+**Design language:** dark theme on near-black surfaces (`--bg: #000000`, panels `#0e0e0e`, raised surfaces `#1a1a1a`), colour reserved for bot avatars, brand logos, and the Boomi owl mascot. Interface copy ships as nested JSON in `boom-desktop/public/locales/` — **8 languages × 1,865 keys**.
 
 ---
 
-## 📱 Mobile — `boom-mobile/android` (Kotlin)
+## 📱 Mobile — `boom-mobile/`
 
 | Technology | Purpose |
 |------------|---------|
-| [Kotlin](https://kotlinlang.org) 2.0 | Language |
+| PWA (`index.html`, `manifest.json`, `sw.js`) | Installable web client at the root of `boom-mobile/` |
+| [Kotlin](https://kotlinlang.org) 2.0 | Language for the native app in `boom-mobile/android/` |
 | [Jetpack Compose](https://developer.android.com/jetpack/compose) | Declarative UI |
-| [Gradle](https://gradle.org) | Build (`assembleDebug` → APK) |
-
-Native Android UI; backend integration lands in a later milestone.
+| [Gradle](https://gradle.org) | Build (`assembleDebug` → APK; compileSdk 34, JDK 17) |
 
 ---
 
-## 🌉 Zalo Personal Bridge — `channels/zalo-node` (Node)
+## 🌉 Personal Bridges — `channels/` (Node)
 
-| Package | Version | Purpose |
-|---------|---------|---------|
-| `zca-js` | ^2.0.0 | Unofficial Zalo personal API |
-| `qrcode` / `pngjs` / `jsqr` | — | QR login + QR lookup |
-| Node SEA | — | Standalone binary per OS (single executable) |
+| Bridge | Stack | Purpose |
+|--------|-------|---------|
+| `channels/zalo-node` | `zca-js`, Node SEA | Zalo Personal accounts: QR login, send/receive, groups |
+| `channels/facebook-personal` | Node | Facebook personal-account messaging |
+| `channels/whatsapp-node` | Node | WhatsApp messaging |
 
-Ships **bundled in the desktop installer** (Tauri `externalBin`, next to the app executable — the Facebook Personal bridge ships the same way), so end users never download anything extra. The old lazy download from the `zalo-node-bridge-v1` GitHub release remains only as a last-resort fallback (spawn order: bundled → previously downloaded → dev `node server.js` → download). Speaks to the Rust core over `127.0.0.1:17890` (per-boot auth token).
+The Zalo and Facebook Personal bridges ship **bundled in the desktop installer** (Tauri `externalBin`, next to the app executable), so end users never download anything extra.
 
 ---
 
-## 🤖 LLM Providers (7)
+## 🤖 LLM Providers
 
-| Provider | Models (Oct 2026) | Auth |
-|----------|-------------------|------|
-| **OpenAI** | `gpt-5.5`, `gpt-5.4`, `gpt-5.5-mini`, `gpt-4o`, `gpt-4o-mini` | API key |
-| **Anthropic** | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-1` | API key |
-| **Google** | `gemini-3.1-pro`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-2.5-flash` | API key |
-| **xAI** | `grok-4.7`, `grok-4.5`, `grok-4.3`, `grok-4.20`, `grok-build-0.1` | API key |
-| **DeepSeek** | `deepseek-chat`, `deepseek-reasoner` | API key |
-| **Ollama** | `llama3.3`, `qwen3`, `mistral-small3.1`, `gemma3`… | None (local) |
-| **Custom** | any | API key + base URL (OpenAI-compatible) |
+Boom talks to providers through `crates/boom-core/src/providers/`. Model lists are discovered from each provider at runtime, so new models appear without a Boom update.
+
+| Provider | Auth |
+|----------|------|
+| **OpenAI** | API key |
+| **Anthropic** | API key (plus OAuth sign-in flow) |
+| **Google Gemini** | API key (plus OAuth sign-in flow) |
+| **Antigravity** | OAuth sign-in |
+| **Codex** | OAuth sign-in |
+| **xAI** | API key |
+| **DeepSeek** | API key |
+| **Ollama** | None (local) |
+| **Custom** | API key + base URL (OpenAI-compatible) |
 
 ---
 
@@ -120,7 +127,7 @@ Google connectors support **one-click login** via a built-in shared OAuth client
 
 ---
 
-## 📡 Channels (8 + bridge)
+## 📡 Channels (8 + bridges)
 
 | Channel | Inbound | Outbound |
 |---------|---------|----------|
@@ -132,7 +139,7 @@ Google connectors support **one-click login** via a built-in shared OAuth client
 | **Zalo OA** | Webhook | OA API send |
 | **LINE** | Webhook (signature verified) | Push / reply |
 | **Feishu** | — | Send |
-| **Zalo Personal** | Bridge polling (5 s) | Send, @mentions, recall, reactions, groups |
+| **Zalo Personal** | Bridge (bundled) | Send, @mentions, recall, reactions, groups |
 
 ---
 
@@ -140,7 +147,11 @@ Google connectors support **one-click login** via a built-in shared OAuth client
 
 | Tool | Purpose |
 |------|---------|
-| GitHub Actions | CI (`ci.yml`), desktop builds (`desktop.yml`), Android (`mobile.yml`), Zalo bridge (`zalo-bridge.yml`) |
+| GitHub Actions | CI (`ci.yml`), desktop builds (`desktop.yml`), Android (`mobile.yml`), releases (`release.yml`), Zalo bridge (`zalo-bridge.yml`) |
 | `devbox.json` | Reproducible dev env (Node 22, Rust) |
-| `cargo test` | 760+ Rust unit tests |
-| `tsc --noEmit` | TypeScript check for the desktop UI |
+| `cargo test -p boom-core` | Rust test suite for the core |
+| `npm test` + `npm run typecheck` | Desktop UI tests and TypeScript check (run inside `boom-desktop/`) |
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">English home</a> · <a href="../README.md">Documentation index</a> · <a href="../../README.md">Boom README</a></sub></p>

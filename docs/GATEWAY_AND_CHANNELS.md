@@ -1,4 +1,12 @@
-# Boom Gateway: Multi-Channel Ingress & Egress Architecture
+# 🌐 Boom Gateway: Multi-Channel Ingress & Egress Architecture
+
+<img alt="Status: design spec" src="https://img.shields.io/badge/status-design%20spec-7c3aed" />
+
+> [!NOTE]
+> **Design specification.** This document records the design of Boom's multi-channel gateway — platform ingress, event normalisation, and egress delivery. The current implementation lives in the Rust core in `crates/boom-core` (channel adapters in `crates/boom-core/src/server/channels/`); file paths and module names in the body refer to the original design stack. For the current channel documentation see [Channels](channels.md).
+
+
+---
 
 ## 1. Architectural Role
 
@@ -99,3 +107,7 @@ Different channels impose strict API limits (e.g. Telegram: 30 msg/s global, 1 m
 
 ### C. Live Typing Indicator
 While the ReAct loop is iterating or calling external tools, the gateway emits continuous typing/status events to the external channel at 4-second intervals to maintain user engagement.
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

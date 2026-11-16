@@ -1,87 +1,109 @@
-# BUILD.md — Building Boom from source
+# 🔨 Building Boom from Source
 
-Covers three independent build targets. No commit or push is involved; all builds are local.
+How to build each Boom target locally: the desktop app, the standalone core server, and the mobile clients. All builds are local; no commit or push is involved.
+
+<img alt="Area: guides" src="https://img.shields.io/badge/area-guides-2ea44f" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
+
+---
+
+## Targets
 
 | Target | Directory | What it produces |
 |---|---|---|
-| Python backend (API + gateway + CLI) | repo root | `boom` CLI, API `:18080`, gateway `:8788` |
-| Frontend web UI | `apps/web` | static bundle (Vite) |
-| Desktop app | `desktop` | Tauri bundle (backend = pure Rust `crates/boom-core` built in-process; **no Python/PyInstaller sidecar needed**) |
+| Desktop app | `boom-desktop/` | Tauri bundle — the Rust core (`crates/boom-core`) runs in-process; no separate backend install needed |
+| Core server (headless) | `crates/boom-core/` | `boom-core-server` binary (plus the `boom-mcp` binary from the same package) serving the API on `127.0.0.1:18080` |
+| Mobile | `boom-mobile/` | A no-build-step web client (`index.html`) and the Android app sources in `boom-mobile/android/` (Kotlin + Compose) |
+| Docker image | repo root | `boom-core-server` + browser sidecar as one container — see [docker-deploy.md](docker-deploy.md) |
+
+> [!NOTE]
+> There is no Python backend target. The core, the desktop shell, and the gateway crates (`crates/gateway`, `crates/cli`, `crates/perf/*`) are Rust; the workspace members are listed in the root `Cargo.toml`.
 
 ---
 
 ## 1. Prerequisites
 
 ### All targets
-- **Node.js ≥ 20**, npm ≥ 10 (CI uses Node 22; `devbox.json` ships `nodejs_22`)
-- **Python ≥ 3.12** — deps are minimal: `httpx`, `pydantic` (see `pyproject.toml`)
+
+- **Node.js ≥ 20**, npm ≥ 10 (`boom-desktop/package.json` engines; CI uses Node 22)
+- **Rust stable** (via `rustup`)
 - Git
 
+### Easiest setup (recommended)
+
+```bash
+devbox shell        # provides nodejs_22, git, curl, rustup (see devbox.json)
+```
+
 ### Desktop only (Tauri)
-- **Rust stable** with the target triple for your platform:
-  ```bash
-  rustup target add x86_64-unknown-linux-gnu   # Linux
-  rustup target add x86_64-pc-windows-msvc      # Windows
-  rustup target add aarch64-apple-darwin        # macOS (M1+)
-  ```
-- **Linux system deps** (Debian/Ubuntu — same as CI `desktop.yml`):
+
+- **Linux system deps** (Debian/Ubuntu — same as CI):
+
   ```bash
   sudo apt-get update && sudo apt-get install -y \
     libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
   ```
-  Fedora/RHEL: `webkit2gtk4.1-devel`, `libappindicator-gtk3-devel`, `librsvg2-devel`, `patchelf`. Arch: `webkit2gtk-4.1`, `libappindicator-gtk3`, `librsvg`, `patchelf`.
-- **Windows**: MSVC Build Tools (the `x86_64-pc-windows-msvc` target needs them), WebView2 (pre-installed on Win10 1803+/Win11).
-- **macOS**: Xcode Command Line Tools (`xcode-select --install`).
-- Note: `tauri-plugin-updater` requires a `pubkey` in `tauri.conf.json` to verify signed updates; the config currently has an empty `pubkey`, so the auto-update flow is inert until a key is added.
 
-### Easiest setup (recommended)
+  Fedora/RHEL: `webkit2gtk4.1-devel`, `libappindicator-gtk3-devel`, `librsvg2-devel`, `patchelf`. Arch: `webkit2gtk-4.1`, `libappindicator-gtk3`, `librsvg`, `patchelf`.
+- **Windows**: MSVC Build Tools (the `x86_64-pc-windows-msvc` target needs them), WebView2 (pre-installed on Windows 10 1803+/Windows 11).
+- **macOS**: Xcode Command Line Tools (`xcode-select --install`).
+
+> [!TIP]
+> The Tauri updater public key is already set in `boom-desktop/src-tauri/tauri.conf.json` (`plugins.updater.pubkey`), so signed-update verification is wired up; the signing private key lives only in CI secrets.
+
+---
+
+## 2. Build: desktop app
+
 ```bash
-devbox shell        # installs Python 3.12, Node 22, tesseract, deps
-./start.sh all      # starts API + gateway
+cd boom-desktop
+npm ci                            # or: npm install
+npm run build                     # tsc && vite build -> boom-desktop/dist (frontend only)
+npx tauri build                   # full app: frontend + Rust core, produces the installer bundle
+npx tauri dev                     # dev mode (hot reload; devUrl http://localhost:5173)
+```
+
+Bundle output: `boom-desktop/src-tauri/target/release/bundle/` (`.AppImage`, `.deb` on Linux; `.msi`/NSIS `.exe` on Windows; `.dmg` on macOS).
+
+`tauri.conf.json` (`boom-desktop/src-tauri/`): app id `com.theowlops.boom`, product name `Boom`. Keep the version in sync across `boom-desktop/package.json`, `boom-desktop/src-tauri/tauri.conf.json`, and `boom-desktop/src-tauri/Cargo.toml` (all three currently read `0.4.3`). Icons live in `boom-desktop/src-tauri/icons/` — a missing or corrupt icon aborts the bundle step. See [DESKTOP_BUILD.md](DESKTOP_BUILD.md) for the full desktop guide, including release builds and `latest.json`.
+
+Checks:
+
+```bash
+npm test                          # vitest suite
+npm run typecheck                 # tsc --noEmit
 ```
 
 ---
 
-## 2. Build: backend (Python)
+## 3. Build: core server (headless)
 
 ```bash
-pip install -e .                 # or: pip install httpx pydantic
-./start.sh all                   # API :18080 + gateway :8788
-./start.sh status                # check what is running
-./stop.sh                        # stop everything
+cargo build -p boom-core --bins --release    # boom-core-server + boom-mcp
+./target/release/boom-core-server            # serves http://127.0.0.1:18080
+cargo run -p boom-core --bin boom-core-server   # dev run
 ```
 
-`start.sh` puts pid/log files in `/tmp/boom-<repohash>/` (namespaced per checkout so two clones don't clash).
+The port comes from `BOOM_API_PORT` (default `18080`); all state lives under `$BOOM_HOME` (default `~/.boom`), including the API token at `$BOOM_HOME/.api_token`. See [API.md](API.md) for the surface this binary serves.
 
-First-time interactive setup:
-```bash
-boom setup                       # wizard: provider, API key, channels -> ~/.boom/config.json (mode 0600)
-```
-
-## 3. Build: frontend only (web)
+Checks:
 
 ```bash
-cd apps/web
-npm install --no-audit --no-fund
-npm run build                    # tsc && vite build -> apps/web/dist
-npm run dev                      # local dev server
+cargo test -p boom-core
+cargo test --workspace            # what CI runs, with fmt + clippy gates
 ```
 
-No backend required — the web UI can point at any running API (default `http://127.0.0.1:18080`).
+---
 
-## 4. Build: desktop app (Tauri)
+## 4. Build: mobile
+
+The web client in `boom-mobile/` has no build step — serve the folder statically and point it at a running core:
 
 ```bash
-cd boom-desktop
-npm install --no-audit --no-fund
-npm run build                    # tsc && vite build -> boom-desktop/dist (frontend only)
-npx tauri build                  # full app: builds frontend, compiles Rust, produces installer
-# optional: npx tauri dev        # dev mode (uses npm run dev as devUrl, localhost:5173)
+cd boom-mobile
+python3 -m http.server 8080
 ```
 
-Bundle output: `boom-desktop/src-tauri/target/<target>/release/bundle/` (`.AppImage`, `.deb` on Linux; `.msi` on Windows; `.dmg` on macOS).
-
-`tauri.conf.json` (`boom-desktop/src-tauri/`): app id `com.theowlops.boom`, product name `Boom`, version mirrors `boom-desktop/package.json` (currently `0.3.3`). Icons live in `boom-desktop/src-tauri/icons/` — a missing or corrupt icon aborts the bundle step.
+The Android app sources live in `boom-mobile/android/` (Kotlin + Jetpack Compose, `applicationId com.theowlops.boom`, min SDK 26 / target SDK 34). Build them with a locally installed Gradle/Android SDK setup (`assembleDebug`); the tree does not ship a Gradle wrapper script.
 
 ---
 
@@ -89,13 +111,10 @@ Bundle output: `boom-desktop/src-tauri/target/<target>/release/bundle/` (`.AppIm
 
 | Variable | Default | Used by |
 |---|---|---|
-| `BOOM_API_PORT` | `18080` | `start.sh`, Python API |
-| `BOOM_INGRESS_PORT` | `8788` | `start.sh`, gateway |
-| `BOOM_HOME` | `~/.boom` | config, OAuth token cache (`~/.boom/gmail_token.json`) |
-| `PYTHONPATH` | — | must include repo root + `agent/src` (devbox sets this automatically) |
-| `GITHUB_TOKEN` | — | CI only: release asset upload |
+| `BOOM_API_PORT` | `18080` | Core server listen port |
+| `BOOM_HOME` | `~/.boom` | All Boom state: settings, bots, channel state, `.api_token` |
 
-Config file `~/.boom/config.json` takes precedence over env for provider/channel settings (env overrides only where `agent/src/config.py` says so).
+Provider and channel settings live in Boom's own settings storage inside `$BOOM_HOME`, not in environment variables.
 
 ---
 
@@ -104,14 +123,11 @@ Config file `~/.boom/config.json` takes precedence over env for provider/channel
 | Symptom | Cause / fix |
 |---|---|
 | `npx tauri build` fails with GTK/WebKit errors on Linux | Missing system deps — install the `libwebkit2gtk-4.1-dev` etc. list in §1. `cargo` errors mentioning `gdk`/`soup` always mean this. |
-| `npm run build` fails in `desktop` | Run `npm install` first; check Node ≥ 20 (`node -v`). `tsc` errors are real — fix them, don't bypass. |
+| `npm run build` fails in `boom-desktop` | Run `npm ci` first; check Node ≥ 20 (`node -v`). `tsc` errors are real — fix them, don't bypass. |
 | Bundle step fails: icon missing | `boom-desktop/src-tauri/icons/` must contain `32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.icns`, `icon.ico`. |
-| `boom setup` / API won't start | Python < 3.12, or `PYTHONPATH` missing `agent/src`. Use `devbox shell` to eliminate both. |
-| `start.sh` says port in use | Another checkout or stale process. `./start.sh status`, `./stop.sh`, then retry. Pid files are namespaced per repo path in `/tmp/boom-<hash>/`. |
-| Desktop app launches but shows connection error | The desktop frontend talks to the API; if you need the Python backend too, run `./start.sh api` first (Tauri build itself does **not** bundle Python). |
-| `nix flake check` can't run locally | Machine has no nix — expected. Use `devbox shell` instead. `flake.nix` still contains 2 unresolved `fakeHash` values (known). |
-| Windows unsigned MSI warning | Expected unless SignPath secrets are configured in CI. The workflow silently skips signing and still produces a working installer. |
-| Updater reports "no updates" / fails | `tauri.conf.json` updater `pubkey` is empty and the `latest.json` endpoint requires signed assets. Fill `pubkey` + configure signing before relying on in-app updates. |
+| Core server won't start, port in use | Another core (or the desktop app's embedded core) already holds the port. Stop it, or set `BOOM_API_PORT` to a free port. |
+| Desktop app launches but shows connection error | The desktop embeds its own core; a connection error usually means the embedded core failed to bind or start — check the app log and for a stale process holding `18080`. |
+| Windows unsigned MSI warning | Expected unless SignPath secrets are configured in CI. The workflow silently skips signing and still produces a working installer — see [CODE_SIGNING.md](CODE_SIGNING.md). |
 
 ---
 
@@ -120,13 +136,18 @@ Config file `~/.boom/config.json` takes precedence over env for provider/channel
 Releases are produced by `.github/workflows/desktop.yml` (job `build` + `release`).
 
 **Trigger** — either:
-1. Push a tag `desktop-v<X.Y.Z>`: `git tag desktop-v0.4.0 && git push origin desktop-v0.4.0`
-2. Manual: Actions → *Desktop Build* → *Run workflow*, enter version (e.g. `0.4.0`, no `v` prefix)
+
+1. Push a tag `desktop-v<X.Y.Z>`: `git tag desktop-v0.4.3 && git push origin desktop-v0.4.3` — tag pushes build all four targets.
+2. Manual: Actions → *Desktop Build* → *Run workflow*, enter the version (e.g. `0.4.3`, no `v` prefix). The `windows_only` input builds only the Windows leg to save Actions minutes.
 
 **Version bump locations** (keep in sync before tagging):
+
 - `boom-desktop/package.json` → `version`
 - `boom-desktop/src-tauri/tauri.conf.json` → `version`
+- `boom-desktop/src-tauri/Cargo.toml` → `version`
 
-The release job creates/updates GitHub release `v<X.Y.Z>` with `.AppImage` (Linux), `.msi` (Windows, SignPath-signed when secrets are set), 2× `.dmg` (macOS x64 + arm64), plus checksums and `latest.json` for the Tauri updater (attached to the `latest` release). Re-running is idempotent — assets are re-uploaded with `--clobber`.
+The release job creates/updates the GitHub release `v<X.Y.Z>` with the installers plus checksums, and publishes the updater manifest `latest.json` to the floating `desktop-latest` release. Re-running is idempotent — assets are re-uploaded with `--clobber`. The step-by-step release mechanics are in [DESKTOP_BUILD.md](DESKTOP_BUILD.md) §6.
 
-No local commit is needed for a release — tag the already-pushed `main` state.
+---
+
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

@@ -1,8 +1,28 @@
-# Channels — real platform integrations
+# 💬 Channels — real platform integrations
+
+<img alt="Area: channels" src="https://img.shields.io/badge/area-channels-7c3aed" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 Boom connects to chat platforms for real — no fake "connected" states.
 Every credential is verified **live** against the platform API before it is
 stored, and tokens live in `$BOOM_HOME/channels/<id>.json` (mode `0600`).
+
+## Design principles
+
+All channels are implemented in the core (`crates/boom-core/src/server/channels/`,
+routes in `server/routes/channels.rs`) and share one contract:
+
+- **One contract for every platform.** Connect, verify, send, and receive
+  behave the same way across channels, so the desktop UI, the HTTP API, and
+  bot tools all go through the same registry by channel id. Adding a channel
+  means adding one implementation — the dispatcher never changes.
+- **Only what the platform really offers.** Each channel implements the
+  operations its platform actually has and nothing more. Where a platform
+  has no capability, Boom says so honestly instead of faking it — for
+  example Slack has no polling API, so its `/updates` endpoint returns
+  `501` (see below).
+- **Verified before stored.** A credential that the platform rejects is
+  never saved; a channel is only ever shown as connected after a live
+  check against the platform API succeeds.
 
 | Channel | Verify | Send | Receive (ingress) |
 |---|---|---|---|
@@ -255,9 +275,15 @@ webhook subscription:
 
 ## Security notes
 
-- Tokens are never returned by any API, never logged, and never appear
-  in error messages (transport errors degrade to generic text because
-  some platforms put the token in the URL).
+> [!IMPORTANT]
+> Tokens are never returned by any API, never logged, and never appear
+> in error messages (transport errors degrade to generic text because
+> some platforms put the token in the URL).
+
 - Channel files are written atomically with `0600` permissions
   (Unix); the legacy single-file `$BOOM_HOME/channels.json` is still
   read as a fallback and migrated on next connect/disconnect.
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

@@ -1,6 +1,14 @@
-# Boom — System Architecture
+# 🏗️ Boom — System Architecture
 
-A high-level view of the Boom architecture (TheOwlOps/Boom), following one message from entry to exit.
+<img alt="Status: historical" src="https://img.shields.io/badge/status-historical-9e9e9e" />
+
+> [!CAUTION]
+> **Historical record.** This document describes Boom's earlier Python implementation, which has been replaced by the Rust core in `crates/boom-core`. It is kept for the record and does not describe the current system. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
+
+A high-level view of Boom's earlier Python-era architecture, following one message from entry to exit. For the current Rust system, see [Architecture (EN)](en/ARCHITECTURE.md).
+
+
+---
 
 ## Architecture diagram (text)
 
@@ -82,6 +90,9 @@ Beyond the 5 main layers:
 - **DeepSearch/DeepThink**: `agent/src/research/deepsearch.py` (search→fetch→entities→new-query loop, ≤5 hops), `crossref.py` (claim cross-checking), `deepthink.py` (multi-perspective analysis, source reliability) — used via the `research/*` skills and the `research_brief` tool.
 - **Heavy orchestration**: `orchestration/dynamic.py` — spawn/retire agents by context (Coder, Data Scientist, Researcher, Visual Analyst, Financial Modeler, Validator).
 
+
+---
+
 ## Per-layer detail
 
 ### Layer 1 — Channels (entry points)
@@ -108,4 +119,8 @@ Every dangerous tool passes multiple gates: `security/guardrail.py` + `approval.
 
 ---
 
-*Updated 2026-10-16 from `main` (commit `f4ed006`). Tool/skill counts taken by actually running/scanning the code — not estimated.*
+*Updated 2026-10-16 from the main branch. Tool/skill counts taken by actually running/scanning the code — not estimated.*
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

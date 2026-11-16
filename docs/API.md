@@ -1,52 +1,131 @@
-# API Reference — Boom Gateway
+# 🔌 API Reference — Boom Core Server
 
-> This document describes the HTTP API of the **Boom gateway** (module `gateway/api.py`, version `0.1.0`).
-> The server runs by default at `http://127.0.0.1:18080` (change via the `BOOM_API_PORT` env var).
->
-> **Security note (v1):** API v1 has **no auth**. The server only binds `127.0.0.1` (localhost-only),
-> never exposed to the external network. CORS responds only for 2 dev origins:
-> `http://localhost:5173` (Vite) and `http://localhost:1420` (Tauri) — never `*`.
-> Request body limit: **1 MB** (exceeding it → `400`).
+The HTTP API served by Boom's Rust core: the Axum server in `crates/boom-core/src/server/` (route table in `server/mod.rs`, authentication in `server/auth.rs`). This is the API the desktop app, the mobile client, and scripts talk to.
 
-## Endpoint overview
+<img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
-| # | Method | Path | Description |
-|---|--------|------|-------------|
-| 1 | GET | `/api/health` | Server status, version, model, uptime, tool/skill counts |
-| 2 | GET | `/api/logs` | In-memory log buffer (newest first) |
-| 3 | GET | `/api/sessions` | Chat session listing (currently always empty — no listing API yet) |
-| 4 | GET | `/api/channels/status` | Connection status of the 8 channels (Telegram, Discord, Slack, WhatsApp, Line, Feishu, Zalo, Messenger) |
-| 5 | GET | `/api/dag/status` | Node status of the most recent DAG run (currently always `[]`) |
-| 6 | GET | `/api/tools` | List all real tools from the environment |
-| 7 | GET | `/api/skills` | Scan the repo's real `skills/` directory |
-| 8 | POST | `/api/chat` | Send one chat turn to the Brain (supports SSE streaming) |
-| 9 | POST | `/api/tools/run` | Run one tool (via sandbox when available) |
+> [!IMPORTANT]
+> **Token authentication is required.** Every `/api/*` route that is not explicitly exempt (see [Authentication](#authentication)) requires the per-install token — `Authorization: Bearer <token>` or `X-Boom-Token: <token>`. The token is a random 256-bit secret generated once per install and stored at `$BOOM_HOME/.api_token` with file mode `0600`. A loopback bind alone is not authentication, and no `Origin` value bypasses the token check.
 
-The server also handles `OPTIONS` on every path (CORS preflight → `204`).
+---
 
-## Base URL
+## Base URL and binding
 
 ```text
 http://127.0.0.1:18080
 ```
 
+| Setting | Value |
+|---|---|
+| Bind address | `127.0.0.1` only — never exposed to the external network by the server itself |
+| Port | `BOOM_API_PORT` environment variable, default `18080` (`server::resolve_port`) |
+| Implementation | Axum server in `crates/boom-core/src/server/`; binary `boom-core-server`, also embedded in-process by the desktop app |
+| Request body cap | 12 MiB global cap (`MAX_BODY_BYTES`); JSON bodies must be a JSON object |
+| Content-Type | JSON endpoints require `Content-Type: application/json`; a non-JSON content type, or a non-empty body with no content type, is rejected with `415` |
+
+```mermaid
+flowchart LR
+    A["Client<br/>(desktop, mobile, script)"] -->|"Authorization: Bearer token"| B{"Auth gate<br/>server/auth.rs"}
+    B -->|"exempt route"| C["Handler"]
+    B -->|"valid token"| C
+    B -->|"missing / invalid token"| D["401 unauthorized"]
+    C --> E["AppState<br/>bots · tools · channels"]
+```
+
+---
+
+## Authentication
+
+Send the token on every non-exempt request, in either header form:
+
+```bash
+curl http://127.0.0.1:18080/api/tools \
+  -H "Authorization: Bearer $(cat "$BOOM_HOME/.api_token")"
+# or:
+curl http://127.0.0.1:18080/api/tools \
+  -H "X-Boom-Token: $(cat "$BOOM_HOME/.api_token")"
+```
+
+Rules, as implemented in `server/auth.rs`:
+
+- The token is compared in constant time. An empty configured token authorizes nothing — the gate fails closed.
+- Two owner `GET` routes consumed by browser primitives that cannot set headers also accept the token as a `?token=` query parameter, and only those two: `GET /api/browser/view` (an `EventSource`) and `GET /api/pages/{slug}` (a sandboxed iframe). Every other route ignores query-string tokens.
+- Trusted origins (`tauri://`, `http://tauri.localhost`, `https://tauri.localhost`, `http://localhost`, `http://127.0.0.1`) matter only for CORS — never for authentication.
+- `OPTIONS` preflight requests are answered by the CORS layer before authentication.
+
+### Auth-exempt routes (no token required)
+
+| Route shape | Why it is exempt |
+|---|---|
+| `GET /api/health`, `GET /api/version` | Liveness and version probes, so a shell can detect a running backend |
+| `GET /api/connectors/{id}/oauth/callback`, `GET /api/channels/{id}/oauth/callback` | The provider redirects the user's browser here; the browser cannot send a custom header |
+| `GET /api/oauth/{provider}/callback`, `GET /api/mcp/oauth/callback`, `GET /api/providers/antigravity/callback` | Provider OAuth callbacks (callback state is validated in the handler) |
+| `GET`/`POST /api/channels/{id}/webhook` | Platform webhook ingress, verified by signature in the handler |
+| `POST /api/routines/webhook/{token}` | The per-job secret in the path is the credential (hashed, constant-time compared in the handler) |
+
+> [!WARNING]
+> Anyone holding the token controls the bots on that install. Treat `$BOOM_HOME/.api_token` like a password: keep the `0600` mode, and do not paste it into issues, logs, or chat.
+
+---
+
+## Endpoint overview
+
+The routes below are the stable core surface. The full route table lives in `crates/boom-core/src/server/mod.rs` — that file is the source of truth, and this document follows it.
+
+| # | Method | Path | Description |
+|---|---|---|---|
+| 1 | GET | `/api/health` | Server status, version, model, uptime, tool/skill counts |
+| 2 | GET | `/api/version` | Core version and data directory |
+| 3 | GET | `/api/logs` | In-memory log buffer |
+| 4 | GET | `/api/activity` | Recent activity derived from the log buffer |
+| 5 | GET | `/api/sessions` | Persisted chat sessions |
+| 6 | GET | `/api/channels/status` | Connection status of the known channels |
+| 7 | GET | `/api/dag/status` | Node status of the most recent DAG run |
+| 8 | GET | `/api/tools` | List the registered tools |
+| 9 | GET | `/api/skills` | List installed skills |
+| 10 | POST | `/api/chat` | Send one chat turn (JSON or SSE streaming) |
+| 11 | POST | `/api/tools/run` | Run one tool |
+
+### Route families
+
+Beyond the core surface, the same router serves these families (paths verified against `server/mod.rs`):
+
+| Family | Representative paths |
+|---|---|
+| Bots | `GET`/`POST /api/bots`, `GET`/`PUT`/`DELETE /api/bots/{id}`, `POST /api/bots/{id}/message`, `/api/bots/{id}/memory`, `/api/bots/{id}/lessons`, `/api/bots/{id}/goal`, `/api/bots/{id}/crons`, `/api/bots/{id}/custom-skills`, `/api/bots/{id}/primary` |
+| Bot groups and DMs | `/api/bot-groups`, `/api/bot-groups/{id}/message`, `/api/bot-groups/{id}/dms`, `/api/bot-dms`, `/api/groups`, `/api/groups/mute`, `/api/groups/policy` |
+| Turns | `POST /api/turns/cancel`, `GET /api/turns/status` |
+| Sessions and plans | `GET /api/sessions/{id}/messages`, `POST /api/sessions/{id}/compact`, `GET /api/plans/{session_id}` |
+| Providers and usage | `/api/providers`, `/api/providers/config`, `/api/providers/test`, `/api/providers/{provider}/models`, `/api/usage/summary`, `/api/usage/bot`, `/api/usage/plan`, `/api/combos` |
+| Skills | `/api/skills/marketplace`, `/api/skills/install`, `/api/skills/install-pack`, `/api/skills/registry`, `/api/skills/staging`, `/api/skills/{name}/readme` |
+| Knowledge and pages | `/api/knowledge`, `/api/knowledge/ingest`, `DELETE /api/knowledge/{id}`, `/api/pages`, `GET`/`DELETE /api/pages/{slug}` |
+| Channels | `/api/channels`, `/api/channels/{id}/connect`, `/api/channels/{id}/disconnect`, `/api/channels/{id}/test`, `/api/channels/{id}/binding`, `/api/channels/login-flows` |
+| MCP | `/api/mcp/servers`, `/api/mcp/catalog`, `/api/mcp/install`, `/api/mcp/validate`, `/api/mcp/oauth/url`, `/api/mcp/boom-server` |
+| Connectors and OAuth | `/api/connectors`, `/api/connectors/{id}/connect`, `/api/connectors/{id}/token`, `/api/connectors/{id}/oauth/url`, `/api/oauth/{provider}/status` |
+| Marketplace | `GET /api/marketplace`, `/api/marketplace/install`, `/api/marketplace/installed`, `/api/marketplace/uninstall`, `/api/bot-templates` |
+| Approvals and tickets | `/api/approvals`, `/api/approvals/decide`, `/api/approvals/auto-review`, `/api/tickets`, `/api/tickets/{id}/requeue`, `/api/tasks`, `/api/admission/decisions` |
+| Browser and speech | `/api/browser/view`, `/api/browser/control`, `/api/browser/status`, `/api/browser/logins`, `/api/speech/status`, `/api/speech/transcribe`, `/api/speech/speak` |
+| SSH | `/api/ssh/hosts`, `/api/ssh/hosts/{id}/test`, `/api/ssh/hosts/{id}/trust-key`, `/api/ssh/import-config` |
+| Settings and misc | `/api/settings/attention`, `/api/settings/initiative`, `/api/settings/messaging-between-bots`, `/api/sidebar/order`, `/api/updates/check`, `/api/proxy/stats`, `/api/proxy/logs` |
+
 ---
 
 ## 1. GET /api/health — Server status
 
-Returns basic status. `tools_count`/`skills_count` are counted **for real** from
-the environment and the repo's `skills/` directory.
+Auth-exempt. `tools_count` and `skills_count` are counted live from the running registry and the skills directory.
 
 **Response 200** — `application/json`:
 
 | Field | Type | Description |
-|-------|------|-------------|
+|---|---|---|
 | `status` | string | Always `"ok"` |
-| `version` | string | API version, e.g. `"0.1.0"` |
-| `model` | string | LLM model name, or `"unconfigured"` when the backend isn't configured |
+| `version` | string | Core crate version (`CARGO_PKG_VERSION` of `boom-core`) |
+| `configured` | boolean | Whether a harness model is configured |
+| `model` | string | Model name, or `"unconfigured"` when no provider is configured |
 | `uptime_sec` | integer | Seconds since server start |
-| `tools_count` | integer | Real tool count loaded from `agent/src/environment.py` |
-| `skills_count` | integer | Number of subdirectories in `skills/` |
+| `tools_count` | integer | Number of tools in the live registry |
+| `skills_count` | integer | Number of skill directories under the skills directory |
+| `instance_id` | string | Random per-boot identity the desktop uses to verify port adoption |
 
 **Example:**
 
@@ -58,210 +137,183 @@ curl http://127.0.0.1:18080/api/health
 {
   "status": "ok",
   "version": "0.1.0",
-  "model": "gpt-4o",
+  "configured": true,
+  "model": "…",
   "uptime_sec": 3600,
-  "tools_count": 139,
-  "skills_count": 5
+  "tools_count": 150,
+  "skills_count": 61,
+  "instance_id": "…"
 }
+```
+
+> [!NOTE]
+> The counts above are illustrative: `tools_count` reflects the live `ToolRegistry` (150 built-in tools at the time of writing — see [TOOLS.md](TOOLS.md)) and `skills_count` counts directories, so both move as the install changes.
+
+---
+
+## 2. GET /api/version — Version and data directory
+
+Auth-exempt.
+
+**Response 200:**
+
+| Field | Type | Description |
+|---|---|---|
+| `version` | string | Core crate version |
+| `data_dir` | string | Data directory (`$BOOM_HOME`, default `~/.boom`) — shown in Settings → About |
+
+```bash
+curl http://127.0.0.1:18080/api/version
 ```
 
 ---
 
-## 2. GET /api/logs — Log buffer
+## 3. GET /api/logs — Log buffer
 
-Reads the in-memory log buffer (up to the newest 200 entries). Each entry has `ts` (ISO-8601)
-and `msg` (truncated at 500 characters).
+Reads the in-memory log ring buffer (newest last in storage; the handler returns the requested window ending at the newest entry). The buffer keeps the newest 200 entries (`LOG_MAX`); each entry has `ts` (ISO-8601) and `msg` (truncated at 500 characters).
 
 **Query params:**
 
 | Param | Type | Default | Description |
-|-------|------|---------|-------------|
+|---|---|---|---|
 | `limit` | integer | 50 | Number of log lines, clamped to 1–200 |
+| `offset` | integer | 0 | Entries to skip from the newest end |
 
 **Response 200:**
 
 | Field | Type | Description |
-|-------|------|-------------|
-| `logs` | array | Array of entries, each `{"ts": string, "msg": string}` |
+|---|---|---|
+| `logs` | array | Entries, each `{"ts": string, "msg": string}` |
+| `total` | integer | Total entries currently buffered |
+| `limit` / `offset` | integer | The effective window applied |
 
 **Example:**
 
 ```bash
-curl "http://127.0.0.1:18080/api/logs?limit=10"
-```
-
-```json
-{
-  "logs": [
-    {"ts": "2026-10-16T02:10:00", "msg": "tool_run: web_search ok"},
-    {"ts": "2026-10-16T02:09:41", "msg": "tool_run: web_search error: timeout"}
-  ]
-}
+curl "http://127.0.0.1:18080/api/logs?limit=10" \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 ---
 
-## 3. GET /api/sessions — Session listing
+## 4. GET /api/sessions — Session listing
 
-> **Note:** `ReActLoop` only has `load_session()`, no listing API, so this endpoint
-> honestly returns `[]` — it doesn't invent sessions.
+Returns the persisted sessions from storage — this is a real listing, not a placeholder.
 
 **Response 200:**
 
 ```json
-{ "sessions": [] }
+{ "sessions": [ "…" ], "count": 1 }
 ```
 
-**Example:**
-
-```bash
-curl http://127.0.0.1:18080/api/sessions
-```
+Related routes: `GET /api/sessions/{id}/messages` returns one session's persisted history (oldest first), and `GET /api/sessions/{id}/last-turn` and `POST /api/sessions/{id}/compact` operate on the same session.
 
 ---
 
-## 4. GET /api/channels/status — Channel status
+## 5. GET /api/channels/status — Channel status
 
-Checks send capability of the **8 fixed channels** (contract): `telegram`, `discord`,
-`slack`, `whatsapp`, `line`, `feishu`, `zalo`, `messenger`.
-The `connected` state is asked directly from the daemon (`daemon.can_deliver(name)`).
+Reports the known channel list — `telegram`, `discord`, `slack`, `whatsapp`, `line`, `feishu`, `zalo`, `messenger` (`KNOWN_CHANNELS` in `server/state.rs`) — with live connection state from the channel registry.
 
 **Response 200:**
 
 | Field | Type | Description |
-|-------|------|-------------|
+|---|---|---|
 | `channels` | array | Each item: `{"name": string, "connected": boolean, "detail": string \| null}` |
 
-`detail` is a hint about the missing credential (e.g. `"TELEGRAM_BOT_TOKEN not set"`),
-`"gateway daemon not wired"` when the daemon isn't connected, or `null` when connected.
+`detail` is a hint about the missing credential (for example `"TELEGRAM_BOT_TOKEN not set"`), or `null` when connected.
 
 **Example:**
 
 ```bash
-curl http://127.0.0.1:18080/api/channels/status
+curl http://127.0.0.1:18080/api/channels/status \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 ```json
 {
   "channels": [
     {"name": "telegram", "connected": true, "detail": null},
-    {"name": "discord", "connected": false, "detail": "discord token not given to the gateway daemon"},
-    {"name": "slack", "connected": false, "detail": "BOOM_SLACK_BOT_TOKEN not set"},
-    {"name": "whatsapp", "connected": false, "detail": "BOOM_WHATSAPP_TOKEN not set"},
-    {"name": "line", "connected": false, "detail": "BOOM_LINE_CHANNEL_TOKEN not set"},
-    {"name": "feishu", "connected": false, "detail": "BOOM_FEISHU_APP_ID / BOOM_FEISHU_APP_SECRET not set"},
-    {"name": "zalo", "connected": false, "detail": "BOOM_ZALO_OA_ACCESS_TOKEN not set"},
-    {"name": "messenger", "connected": false, "detail": "BOOM_MESSENGER_PAGE_TOKEN not set"}
+    {"name": "discord", "connected": false, "detail": "discord token not given to the gateway daemon"}
   ]
 }
 ```
 
+> [!TIP]
+> `GET /api/channels` returns the fuller channel records; `/api/channels/status` is the compact status view kept for the status surfaces.
+
 ---
 
-## 5. GET /api/dag/status — DAG status
-
-> **Note:** the Brain doesn't currently persist the last run's state, so this endpoint returns
-> `{"nodes": []}`. If a future Brain exposes `last_result` (nodes + node statuses),
-> the server will return the true contract shape instead of inventing data.
+## 6. GET /api/dag/status — DAG status
 
 **Response 200:**
 
 | Field | Type | Description |
-|-------|------|-------------|
+|---|---|---|
 | `nodes` | array | Each item: `{"id": string, "name": string, "status": string, "dependencies": string[]}` |
 
-`status` can be: `completed`, `idle`, or whatever the Brain reports.
-
-**Example:**
-
-```bash
-curl http://127.0.0.1:18080/api/dag/status
-```
-
-```json
-{ "nodes": [] }
-```
+When the harness records no last-run state, the endpoint honestly returns `{"nodes": []}` rather than inventing data.
 
 ---
 
-## 6. GET /api/tools — List tools
+## 7. GET /api/tools — List tools
 
-Lists the **real tools** built from `agent/src/environment.py` (each with `name`,
-`description`, `group`).
+Lists the tools in the live registry (built-ins plus any MCP tools currently cached).
 
 **Response 200:**
 
 | Field | Type | Description |
-|-------|------|-------------|
-| `tools` | array | Each item: `{"name": string, "description": string, "group": string}` |
+|---|---|---|
+| `tools` | array | Each item: `{"name": string, "description": string, "group": string}` — `group` is the toolset name, or `"other"` when unset |
 | `count` | integer | Number of tools |
 
-**Example:**
-
 ```bash
-curl http://127.0.0.1:18080/api/tools
+curl http://127.0.0.1:18080/api/tools \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
-```json
-{
-  "tools": [
-    {"name": "web_search", "description": "Search the web", "group": "web"},
-    {"name": "gmail_search", "description": "Search Gmail", "group": "gmail"}
-  ],
-  "count": 139
-}
-```
+See [TOOLS.md](TOOLS.md) for how the registry is organised.
 
 ---
 
-## 7. GET /api/skills — List skills
+## 8. GET /api/skills — List skills
 
-Scans the repo's **real** `skills/` directory (sorted by directory name). `description`
-comes from the first text line of `SKILL.md` (truncated at 200 characters), empty if the file is missing.
+Lists installed skills, merged across the shipped `skills/` directory and `$BOOM_HOME/skills` (user installs win on name conflicts), read fresh on every call.
 
 **Response 200:**
 
 | Field | Type | Description |
-|-------|------|-------------|
-| `skills` | array | Each item: `{"name": string, "description": string}` |
+|---|---|---|
+| `skills` | array | Each item: `{"name": string, "description": string, "version": string, "author": string, "category": string \| null, "path": string}` — `category` is the folder name for a nested skill and `null` for a flat one |
 | `count` | integer | Number of skills |
 
-**Example:**
-
 ```bash
-curl http://127.0.0.1:18080/api/skills
+curl http://127.0.0.1:18080/api/skills \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
-```json
-{
-  "skills": [
-    {"name": "rea", "description": "Reverse-engineer-anything skill bundle"}
-  ],
-  "count": 5
-}
-```
+See [SKILLS.md](SKILLS.md) for the shipped catalog.
 
 ---
 
-## 8. POST /api/chat — Send a chat turn
+## 9. POST /api/chat — Send a chat turn
 
-Runs **one chat turn** through the Brain. Turns are serialized with a lock:
-if another turn is running, the request returns `429 "agent busy"`.
+Runs one chat turn. Turns are locked **per session**: a second turn for the same session while one is running returns `429 "agent busy"`; other sessions proceed in parallel.
 
 **Request body** — `application/json`:
 
 | Field | Type | Required | Description |
-|-------|------|----------|-------------|
+|---|---|---|---|
 | `prompt` | string | **required** | The question/command content |
 | `strategy` | string | optional | One of: `auto`, `react`, `dag`, `mass`. Default: `"auto"` |
-| `session_id` | string | optional | Session ID. If empty/missing, the server generates `"session_<unix_ts>"` |
+| `session_id` | string | optional | Session ID. If empty/missing, the server generates one |
+| `bot_id` | string | optional | Bot to run the turn as; a plain client session ID combined with a `bot_id` is scoped per bot, so two bots never share one history |
 
 **Response 200 (plain JSON)** — `application/json`:
 
 | Field | Type | Description |
-|-------|------|-------------|
+|---|---|---|
 | `reply` | string | The agent's answer |
-| `session_id` | string | The session ID used (pass back for the next turn) |
+| `session_id` | string | The canonical session ID used (pass back for the next turn) |
 | `strategy` | string | The strategy actually used |
 | `errors` | object | Per-node secondary errors (usually `{}`) |
 
@@ -270,40 +322,30 @@ if another turn is running, the request returns `429 "agent busy"`.
 ```bash
 curl -X POST http://127.0.0.1:18080/api/chat \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
   -d '{"prompt": "Find the latest AI news", "strategy": "react", "session_id": "demo-1"}'
 ```
 
-```json
-{
-  "reply": "Here are the search results...",
-  "session_id": "demo-1",
-  "strategy": "react",
-  "errors": {}
-}
-```
+### SSE streaming
 
-### 8b. POST /api/chat — SSE streaming
-
-If the request has the header `Accept: text/event-stream`, the server responds with
-`Content-Type: text/event-stream` and these SSE events:
+If the request has the header `Accept: text/event-stream`, the server responds with `Content-Type: text/event-stream` and these SSE events:
 
 | Event | Payload | Description |
-|-------|---------|-------------|
+|---|---|---|
 | `status` | `{"phase": "thinking"}` | Sent immediately when processing starts |
-| `message` | `{"text": "..."}` | The full reply (v1 doesn't stream real tokens — the client animates it) |
-| `done` | `{"session_id": "...", "strategy": "..."}` | End of stream |
+| `message` | `{"text": "..."}` | The full reply |
+| `done` | `{"session_id": "...", "strategy": "...", "errors": {}}` | End of stream |
 | `error` | `{"error": "chat turn failed"}` | When the turn fails |
-
-**Example:**
 
 ```bash
 curl -N -X POST http://127.0.0.1:18080/api/chat \
   -H "Content-Type: application/json" \
   -H "Accept: text/event-stream" \
+  -H "Authorization: Bearer $TOKEN" \
   -d '{"prompt": "Hello"}'
 ```
 
-```
+```text
 event: status
 data: {"phase": "thinking"}
 
@@ -311,28 +353,26 @@ event: message
 data: {"text": "Hello there!"}
 
 event: done
-data: {"session_id": "session_1729041000", "strategy": "react"}
+data: {"session_id": "session_1729041000", "strategy": "react", "errors": {}}
 ```
 
 ---
 
-## 9. POST /api/tools/run — Run one tool
+## 10. POST /api/tools/run — Run one tool
 
-Runs one tool from the environment. If `agent/src/security/toolsandbox.py`
-exists, it runs via `SandboxedToolRunner` (recorded as `user="api"`);
-otherwise `func(**args)` is called directly.
+Runs one tool from the registry. The call goes through the same permission-broker evaluation a bot turn gets, with the filesystem/shell root pinned to a dedicated sandbox workspace for this route (`$BOOM_HOME/bots/api_tools_run/machine/workspace`), so a trial run cannot read the core stores.
 
 **Request body** — `application/json`:
 
 | Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `tool` | string | **required** | Tool name (must exist in the environment) |
-| `args` | object | optional | Arguments passed to the tool. Default: `{}` |
+|---|---|---|---|
+| `tool` | string | **required** | Tool name (must exist in the registry). The alias `name` is also accepted |
+| `args` | object | optional | Arguments passed to the tool. Default: `{}`. The aliases `arguments`, `input`, and `parameters` are also accepted |
 
-**Response 200** — always HTTP 200, distinguished by `ok`:
+**Response 200** — always HTTP 200 for a completed dispatch, distinguished by `ok`:
 
 | Field | Type | Description |
-|-------|------|-------------|
+|---|---|---|
 | `ok` | boolean | `true` when the run finished without an exception |
 | `result` | string | The result (stringified, truncated at 2000 characters) — only when `ok: true` |
 | `error` | string | Error message (truncated at 500 characters) — only when `ok: false` |
@@ -342,44 +382,36 @@ otherwise `func(**args)` is called directly.
 ```bash
 curl -X POST http://127.0.0.1:18080/api/tools/run \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
   -d '{"tool": "web_search", "args": {"query": "Boom AI"}}'
 ```
 
-```json
-{
-  "ok": true,
-  "result": "[{...search results...}]"
-}
-```
-
-Runtime error (HTTP 200, `ok: false`):
-
-```json
-{
-  "ok": false,
-  "error": "connection timeout"
-}
-```
+A tool disabled via the Marketplace is refused before it runs: `403 "tool is disabled: <name>"`.
 
 ---
 
 ## Common error codes
 
-All errors return JSON of shape `{"error": "<message>"}`, **never** HTML:
+All errors return JSON of shape `{"error": "<message>"}`, never HTML:
 
 | HTTP | When | Example message |
-|------|------|-----------------|
-| 400 | Invalid request body | `"invalid Content-Length"`, `"request body too large"` (over 1MB), `"request body is not valid JSON"`, `"request body must be a JSON object"`, `"prompt is required"`, `"strategy must be one of: auto, react, dag, mass"`, `"tool is required"`, `"args must be an object"` |
+|---|---|---|
+| 400 | Invalid request body | `"request body too large"`, `"request body is not valid JSON"`, `"request body must be a JSON object"`, `"prompt is required"`, `"strategy must be one of: auto, react, dag, mass"`, `"tool is required"`, `"args must be an object"` |
+| 401 | Missing or invalid API token on a non-exempt route | `"unauthorized"` |
+| 403 | Tool disabled via the Marketplace | `"tool is disabled: <name>"` |
 | 404 | Path doesn't exist, or tool doesn't exist | `"not found"`, `"tool not found: <name>"` |
-| 429 | The agent is busy (another turn hasn't finished) | `"agent busy"` |
+| 415 | Non-JSON content type on a JSON endpoint | `"unsupported media type: Content-Type must be application/json"` |
+| 429 | The same session already has a turn running | `"agent busy"` |
 | 500 | Internal processing error | `"failed to load session"`, `"chat turn failed"` |
-| 503 | Brain not configured (backend degraded) | `"agent brain not configured"` |
+| 503 | No LLM provider configured yet | `"no LLM provider configured"` |
 
 ---
 
 ## CORS
 
-- `OPTIONS` on every path → `204` with `Access-Control-Allow-Methods: GET, POST, OPTIONS`,
-  `Access-Control-Allow-Headers: Content-Type, Accept`, `Access-Control-Max-Age: 600`.
-- The `Access-Control-Allow-Origin` header is only set when the request `Origin` is one of
-  `http://localhost:5173` or `http://localhost:1420` (with `Vary: Origin`).
+- CORS is an allowlist, not a wildcard: `Access-Control-Allow-Origin` is set only when the request `Origin` is a trusted origin (the desktop shell origins `tauri://`, `http://tauri.localhost`, `https://tauri.localhost`, or a local dev origin on `http://localhost` / `http://127.0.0.1`).
+- Trusted origins affect CORS only. They never bypass token authentication.
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

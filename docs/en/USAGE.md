@@ -1,12 +1,18 @@
-# 🚀 Boom Usage Guide (English)
+# 🚀 Boom Usage Guide
 
 > 🌐 [Tiếng Việt](../vi/USAGE.md) · **English** · [中文](../zh/USAGE.md)
+
+Day-to-day Boom: chatting with bots, managing the roster, running groups, and connecting services and channels — for anyone who has Boom installed and wants to get work out of it.
+
+<img alt="Area: guides" src="https://img.shields.io/badge/area-guides-2ea44f" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
+
+---
 
 ## 💬 Chatting
 
 1. Pick a bot in the left sidebar (or create one with **+**)
-2. Type in the composer — the ⚡ pill shows your active **provider + model**; click it to switch without opening Settings
-3. While the bot thinks, you'll see playful status lines (*"Để em nghĩ chút…"*, *"Đang lục tung dữ liệu…"*)
+2. Type in the composer — the model pill at the right of the chat header shows your active **provider + model**; click it to switch between configured models without opening Settings
+3. While the bot works, a single status line under the conversation shows what it is doing; the full answer lands when the turn completes
 
 ### Keyboard shortcuts
 
@@ -23,48 +29,63 @@
 | Where | What you can do |
 |-------|-----------------|
 | **Sidebar** | `+` → New chat / Create bot / Create bot group · double-click to rename · hover ✕ to delete |
-| **Right panel** | Click a bot → edit name, description, system prompt **inline** (✎ → ✓) |
-| **Settings** | Removed — bots live entirely in sidebar + panel now |
+| **Bot panel** | Click a bot → edit name and system prompt **inline**, set or clear the roster's **Primary Bot**, review per-bot activity and usage |
+| **Connections dialog** | Open from the pill at the foot of the sidebar to manage connectors, channels, MCP servers, and SSH hosts in one place |
+
+> [!TIP]
+> Designate a **Primary Bot** when you want one front door for the whole roster: you talk to the primary, and it routes work to the right teammate over DM.
+
+---
 
 ## 👥 Bot groups
 
 1. Sidebar **+** → **Create bot group**
-2. Add 2–6 bots, set a **👑 Chief-of-Staff**
-3. Chat — the chief delegates, bots hand off with `[HANDOFF:@name]`
+2. Add 2–6 bots and name a group lead
+3. Chat — the lead coordinates, and bots hand off work with `[HANDOFF:@name]`
 4. Shared files appear in `$BOOM_HOME/workspace/`
+5. Bots can also message each other directly (DM) outside the group — daily caps and a kill switch keep it bounded
 
 ---
 
 ## 🔌 Connecting services
 
-**Settings → Tools** — every connector is a friendly card (no scary snake_case names):
+Open the **Connections dialog** from the pill at the foot of the sidebar — every connector is a friendly card:
 
 - **Google** (Gmail/Calendar/Drive/Fit): blue one-click button → done
-- **Email**: enter address + App Password → real IMAP login verifies before saving
+- **Email**: enter address + App Password → a real IMAP login verifies before saving
 - **GitHub / Spotify / Stripe…**: OAuth or API key per the card's instructions
 
-A gray dot means *not connected* — its tools refuse to run until you connect.
+> [!NOTE]
+> A grey dot means *not connected* — its tools refuse to run until you connect, and they say so instead of failing silently.
+
+---
 
 ## 📡 Connecting channels
 
-**Settings → Tools → Channels section** (or the channel cards):
+Channels live in the same Connections dialog:
 
 | Channel | What you need |
 |---------|---------------|
 | Telegram | Bot token from [@BotFather](https://t.me/BotFather) |
 | Discord | Bot token + enable Message Content Intent |
 | Messenger | Facebook App + Page (OAuth built in) |
-| Zalo Personal | Scan QR in the bridge panel |
+| Zalo Personal | Scan the QR code in the bridge panel |
 
 ---
 
-## ⏰ Scheduled tasks (cron)
+## ⏰ Routines
 
-Ask the bot: *"Remind me every weekday at 9am to check email"* — or create jobs programmatically. Jobs can **deliver results to a channel** (`deliver_to`).
+Ask the bot: *"Remind me every weekday at 9am to check email"* — routines can run on a schedule or on events (a channel message, a webhook, a file or web change), and jobs can **deliver results to a channel** (`deliver_to`).
+
+---
 
 ## 🎯 Pro tips
 
-- **Switch models mid-chat** with the composer pill — compare GPT-5.5 vs Claude without losing context
-- **Per-bot memory** is automatic — each bot remembers its own conversations
+- **Switch models mid-chat** with the header model pill — change provider/model without losing the conversation
+- **Per-bot memory** is automatic — each bot remembers its own conversations, and only its own
 - **Dark/light mode** in Settings → Appearance; the UI follows your OS by default
 - **Check for updates** in Settings → About (signed auto-updater)
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">English home</a> · <a href="../README.md">Documentation index</a> · <a href="../../README.md">Boom README</a></sub></p>

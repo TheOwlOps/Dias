@@ -1,4 +1,12 @@
-# Boom Agent: System Architecture & Execution Lifecycle Specification
+# 📐 Boom Agent: System Architecture & Execution Lifecycle Specification
+
+<img alt="Status: design spec" src="https://img.shields.io/badge/status-design%20spec-7c3aed" />
+
+> [!NOTE]
+> **Design specification.** This document records the design of Boom's system architecture and turn execution lifecycle — the reasoning loop, context construction, and tool execution cycle. The current implementation lives in the Rust core in `crates/boom-core` (the agent harness in `crates/boom-core/src/harness/`); file paths and module names in the body refer to the original design stack. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
+
+
+---
 
 ## 1. Executive Summary
 
@@ -118,3 +126,7 @@ Full tool documentation and skill instructions are not dumped into the system pr
   - Files modified, commands executed, and verified results.
   - Pending action items.
 - Summarized turns are archived to the SQLite timeline and pruned from the active prompt array.
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

@@ -1,105 +1,78 @@
-# Boom Desktop (`desktop`)
+# 🖥️ Boom Desktop (`boom-desktop`)
 
-Grokbot-style clean chat UI for the Boom agent as a **native desktop app**
-(Tauri + React): sidebar sessions, chat with typewriter reveal, right
-inspector panel (DAG graph + channel status), settings drawer (theme /
-font size / backend health). Dark-first design tokens.
+<img alt="Area: desktop" src="https://img.shields.io/badge/area-desktop-24c8db" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
-Spec sources: `~/workspace/boom-mods/webui/DESIGN_CONTRACT.md` (design) and
-`~/workspace/boom-mods/webui/API_CONTRACT.md` (backend contract).
+The native desktop app for Boom: a Tauri 2 shell with a React +
+TypeScript UI, and the Boom core (`crates/boom-core`) running
+**in-process** — the agent engine, tools, providers, and the local HTTP
+API all live in the same process as the window. There is no separate
+backend to start and no Python sidecar.
 
 ## Run it
 
-Two processes — the Python gateway API and the Tauri desktop app.
-
-**1. Backend** — from the repo root:
-
-```bash
-python -m gateway.api
-# listens on http://127.0.0.1:18080 (override with BOOM_API_PORT)
-```
-
-No auth in v1 — the server binds to `127.0.0.1` only (localhost).
-CORS allows `http://localhost:1420` (Tauri) and `http://localhost:5173`
-(the Vite dev server that `tauri dev` runs underneath) — never `*`.
-
-**2. Desktop app** — from `desktop`:
+Requirements: Rust (stable), Node.js 20+, and your platform's Tauri
+prerequisites — see [docs/BUILD.md](../docs/BUILD.md) and
+[docs/DESKTOP_BUILD.md](../docs/DESKTOP_BUILD.md).
 
 ```bash
-npm install
-npm run tauri dev     # Tauri window with hot reload
+cd boom-desktop
+npm ci
+npm run tauri dev     # development window with hot reload
+npm run tauri build   # production bundle (src-tauri/target/release/bundle/)
 ```
 
-The app talks to the gateway at `VITE_API_BASE` (default
-`http://localhost:18080`):
+On boot the app starts the core's API server on `127.0.0.1:18080`
+(override with `BOOM_API_PORT`). The API requires the per-install token
+stored at `$BOOM_HOME/.api_token`; the desktop shell attaches it to
+every call automatically. Other clients must present it themselves
+(`Authorization: Bearer <token>`).
+
+## Tests
 
 ```bash
-VITE_API_BASE=http://127.0.0.1:18080 npm run tauri dev
+npm test              # vitest suite
+npm run typecheck     # tsc --noEmit
 ```
 
-Production build (native installers):
+The core has its own suite: `cargo test -p boom-core` from the repo root.
 
-```bash
-npm run tauri build   # bundles land in src-tauri/target/release/bundle/
-```
-
-See `../../docs/DESKTOP_BUILD.md` for system requirements, the Python-backend
-sidecar story, and auto-update.
-
-## Architecture
+## Layout
 
 ```
 boom-desktop/
-├── index.html                  # Google Fonts (Outfit / Work Sans / JetBrains Mono)
-├── tailwind.config.js          # colors read CSS vars -> theme switch needs no rebuild
-├── postcss.config.js
-├── vite.config.ts
+├── index.html
 ├── src/
-│   ├── main.tsx                # CSS import order: theme.css -> animations.css -> components.css
-│   ├── App.tsx                 # 3-column shell + drawers (<1024px / <768px) + settings overlay
-│   ├── tokens/
-│   │   ├── theme.css           # design tokens: colors, fonts, radii, base styles (@tailwind)
-│   │   ├── animations.css      # ONE shared animation file (keyframes + utility classes)
-│   │   └── components.css      # semantic classes the components use (chat-view, sidebar, ...)
-│   ├── lib/
-│   │   ├── types.ts            # wire shapes mirroring gateway/api.py responses
-│   │   ├── api.ts              # validated HTTP client (unknown + narrowing, no retries)
-│   │   └── useTheme.ts         # client-side theme (dark/light/system, localStorage)
-│   └── components/
-│       ├── ChatView.tsx        # messages + composer; CLIENT-SIDE typewriter reveal
-│       ├── MessageParts.tsx    # MessageBubble (markdown), ToolCallCard, ErrorCard, CodeBlock
-│       ├── Sidebar.tsx         # sessions list, search, collapse, channel dots
-│       ├── DagViewer.tsx       # live DAG via @xyflow/react, polls /api/dag/status every 3s
-│       ├── DagViewer.css       # node status colors + transitions
-│       ├── ChannelMonitor.tsx  # full list + compact dots variant, 30s refresh
-│       ├── SettingsPanel.tsx   # model (read-only), theme, font size, backend health test
-│       ├── EmptyState.tsx      # shared empty-state primitive (icon + title + hint + action)
-│       ├── Skeleton.tsx        # shimmer placeholder rows
-│       └── ThinkingDots.tsx    # 3 bouncing dots "thinking" indicator
+│   ├── App.tsx            # app shell: sidebar, chat, panels, dialogs
+│   ├── main.tsx
+│   ├── components/        # chat view, bot panel, group workspace,
+│   │                      # marketplace, connections, settings, …
+│   ├── lib/               # typed API client (api.ts) + shared logic
+│   ├── hooks/
+│   ├── tokens/            # design tokens (theme.css) + shared CSS
+│   └── styles/            # feature stylesheets
+├── src-tauri/             # Rust shell: window, tray, updater, core boot
+└── public/                # locales (8 languages, nested JSON), assets
 ```
 
-Backend: `gateway/api.py` (stdlib only: `http.server.ThreadingHTTPServer`),
-tests in `evals/test_gateway_api.py` (live HTTP against a fake brain/daemon).
+## Design
 
-## New packages
-
-- **`react-markdown` + `remark-gfm`** — render assistant markdown (GFM tables,
-  task lists). No `rehype-raw`: raw HTML in model output is escaped, never
-  injected. Code fences render via `CodeBlock` with a copy button.
-- **`@xyflow/react`** — DAG graph in the inspector panel, required by
-  DESIGN_CONTRACT (live graph from `/api/dag/status`).
-
-Everything else is CSS + existing deps (no GSAP/framer-motion per contract).
+Dark-first interface built on the tokens in `src/tokens/theme.css`
+(background `#000000`, panels `#0e0e0e`, borders at 9% white, white
+accent). The UI ships in 8 languages; locale files live in
+`public/locales/*.json` as **nested** JSON with full key parity across
+all languages.
 
 ## Honest-behavior notes
 
-- **Typewriter reveal is a client-side animation, not live tokens.** The
-  backend returns the full reply at once (`message` SSE event carries it);
-  `ChatView` reveals it ~15ms/char. True token streaming is a v2 backend item.
-- **No fake data anywhere.** Empty sessions/channels/DAG show empty states;
-  errors show inline cards with retry — never invented rows.
-- `POST /api/chat` turns are serialized server-side; a second concurrent turn
-  gets `429 "agent busy"`, surfaced in the chat error card.
-- `GET /api/sessions` returns `[]` until the loop exposes a listing API.
-- `GET /api/dag/status` returns `{"nodes": []}` ("No DAG run yet") until the
-  Brain records last-run state.
+- **No fake data.** Empty states are empty; errors surface as inline
+  cards with the real failure — never invented rows.
+- **Approvals are payment-only.** Every action a bot takes is
+  classified and written to the audit trail; only payment actions
+  pause for the owner's approval.
+- **Work is visible.** While a bot works, the UI shows a single quiet
+  status line, and tool calls stay visible in the transcript — the
+  app does not hide what a bot did.
+
+---
+
+<p align="center"><sub>📚 <a href="../docs/README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

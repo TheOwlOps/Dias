@@ -1,7 +1,13 @@
-# Boom Mobile (PWA)
+# 📱 Boom Mobile (PWA)
 
-Giao diện mobile gọn nhẹ cho trợ lý Boom: chat, xem trạng thái, xem logs.
+<img alt="Area: mobile" src="https://img.shields.io/badge/area-mobile-24c8db" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
+
+Giao diện mobile gọn nhẹ cho Boom: chat, xem trạng thái, xem logs.
 **Không dependency, không build step** — HTML + CSS + vanilla JS thuần.
+
+> [!NOTE]
+> Thư mục này còn chứa app Android native ở `android/` (Kotlin +
+> Jetpack Compose). File README này chỉ mô tả bản PWA ở thư mục gốc.
 
 ## Chạy thử (2 phút)
 
@@ -22,34 +28,33 @@ VD máy tính có IP `192.168.1.10` → mở `http://192.168.1.10:8080` trên đ
 Safari (iOS) → nút Share → *Add to Home Screen*. App sẽ mở ở chế độ standalone,
 có icon Boom.
 
-## Trỏ app tới gateway Boom
+## Trỏ app tới API của Boom
 
 Sửa **1 biến duy nhất** ở đầu thẻ `<script>` trong `index.html`:
 
 ```js
 const API_BASE = "";                       // cùng origin (mặc định)
-const API_BASE = "http://192.168.1.10:18080"; // trỏ thẳng tới máy chạy gateway
+const API_BASE = "http://192.168.1.10:18080"; // trỏ thẳng tới máy chạy API
 ```
 
-## ⚠️ 2 việc phải làm trên gateway để dùng từ điện thoại
-
-Mặc định `gateway/api.py` chỉ phục vụ localhost và chỉ cho CORS 2 origin dev:
-
-1. **Bind ra LAN** (mặc định chỉ `127.0.0.1` nên điện thoại không tới được).
-   Sửa trong `gateway/api.py` hàm `main()` hoặc chạy gateway sau reverse proxy.
-2. **Thêm origin vào CORS**: bổ sung `"http://<IP-máy-tính>:8080"` vào
-   `ALLOWED_ORIGINS` trong `gateway/api.py`, rồi restart gateway.
-
-Không làm 2 bước trên, trình duyệt sẽ chặn request (lỗi CORS / không kết nối)
-— đây là giới hạn của gateway, không phải lỗi của PWA.
+> [!WARNING]
+> **Giới hạn hiện tại — đọc trước khi dùng từ điện thoại.** API của Boom
+> core chỉ bind `127.0.0.1:18080` (đổi cổng bằng `BOOM_API_PORT`) và bắt
+> buộc token của bản cài (`$BOOM_HOME/.api_token`) trên mọi request.
+> Bản PWA này **chưa có cơ chế gửi token**, và điện thoại cũng không với
+> tới được một API chỉ bind loopback trên máy khác. Vì vậy PWA hiện dùng
+> được khi API được phục vụ **cùng origin** qua một lớp trung gian bạn tự
+> dựng trên cùng máy (reverse proxy gắn token), hoặc kèm bản self-host ở
+> [`deploy/`](../deploy/README.md). Bind loopback là lựa chọn an toàn có
+> chủ đích của core, không phải lỗi của PWA.
 
 ## Các tab
 
 | Tab | Gọi API | Ghi chú |
 |-----|---------|---------|
 | 💬 Chat | `POST /api/chat` `{prompt, strategy, session_id}` | 4 chiến lược: auto/react/dag/mass; session lưu ở localStorage |
-| 📊 Trạng thái | `GET /api/health`, `GET /api/channels/status` | Hiện đúng field API v1 trả về (`status`, `version`, `model`) + trạng thái 8 kênh |
-| 🖥️ Logs | `GET /api/logs` (5s/lần) | **API v1 chưa có endpoint này** → tab báo rõ 404, không hiện log giả |
+| 📊 Trạng thái | `GET /api/health`, `GET /api/channels/status` | Hiện đúng field API trả về (`status`, `version`, `model`) + trạng thái 8 kênh |
+| 🖥️ Logs | `GET /api/logs` (5s/lần) | **API chưa có endpoint này** → tab báo rõ 404, không hiện log giả |
 
 Chấm tròn ở header ping `GET /api/health` mỗi 15s: xanh = online, đỏ = mất kết nối.
 
@@ -57,15 +62,20 @@ Chấm tròn ở header ping `GET /api/health` mỗi 15s: xanh = online, đỏ =
 
 ```
 boom-mobile/
-├── index.html      # toàn bộ UI (1 file)
+├── index.html      # toàn bộ UI của PWA (1 file)
 ├── manifest.json   # PWA manifest: name "Boom Mobile", theme dark, standalone
 ├── sw.js           # service worker: cache app shell, offline fallback
-├── icons/          # icon 192/512 + maskable, gen từ docs/logo.png
+├── icons/          # icon 192/512 + maskable
+├── android/        # app Android native (Kotlin + Jetpack Compose)
 └── README.md       # file này
 ```
 
 ## Trung thực dữ liệu
 
-App tuân thủ nguyên tắc của Boom: **không bịa dữ liệu**. API v1 không có
+App tuân thủ nguyên tắc của Boom: **không bịa dữ liệu**. API không có
 uptime / số tools / số skills / logs — app hiển thị đúng những gì API trả về
 và ghi chú rõ chỗ còn thiếu, thay vì vẽ số giả cho đẹp.
+
+---
+
+<p align="center"><sub>📚 <a href="../docs/README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

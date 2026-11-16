@@ -2,10 +2,20 @@
   <img src="../assets/logo/boomi-logo.png" alt="Boom" width="72" />
 </p>
 
-# Boom documentation
+# 📚 Boom documentation
 
 Everything about running, extending, and understanding Boom — the desktop app
 that gives every AI bot its own computer.
+
+> [!NOTE]
+> Most of these pages describe the current system (Rust core + Tauri
+> desktop). A few are **design records and history** from Boom's earlier
+> Python implementation; those carry a "Historical record" banner at the
+> top and are labelled as such below.
+
+> [!TIP]
+> Working on Boom with an AI agent? Start with [AGENTS.md](../AGENTS.md) —
+> the project guide written for agents and new contributors.
 
 ## 🚀 Start here
 
@@ -38,21 +48,25 @@ that gives every AI bot its own computer.
 | [Features (EN)](en/FEATURES.md) | Feature catalogue |
 | [DEEPSEARCH.md](DEEPSEARCH.md) | How Boom bots run multi-hop web research |
 | [working-mechanisms.md](working-mechanisms.md) | The bots' working discipline: delegation, memory, self-verification, group work |
-| [MEMORY_AND_LEARNING_LOOP.md](MEMORY_AND_LEARNING_LOOP.md) | Bot memory and the per-bot learning loop |
+| [MEMORY_AND_LEARNING_LOOP.md](MEMORY_AND_LEARNING_LOOP.md) | Bot memory and the per-bot learning loop (design specification) |
 
 ## 🏗️ Architecture & design notes
 
+Current architecture lives in the language pages above
+([Architecture (EN)](en/ARCHITECTURE.md)). The notes below are design
+records from Boom's earlier Python implementation, kept for the record —
+each carries a banner stating its status.
+
 | Page | What it covers |
 |---|---|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Core architecture notes |
-| [BOOM_ARCHITECTURE.md](BOOM_ARCHITECTURE.md) | Extended architecture write-up |
-| [ARCHITECTURE_SPECS.md](ARCHITECTURE_SPECS.md) | Specification set |
-| [GATEWAY_AND_CHANNELS.md](GATEWAY_AND_CHANNELS.md) | Gateway and channel design |
-| [TOOLS_AND_EXECUTION.md](TOOLS_AND_EXECUTION.md) | Tool execution design |
-| [EXTENSIBILITY_AND_ACP.md](EXTENSIBILITY_AND_ACP.md) | Extensibility and agent-client protocol notes |
-| [INTEGRATION_NOTES.md](INTEGRATION_NOTES.md) | Integration notes |
-| [Group UI notes](group-ui-integration-notes.md) · [group CSS](group-ui-css.md) · [group light theme](group-ui-light-theme-addendum.md) · [group plan](group-ui-plan.md) | Group-chat UI design notes |
-| [CHANNELS.md](CHANNELS.md) | Legacy channel-layout refactor notes (superseded by [channels.md](channels.md)) |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Python-era architecture notes (historical record) |
+| [BOOM_ARCHITECTURE.md](BOOM_ARCHITECTURE.md) | Mechanism design notes from the Python era (historical record) |
+| [ARCHITECTURE_SPECS.md](ARCHITECTURE_SPECS.md) | Architecture & lifecycle specification (design record) |
+| [GATEWAY_AND_CHANNELS.md](GATEWAY_AND_CHANNELS.md) | Gateway and channel design (design record) |
+| [TOOLS_AND_EXECUTION.md](TOOLS_AND_EXECUTION.md) | Tool execution design (design record) |
+| [EXTENSIBILITY_AND_ACP.md](EXTENSIBILITY_AND_ACP.md) | Extensibility and agent-client protocol notes (design record) |
+| [INTEGRATION_NOTES.md](INTEGRATION_NOTES.md) | Integration test report from the Python era (historical record) |
+| [Group UI integration notes](group-ui-integration-notes.md) · [changelog](group-ui-changelog.md) · [gap audit](group-ui-gap-audit.md) · [acceptance checklist](group-ui-enterprise-checklist.md) | Group-chat UI programme records |
 
 ## 🤝 Project
 

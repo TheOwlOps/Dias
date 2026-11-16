@@ -1,4 +1,9 @@
-# Group UI — Changelog chương trình chat nhóm
+# 📝 Group UI — Changelog chương trình chat nhóm
+
+<img alt="Status: on main, unreleased" src="https://img.shields.io/badge/status-on%20main%2C%20unreleased-d29922" />
+
+> [!NOTE]
+> **On the main branch, not yet released.** The group-UI features described here are on Boom's main branch and are not yet in a release; the latest release is v0.4.2. This changelog is the source for the release notes when a release containing the group-UI programme ships.
 
 > Bản tóm tắt những gì đã thay đổi trong trải nghiệm chat nhóm của
 > Boom, viết cho người dùng cuối. Toàn bộ nội dung dưới đây **đã có
@@ -25,6 +30,9 @@
 - Huy hiệu trưởng nhóm giờ đáng tin cậy: nhóm luôn biết đúng bot nào
   đang giữ vai trò điều phối.
 
+
+---
+
 ## Tạo nhóm — wizard 4 bước
 
 - Tạo nhóm mới đi qua **4 bước rõ ràng**: chọn thành viên → đặt tên →
@@ -32,6 +40,9 @@
 - Bước chọn trưởng nhóm và màn hình xem lại cho thấy trước đội hình
   (thành viên, ai làm trưởng) để bạn chốt đúng ý trước khi nhóm được
   tạo — không còn tạo xong mới phát hiện chọn nhầm.
+
+
+---
 
 ## DM handoff — bot bàn giao việc cho nhau
 
@@ -41,6 +52,9 @@
   thay cho bong bóng chat lẫn với tin nhắn thường trước đây.
 - Bạn nhìn thấy được quá trình phối hợp nội bộ của đội mà không cần
   rời khỏi màn hình nhóm.
+
+
+---
 
 ## Lệnh slash — giờ làm thật
 
@@ -58,6 +72,9 @@
 - Gợi ý nhắc tên (`@`) trong khung soạn thảo rõ ràng và thân thiện hơn
   với bàn phím và trình đọc màn hình.
 
+
+---
+
 ## Onboarding — nhóm trống cũng biết bắt đầu từ đâu
 
 - Mở một nhóm chưa có tin nhắn nào, bạn được **hướng dẫn bắt đầu**:
@@ -66,6 +83,9 @@
   gửi.
 - Các màn hình trống khác trong ứng dụng cũng được làm gọn và nhất
   quán hơn.
+
+
+---
 
 ## Giao diện, tiếp cận và đa ngôn ngữ
 
@@ -99,3 +119,7 @@ vào đây theo cùng giọng văn như trên._
 - [ ] Dịch ghép câu được thay bằng câu nguyên vẹn ở các ngôn ngữ có trật tự từ khác tiếng Anh.
 - [ ] Bộ ảnh chụp màn hình chuẩn để đối chiếu hồi quy giao diện nhóm.
 - [ ] Quyết định bề mặt quản lý kênh: gắn lại hoặc gỡ bỏ hẳn.
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

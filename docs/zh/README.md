@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="../../assets/boom-computer.png" alt="一个 Boom 机器人正在它的电脑上工作" width="640" />
+  <img src="../boom-computer.png" alt="一个 Boom 机器人正在它的电脑上工作" width="640" />
 </p>
 
 ## Boom 是什么？

@@ -1,4 +1,12 @@
-# Boom Memory & The Closed Learning Loop Specification
+# 🧠 Boom Memory & The Closed Learning Loop Specification
+
+<img alt="Status: design spec" src="https://img.shields.io/badge/status-design%20spec-7c3aed" />
+
+> [!NOTE]
+> **Design specification.** This document records the design of Boom's memory tiers and closed learning loop — per-bot memory, lessons, and skill evolution. The current implementation lives in the Rust core in `crates/boom-core` (notably `crates/boom-core/src/tools/memory.rs` and `crates/boom-core/src/tools/lessons.rs`); file paths and module names in the body refer to the original design stack.
+
+
+---
 
 ## 1. The Tri-Tier Memory Architecture
 
@@ -79,3 +87,7 @@ Task Execution (User Request -> Reasoning -> Tool Calling)
 1. **Write lessons, not logs**: Store imperative rules and underlying reasons, not timestamps, PR numbers, or incident narratives.
 2. **Atomic batch updates**: Memory and skill edits apply atomically to prevent corrupt or partial states.
 3. **Continuous Skill Evolution**: If an existing skill contains an outdated command or misses an edge case discovered during debugging, the agent patches the skill before completing the turn.
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

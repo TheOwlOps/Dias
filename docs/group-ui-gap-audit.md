@@ -1,7 +1,13 @@
-# Group UI — Visual Gap Audit (static, code-read only)
+# 🔎 Group UI — Visual Gap Audit (static, code-read only)
 
+<img alt="Status: audit snapshot" src="https://img.shields.io/badge/status-audit%20snapshot-9e9e9e" />
+
+> [!WARNING]
+> **Audit snapshot.** This document is a static, code-read-only audit of Boom's group UI taken on 2026-10-23, before the repository's later history rewrite. It records the state found at that moment; surfaces, files, and line references may have changed since. It is kept as the record of that audit.
+
+> [!IMPORTANT]
 > **Phương pháp & giới hạn.** Đây là audit **tĩnh bằng đọc code** trên
-> `origin/main` @ `44c68ae`. Repo không chứa screenshot baseline cho các
+> `origin/main` tại thời điểm audit (2026-10-23). Repo không chứa screenshot baseline cho các
 > surface này (chỉ có `evals/browser/results/baseline-20261022`, không phải
 > baseline thị giác của group UI), nên tài liệu này **không** đưa ra verdict
 > thị giác/pixel nào. Mọi kết luận hoặc ghi căn cứ `file:line`, hoặc ghi rõ
@@ -10,6 +16,9 @@
 > sao chép vào đây; các pattern được mô tả bằng lời của Boom.
 >
 > Đường dẫn rút gọn: `boom-desktop/src/…` viết tắt là `src/…`.
+
+
+---
 
 ## 1. Ba surface "group" đang tồn tại
 
@@ -31,6 +40,9 @@ Một điểm chung tích cực cần ghi nhận: cả ba đều dùng token mà
 `src/tokens/theme.css:13-26` thay vì palette riêng — nền monochrome là
 thống nhất ở tầng token. Các gap nằm ở tầng *diễn đạt* (radius, weight,
 density, trạng thái, ngoại lệ màu), không phải ở palette gốc.
+
+
+---
 
 ## 2. Đối chiếu theo trục
 
@@ -277,6 +289,9 @@ Không có verdict thị giác; dưới đây là các hệ quả **suy luận t
   phản của `#fbbf24` (hổ phách) trên nền sáng là điểm cần kiểm chứng
   bằng screenshot khi có baseline, ở đây chỉ ghi là rủi ro suy luận.
 
+
+---
+
 ## 3. Bảng gap theo mức độ
 
 | ID | Mức | Gap | Surface | Bằng chứng | Hướng xử lý đề xuất (chưa tự sửa) |
@@ -297,6 +312,9 @@ Không có verdict thị giác; dưới đây là các hệ quả **suy luận t
 | G14 | **P2** | Fallback hex trong `var(--x, #…)` của khối `.dm-handoff-*` ghi palette xám khác token thật; dễ gây hiểu nhầm khi đọc/bảo trì | (a) | `teamchat.css:642-710` vs `theme.css:13-26` | Bỏ fallback (token luôn tồn tại) hoặc đồng bộ fallback về đúng giá trị token |
 | G15 | **P2** | Cùng sự kiện handoff: transcript mã hoá bằng thẻ dashed + hue status, inspector mã hoá bằng dot xám `.is-handoff` | (a) | `teamchat.css:640-721` vs `:1444-1447` | Sau khi G5 chốt nguyên tắc status, đồng bộ cách mã hoá handoff ở hai nơi (cùng component đánh dấu) |
 | G16 | **P2** | Composer group (floating card bo 22px, shadow) và composer 1:1 (phẳng, border-top) dùng chung markup `.tc-composer` nhưng trình bày khác hẳn — chưa rõ là phân cấp chủ đích hay lệch | (a) vs 1:1 | `teamchat.css:260-267` vs `:905-914` | Ghi vào design note: nếu floating là dấu hiệu "workspace" thì áp nhất quán cho các surface workspace khác; nếu không, thống nhất một kiểu composer |
+
+
+---
 
 ## 4. Kết luận — thứ tự ưu tiên hợp nhất
 
@@ -329,3 +347,7 @@ workspace là ngôn ngữ thị giác group duy nhất đang sống và đầy �
 (chief, live state, inspector, mention đều chỉ có ở đây). (b) và (c)
 không nên được "nâng cấp cho khớp (a)"; chúng nên bị xoá, hoặc nếu được
 mount lại thì phải dùng lại token/component của (a) ngay từ đầu.
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

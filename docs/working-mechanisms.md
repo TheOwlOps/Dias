@@ -1,4 +1,6 @@
-# Cơ chế làm việc của bot Boom (Working Mechanisms)
+# ⚙️ Cơ chế làm việc của bot Boom (Working Mechanisms)
+
+<img alt="Area: core" src="https://img.shields.io/badge/area-core-orange" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 Tài liệu này mô tả **lớp kỷ luật vận hành** của bot Boom: cách bot
 ủy quyền, ghi nhớ, tự kiểm chứng và
@@ -10,10 +12,11 @@ Quy ước trạng thái trong tài liệu này — đọc trước khi tin bấ
 
 | Nhãn | Nghĩa |
 |---|---|
-| ✅ ĐÃ SHIP | Code đã trên nhánh `main` (đã push), có test/eval đi kèm, ghi rõ commit |
+| ✅ ĐÃ SHIP | Code đã trên nhánh `main` (đã push), có test/eval đi kèm; vị trí trong code ghi ở từng mục |
 | 🔶 ĐANG TRIỂN KHAI | Đang được viết trong working tree, **chưa commit** |
 | ⏳ KẾ HOẠCH | Đã có thiết kế trong bản rà soát, **chưa có code** |
 
+> [!NOTE]
 > **Lưu ý phát hành:** "ĐÃ SHIP" nghĩa là đã lên `main`, *không* có nghĩa đã nằm
 > trong bản release chính thức. Bản release mới nhất là **v0.4.2**; các cơ chế
 > trong tài liệu này mô tả trạng thái trên `main`. Với §8, xem thêm
@@ -30,7 +33,7 @@ Nguyên tắc chung:
 
 ---
 
-## 1. Hợp đồng kết quả subagent + kiểm chứng bằng chứng ✅ ĐÃ SHIP (`30d6b5c`)
+## 1. Hợp đồng kết quả subagent + kiểm chứng bằng chứng ✅ ĐÃ SHIP
 
 ### Nó làm gì
 
@@ -72,7 +75,7 @@ bằng một **hợp đồng kết quả** dạng JSON, cho cả đường đồ
 - Job nền: `subagent_result` / `subagent_status` phơi cùng hợp đồng dưới
   trường `report` (bên cạnh các trường text thô cũ giữ để tương thích).
 
-### Job nền nay bền qua restart ✅ ĐÃ SHIP (`91fdd46`)
+### Job nền nay bền qua restart ✅ ĐÃ SHIP
 
 Job nền trước đây chỉ sống trong bộ nhớ: server restart là job đang chạy mất
 dấu và kết quả đã xong cũng biến mất. Nay JobStore ghi xuống
@@ -112,7 +115,7 @@ mất việc đó, chỉ còn dấu vết `interrupted` trung thực.
 
 ---
 
-## 2. Gắn nhãn nguồn: trí nhớ dài hạn + lịch sử phiên ✅ ĐÃ SHIP (`3ce0c42`, `f0aaca9`, `68149b1`)
+## 2. Gắn nhãn nguồn: trí nhớ dài hạn + lịch sử phiên ✅ ĐÃ SHIP
 
 ### Nó làm gì
 
@@ -126,11 +129,11 @@ cảnh của một lượt:
 
 - Header ghi rõ đây là điều nhớ từ các phiên trước, *không phải* việc vừa làm
   trong lượt này, kèm luật: trả lời từ trí nhớ thì phải nói rõ là đang nhớ lại
-  ("theo em nhớ…"), không bao giờ kể như hành động vừa thực hiện (`3ce0c42`).
+  ("theo em nhớ…"), không bao giờ kể như hành động vừa thực hiện.
 - Mỗi fact có tiền tố **`[YYYY-MM-DD HH:MM]`** (giờ địa phương), danh sách xếp
   **mới nhất trước**, kèm luật xung đột: hai fact mâu thuẫn thì fact mới nhất
   là fact hiện hành, fact cũ coi như đã bị thay thế; không chắc thì nói không
-  chắc thay vì lặng lẽ chọn một cái (`f0aaca9`). `recall_facts` cũng trả thêm
+  chắc thay vì lặng lẽ chọn một cái. `recall_facts` cũng trả thêm
   trường `created_label` tương tự.
 
 **Khối lịch sử phiên** (tiêm vào mỗi lượt chat/bot/kênh):
@@ -139,12 +142,12 @@ cảnh của một lượt:
   tục một yêu cầu, đừng kể hành động của lượt trước như việc vừa làm — hoặc
   làm lại ngay bây giờ, hoặc nói rõ là đang nhắc lại lượt trước.
 - Mỗi dòng lịch sử có tiền tố `[YYYY-MM-DD HH:MM]` khi bản ghi có timestamp
-  hợp lệ (`68149b1`).
+  hợp lệ.
 
 Cùng họ kỷ luật này, kết quả của `browser_open` cũng mang một chỉ thị trung
 thực: làm đúng việc trên đúng trang user chỉ định; trang không có cách làm thì
 dừng và báo đúng như vậy, không lặng lẽ chuyển sang trang khác rồi trình bày
-như đã làm trên trang được chỉ định (`84a8efb`).
+như đã làm trên trang được chỉ định.
 
 ### Nằm ở đâu trong code
 
@@ -174,15 +177,15 @@ người chọn — nhãn chỉ giúp việc chọn đó có căn cứ.
 
 ---
 
-## 3. Cổng hoàn thành plan + tiêm lại plan đang mở ✅ ĐÃ SHIP (`21b5775`)
+## 3. Cổng hoàn thành plan + tiêm lại plan đang mở ✅ ĐÃ SHIP
 
 ### Nó làm gì
 
 Plan (`update_plan`, lưu `$BOOM_HOME/plans.json` theo session) trước đây có
 hai lỗ hổng đã xác minh trong bản rà soát: trạng thái từng bước do chính model
 tự khai, và plan **không bao giờ được nạp lại vào lượt sau** — `load_plan` chỉ
-có đúng một nơi đọc là route hiển thị cho người xem. Commit `21b5775` đóng cả
-hai, đúng như thiết kế sóng 3 đã mô tả:
+có đúng một nơi đọc là route hiển thị cho người xem. Cơ chế này đóng cả
+hai:
 
 - **Tiêm lại plan đang mở:** ở đầu mỗi lượt, nếu plan của session còn bước
   chưa xong, một khối rút gọn (chỉ các bước mở, kèm trạng thái) được gắn vào
@@ -224,15 +227,15 @@ thành sự thật đã kiểm chứng.
 
 ---
 
-## 4. Cron: ghi kết quả, rào chắn an toàn + `deliver_to` ✅ ĐÃ SHIP (`08a2a9c`)
+## 4. Cron: ghi kết quả, rào chắn an toàn + `deliver_to` ✅ ĐÃ SHIP
 
 ### Nó làm gì
 
-Nền cron đã có từ trước (`3847f42`): job bền trong `$BOOM_HOME/crons.json`
+Nền cron đã có từ trước: job bền trong `$BOOM_HOME/crons.json`
 (lịch `every_minutes` hoặc `daily_at` "HH:MM"), claim-before-fire, run trễ gộp
 một lần, bắn qua đúng đường lượt bot (`run_bot_message_turn`) trên session
 riêng `cron_<job_id>`. Bản kế hoạch cũ ghi job "chỉ là một prompt tĩnh" — điều
-đó đã ngược lại sau `08a2a9c` (qua merge `494b330`):
+đó đã không còn đúng:
 
 - **Ghi kết quả lên chính job:** mỗi lần bắn ghi một `CronOutcome` lên job —
   trạng thái `ok` / `error` / `busy` / `skipped`, thời lượng, trích đoạn trả
@@ -268,7 +271,7 @@ sai vẫn đếm là `ok`. Giao hàng `deliver_to` là best-effort sau khi lư�
 
 ---
 
-## 5. File brief thường trực — theo bot, không theo workspace ✅ ĐÃ SHIP (`88e4671`)
+## 5. File brief thường trực — theo bot, không theo workspace ✅ ĐÃ SHIP
 
 ### Nó làm gì — và khác bản kế hoạch cũ ở đâu
 
@@ -304,13 +307,13 @@ chế này.
 
 ---
 
-## 6. Mục tiêu dài hạn (goals) theo bot ✅ ĐÃ SHIP (`6cd4a12`)
+## 6. Mục tiêu dài hạn (goals) theo bot ✅ ĐÃ SHIP
 
 ### Nó làm gì
 
 Trước chương trình này core không có khái niệm goal/objective; thứ gần nhất
 là tổ hợp thủ công user tự ghép (cron nhắc việc + fact + plan trong phiên).
-Commit `6cd4a12` thêm kho goal bền theo bot:
+Kho goal bền theo bot gồm:
 
 - Goal sống tại `$BOOM_HOME/goals.json`, theo bot: `{id, title, detail,
   status: active | done | dropped, steps: [{text, done}], progress notes có
@@ -356,7 +359,7 @@ việc user/cron khơi lên, chưa có pass hệ thống nào tự mở lại go
 Cả hai đều **do model tự khởi xướng** — không trigger nào gắn chúng với việc
 vừa hoàn thành. Khoảng trống đó được đóng một phần như dưới đây.
 
-### (a) Extractor sau auto-compact ✅ ĐÃ SHIP (`3ea1109`)
+### (a) Extractor sau auto-compact ✅ ĐÃ SHIP
 
 Khoảng trống cũ — "bản nén ngữ cảnh không nuôi trí nhớ" — nay là quá khứ.
 `compact_session_history` chạy thêm một lượt trích xuất best-effort sau khi
@@ -378,7 +381,7 @@ nén thành công, dùng chung cho cả đường nén tay và đường auto-co
   Provenance nằm ở dòng `api_log` (session + bot + số fact đã ghi) — nội dung
   fact giữ sạch, không nhồi metadata vào nội dung fact.
 
-### (b) Trajectory digest 🔶 HẠT GIỐNG (`add9018`)
+### (b) Trajectory digest 🔶 HẠT GIỐNG
 
 Sau mỗi lượt agent, tầng wiring tính một bản digest bằng chứng gọn từ
 trajectory của lượt (tool đã dùng kèm số lần, file đã chạm, URL đã fetch, lỗi
@@ -407,12 +410,12 @@ cổng người duyệt như hiện nay.
 
 ---
 
-## 8. Nhóm bot làm việc như một đội (group team workspace) ✅ ĐÃ SHIP (`44c68ae`, đợt tích hợp tới `190a48f`)
+## 8. Nhóm bot làm việc như một đội (group team workspace) ✅ ĐÃ SHIP
 
 Group chat là bề mặt điều phối nhiều bot: user nói chuyện với một *đội* thay
 vì từng bot lẻ. Mục này mô tả cơ chế đã lên `main` trong đợt team workspace
-(`44c68ae`) và đợt tích hợp fan-out ngay sau đó (tới `190a48f`), kèm giới hạn
-thật còn mở tính tới `190a48f`. Chi tiết tích hợp đợt 1 nằm ở
+và đợt tích hợp fan-out ngay sau đó, kèm giới hạn
+thật còn mở tính tới cuối đợt 1. Chi tiết tích hợp đợt 1 nằm ở
 `docs/group-ui-integration-notes.md`.
 
 ### 8.1 Routing/điều phối — backend là chuẩn
@@ -444,7 +447,7 @@ hợp) — phần này phụ thuộc nội dung bot trả lời, không dự đo
 Phía client, lib thuần `boom-desktop/src/lib/groupAudience.ts` mirror đúng ba
 nhánh trên (cùng hàm tìm mention với đường gửi) để hiện **audience hint** trên
 composer: tin sắp tới sẽ tới tay ai *trước tiên*. Hint được wire vào
-`GroupChatView` ở commit tích hợp `c64bf34`, kèm cảnh báo khi mention bị bỏ
+`GroupChatView`, kèm cảnh báo khi mention bị bỏ
 qua ở chế độ gửi-as-bot. Hint chỉ dự đoán lượt dispatch đầu — nó diễn đạt là
 "ai sẽ nhận/sẽ trả lời trước", không phải danh sách chốt mọi bot có thể lên
 tiếng về sau.
@@ -459,14 +462,14 @@ quy vô hạn — và timeout cho lượt của bot nhận (60s; hết giờ DM 
 `failed`.
 
 Phía UI, handoff không render như bong bóng chat thường mà thành thẻ riêng
-`DmHandoffCard` + `DmStatusPill` (đợt tích hợp `3326145`, CSS tách file riêng
-`DmHandoffCard.css` ở `913d499`) để user phân biệt được "đây là việc bot giao
+`DmHandoffCard` + `DmStatusPill` (CSS tách file riêng
+`DmHandoffCard.css`) để user phân biệt được "đây là việc bot giao
 nhau" với lời bot nói với mình.
 
-### 8.3 Team workspace UI (`44c68ae`)
+### 8.3 Team workspace UI
 
-Commit `44c68ae` biến màn hình group từ một luồng chat phẳng thành workspace
-của đội:
+Đợt team workspace biến màn hình group từ một luồng chat phẳng thành
+workspace của đội:
 
 - **Command header:** avatar stack của đội, chief pill, và trạng thái nhiệm
   vụ trực tiếp (mission state) của nhóm.
@@ -480,7 +483,7 @@ của đội:
 - `parseGroup` giữ lại `chief_bot_id` — trước đó field này bị làm rơi khi
   parse nên badge chief và trạng thái đặt-chief không đáng tin.
 
-Mức kiểm chứng của `44c68ae` theo đúng commit message của nó: `tsc` sạch,
+Mức kiểm chứng của đợt này: `tsc` sạch,
 build OK, và một lượt group thật trên server thật (chief uỷ quyền → thành
 viên trả lời → chief tổng hợp) có chụp màn hình ở 1280px và 1000px. Tài liệu
 này không mở rộng tuyên bố đó sang các kịch bản group khác.
@@ -489,9 +492,9 @@ này không mở rộng tuyên bố đó sang các kịch bản group khác.
 
 - **`/help`** trong group chỉ liệt kê lệnh chạy được trong ngữ cảnh group:
   lib slash có trường ngữ cảnh (`chat` | `group`; `compact`/`resume` chỉ
-  thuộc chat), wire vào group ở `c64bf34`.
-- **`/new` / `/clear` xoá history thật phía server** (`190a48f`): trước commit
-  này hai lệnh chỉ xoá state phía client (`setMessages([])`) — tải lại trang
+  thuộc chat), wire vào group.
+- **`/new` / `/clear` xoá history thật phía server**: trước đây
+  hai lệnh chỉ xoá state phía client (`setMessages([])`) — tải lại trang
   là toàn bộ history quay lại. Nay chúng gọi
   `DELETE /api/bot-groups/{id}/messages`: storage `clear_messages` có ở **cả
   hai backend** (định nghĩa tại `storage/bot_groups.rs`, phơi qua trait ở
@@ -504,11 +507,11 @@ này không mở rộng tuyên bố đó sang các kịch bản group khác.
 ### 8.5 Onboarding + wizard tạo nhóm 4 bước
 
 - **Onboarding:** nhóm chưa có tin nhắn hiện empty state
-  `GroupOnboardingEmpty` (wire ở `c64bf34`) với các prompt mẫu — bấm prompt
+  `GroupOnboardingEmpty` với các prompt mẫu — bấm prompt
   mẫu chỉ *điền vào composer*, không tự gửi, không tạo dữ liệu giả.
 - **Wizard tạo nhóm** `NewGroupModal` gồm 4 bước: **thành viên → tên →
   chief → xem lại** (step key `group.create.stepMembers/stepName/stepChief/
-  stepReview`; bản wizard ở `88b122e`, bước chief/preview dùng `ChiefPicker`
+  stepReview`; bước chief/preview dùng `ChiefPicker`
   và `GroupCreatePreview`). Bất biến chief: chief luôn là một thành viên đã
   chọn; mặc định là thành viên đầu tiên được chọn. Việc tạo nhóm POST đúng
   một lần; chief chỉ được PUT khi khác mặc định.
@@ -516,17 +519,17 @@ này không mở rộng tuyên bố đó sang các kịch bản group khác.
 ### 8.6 Định danh hiển thị trong group
 
 User trong group được nhận diện bằng `bot_id`, không còn bám vào chuỗi hiển
-thị `"You"` (`c64bf34`) — cùng kỷ luật nhãn nguồn ở mục 2: danh tính là dữ
+thị `"You"` — cùng kỷ luật nhãn nguồn ở mục 2: danh tính là dữ
 liệu có cấu trúc, không suy từ chuỗi trình bày (chuỗi này đổi theo locale).
 
-### 8.7 Giới hạn thật (tính tới `190a48f`)
+### 8.7 Giới hạn thật (tính tới cuối đợt 1)
 
 - **Plan/thought/narration của lượt group chưa bền qua reload.** Phía
   component đã có đủ (PlanCard có trạng thái `blocked`, Thoughts có
   narration), nhưng phía dữ liệu chưa: kiểu `GroupMessage` trong
   `boom-desktop/src/lib/botGroups.ts` chưa có field `plan`/`narration`, nên
   tải lại trang là plan và narration của các lượt cũ mất. Đây là nợ đợt 2
-  đang làm (nhóm nợ GCV-1…GCV-9 của đợt 1), chưa đóng tại `190a48f`.
+  đang làm (nhóm nợ GCV-1…GCV-9 của đợt 1), chưa đóng trong đợt 1.
 - **Sidebar preview vẫn tải full history.** `getGroupPreview`
   (`lib/botGroups.ts`) lấy preview tin cuối bằng cách gọi detail của nhóm
   rồi lấy tin nhắn cuối — chưa có endpoint preview nhẹ phía backend. Đúng
@@ -534,41 +537,45 @@ liệu có cấu trúc, không suy từ chuỗi trình bày (chuỗi này đổi
 - **Bề mặt quản lý nhóm chưa được mount.** Default export `BotGroupManager`
   (màn hình list/detail/settings nhóm) không được mount ở đâu trong app
   (`App.tsx` chỉ mount `NewGroupModal` và `GroupChatView`); section groups
-  trong Settings cũng đã gỡ import chết ở `c64bf34`. Ba branch quản lý của
+  trong Settings cũng đã gỡ import chết. Ba branch quản lý của
   đợt fan-out được giữ nguyên chờ quyết định gắn lại hay xoá hẳn — tính tới
-  `190a48f` chưa có quyết định, và mục này không ghi chúng là đã ship.
+  cuối đợt 1 chưa có quyết định, và mục này không ghi chúng là đã ship.
 - **Rename nhóm chưa có API ở bất kỳ tầng nào.** Không route backend, không
   hàm client, không UI rename thật cho tên nhóm. Mọi giao diện gợi ý đổi tên
   nhóm ở thời điểm này đều không có đường chạy thật phía sau.
 - **i18n group còn fragment ghép câu** ở một số locale (câu dịch bị ghép từ
   mảnh tiền tố/hậu tố nên trật tự từ vỡ ở các ngôn ngữ SOV) — đã được khảo
-  sát riêng trong đợt 2, chưa sửa tại `190a48f`.
+  sát riêng trong đợt 2, chưa sửa trong đợt 1.
 
 ---
 
 ## Bảng trạng thái tổng
 
-| Cơ chế | Trạng thái | Commit / sóng |
-|---|---|---|
-| Hợp đồng subagent + kiểm chứng bằng chứng | ✅ ĐÃ SHIP | `30d6b5c` |
-| JobStore subagent bền qua restart (O11) | ✅ ĐÃ SHIP | `91fdd46` |
-| Nhãn nguồn khối fact + ngày tháng + luật xung đột | ✅ ĐÃ SHIP | `3ce0c42`, `f0aaca9` |
-| Nhãn nguồn khối lịch sử + timestamp từng dòng | ✅ ĐÃ SHIP | `68149b1` |
-| Chỉ thị trung thực của `browser_open` | ✅ ĐÃ SHIP | `84a8efb` |
-| Cổng hoàn thành plan + tiêm lại plan đang mở | ✅ ĐÃ SHIP | `21b5775` |
-| Cron outcome + rào chắn + `deliver_to` | ✅ ĐÃ SHIP | `08a2a9c` |
-| Trích xuất trí nhớ sau auto-compact (O5) | ✅ ĐÃ SHIP | `3ea1109` |
-| File brief thường trực theo bot (O6) | ✅ ĐÃ SHIP | `88e4671` |
-| Goal store theo bot + tiêm goal mở (O9) | ✅ ĐÃ SHIP | `6cd4a12` |
-| Trajectory digest (hạt giống của O10) | 🔶 HẠT GIỐNG | `add9018` |
-| Curation + digest định kỳ (O10) | ⏳ KẾ HOẠCH | P2 |
-| Group routing: chief triage / @mention / fan-out | ✅ ĐÃ SHIP | `44c68ae` (nền), tích hợp tới `190a48f` |
-| DM handoff bot↔bot (`MAX_DM_DEPTH = 3`) | ✅ ĐÃ SHIP | `44c68ae`; UI card `3326145` |
-| Team workspace UI (header + inspector + composer nổi) | ✅ ĐÃ SHIP | `44c68ae` |
-| Audience hint trên composer group | ✅ ĐÃ SHIP | lib `b0da13b`, wire `c64bf34` |
-| `/new`/`/clear` group xoá history thật phía server | ✅ ĐÃ SHIP | `190a48f` |
-| Onboarding group + wizard tạo nhóm 4 bước | ✅ ĐÃ SHIP | `4871ea7`, `88b122e`; wire `c64bf34` |
-| Plan/narration group bền qua reload | ⏳ CHƯA LÀM | Nợ đợt 2 (GCV-1…GCV-9, phần dữ liệu) |
-| Endpoint preview nhẹ cho sidebar group | ⏳ CHƯA LÀM | Nợ backend đợt 2 |
-| Bề mặt quản lý nhóm (`BotGroupManager`) | ⏳ CHỜ QUYẾT ĐỊNH | Chưa mount; gắn lại hay xoá chưa chốt |
-| Rename nhóm (API + UI) | ⏳ CHƯA LÀM | Chưa có API ở tầng nào |
+| Cơ chế | Trạng thái |
+|---|---|
+| Hợp đồng subagent + kiểm chứng bằng chứng | ✅ ĐÃ SHIP |
+| JobStore subagent bền qua restart (O11) | ✅ ĐÃ SHIP |
+| Nhãn nguồn khối fact + ngày tháng + luật xung đột | ✅ ĐÃ SHIP |
+| Nhãn nguồn khối lịch sử + timestamp từng dòng | ✅ ĐÃ SHIP |
+| Chỉ thị trung thực của `browser_open` | ✅ ĐÃ SHIP |
+| Cổng hoàn thành plan + tiêm lại plan đang mở | ✅ ĐÃ SHIP |
+| Cron outcome + rào chắn + `deliver_to` | ✅ ĐÃ SHIP |
+| Trích xuất trí nhớ sau auto-compact (O5) | ✅ ĐÃ SHIP |
+| File brief thường trực theo bot (O6) | ✅ ĐÃ SHIP |
+| Goal store theo bot + tiêm goal mở (O9) | ✅ ĐÃ SHIP |
+| Trajectory digest (hạt giống của O10) | 🔶 HẠT GIỐNG |
+| Curation + digest định kỳ (O10) | ⏳ KẾ HOẠCH |
+| Group routing: chief triage / @mention / fan-out | ✅ ĐÃ SHIP |
+| DM handoff bot↔bot (`MAX_DM_DEPTH = 3`) | ✅ ĐÃ SHIP |
+| Team workspace UI (header + inspector + composer nổi) | ✅ ĐÃ SHIP |
+| Audience hint trên composer group | ✅ ĐÃ SHIP |
+| `/new`/`/clear` group xoá history thật phía server | ✅ ĐÃ SHIP |
+| Onboarding group + wizard tạo nhóm 4 bước | ✅ ĐÃ SHIP |
+| Plan/narration group bền qua reload | ⏳ CHƯA LÀM (nợ đợt 2: GCV-1…GCV-9, phần dữ liệu) |
+| Endpoint preview nhẹ cho sidebar group | ⏳ CHƯA LÀM (nợ backend đợt 2) |
+| Bề mặt quản lý nhóm (`BotGroupManager`) | ⏳ CHỜ QUYẾT ĐỊNH (chưa mount; gắn lại hay xoá chưa chốt) |
+| Rename nhóm (API + UI) | ⏳ CHƯA LÀM (chưa có API ở tầng nào) |
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

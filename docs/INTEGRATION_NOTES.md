@@ -1,7 +1,17 @@
-# BUGFIX.md — Boom full-pipeline integration test (commit bf171b9)
+# 🧪 Boom Full-Pipeline Integration Test — Notes
+
+<img alt="Status: historical" src="https://img.shields.io/badge/status-historical-9e9e9e" />
+
+> [!CAUTION]
+> **Historical record.** This document describes Boom's earlier Python implementation, which has been replaced by the Rust core in `crates/boom-core`. It is kept for the record and does not describe the current system. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
+
+Record of a Python-era integration test run (`test_integration.py`, 39/39 passing) and the two suspected bugs it investigated. Kept as the record of that run.
 
 Test run: `python3 test_integration.py` → **39/39 PASS, 0 FAIL**.
 Repo NOT modified (read-only at /tmp/boom_git).
+
+
+---
 
 ## Conclusion: NO real bugs found
 
@@ -26,6 +36,9 @@ to be **not repo bugs**. Details below to avoid re-doing the work.
   consider `pip install -e agent/` or a requirements file in README/CI.
   No code fix needed.
 
+
+---
+
 ## 2. Suspect: `search_tools('file')` returned 0 results
 
 - **Symptom (first run):** the test FAILED because `search_tools("file")` returned
@@ -38,6 +51,9 @@ to be **not repo bugs**. Details below to avoid re-doing the work.
     and `read_file` fell out of the top-10 due to the default limit — intended
     ranking behavior, not a bug.
 
+
+---
+
 ## 3. Registry scan (bonus)
 
 Scanned all 159 tools in `env._tools` after `AgentEnvironment.__init__`:
@@ -46,6 +62,9 @@ Scanned all 159 tools in `env._tools` after `AgentEnvironment.__init__`:
 - 0 empty descriptions
 
 → Clean registry, no broken entries found.
+
+
+---
 
 ## 4. Notes (not crash bugs, but worth knowing)
 
@@ -58,3 +77,7 @@ Scanned all 159 tools in `env._tools` after `AgentEnvironment.__init__`:
   an output directory). No crash, no wrong data, but an implicit side effect —
   for a clean run, pass an explicit `root_dir` or point at a temp directory
   when building the environment for the registry.
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

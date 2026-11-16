@@ -1,4 +1,6 @@
-# Boom self-host (Docker / Podman)
+# 🐳 Boom self-host (Docker / Podman)
+
+<img alt="Area: guides" src="https://img.shields.io/badge/area-guides-2ea44f" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 Run the Boom core server 24/7 on your own machine or VPS, so bots
 stay reachable and routines keep firing while your desktop is off.
@@ -38,6 +40,10 @@ everything resumes.
 
 ## Exposure — read before widening
 
+> [!WARNING]
+> Widening the published binding exposes the API beyond your machine.
+> Read this section in full before changing the compose port mapping.
+
 The core server binds `127.0.0.1` **by design**; the container adds
 an explicit `socat` relay on `:18081` so the published port has
 something to reach. The compose file publishes that relay on the
@@ -69,3 +75,7 @@ The volume is untouched by image rebuilds.
 - The container runs as an unprivileged `boom` user; the browser
   runs headless (no X server), which matches how bot browsers run
   under the desktop app too.
+
+---
+
+<p align="center"><sub>📚 <a href="../docs/README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

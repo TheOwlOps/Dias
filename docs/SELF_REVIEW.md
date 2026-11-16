@@ -1,8 +1,19 @@
-# SELF-REVIEW: Boom evaluates its own codebase with its own modules
+# 🔍 SELF-REVIEW: Boom evaluates its own codebase with its own modules
 
+<img alt="Status: historical" src="https://img.shields.io/badge/status-historical-9e9e9e" />
+
+> [!CAUTION]
+> **Historical record.** This document describes Boom's earlier Python implementation, which has been replaced by the Rust core in `crates/boom-core`. It is kept for the record and does not describe the current system. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
+
+Record of a self-review run carried out on 2026-10-16 against Boom's Python-era codebase, using that codebase's own modules. Kept as the record of that run.
+
+> [!NOTE]
 > **Run date:** 2026-10-16 ~02:30 +07
 > **Repo:** `TheOwlOps/Boom`, branch `main` — `git pull` run, status "Already up to date" (read-only, no repo changes, no push)
 > **Worker:** subagent "conversation with Boom"
+
+
+---
 
 ## 0. Method transparency — what's real module output vs. worker commentary
 
@@ -40,6 +51,9 @@ Input task: **"What is Boom missing to become the strongest harness?"**
 **Task:** What is Boom missing to become the strongest harness?
 **Type:** New feature
 **Estimated steps:** 5
+
+
+---
 
 ## Steps
 
@@ -151,3 +165,7 @@ Evidence: issues #7, #8, #10. `MAX_BODY_BYTES`, `ALLOWED_ORIGINS`, `CHAT_STRATEG
 - `ChainOfThought`: real pipeline (5 step prompts + 1 summary, the module's literal `Đáp án:` ("Answer:") regex parsing) with a deterministic `EvidenceLLM` stub — the reasoning content was written by the worker from measured evidence, **not an LLM**.
 - Intermediate JSON files (not committed to the repo, worker cross-checking only): `/tmp/selfreview_issues.json`, `/tmp/selfreview_cot.json`.
 - Repo unchanged: only `git pull` (already up to date); all analysis ran read-only.
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

@@ -1,4 +1,6 @@
-# Checklist nghiệm thu giao diện Group Bot — chuẩn enterprise
+# ✅ Checklist nghiệm thu giao diện Group Bot — chuẩn enterprise
+
+Checklist nghiệm thu (acceptance checklist) cho giao diện nhóm bot của Boom Desktop: mỗi dòng là một tiêu chí kiểm chứng được, kèm cách kiểm chứng và trạng thái đọc tĩnh tại thời điểm viết.
 
 > **Phạm vi:** giao diện nhóm bot (bot group / team workspace) của Boom Desktop
 > (`boom-desktop/`): sidebar danh sách group, tạo nhóm, quản lý nhóm, group chat
@@ -1019,3 +1021,7 @@ Surface: `[data-theme="light"]` trong `theme.css`, `useTheme.ts`
 | Số mục đạt / tổng số mục | |
 | Gap còn mở (theo mã G1–G12) | |
 | Quyết định: Đạt / Đạt có điều kiện / Chưa đạt | |
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

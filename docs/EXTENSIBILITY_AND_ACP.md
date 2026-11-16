@@ -1,4 +1,12 @@
-# Boom Extensibility: Plugin Architecture & Agent Client Protocol (ACP)
+# 🔌 Boom Extensibility: Plugin Architecture & Agent Client Protocol (ACP)
+
+<img alt="Status: design spec" src="https://img.shields.io/badge/status-design%20spec-7c3aed" />
+
+> [!NOTE]
+> **Design specification.** This document records the design of Boom's plugin extensibility and Agent Client Protocol (ACP) support as designed for the original stack. The Python `register(ctx)` contract in the body is that original design and is not the current extension interface; the current implementation lives in the Rust core in `crates/boom-core`. For current extension documentation see [Plugins](PLUGINS.md) and [Skills](SKILLS.md).
+
+
+---
 
 ## 1. Plugin Core Philosophy: "Plugins Never Touch Core"
 
@@ -81,3 +89,7 @@ The `acp_adapter/` module exposes the agent via the open Agent Client Protocol, 
 2. **`session/new`**: Allocates an isolated session ID tied to the active editor workspace.
 3. **`session/prompt`**: Sends developer instructions and file contexts directly to the agent.
 4. **`session/cancel`**: Triggers emergency stop to immediately halt active tool execution and model streaming.
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>

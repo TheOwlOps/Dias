@@ -1,4 +1,12 @@
-# Boom Tools: Execution Engine & Safety Guardrails Specification
+# 🛠️ Boom Tools: Execution Engine & Safety Guardrails Specification
+
+<img alt="Status: design spec" src="https://img.shields.io/badge/status-design%20spec-7c3aed" />
+
+> [!NOTE]
+> **Design specification.** This document records the design of Boom's tool execution engine and its safety guardrails. The current implementation lives in the Rust core in `crates/boom-core` (built-in tools in `crates/boom-core/src/tools/`); file paths and module names in the body refer to the original design stack. For the current tool set see [Tools](TOOLS.md).
+
+
+---
 
 ## 1. Tool Subsystem Overview
 
@@ -73,3 +81,7 @@ Tool Invocation Request
 |  - Budget-aware truncation and scratch file spillover |
 +-------------------------------------------------------+
 ```
+
+---
+
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
