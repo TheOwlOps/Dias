@@ -280,7 +280,38 @@ impl<'a> SessionStore<'a> {
     /// CJK text as well as space-separated languages; Vietnamese
     /// diacritics are significant, so search with the wording the
     /// conversations themselves use.
+    ///
+    /// This is the UNSCOPED variant: it exists for owner-surface
+    /// callers (the owner's own bot-less chat). Bot turns must use
+    /// [`SessionStore::search_messages_scoped`] — see the
+    /// `session_search` tool for the scoping rules.
     pub fn search_messages(&self, query: &str, limit: usize) -> Result<Vec<SessionSearchHit>> {
+        self.search_messages_impl(query, limit, None)
+    }
+
+    /// Full-text search restricted to an explicit allowlist of
+    /// session ids. An empty allowlist matches nothing (fail closed:
+    /// a caller that cannot prove any session is its own gets no
+    /// results, never the global search). Session ids are bound as
+    /// parameters, never interpolated.
+    pub fn search_messages_scoped(
+        &self,
+        query: &str,
+        limit: usize,
+        allowed_session_ids: &[String],
+    ) -> Result<Vec<SessionSearchHit>> {
+        if allowed_session_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.search_messages_impl(query, limit, Some(allowed_session_ids))
+    }
+
+    fn search_messages_impl(
+        &self,
+        query: &str,
+        limit: usize,
+        allowed_session_ids: Option<&[String]>,
+    ) -> Result<Vec<SessionSearchHit>> {
         let expr = fts_match_expr(query);
         if expr.is_empty() {
             return Ok(Vec::new());
@@ -289,13 +320,38 @@ impl<'a> SessionStore<'a> {
         // Snippet window is 120 tokens: under the trigram tokenizer a
         // "token" is ~1 character position (same sizing as the
         // knowledge base search). Matched terms are wrapped in « ».
-        let mut stmt = conn.prepare(
-            "SELECT session_id, role, snippet(messages_fts, 0, '«', '»', '…', 120), created_at \
-             FROM messages_fts WHERE messages_fts MATCH ?1 \
-             ORDER BY bm25(messages_fts), created_at DESC LIMIT ?2",
-        )?;
+        let (sql, bind_sessions): (String, Vec<String>) = match allowed_session_ids {
+            Some(ids) => {
+                let marks = vec!["?"; ids.len()].join(", ");
+                (
+                    format!(
+                        "SELECT session_id, role, snippet(messages_fts, 0, '«', '»', '…', 120), created_at \
+                         FROM messages_fts WHERE messages_fts MATCH ? AND session_id IN ({marks}) \
+                         ORDER BY bm25(messages_fts), created_at DESC LIMIT ?",
+                        marks = marks
+                    ),
+                    ids.to_vec(),
+                )
+            }
+            None => (
+                "SELECT session_id, role, snippet(messages_fts, 0, '«', '»', '…', 120), created_at \
+                 FROM messages_fts WHERE messages_fts MATCH ? \
+                 ORDER BY bm25(messages_fts), created_at DESC LIMIT ?"
+                    .to_string(),
+                Vec::new(),
+            ),
+        };
+        let mut stmt = conn.prepare(&sql)?;
+        let mut params: Vec<rusqlite::types::Value> =
+            vec![rusqlite::types::Value::Text(expr)];
+        params.extend(
+            bind_sessions
+                .into_iter()
+                .map(rusqlite::types::Value::Text),
+        );
+        params.push(rusqlite::types::Value::Integer(limit as i64));
         let hits = stmt
-            .query_map(params![expr, limit as i64], |row| {
+            .query_map(rusqlite::params_from_iter(params), |row| {
                 Ok(SessionSearchHit {
                     session_id: row.get(0)?,
                     role: row.get(1)?,
@@ -502,6 +558,41 @@ mod tests {
         assert_eq!(store.search_messages("vàng", 10).expect("search").len(), 2);
         store.clear_messages("s1").expect("clear");
         assert!(store.search_messages("vàng", 10).expect("search").is_empty());
+    }
+
+    #[test]
+    fn session_search_scoped_only_returns_allowlisted_sessions() {
+        let db = open_test_db();
+        let store = db.sessions();
+        store.create_session("s1", "Chat 1").expect("create s1");
+        store.create_session("s2", "Chat 2").expect("create s2");
+        store
+            .append_message("s1", "user", "the shared keyword is mango-one")
+            .expect("append s1");
+        store
+            .append_message("s2", "user", "the shared keyword is mango-two")
+            .expect("append s2");
+
+        // Unscoped finds both; scoped to s1 finds only s1's hit.
+        assert_eq!(store.search_messages("mango", 10).expect("search").len(), 2);
+        let hits = store
+            .search_messages_scoped("mango", 10, &["s1".to_string()])
+            .expect("scoped search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, "s1");
+        // Matched terms are wrapped in « », so check the marked term.
+        assert!(hits[0].snippet.contains("«mango»"), "snippet: {}", hits[0].snippet);
+
+        // An allowlist naming only a session without matches is empty.
+        assert!(store
+            .search_messages_scoped("mango", 10, &["ghost".to_string()])
+            .expect("scoped ghost")
+            .is_empty());
+        // Fail closed: an empty allowlist is NOT the global search.
+        assert!(store
+            .search_messages_scoped("mango", 10, &[])
+            .expect("scoped empty")
+            .is_empty());
     }
 
     #[test]
