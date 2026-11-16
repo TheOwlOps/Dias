@@ -10,10 +10,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.hapticfeedback.HapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.IntOffset
 
 /**
  * Centralized animation durations (in milliseconds) for the Boom app.
@@ -95,48 +92,12 @@ object BoomEasing {
 fun tabSwitchSpec(): FiniteAnimationSpec<Float> =
     tween(durationMillis = BoomMotion.Panel, easing = BoomEasing.Panel)
 
-/**
- * Animation spec for chat-message entrances (slide offset as [IntOffset]).
- */
-fun messageEnterSpec(): FiniteAnimationSpec<IntOffset> =
-    tween(durationMillis = BoomMotion.Enter, easing = BoomEasing.Standard)
-
 /** Animation spec for dialog entrances (scale/alpha as [Float]): the panel spring. */
 fun dialogEnterSpec(): FiniteAnimationSpec<Float> = BoomEasing.springPanel()
 
 /** Animation spec for dialog exits: 200ms, accelerating. */
 fun dialogExitSpec(): FiniteAnimationSpec<Float> =
     tween(durationMillis = BoomMotion.ModalExit, easing = BoomEasing.Exit)
-
-/**
- * Centralized haptic feedback for the Boom app.
- *
- * Pass the ambient [HapticFeedback] (from [androidx.compose.ui.platform.LocalHapticFeedback])
- * — the wrappers map each app event to the matching [HapticFeedbackType].
- */
-object BoomHaptics {
-    /** Light tick when the user switches bottom tabs. */
-    fun tabSwitch(haptics: HapticFeedback) {
-        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-    }
-
-    /** Confirming buzz when a message is sent. */
-    fun send(haptics: HapticFeedback) {
-        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-    }
-
-    /** Confirming buzz when an action completes successfully. */
-    fun success(haptics: HapticFeedback) {
-        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-    }
-
-    /** Warning buzz when an action fails. */
-    fun error(haptics: HapticFeedback) {
-        // HapticFeedbackType.Reject does not exist in the Compose UI
-        // version this module resolves; LongPress is the closest signal.
-        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-    }
-}
 
 /**
  * Returns true when the user has disabled system animations

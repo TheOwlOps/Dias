@@ -58,13 +58,6 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    // Convenience suspend getters for one-shot reads.
-
-    suspend fun getServerUrl(): String = serverUrl.first()
-
-    suspend fun isSetupComplete(): Boolean = setupComplete.first()
-
-    suspend fun getProviderId(): String? = providerId.first()
 }
 
 private const val DATASTORE_NAME = "boom_settings"
