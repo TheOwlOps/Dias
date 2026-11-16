@@ -60,7 +60,6 @@ each carries a banner stating its status.
 | Page | What it covers |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Python-era architecture notes (historical record) |
-| [BOOM_ARCHITECTURE.md](BOOM_ARCHITECTURE.md) | Mechanism design notes from the Python era (historical record) |
 | [ARCHITECTURE_SPECS.md](ARCHITECTURE_SPECS.md) | Architecture & lifecycle specification (design record) |
 | [GATEWAY_AND_CHANNELS.md](GATEWAY_AND_CHANNELS.md) | Gateway and channel design (design record) |
 | [TOOLS_AND_EXECUTION.md](TOOLS_AND_EXECUTION.md) | Tool execution design (design record) |
