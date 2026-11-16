@@ -605,6 +605,10 @@
     "voiceMemoNoTranscript": "これはボイスメモです — 文字起こしはありません（{reason}）。",
     "voiceMemoSttUnavailable": "音声の文字起こしを利用できません",
     "voiceMemoStaged": "ボイスメモは入力欄に準備できました — 送信を押して送ってください。",
+    "voiceCancel": "録音をキャンセル",
+    "voiceMicStarting": "マイクを待っています…",
+    "voiceTooShort": "録音が短すぎて文字起こしできません。もう一度録音して、少し長く話してください。",
+    "voiceNoSpeech": "音声が検出されませんでした。マイクに少し近づいてもう一度お試しください。",
     "modeChat": "Chat",
     "modeCowork": "Cowork"
   },

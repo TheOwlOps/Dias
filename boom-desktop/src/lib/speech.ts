@@ -63,11 +63,24 @@ export function isTranscriptionUnavailable(
 }
 
 let cachedStatus: SpeechStatus | null = null;
+let cachedAt = 0;
 let inflight: Promise<SpeechStatus> | null = null;
 
-/** Fetch (and cache) the speech availability snapshot. */
+/**
+ * How long a fetched status stays fresh. The server re-probes its
+ * engines on every status call, so a short client TTL is the only
+ * thing standing between "user dropped a whisper model into place
+ * / switched provider" and the voice buttons noticing: with an
+ * unbounded cache they stayed gated on the first snapshot until
+ * the app restarted.
+ */
+const STATUS_TTL_MS = 30_000;
+
+/** Fetch (and briefly cache) the speech availability snapshot. */
 export function fetchSpeechStatus(force = false): Promise<SpeechStatus> {
-  if (!force && cachedStatus) return Promise.resolve(cachedStatus);
+  if (!force && cachedStatus && Date.now() - cachedAt < STATUS_TTL_MS) {
+    return Promise.resolve(cachedStatus);
+  }
   if (!inflight) {
     inflight = (async () => {
       try {
@@ -94,6 +107,7 @@ export function fetchSpeechStatus(force = false): Promise<SpeechStatus> {
       } finally {
         inflight = null;
       }
+      cachedAt = Date.now();
       return cachedStatus;
     })();
   }
@@ -105,11 +119,18 @@ export function useSpeechStatus(): SpeechStatus | null {
   const [status, setStatus] = useState<SpeechStatus | null>(cachedStatus);
   useEffect(() => {
     let cancelled = false;
-    void fetchSpeechStatus().then((s) => {
-      if (!cancelled) setStatus(s);
-    });
+    const load = () => {
+      void fetchSpeechStatus().then((s) => {
+        if (!cancelled) setStatus(s);
+      });
+    };
+    load();
+    // Re-check when the window regains focus (TTL-respecting, so
+    // this costs a request at most every STATUS_TTL_MS).
+    window.addEventListener("focus", load);
     return () => {
       cancelled = true;
+      window.removeEventListener("focus", load);
     };
   }, []);
   return status;

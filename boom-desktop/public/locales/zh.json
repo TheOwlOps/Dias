@@ -605,6 +605,10 @@
     "voiceMemoNoTranscript": "这是一条语音消息 — 暂无文字转录（{reason}）。",
     "voiceMemoSttUnavailable": "语音转录不可用",
     "voiceMemoStaged": "语音消息已在输入框中准备好 — 点击发送即可发送。",
+    "voiceCancel": "取消录音",
+    "voiceMicStarting": "正在等待麦克风…",
+    "voiceTooShort": "录音太短，无法转写——请重新录制并多说一会儿。",
+    "voiceNoSpeech": "没有检测到语音——请靠近麦克风再试一次。",
     "modeChat": "Chat",
     "modeCowork": "Cowork"
   },

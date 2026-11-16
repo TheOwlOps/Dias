@@ -104,10 +104,23 @@ async function recordAndStop() {
   expect(memoButton().getAttribute("aria-label")).toBe(
     en.composer.voiceStop,
   );
+  // A real take must clear the recorder's minimum-take guard
+  // (sub-400 ms takes are dropped as mis-taps by design).
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 450));
+  });
   await act(async () => {
     memoButton().click();
   });
   await flush();
+}
+
+function cancelButton(): HTMLButtonElement {
+  const btn = host.querySelector<HTMLButtonElement>(
+    `button[aria-label="${en.composer.voiceCancel}"]`,
+  );
+  expect(btn, "cancel-recording button mounted").not.toBeNull();
+  return btn!;
 }
 
 beforeEach(() => {
@@ -208,5 +221,126 @@ describe("ComposerVoiceMemoButton", () => {
     expect(memoEvents[0].transcriptError).toBe(
       en.composer.voiceMemoSttUnavailable,
     );
+  });
+
+  it("cancel throws the take away: no event, no transcription", async () => {
+    await mount();
+    await act(async () => {
+      memoButton().click();
+    });
+    await flush(3);
+    expect(memoButton().getAttribute("aria-label")).toBe(
+      en.composer.voiceStop,
+    );
+    await act(async () => {
+      cancelButton().click();
+    });
+    await flush();
+    expect(memoEvents).toHaveLength(0);
+    expect(mocks.transcribeClip).not.toHaveBeenCalled();
+    expect(memoButton().getAttribute("aria-label")).toBe(
+      en.composer.voiceMemo,
+    );
+  });
+
+  it("a sub-minimum take is dropped with the too-short hint, never uploaded", async () => {
+    await mount();
+    await act(async () => {
+      memoButton().click();
+    });
+    await flush(3);
+    await act(async () => {
+      memoButton().click();
+    });
+    await flush();
+    expect(memoEvents).toHaveLength(0);
+    expect(mocks.transcribeClip).not.toHaveBeenCalled();
+    expect(host.textContent).toContain(en.composer.voiceTooShort);
+  });
+
+  it("an empty transcript is reported as no-speech, not as an STT outage", async () => {
+    mocks.transcribeClip.mockResolvedValue({
+      text: "   ",
+      language: null,
+      engine: "whisper",
+    });
+    await mount();
+    await recordAndStop();
+    expect(memoEvents).toHaveLength(1);
+    expect(memoEvents[0].transcript).toBeNull();
+    expect(memoEvents[0].transcriptError).toBe(en.composer.voiceNoSpeech);
+  });
+
+  it("a second click while the mic prompt is pending starts no second stream", async () => {
+    let resolveMic: ((s: unknown) => void) | null = null;
+    const gum = vi.fn(
+      () =>
+        new Promise((res) => {
+          resolveMic = res;
+        }),
+    );
+    const stop = vi.fn();
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: gum },
+    });
+    await mount();
+    await act(async () => {
+      memoButton().click();
+    });
+    await act(async () => {
+      memoButton().click();
+    });
+    expect(gum).toHaveBeenCalledTimes(1);
+    // The pending start was backed out of: when the stream finally
+    // arrives it is released immediately and nothing records.
+    await act(async () => {
+      resolveMic!({ getTracks: () => [{ stop }] });
+    });
+    await flush();
+    expect(stop).toHaveBeenCalled();
+    expect(memoButton().getAttribute("aria-label")).toBe(
+      en.composer.voiceMemo,
+    );
+    expect(memoEvents).toHaveLength(0);
+  });
+
+  it("renders live level bars driven by the analyser while recording", async () => {
+    class FakeAnalyser {
+      fftSize = 0;
+      smoothingTimeConstant = 0;
+      frequencyBinCount = 32;
+      getByteFrequencyData(arr: Uint8Array) {
+        arr.fill(220);
+      }
+    }
+    class FakeAudioContext {
+      createAnalyser() {
+        return new FakeAnalyser();
+      }
+      createMediaStreamSource() {
+        return { connect: () => {} };
+      }
+      resume() {
+        return Promise.resolve();
+      }
+      close() {
+        return Promise.resolve();
+      }
+    }
+    vi.stubGlobal("AudioContext", FakeAudioContext);
+    await mount();
+    await act(async () => {
+      memoButton().click();
+    });
+    await flush(6);
+    const bars = host.querySelectorAll(".gc-voice-bar");
+    expect(bars).toHaveLength(5);
+    const m = /scaleY\(([\d.]+)\)/.exec(
+      (bars[0] as HTMLElement).style.transform,
+    );
+    expect(m, "first bar carries a level-driven scaleY").not.toBeNull();
+    expect(parseFloat(m![1])).toBeGreaterThan(0.5);
+    vi.unstubAllGlobals();
   });
 });

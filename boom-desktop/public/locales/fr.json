@@ -605,6 +605,10 @@
     "voiceMemoNoTranscript": "Ceci est un message vocal — aucune transcription n'est disponible ({reason}).",
     "voiceMemoSttUnavailable": "transcription vocale indisponible",
     "voiceMemoStaged": "Le message vocal est prêt dans l'éditeur — appuyez sur Envoyer pour l'envoyer.",
+    "voiceCancel": "Annuler l'enregistrement",
+    "voiceMicStarting": "En attente du microphone…",
+    "voiceTooShort": "Enregistrement trop court pour être transcrit — réenregistrez en parlant un peu plus longtemps.",
+    "voiceNoSpeech": "Aucune voix détectée — réessayez un peu plus près du microphone.",
     "modeChat": "Chat",
     "modeCowork": "Cowork"
   },

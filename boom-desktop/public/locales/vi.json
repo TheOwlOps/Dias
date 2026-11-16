@@ -605,6 +605,10 @@
     "voiceMemoNoTranscript": "Đây là tin nhắn thoại — chưa có bản chữ ({reason}).",
     "voiceMemoSttUnavailable": "chuyển giọng nói thành chữ chưa khả dụng",
     "voiceMemoStaged": "Tin nhắn thoại đã sẵn sàng trong ô soạn — bấm Gửi để gửi.",
+    "voiceCancel": "Hủy ghi âm",
+    "voiceMicStarting": "Đang chờ micro…",
+    "voiceTooShort": "Đoạn ghi quá ngắn để chép lời — hãy ghi lại và nói lâu hơn một chút.",
+    "voiceNoSpeech": "Không nghe thấy giọng nói — hãy thử lại, gần micro hơn một chút.",
     "modeChat": "Chat",
     "modeCowork": "Cowork"
   },

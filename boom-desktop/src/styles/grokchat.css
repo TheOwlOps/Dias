@@ -956,6 +956,77 @@
   z-index: 60;
 }
 
+/* Live recording cluster: cancel + level meter + elapsed clock,
+   shown beside the voice button while a take runs. It springs in
+   from the button (its anchor) — transform/opacity only. */
+.gc-voice-cluster {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  transform-origin: right center;
+  animation: gc-voice-cluster-in 180ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@keyframes gc-voice-cluster-in {
+  from { opacity: 0; transform: scaleX(0.6) translateX(6px); }
+  to { opacity: 1; transform: scaleX(1) translateX(0); }
+}
+
+.gc-voice-btn.gc-voice-cancel {
+  width: 28px;
+  height: 28px;
+  color: var(--icon-inactive);
+}
+
+.gc-voice-btn.gc-voice-cancel:hover { color: var(--text); background: var(--fill-hover); }
+
+/* Level meter: five bars whose scaleY is the live mic signal
+   (per-band means from an AnalyserNode on the stream). */
+.gc-voice-bars {
+  display: flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 16px;
+  padding: 0 3px;
+}
+
+.gc-voice-bar {
+  width: 3px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--text);
+  opacity: 0.9;
+  transform: scaleY(0.15);
+  transform-origin: center;
+  transition: transform 90ms linear;
+}
+
+/* Waiting on the mic permission prompt: a quiet breathing mic. */
+.gc-voice-btn.gc-voice-starting {
+  animation: gc-voice-breathe 1.1s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+@keyframes gc-voice-breathe {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+/* Transcribing: a small shimmer pill in the app's skeleton
+   language (see effects.css .skeleton-shimmer) — never a spinner. */
+.gc-voice-shimmer {
+  display: block;
+  width: 22px;
+  height: 10px;
+  border-radius: 5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gc-voice-cluster { animation: none; }
+  .gc-voice-btn.gc-voice-starting { animation: none; }
+  .gc-voice-btn.gc-voice-rec { animation: none; }
+  .gc-voice-bar { transition: none; }
+}
+
 /* Group live-streaming bubbles: sealed narration above the live text,
    with a soft blinking caret while tokens flow. */
 .gc-stream-narration {

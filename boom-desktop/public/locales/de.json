@@ -605,6 +605,10 @@
     "voiceMemoNoTranscript": "Dies ist eine Sprachnachricht — kein Transkript verfügbar ({reason}).",
     "voiceMemoSttUnavailable": "Spracherkennung nicht verfügbar",
     "voiceMemoStaged": "Die Sprachnachricht ist im Eingabefeld bereit — zum Senden auf Senden drücken.",
+    "voiceCancel": "Aufnahme abbrechen",
+    "voiceMicStarting": "Warte auf das Mikrofon…",
+    "voiceTooShort": "Die Aufnahme war zu kurz zum Transkribieren — bitte erneut aufnehmen und etwas länger sprechen.",
+    "voiceNoSpeech": "Keine Sprache erkannt — bitte näher ans Mikrofon und erneut versuchen.",
     "modeChat": "Chat",
     "modeCowork": "Cowork"
   },

@@ -605,6 +605,10 @@
     "voiceMemoNoTranscript": "Este es un mensaje de voz — no hay transcripción disponible ({reason}).",
     "voiceMemoSttUnavailable": "transcripción de voz no disponible",
     "voiceMemoStaged": "El mensaje de voz está listo en el editor — pulsa Enviar para enviarlo.",
+    "voiceCancel": "Cancelar grabación",
+    "voiceMicStarting": "Esperando el micrófono…",
+    "voiceTooShort": "La grabación fue demasiado corta para transcribirla: graba de nuevo y habla un momento.",
+    "voiceNoSpeech": "No se detectó voz: inténtalo de nuevo, un poco más cerca del micrófono.",
     "modeChat": "Chat",
     "modeCowork": "Cowork"
   },

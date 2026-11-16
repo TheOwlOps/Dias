@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronRight, FileUp, FolderUp, Loader2, Mic, Plus, Square, Volume2, VolumeX } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, FileUp, FolderUp, Loader2, Mic, Plus, Square, Volume2, VolumeX, X } from "lucide-react";
 import {
   getProvidersState,
   setProviderEffort,
@@ -296,7 +296,29 @@ export function ComposerMenuWithPill() {
  * and Whisper-style endpoints cap at 25 MB anyway. */
 const MAX_RECORD_MS = 120_000;
 
-type RecorderPhase = "idle" | "recording" | "transcribing";
+/** Shortest take worth uploading: below this the clip is a
+ * mis-tap, not speech — it is dropped with an explanation instead
+ * of being sent up to be transcribed into noise. */
+const MIN_TAKE_MS = 400;
+
+/** Frequency bands shown by the recording level meter. */
+const LEVEL_BANDS = 5;
+
+type RecorderPhase = "idle" | "starting" | "recording" | "transcribing";
+
+/**
+ * One actionable sentence from a thrown error: server messages can
+ * run to a remediation paragraph, but the voice hint bubble shows
+ * a single sentence — the first one, whitespace-collapsed, capped.
+ */
+export function voiceErrorText(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const flat = raw.replace(/\s+/g, " ").trim();
+  if (flat.length <= 160) return flat;
+  const end = flat.indexOf(". ");
+  if (end > 0 && end <= 160) return flat.slice(0, end + 1);
+  return `${flat.slice(0, 157).trimEnd()}…`;
+}
 
 /** File extension for a recorded clip's mime type (memo file names). */
 export function extensionForAudioMime(mime: string): string {
@@ -327,26 +349,54 @@ export function formatRecordingElapsed(ms: number): string {
  * auto-stop at MAX_RECORD_MS, mic cleanup on unmount, and the
  * recorded Blob handed to the caller's `finish` in the
  * "transcribing" phase — a `finish` throw surfaces as the hint.
+ *
+ * The phase machine is explicit — idle → starting (waiting on the
+ * mic permission prompt) → recording → transcribing → idle — and
+ * mirrored into a ref, because the recorder callbacks and rapid
+ * clicks must see the current phase synchronously, not one render
+ * later. While recording, an AnalyserNode on the live stream
+ * drives the level meter (real per-band levels, never a canned
+ * loop). A take can be cancelled (thrown away, never uploaded),
+ * and a take that ends because the composer unmounted is dropped
+ * rather than delivered into whatever chat mounts next.
  */
 function useAudioRecorder(finish: (blob: Blob) => Promise<void>) {
   const { t } = useLanguage();
-  const [phase, setPhase] = useState<RecorderPhase>("idle");
+  const [phase, setPhaseState] = useState<RecorderPhase>("idle");
   const [hint, setHint] = useState<string | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
+  const [levels, setLevels] = useState<number[]>(() =>
+    Array(LEVEL_BANDS).fill(0),
+  );
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const stopTimerRef = useRef<number | null>(null);
   const elapsedTimerRef = useRef<number | null>(null);
   const startedAtRef = useRef(0);
+  const phaseRef = useRef<RecorderPhase>("idle");
+  /** The current take is thrown away when the recorder stops. */
+  const discardRef = useRef(false);
+  /** The user backed out while the permission prompt was up. */
+  const cancelStartRef = useRef(false);
+  /** The composer unmounted: a finishing take is dropped, never
+   * delivered into a different chat's draft. */
+  const disposedRef = useRef(false);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const rafRef = useRef<number | null>(null);
   // The recorder callbacks outlive a render; always call the latest
   // finish (it closes over the current locale / speech status).
   const finishRef = useRef(finish);
   finishRef.current = finish;
 
+  const setPhase = (p: RecorderPhase) => {
+    phaseRef.current = p;
+    setPhaseState(p);
+  };
+
   useEffect(() => {
     if (!hint) return;
-    const id = setTimeout(() => setHint(null), 4500);
+    const id = setTimeout(() => setHint(null), 8000);
     return () => clearTimeout(id);
   }, [hint]);
 
@@ -366,9 +416,68 @@ function useAudioRecorder(finish: (blob: Blob) => Promise<void>) {
     }
   };
 
-  // Release the mic if the composer unmounts mid-recording.
+  const stopMeter = () => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    setLevels(Array(LEVEL_BANDS).fill(0));
+  };
+
+  /** Level meter: per-band means of the live stream's frequency
+   * data, lightly decayed so the bars fall smoothly. */
+  const startMeter = (stream: MediaStream) => {
+    const Ctor =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!Ctor) return;
+    try {
+      const ctx = new Ctor();
+      void ctx.resume().catch(() => {});
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.55;
+      ctx.createMediaStreamSource(stream).connect(analyser);
+      audioCtxRef.current = ctx;
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      let prev: number[] = Array(LEVEL_BANDS).fill(0);
+      let frame = 0;
+      const tick = () => {
+        rafRef.current = requestAnimationFrame(tick);
+        if (frame++ % 2) return; // ~30 fps is plenty for a meter
+        analyser.getByteFrequencyData(data);
+        // Five bands across the audible range (DC bin skipped);
+        // every bar is the mean level of its band in THIS frame.
+        const usable = Math.min(data.length - 1, 24);
+        const next = Array.from({ length: LEVEL_BANDS }, (_, b) => {
+          const from = 1 + Math.floor((usable * b) / LEVEL_BANDS);
+          const to = 1 + Math.floor((usable * (b + 1)) / LEVEL_BANDS);
+          let sum = 0;
+          for (let i = from; i < to; i++) sum += data[i];
+          const v = sum / Math.max(1, to - from) / 255;
+          return Math.max(v, prev[b] * 0.72);
+        });
+        prev = next;
+        setLevels(next);
+      };
+      rafRef.current = requestAnimationFrame(tick);
+    } catch {
+      // No usable WebAudio in this webview: recording still works,
+      // the meter simply stays flat.
+    }
+  };
+
+  // Release the mic if the composer unmounts mid-recording. The
+  // recorder's onstop still fires, but finishRecording sees the
+  // disposed flag and drops the take instead of delivering it.
   useEffect(
     () => () => {
+      disposedRef.current = true;
       clearTimers();
       try {
         if (recorderRef.current?.state === "recording") recorderRef.current.stop();
@@ -376,6 +485,7 @@ function useAudioRecorder(finish: (blob: Blob) => Promise<void>) {
         // recorder already stopped
       }
       stopStream();
+      stopMeter();
     },
     [],
   );
@@ -383,9 +493,19 @@ function useAudioRecorder(finish: (blob: Blob) => Promise<void>) {
   const finishRecording = async (mimeType: string) => {
     stopStream();
     clearTimers();
+    stopMeter();
     const blob = new Blob(chunksRef.current, { type: mimeType || "audio/webm" });
     chunksRef.current = [];
-    if (blob.size === 0) {
+    const discard = discardRef.current;
+    discardRef.current = false;
+    if (discard || disposedRef.current) {
+      setPhase("idle");
+      return;
+    }
+    if (blob.size === 0 || Date.now() - startedAtRef.current < MIN_TAKE_MS) {
+      // Silence, an empty buffer, or a mis-tap: say so in one
+      // sentence instead of vanishing (or uploading noise).
+      setHint(t("composer.voiceTooShort"));
       setPhase("idle");
       return;
     }
@@ -393,13 +513,14 @@ function useAudioRecorder(finish: (blob: Blob) => Promise<void>) {
     try {
       await finishRef.current(blob);
     } catch (err) {
-      setHint(err instanceof Error ? err.message : String(err));
+      setHint(voiceErrorText(err));
     } finally {
       setPhase("idle");
     }
   };
 
   const startRecording = async () => {
+    if (phaseRef.current !== "idle") return;
     if (
       !navigator.mediaDevices?.getUserMedia ||
       typeof MediaRecorder === "undefined"
@@ -407,11 +528,21 @@ function useAudioRecorder(finish: (blob: Blob) => Promise<void>) {
       setHint(t("composer.voiceUnsupported"));
       return;
     }
+    setPhase("starting");
+    cancelStartRef.current = false;
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch {
+      setPhase("idle");
       setHint(t("composer.voiceMicDenied"));
+      return;
+    }
+    if (cancelStartRef.current || disposedRef.current) {
+      // Backed out (or unmounted) while the permission prompt was
+      // up: release the mic the moment it arrives.
+      stream.getTracks().forEach((tr) => tr.stop());
+      setPhase("idle");
       return;
     }
     streamRef.current = stream;
@@ -431,6 +562,7 @@ function useAudioRecorder(finish: (blob: Blob) => Promise<void>) {
     };
     recorderRef.current = rec;
     rec.start();
+    startMeter(stream);
     setPhase("recording");
     startedAtRef.current = Date.now();
     setElapsedMs(0);
@@ -443,15 +575,79 @@ function useAudioRecorder(finish: (blob: Blob) => Promise<void>) {
   };
 
   const toggle = () => {
-    if (phase === "transcribing") return;
-    if (phase === "recording") {
+    if (phaseRef.current === "transcribing") return;
+    if (phaseRef.current === "starting") {
+      // A click while the permission prompt is up backs out.
+      cancelStartRef.current = true;
+      return;
+    }
+    if (phaseRef.current === "recording") {
       recorderRef.current?.stop();
       return;
     }
     void startRecording();
   };
 
-  return { phase, hint, setHint, elapsedMs, toggle };
+  /** Throw the current take away: it is never uploaded, never
+   * transcribed, never sent. */
+  const cancel = () => {
+    if (phaseRef.current === "starting") {
+      cancelStartRef.current = true;
+      return;
+    }
+    if (phaseRef.current === "recording") {
+      discardRef.current = true;
+      recorderRef.current?.stop();
+    }
+  };
+
+  return { phase, hint, setHint, elapsedMs, levels, toggle, cancel };
+}
+
+/**
+ * The live cluster shown beside a voice button while its recorder
+ * runs: cancel (throw the take away), the level meter — bars
+ * driven by the real mic stream — and the elapsed clock. It
+ * springs in from the button it belongs to.
+ */
+function VoiceRecordingCluster({
+  levels,
+  elapsedMs,
+  onCancel,
+  cancelLabel,
+}: {
+  levels: number[];
+  elapsedMs: number;
+  onCancel: () => void;
+  cancelLabel: string;
+}) {
+  return (
+    <span className="gc-voice-cluster">
+      <button
+        type="button"
+        className="gc-voice-btn gc-voice-cancel"
+        onClick={onCancel}
+        aria-label={cancelLabel}
+        title={cancelLabel}
+      >
+        <X size={14} aria-hidden="true" />
+      </button>
+      <span className="gc-voice-bars" aria-hidden="true">
+        {levels.map((v, i) => (
+          <span
+            key={i}
+            className="gc-voice-bar"
+            style={{
+              transform: `scaleY(${0.15 + Math.min(1, Math.max(0, v)) * 0.85})`,
+            }}
+          />
+        ))}
+      </span>
+      <span className="gc-voice-elapsed" aria-hidden="true">
+        {formatRecordingElapsed(elapsedMs)}
+      </span>
+    </span>
+  );
 }
 
 /**
@@ -473,11 +669,14 @@ export function ComposerVoiceButton() {
   const status = useSpeechStatus();
   const rec = useAudioRecorder(async (blob) => {
     const text = (await transcribeAudio(blob, locale)).trim();
-    if (text) {
-      window.dispatchEvent(
-        new CustomEvent("boom:voice-transcript", { detail: { text } }),
-      );
+    if (!text) {
+      // The take transcribed to nothing (silence, noise): say so
+      // instead of leaving the user staring at an unchanged draft.
+      throw new Error(t("composer.voiceNoSpeech"));
     }
+    window.dispatchEvent(
+      new CustomEvent("boom:voice-transcript", { detail: { text } }),
+    );
   });
 
   const unavailable = isTranscriptionUnavailable(status);
@@ -494,25 +693,36 @@ export function ComposerVoiceButton() {
   const label =
     rec.phase === "recording"
       ? t("composer.voiceStop")
-      : rec.phase === "transcribing"
-        ? t("composer.voiceTranscribing")
-        : unavailable
-          ? t("composer.voiceUnavailable")
-          : t("composer.voice");
+      : rec.phase === "starting"
+        ? t("composer.voiceMicStarting")
+        : rec.phase === "transcribing"
+          ? t("composer.voiceTranscribing")
+          : unavailable
+            ? t("composer.voiceUnavailable")
+            : t("composer.voice");
 
   return (
     <div className="relative flex shrink-0 items-center">
+      {rec.phase === "recording" && (
+        <VoiceRecordingCluster
+          levels={rec.levels}
+          elapsedMs={rec.elapsedMs}
+          onCancel={rec.cancel}
+          cancelLabel={t("composer.voiceCancel")}
+        />
+      )}
       <button
         type="button"
-        className={`gc-voice-btn${rec.phase === "recording" ? " gc-voice-rec" : ""}${unavailable ? " gc-voice-off" : ""}`}
+        className={`gc-voice-btn${rec.phase === "recording" ? " gc-voice-rec" : ""}${rec.phase === "starting" ? " gc-voice-starting" : ""}${unavailable ? " gc-voice-off" : ""}`}
         onClick={onClick}
         aria-label={label}
         aria-pressed={rec.phase === "recording"}
+        aria-busy={rec.phase === "starting" || rec.phase === "transcribing"}
         aria-disabled={unavailable}
         title={label}
       >
         {rec.phase === "transcribing" ? (
-          <Loader2 size={16} aria-hidden="true" className="animate-spin" />
+          <span className="gc-voice-shimmer skeleton-shimmer" aria-hidden="true" />
         ) : rec.phase === "recording" ? (
           <Square size={14} aria-hidden="true" />
         ) : unavailable ? (
@@ -521,7 +731,11 @@ export function ComposerVoiceButton() {
           <Mic size={16} aria-hidden="true" />
         )}
       </button>
-      {rec.hint && <div className="gc-voice-hint">{rec.hint}</div>}
+      {rec.hint && (
+        <div className="gc-voice-hint" role="alert">
+          {rec.hint}
+        </div>
+      )}
     </div>
   );
 }
@@ -557,10 +771,12 @@ export function ComposerVoiceMemoButton() {
         if (text) {
           transcript = text;
         } else {
-          transcriptError = t("composer.voiceMemoSttUnavailable");
+          // STT ran fine — the take simply held no speech. Name
+          // that, not an STT outage.
+          transcriptError = t("composer.voiceNoSpeech");
         }
       } catch (err) {
-        transcriptError = err instanceof Error ? err.message : String(err);
+        transcriptError = voiceErrorText(err);
       }
     }
     window.dispatchEvent(
@@ -573,23 +789,34 @@ export function ComposerVoiceMemoButton() {
   const label =
     rec.phase === "recording"
       ? t("composer.voiceStop")
-      : rec.phase === "transcribing"
-        ? t("composer.voiceTranscribing")
-        : t("composer.voiceMemo");
+      : rec.phase === "starting"
+        ? t("composer.voiceMicStarting")
+        : rec.phase === "transcribing"
+          ? t("composer.voiceTranscribing")
+          : t("composer.voiceMemo");
 
   return (
     <div className="relative flex shrink-0 items-center">
+      {rec.phase === "recording" && (
+        <VoiceRecordingCluster
+          levels={rec.levels}
+          elapsedMs={rec.elapsedMs}
+          onCancel={rec.cancel}
+          cancelLabel={t("composer.voiceCancel")}
+        />
+      )}
       <button
         type="button"
         data-voice-memo-btn
-        className={`gc-voice-btn gc-memo-btn${rec.phase === "recording" ? " gc-voice-rec" : ""}`}
+        className={`gc-voice-btn gc-memo-btn${rec.phase === "recording" ? " gc-voice-rec" : ""}${rec.phase === "starting" ? " gc-voice-starting" : ""}`}
         onClick={rec.toggle}
         aria-label={label}
         aria-pressed={rec.phase === "recording"}
+        aria-busy={rec.phase === "starting" || rec.phase === "transcribing"}
         title={label}
       >
         {rec.phase === "transcribing" ? (
-          <Loader2 size={16} aria-hidden="true" className="animate-spin" />
+          <span className="gc-voice-shimmer skeleton-shimmer" aria-hidden="true" />
         ) : rec.phase === "recording" ? (
           <Square size={14} aria-hidden="true" />
         ) : (
@@ -599,12 +826,11 @@ export function ComposerVoiceMemoButton() {
           </>
         )}
       </button>
-      {rec.phase === "recording" && (
-        <span className="gc-voice-elapsed" aria-hidden="true">
-          {formatRecordingElapsed(rec.elapsedMs)}
-        </span>
+      {rec.hint && (
+        <div className="gc-voice-hint" role="alert">
+          {rec.hint}
+        </div>
       )}
-      {rec.hint && <div className="gc-voice-hint">{rec.hint}</div>}
     </div>
   );
 }

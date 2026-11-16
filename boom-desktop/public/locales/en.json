@@ -605,6 +605,10 @@
     "voiceMemoNoTranscript": "This is a voice memo — no transcript is available ({reason}).",
     "voiceMemoSttUnavailable": "speech transcription unavailable",
     "voiceMemoStaged": "The voice memo is ready in the composer — press Send to send it.",
+    "voiceCancel": "Cancel recording",
+    "voiceMicStarting": "Waiting for the microphone…",
+    "voiceTooShort": "That was too short to transcribe — record again and speak for a moment.",
+    "voiceNoSpeech": "No speech was detected — try again, a little closer to the microphone.",
     "modeChat": "Chat",
     "modeCowork": "Cowork"
   },
