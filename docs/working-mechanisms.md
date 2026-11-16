@@ -1,7 +1,7 @@
 # Cơ chế làm việc của bot Boom (Working Mechanisms)
 
-Tài liệu này mô tả **lớp kỷ luật vận hành** của bot Boom sau chương trình
-"work like Muse" (2026-10-22): cách bot uỷ quyền, ghi nhớ, tự kiểm chứng và
+Tài liệu này mô tả **lớp kỷ luật vận hành** của bot Boom: cách bot
+ủy quyền, ghi nhớ, tự kiểm chứng và
 giữ việc dài hạn — và, từ đợt group (2026-10-23), cách nhiều bot làm việc như
 một đội trong group chat. Đây không phải danh sách tool (xem `docs/TOOLS.md`)
 — đây là lớp *cách làm việc* nằm trên harness, quanh `ReActLoop`.
@@ -15,18 +15,11 @@ Quy ước trạng thái trong tài liệu này — đọc trước khi tin bấ
 | ⏳ KẾ HOẠCH | Đã có thiết kế trong bản rà soát, **chưa có code** |
 
 > **Lưu ý phát hành:** "ĐÃ SHIP" nghĩa là đã lên `main`, *không* có nghĩa đã nằm
-> trong bản release chính thức. Đánh số phát hành đã **restart**: toàn bộ
-> release/tag pre-1.0 cũ (tới v0.19.8) đã bị xoá và mốc hiện hành là **v0.1.0**
-> tại commit `24308f6` (tag `v0.1.0`). Các cơ chế §1–§7 trong tài liệu này đều
-> là ancestor của `24308f6`, tức thuộc cây của v0.1.0. Riêng chương trình
-> group/team workspace ở §8 (`44c68ae` … `190a48f`) nằm **sau** mốc đó: đã lên
-> `main`, nhưng **chưa có release nào chứa nó** tính tới `190a48f`.
->
-> Nguồn đối chiếu: bản rà soát `boom-orchestration-gap-vs-muse-2026-10-22.md`
-> (mục "Trạng thái triển khai" ở cuối tài liệu đó map từng hạng mục O1–O11);
-> với §8, xem thêm `docs/group-ui-integration-notes.md`.
+> trong bản release chính thức. Bản release mới nhất là **v0.4.2**; các cơ chế
+> trong tài liệu này mô tả trạng thái trên `main`. Với §8, xem thêm
+> `docs/group-ui-integration-notes.md`.
 
-Nguyên tắc chung của cả chương trình:
+Nguyên tắc chung:
 
 - **Kỷ luật nằm ở harness, không trông chờ model tự giác.** Mọi cơ chế dưới đây
   đều ép hoặc kiểm bằng code ở tầng khung; lời nhắc trong prompt chỉ là lớp phụ.

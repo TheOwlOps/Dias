@@ -1,76 +1,101 @@
 <p align="center">
-  <img src="../../assets/logo/boomi-logo.png" width="150" alt="Boom 标志"/>
+  <img src="../../assets/logo/boomi-logo.png" alt="Boom" width="112" />
 </p>
 
 <h1 align="center">Boom</h1>
 
 <p align="center">
-  <strong>你的 AI 机器人——每个都拥有自己的一台电脑——在你的每个聊天渠道里为你工作。</strong><br/>
-  Boom 是一款开源的多渠道 AI Agent 应用。创建一个机器人、给它派活，然后在桌面应用或你常用的聊天软件里和它对话——它会自己规划、浏览网页，并用 163 个内置工具把真实工作做完。
+  <strong>属于你自己的 AI 机器人团队——每个机器人都有自己的电脑、记忆和技能——全部装在一个桌面应用里。</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheOwlOps/Boom/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-blue.svg" alt="最新版本 v0.2.0"/></a>
-  <img src="https://img.shields.io/badge/rust-1.85-orange.svg" alt="Rust 1.85"/>
-  <img src="https://img.shields.io/badge/node-22-green.svg" alt="Node 22"/>
-  <img src="https://img.shields.io/badge/license-MIT-yellow.svg" alt="MIT 许可证"/>
+  <a href="https://github.com/TheOwlOps/Boom/releases/tag/v0.4.2"><img alt="版本" src="https://img.shields.io/badge/release-v0.4.2-2ea44f" /></a>
+  <img alt="许可证" src="https://img.shields.io/badge/license-MIT-blue" />
+  <img alt="Rust 核心" src="https://img.shields.io/badge/core-Rust-orange" />
+  <img alt="Tauri" src="https://img.shields.io/badge/desktop-Tauri%202-24c8db" />
+  <img alt="Node" src="https://img.shields.io/badge/node-22-43853d" />
+  <img alt="内置工具" src="https://img.shields.io/badge/built--in%20tools-150-7c3aed" />
 </p>
 
 <p align="center">
-  🌐 <a href="../vi/README.md">Tiếng Việt</a> · <a href="../en/README.md">English</a> · <strong>中文</strong>
+  <img src="../../assets/boom-computer.png" alt="一个 Boom 机器人正在它的电脑上工作" width="640" />
 </p>
 
-<p align="center">
-  <img src="../boom-computer.png" width="100%" alt="Boom 桌面端：机器人在聊天中回复，你在侧栏实时观看它自己的电脑——一个真实的浏览器"/>
-</p>
+## Boom 是什么？
 
-## 功能
+Boom 是一个开源桌面应用，在你自己的机器上运行一支 **AI 机器人团队**。
+每个机器人都是持久的工作者：它保有自己的记忆、文件、浏览器配置、技能和
+日程——还能给其他机器人发消息、在群聊里协作、在你离开时运行例行任务。
+模型供应商由你提供；Boom 提供电脑、工具和工作纪律。
 
-- **机器人与群聊** — 创建拥有各自名字、角色和技能的机器人。把它们拉进群聊，让它们互相发消息、交接任务，而不是由你来回转达。
-- **每个机器人一台电脑** — 每个机器人都有一台自己的虚拟电脑：一个独立的浏览器，登录状态在任务之间持久保存。你可以实时观看它工作、放大查看它的操作，并在它需要你时接管——登录墙、二次验证、验证码。
-- **你的渠道** — Telegram、Discord、Slack、WhatsApp（云端版与个人版）、Zalo（OA 与个人版）、Facebook 与 Messenger、LINE、Feishu 以及电子邮件，全部通过统一的登录流程连接。
-- **你的模型** — 使用 API Key，或一键 OAuth 登录：OpenAI / ChatGPT、Anthropic / Claude、Google / Gemini 与 Antigravity、xAI、DeepSeek、Ollama，或任意兼容 OpenAI 的端点。
-- **MCP Marketplace** — 一键安装内置目录中的 MCP 服务器，或导入从其他应用粘贴来的配置；每次安装在运行前都会经过审核确认。
-- **例行任务（Routines）** — 设定周期性任务，机器人会准时执行，并直接在聊天里汇报结果。
+一切都在本地运行。核心是桌面应用内的 Rust 引擎——没有 Boom 云，你的机器人
+数据始终留在你的主目录里。
+
+## 亮点
+
+| | |
+|---|---|
+| 💻 **每个机器人一台电脑** | 每个机器人都有持久的工作区、带独立配置的真实 Chromium 浏览器、文件、shell，以及你为它启用的 SSH 主机。 |
+| 👥 **像团队一样协作的机器人** | 一对一聊天、多机器人群聊、机器人之间的私信，以及一个由你指定的 **Primary Bot**，负责把工作分派给合适的队友。 |
+| 🧰 **150 个内置工具** | 文件、shell、浏览器自动化、网页搜索/抓取/爬取、记忆、规划、子代理、语音、图像与文档处理——按回合挑选，模型只看到它需要的。 |
+| 🔌 **Marketplace 与 MCP** | 通过应用内 Marketplace 安装社区机器人、技能和 MCP 服务器，带安装审查与哈希固定的目录条目。 |
+| ⏰ **例行任务与主动性** | 按计划和事件触发的例行任务（cron、频道消息、webhook、文件/网页变化），以及机器人在发现未完成工作时给出的可选建议卡。 |
+| 🎯 **Goal Runner** | 可选的自主运行：机器人一步步朝着目标推进，每个已完成步骤都必须有证据。 |
+| 🔐 **可审计的安全** | 每个动作都被分类并写入审计记录。只有付款才需要你批准——其余一切自动运行，秘密防护罩让凭据不出现在模型输出中。 |
+| 🌍 **多供应商、多语言** | OpenAI、Anthropic、Gemini、xAI、DeepSeek、Ollama 等；界面提供 8 种语言，机器人用你的语言回答。 |
 
 ## 快速开始
 
-**桌面端（Windows）** — 从 [Releases](https://github.com/TheOwlOps/Boom/releases/tag/v0.2.0) 下载安装包，安装后像普通应用一样打开 Boom。安装包目前尚未签名，Windows SmartScreen 可能会要求你点击 *More info → Run anyway*（[原因以及如何校验下载文件](../CODE_SIGNING.md)）。
+### 安装发行版
 
-**Docker（24/7 运行）** — 一个镜像即可在家用电脑或 VPS 上运行整套系统：
+从 [**Releases**](https://github.com/TheOwlOps/Boom/releases/tag/v0.4.2)
+下载最新构建（Windows 安装包；macOS 与 Linux 构建由同一流水线生成）。
+打开 Boom，在 **Settings** 中添加模型供应商，然后创建你的第一个机器人。
 
-```bash
-docker compose up -d
-```
-
-参见 [Docker 部署指南](../docker-deploy.md)。
-
-**从源码构建** — 需要 Node.js 20+ 和 Rust：
+### 从源码构建
 
 ```bash
 git clone https://github.com/TheOwlOps/Boom.git
 cd Boom/boom-desktop
-npm install
-npm run tauri dev
+npm ci
+npm run tauri dev     # 开发
+npm run tauri build   # 生产打包
 ```
 
-完整构建指南：[BUILD.md](../BUILD.md)。
+要求：Rust（stable）、Node.js 20+，以及你平台的 Tauri 前置条件——见
+[BUILD.md](../BUILD.md)。
 
-## 架构
+## 内部机制
 
-```text
-你 ──▶ 桌面应用 · 聊天渠道 ──▶ Boom core（Rust，单个二进制）
-                                ├─ 机器人与群聊
-                                ├─ 每个机器人一台虚拟电脑
-                                └─ 163 个工具 + MCP 服务器
-```
-
-桌面应用（Tauri + React）在进程内运行 core；同一个 core 服务所有渠道与 Docker 部署。Android 应用位于 `boom-mobile/` 目录。
+- **Rust 核心，进程内运行** —— agent 引擎（`crates/boom-core`）运行在 Tauri
+  桌面应用内部。没有 Python sidecar，也没有需要单独照看的服务器。
+- **一个浏览器，多个配置** —— 单个持久 Chromium 驱动所有机器人的网页工作，
+  每个机器人有独立的配置和会话。
+- **本地语音** —— 语音留言在设备上用 whisper.cpp 转写；转写过程不上传任何内容。
+- **按机器人隔离** —— 记忆、文件、凭据和工具状态都按机器人划分；一个机器人
+  无法读取另一个机器人的私有状态。
+- **提示纪律** —— 按回合挑选工具、历史摘要和供应商侧缓存，让长会话保持快速
+  且经济。
 
 ## 文档
 
-[完整文档索引](../README.md) · [渠道](../CHANNELS.md) · [工具](../TOOLS.md) · [参与贡献](../CONTRIBUTING.md)
+从[文档索引](../README.md)开始。常用页面：
+
+- [构建指南](../BUILD.md) —— 工具链、开发循环、打包
+- [架构](ARCHITECTURE.md) —— 各部分如何拼合
+- [工具参考](../TOOLS.md) —— 内置工具集
+- [频道](../channels.md) —— 把机器人连接到聊天平台
+- [技能](../SKILLS.md) —— 教机器人新能力
+- [插件与 MCP](../PLUGINS.md) —— 扩展 Boom
+
+文档另有 [English](../en/README.md) 与 [Tiếng Việt](../vi/README.md) 版本。
+
+## 贡献
+
+欢迎提交 issue 和 pull request——见
+[CONTRIBUTING.md](../CONTRIBUTING.md)。请保持改动聚焦，并在开 PR 前运行测试套件
+（`cargo test -p boom-core`，以及 `boom-desktop` 中的 `npm test`）。
 
 ## 许可证
 
-MIT ——见 [LICENSE](../../LICENSE)。
+MIT —— 见 [LICENSE](../../LICENSE)。

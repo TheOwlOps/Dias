@@ -1,20 +1,69 @@
-# Harness & Boom Agent Master Architecture Specification
+<p align="center">
+  <img src="../assets/logo/boomi-logo.png" alt="Boom" width="72" />
+</p>
 
-This documentation suite provides a complete technical analysis and architecture blueprint of the Boom Agent system, detailing its design patterns, turn lifecycle, multi-channel gateway, tools engine, memory mechanisms, and extensibility protocols.
+# Boom documentation
 
-## Specification Index
+Everything about running, extending, and understanding Boom — the desktop app
+that gives every AI bot its own computer.
 
-1. **[Core Architecture & Turn Lifecycle](ARCHITECTURE_SPECS.md)**
-   - Topography, ReAct loop mechanics, SQLite WAL State DB, Context Engineering, Micro-compaction, Trajectory compression.
+## 🚀 Start here
 
-2. **[Gateway & Multi-Channel Networking](GATEWAY_AND_CHANNELS.md)**
-   - Ingress event normalization (`IncomingEvent`), token-bucket rate limiting, platform adapters (Telegram, Zalo, Discord, Slack, WhatsApp), and reliable egress delivery.
+| Page | What it covers |
+|---|---|
+| [Project README](../README.md) | What Boom is, highlights, quick start |
+| [Install (EN)](en/INSTALL.md) · [Cài đặt (VI)](vi/INSTALL.md) · [安装 (ZH)](zh/INSTALL.md) | Installing a release build |
+| [Usage (EN)](en/USAGE.md) | Day-to-day use of the desktop app |
+| [BUILD.md](BUILD.md) | Toolchain, dev loop, packaging a build |
+| [DESKTOP_BUILD.md](DESKTOP_BUILD.md) | Desktop build specifics |
 
-3. **[Tools & Execution Engine](TOOLS_AND_EXECUTION.md)**
-   - Core tools vs dynamic catalog (`tool_search`), programmatic Python execution (`execute_code`), sandbox isolation, and security guardrails (`tirith`).
+## 📖 Guides
 
-4. **[Memory & Closed Learning Loop](MEMORY_AND_LEARNING_LOOP.md)**
-   - Tri-tier memory model (Semantic, Episodic, Procedural), Progressive Disclosure of skills, and autonomous self-learning (Reflexion) to generate `SKILL.md`.
+| Page | What it covers |
+|---|---|
+| [channels.md](channels.md) | Connecting bots to chat platforms (Telegram, Discord, Slack, Zalo, …) |
+| [SKILLS.md](SKILLS.md) | Skills: teaching bots new abilities, installing custom skills |
+| [PLUGINS.md](PLUGINS.md) | Plugins and MCP servers |
+| [docker-deploy.md](docker-deploy.md) | Running Boom's services in Docker |
+| [CODE_SIGNING.md](CODE_SIGNING.md) | Signing release builds |
 
-5. **[Extensibility & ACP Adapter](EXTENSIBILITY_AND_ACP.md)**
-   - The `register(ctx)` plugin architecture, host isolation mode, and the Agent Client Protocol (`acp_adapter`) for IDE integrations.
+## 🔎 Reference
+
+| Page | What it covers |
+|---|---|
+| [TOOLS.md](TOOLS.md) | The built-in tool set |
+| [API.md](API.md) | The local HTTP API the desktop app serves |
+| [Architecture (EN)](en/ARCHITECTURE.md) · [Kiến trúc (VI)](vi/ARCHITECTURE.md) · [架构 (ZH)](zh/ARCHITECTURE.md) | System architecture |
+| [Tech stack (EN)](en/TECH_STACK.md) | Languages, frameworks, and runtime pieces |
+| [Features (EN)](en/FEATURES.md) | Feature catalogue |
+| [DEEPSEARCH.md](DEEPSEARCH.md) | How Boom bots run multi-hop web research |
+| [working-mechanisms.md](working-mechanisms.md) | The bots' working discipline: delegation, memory, self-verification, group work |
+| [MEMORY_AND_LEARNING_LOOP.md](MEMORY_AND_LEARNING_LOOP.md) | Bot memory and the per-bot learning loop |
+
+## 🏗️ Architecture & design notes
+
+| Page | What it covers |
+|---|---|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Core architecture notes |
+| [BOOM_ARCHITECTURE.md](BOOM_ARCHITECTURE.md) | Extended architecture write-up |
+| [ARCHITECTURE_SPECS.md](ARCHITECTURE_SPECS.md) | Specification set |
+| [GATEWAY_AND_CHANNELS.md](GATEWAY_AND_CHANNELS.md) | Gateway and channel design |
+| [TOOLS_AND_EXECUTION.md](TOOLS_AND_EXECUTION.md) | Tool execution design |
+| [EXTENSIBILITY_AND_ACP.md](EXTENSIBILITY_AND_ACP.md) | Extensibility and agent-client protocol notes |
+| [INTEGRATION_NOTES.md](INTEGRATION_NOTES.md) | Integration notes |
+| [Group UI notes](group-ui-integration-notes.md) · [group CSS](group-ui-css.md) · [group light theme](group-ui-light-theme-addendum.md) · [group plan](group-ui-plan.md) | Group-chat UI design notes |
+| [CHANNELS.md](CHANNELS.md) | Legacy channel-layout refactor notes (superseded by [channels.md](channels.md)) |
+
+## 🤝 Project
+
+| Page | What it covers |
+|---|---|
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute |
+| [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) | Code-signing policy |
+| [SELF_REVIEW.md](SELF_REVIEW.md) | Internal review history (early Python-era notes; kept for the record) |
+
+## 🌍 Languages
+
+- [English](en/README.md)
+- [Tiếng Việt](vi/README.md)
+- [中文](zh/README.md)

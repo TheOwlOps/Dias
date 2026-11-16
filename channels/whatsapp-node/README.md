@@ -76,7 +76,7 @@ saved state is dead — the bridge stops reconnecting and reports
 `login_state: "logged_out"`; log in again (the ack persists, so no
 re-acknowledgement is needed).
 
-Reconnect policy (ported from the P2 spike's close classifier):
+Reconnect policy (the bridge's close classifier):
 `401` → dead, stop; `515` → immediate socket restart with the same
 auth; anything else → backoff reconnect (5 s → 15 s → 30 s → 60 s).
 

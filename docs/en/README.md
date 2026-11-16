@@ -1,76 +1,106 @@
 <p align="center">
-  <img src="../../assets/logo/boomi-logo.png" width="150" alt="Boom logo"/>
+  <img src="../../assets/logo/boomi-logo.png" alt="Boom" width="112" />
 </p>
 
 <h1 align="center">Boom</h1>
 
 <p align="center">
-  <strong>Your AI bots — each with its own computer — working for you across every chat channel.</strong><br/>
-  Boom is an open-source, multi-channel AI agent app. Create a bot, give it a job, and talk to it in the desktop app or your usual messaging apps — it plans, browses, and finishes real work with 163 built-in tools.
+  <strong>Your own team of AI bots — each with its own computer, memory, and skills — living in one desktop app.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheOwlOps/Boom/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-blue.svg" alt="Latest release v0.2.0"/></a>
-  <img src="https://img.shields.io/badge/rust-1.85-orange.svg" alt="Rust 1.85"/>
-  <img src="https://img.shields.io/badge/node-22-green.svg" alt="Node 22"/>
-  <img src="https://img.shields.io/badge/license-MIT-yellow.svg" alt="MIT License"/>
+  <a href="https://github.com/TheOwlOps/Boom/releases/tag/v0.4.2"><img alt="Release" src="https://img.shields.io/badge/release-v0.4.2-2ea44f" /></a>
+  <img alt="License" src="https://img.shields.io/badge/license-MIT-blue" />
+  <img alt="Rust core" src="https://img.shields.io/badge/core-Rust-orange" />
+  <img alt="Tauri" src="https://img.shields.io/badge/desktop-Tauri%202-24c8db" />
+  <img alt="Node" src="https://img.shields.io/badge/node-22-43853d" />
+  <img alt="Built-in tools" src="https://img.shields.io/badge/built--in%20tools-150-7c3aed" />
 </p>
 
 <p align="center">
-  🌐 <a href="../vi/README.md">Tiếng Việt</a> · <strong>English</strong> · <a href="../zh/README.md">中文</a>
+  <img src="../../assets/boom-computer.png" alt="A Boom bot at work on its computer" width="640" />
 </p>
 
-<p align="center">
-  <img src="../boom-computer.png" width="100%" alt="Boom desktop: a bot answers in chat while you watch its own computer — a live browser — in the side panel"/>
-</p>
+## What is Boom?
 
-## What it does
+Boom is an open-source desktop app that runs a **roster of AI bots** on your own
+machine. Every bot is a persistent worker: it keeps its own memory, files,
+browser profile, skills, and schedule — and it can message the other bots,
+work in group chats, and run routines while you are away. You bring your own
+model providers; Boom supplies the computers, the tools, and the discipline.
 
-- **Bots & group chats** — Create bots with their own names, roles, and skills. Put them in group chats where they message each other and hand work off, instead of you relaying everything.
-- **A computer for every bot** — Each bot gets its own virtual computer: a private browser whose sign-ins persist from task to task. Watch it work live, zoom in on what it's doing, and take control when it needs you — a login wall, 2FA, a CAPTCHA.
-- **Your channels** — Telegram, Discord, Slack, WhatsApp (Cloud & personal), Zalo (OA & personal), Facebook & Messenger, LINE, Feishu, and email, all connected through one sign-in flow.
-- **Your models** — Bring an API key or sign in with OAuth: OpenAI / ChatGPT, Anthropic / Claude, Google / Gemini & Antigravity, xAI, DeepSeek, Ollama, or any OpenAI-compatible endpoint.
-- **MCP Marketplace** — Install MCP servers from the built-in catalog in one click, or import a config pasted from another app; every install is reviewed before it runs.
-- **Routines** — Schedule recurring jobs and the bots run them on time, reporting back in chat.
+Everything runs locally. The core is a Rust engine inside the desktop app —
+there is no Boom cloud, and your bots' data stays in your home folder.
 
-## Get started
+## Highlights
 
-**Desktop (Windows)** — Download the installer from [Releases](https://github.com/TheOwlOps/Boom/releases/tag/v0.2.0), install, and open Boom like any other app. Installers are currently unsigned, so Windows SmartScreen may ask you to click *More info → Run anyway* ([why, and how to verify your download](../CODE_SIGNING.md)).
+| | |
+|---|---|
+| 💻 **A computer per bot** | Each bot gets a persistent workspace, a real Chromium browser with its own profile, files, shell, and SSH hosts you enable for it. |
+| 👥 **Bots that work as a team** | 1:1 chats, group chats with several bots, bot-to-bot direct messages, and a **Primary Bot** you can designate to route work to the right teammate. |
+| 🧰 **150 built-in tools** | Files, shell, browser automation, web search/scrape/crawl, memory, planning, sub-agents, speech, image and document work — selected per turn so the model only sees what it needs. |
+| 🔌 **Marketplace & MCP** | Install community bots, skills, and MCP servers from the in-app Marketplace, with install review and hash-pinned catalog entries. |
+| ⏰ **Routines & initiative** | Scheduled and event-driven routines (cron, channel messages, webhooks, file/web changes), plus opt-in suggestion cards when a bot spots unfinished work. |
+| 🎯 **Goal Runner** | Opt-in autonomous runs: a bot works toward a goal step by step, with evidence required for every completed step. |
+| 🔐 **Safety you can audit** | Every action is classified and written to an audit trail. Only payments ask for your approval — everything else runs automatically, and a secret shield keeps credentials out of model output. |
+| 🌍 **Many providers, many languages** | OpenAI, Anthropic, Gemini, xAI, DeepSeek, Ollama, and more; the interface ships in 8 languages and bots answer in yours. |
 
-**Docker (run it 24/7)** — One image runs the whole stack on a home machine or a VPS:
+## Quick start
 
-```bash
-docker compose up -d
-```
+### Install a release
 
-See the [Docker deploy guide](../docker-deploy.md).
+Download the latest build from
+[**Releases**](https://github.com/TheOwlOps/Boom/releases/tag/v0.4.2)
+(Windows installer; macOS and Linux builds are produced by the same pipeline).
+Open Boom, add a model provider in **Settings**, and create your first bot.
 
-**Build from source** — Needs Node.js 20+ and Rust:
+### Build from source
 
 ```bash
 git clone https://github.com/TheOwlOps/Boom.git
 cd Boom/boom-desktop
-npm install
-npm run tauri dev
+npm ci
+npm run tauri dev     # development
+npm run tauri build   # production bundle
 ```
 
-Full build guide: [BUILD.md](../BUILD.md).
+Requirements: Rust (stable), Node.js 20+, and your platform's Tauri
+prerequisites — see [BUILD.md](../BUILD.md).
 
-## Architecture
+## Under the hood
 
-```text
-You ──▶ desktop app · chat channels ──▶ Boom core (Rust, one binary)
-                                            ├─ bots & group chats
-                                            ├─ one virtual computer per bot
-                                            └─ 163 tools + MCP servers
-```
-
-The Tauri + React desktop app runs the core in-process; the same core serves every channel and the Docker deployment. An Android app lives in `boom-mobile/`.
+- **Rust core, in-process** — the agent engine (`crates/boom-core`) runs inside
+  the Tauri desktop app. No sidecar Python, no separate server to babysit.
+- **One browser, many profiles** — a single persistent Chromium drives every
+  bot's web work, with a separate profile and session per bot.
+- **Local speech** — voice memos are transcribed on-device with whisper.cpp;
+  nothing is uploaded for transcription.
+- **Per-bot isolation** — memory, files, credentials, and tool state are
+  scoped to each bot; one bot cannot read another bot's private state.
+- **Prompt discipline** — per-turn tool selection, history digests, and
+  provider-side caching keep long sessions fast and affordable.
 
 ## Documentation
 
-[Full documentation index](../README.md) · [Channels](../CHANNELS.md) · [Tools](../TOOLS.md) · [Contributing](../CONTRIBUTING.md)
+Start at the [documentation index](../README.md). Popular pages:
+
+- [Build guide](../BUILD.md) — toolchain, dev loop, packaging
+- [Architecture](ARCHITECTURE.md) — how the pieces fit together
+- [Tools reference](../TOOLS.md) — the built-in tool set
+- [Channels](../channels.md) — connecting bots to chat platforms
+- [Skills](../SKILLS.md) — teaching bots new abilities
+- [Plugins & MCP](../PLUGINS.md) — extending Boom
+
+Guides are also available in [Tiếng Việt](../vi/README.md) and
+[中文](../zh/README.md).
+
+## Contributing
+
+Issues and pull requests are welcome — see
+[CONTRIBUTING.md](../CONTRIBUTING.md). Please keep changes focused,
+and run the test suites (`cargo test -p boom-core`, `npm test` in
+`boom-desktop`) before opening a PR.
 
 ## License
 
-MIT — see [LICENSE](../../LICENSE).
+MIT — see [LICENSE]../../LICENSE.
