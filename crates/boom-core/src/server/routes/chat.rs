@@ -786,6 +786,15 @@ pub async fn chat(
                 .map(|bot| super::bots::bot_factory_context(&state, None, id, &bot.name))
         });
 
+    // Role-map note context for the turn (Primary Bot P2): with a
+    // bot selected, the `primary_note` tool can reach its executor;
+    // the executor itself refuses every caller that is not the
+    // designated primary, so this is scoped for any selected bot.
+    let note_ctx = bot_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map(|id| super::bots::primary_note_context(&state, id));
+
     // Cold-DM context for the turn: with a bot selected, that bot
     // may also open a cold DM to a teammate (`dm_bot`) from this 1:1
     // chat. Built here (AppState lives here) and scoped inside
@@ -923,6 +932,7 @@ pub async fn chat(
                 task_session.clone(),
                 factory_ctx,
                 dm_ctx,
+                note_ctx,
                 Some(wire_tx.clone()),
             )
             .await;
@@ -992,6 +1002,7 @@ pub async fn chat(
                 task_session,
                 factory_ctx,
                 dm_ctx,
+                note_ctx,
                 None,
             )
             .await;
@@ -1120,8 +1131,12 @@ async fn execute_dm_turn(
     session_id: String,
     factory_ctx: Option<crate::groups::bot_factory::BotFactoryContext>,
     dm_ctx: Option<crate::groups::dm::DmContext>,
+    note_ctx: Option<crate::groups::primary_map::PrimaryNoteContext>,
     wire: Option<tokio::sync::mpsc::UnboundedSender<ChatWireEvent>>,
 ) -> DmTurnOutcome {
+    // The turn's bot, captured before `req` moves into the harness:
+    // the role-map tally at the end of this function keys on it.
+    let turn_bot_id = req.bot_id.clone().unwrap_or_default();
     // Per-turn retrieval collector: installed ONLY by this route
     // (group/channel turns never set one, so their tools record
     // nothing and their responses stay unchanged). The web tools
@@ -1141,9 +1156,23 @@ async fn execute_dm_turn(
         RETRIEVAL_CONTEXT
             .scope(retrieval.clone(), async {
                 let turn = async {
-                    match factory_ctx {
-                        Some(ctx) => BOT_FACTORY_CONTEXT.scope(ctx, harness.run_turn(req)).await,
-                        None => harness.run_turn(req).await,
+                    let run = async {
+                        match factory_ctx {
+                            Some(ctx) => BOT_FACTORY_CONTEXT.scope(ctx, harness.run_turn(req)).await,
+                            None => harness.run_turn(req).await,
+                        }
+                    };
+                    // Role-map note scope (Primary Bot P2): the
+                    // `primary_note` tool rides the turn next to the
+                    // bot-factory context; its executor refuses any
+                    // caller that is not the designated primary.
+                    match note_ctx {
+                        Some(nctx) => {
+                            crate::groups::primary_map::PRIMARY_NOTE_CONTEXT
+                                .scope(nctx, run)
+                                .await
+                        }
+                        None => run.await,
                     }
                 };
                 // Cold-DM scope: the selected bot may open a cold DM
@@ -1214,6 +1243,14 @@ async fn execute_dm_turn(
         }
         Err(e) => Err(e),
     };
+    // Primary Bot role map (design §3.4/Q10): the primary's 1:1
+    // turn just ended — fold the DM rows it sent into its overlay.
+    // Runs on success and failure alike (DMs sent by a turn that
+    // later failed still happened), and is a no-op for the bot-less
+    // main chat and for any bot that is not the designated primary.
+    if !turn_bot_id.is_empty() {
+        super::bots::tally_primary_overlay(&*storage, &turn_bot_id);
+    }
     DmTurnOutcome {
         result,
         retrieval: retrieval.snapshot(),

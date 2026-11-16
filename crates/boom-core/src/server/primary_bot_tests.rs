@@ -614,3 +614,388 @@ fn primary_block_flags_duplicate_names() {
     assert!(block.contains("duplicate name"), "flagged: {block}");
     assert!(block.contains("first twin") && block.contains("second twin"));
 }
+
+// ---------------------------------------------------------------------------
+// P2 — role map: route tally, overlay rendering, primary_note
+// ---------------------------------------------------------------------------
+
+use crate::groups::primary_map::{
+    overlay_at, set_note_at, tally_dms_at, PrimaryNoteContext, TeammateStats,
+    PRIMARY_NOTE_CONTEXT,
+};
+use crate::security::secret_shield::SecretShield;
+use crate::tools::primary_note::PrimaryNote;
+use crate::tools::Tool;
+use std::path::PathBuf;
+
+fn map_temp_path(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "boom-primary-p2-{}-{}",
+        std::process::id(),
+        tag
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("primary_map.json")
+}
+
+#[test]
+fn role_map_tally_folds_the_primarys_dms_from_both_lists() {
+    let (state, storage, _seen) = test_state();
+    let (alpha, beta) = make_bots(&state);
+    storage.set_primary_bot_id(Some(&alpha.id)).unwrap();
+    let path = map_temp_path("tally");
+
+    // Global rows: one replied, one still pending.
+    let done = seed_dm(storage.as_ref(), &alpha, &beta, "finished task");
+    storage
+        .resolve_bot_dm(&done.id, Some("ok"), DmStatus::Replied)
+        .unwrap();
+    let pending = seed_dm(storage.as_ref(), &alpha, &beta, "waiting task");
+    // An inbound DM (Alpha is the recipient) must never enter
+    // Alpha's delegation record.
+    let inbound = seed_dm(storage.as_ref(), &beta, &alpha, "inbound task");
+    storage
+        .resolve_bot_dm(&inbound.id, Some("ok"), DmStatus::Replied)
+        .unwrap();
+    // A group row: Alpha → Beta inside a group both belong to.
+    let group = storage
+        .create_bot_group("Team", vec![alpha.id.clone(), beta.id.clone()])
+        .unwrap();
+    let group_dm = storage
+        .create_bot_dm(
+            Some(&group.id),
+            &alpha.id,
+            &alpha.name,
+            &beta.id,
+            &beta.name,
+            "group task",
+            "",
+            1,
+            None,
+        )
+        .unwrap();
+    storage
+        .resolve_bot_dm(&group_dm.id, None, DmStatus::Failed)
+        .unwrap();
+
+    super::routes::bots::tally_primary_overlay_at(
+        storage.as_ref(),
+        &alpha.id,
+        &path,
+    );
+    let overlay = overlay_at(&path, &alpha.id);
+    let stats = &overlay.teammates[&beta.id];
+    assert_eq!(stats.sent, 3, "global replied + global pending + group failed");
+    assert_eq!(stats.replied, 1);
+    assert_eq!(stats.failed, 1);
+    assert_eq!(stats.timeout, 0);
+    assert_eq!(stats.last_status, "failed", "the group row is the newest");
+
+    // Re-tallying the same world changes nothing (watermark).
+    super::routes::bots::tally_primary_overlay_at(
+        storage.as_ref(),
+        &alpha.id,
+        &path,
+    );
+    let stats = &overlay_at(&path, &alpha.id).teammates[&beta.id];
+    assert_eq!(stats.sent, 3);
+    assert_eq!(stats.replied, 1);
+
+    // The pending DM lands later: its outcome counts, its send
+    // does not recount.
+    storage
+        .resolve_bot_dm(&pending.id, Some("late reply"), DmStatus::Replied)
+        .unwrap();
+    super::routes::bots::tally_primary_overlay_at(
+        storage.as_ref(),
+        &alpha.id,
+        &path,
+    );
+    let stats = &overlay_at(&path, &alpha.id).teammates[&beta.id];
+    assert_eq!(stats.sent, 3);
+    assert_eq!(stats.replied, 2);
+
+    // The tally is a no-op for a bot that is not the primary:
+    // Beta has no overlay entry even though it sent a DM.
+    super::routes::bots::tally_primary_overlay_at(
+        storage.as_ref(),
+        &beta.id,
+        &path,
+    );
+    assert!(overlay_at(&path, &beta.id).teammates.is_empty());
+}
+
+#[test]
+fn role_map_overlay_rides_only_the_owning_primarys_block() {
+    let (state, storage, _seen) = test_state();
+    let (alpha, beta) = make_bots(&state);
+    let path = map_temp_path("render");
+
+    // Alpha's overlay: one tallied exchange + a note on Beta, plus
+    // an entry for a bot that no longer exists.
+    let rows = vec![BotDM {
+        id: "dm-render-1".to_string(),
+        group_id: None,
+        from_bot_id: alpha.id.clone(),
+        from_bot_name: alpha.name.clone(),
+        to_bot_id: beta.id.clone(),
+        to_bot_name: beta.name.clone(),
+        task: "review the parser".to_string(),
+        context: String::new(),
+        reply: Some("done".to_string()),
+        status: DmStatus::Replied,
+        depth: 1,
+        reply_to_msg_id: None,
+        created_at: now_epoch(),
+    }];
+    tally_dms_at(&path, &alpha.id, &rows, now_epoch()).unwrap();
+    set_note_at(&path, &alpha.id, &beta.id, "slow on big refactors").unwrap();
+    set_note_at(&path, &alpha.id, "ghost-bot-id", "GHOST NOTE").unwrap();
+
+    storage.set_primary_bot_id(Some(&alpha.id)).unwrap();
+    let block = super::routes::bots::primary_block_with_overlay(
+        &state,
+        &alpha.id,
+        &overlay_at(&path, &alpha.id),
+    )
+    .expect("the primary gets a block");
+    // The rendered suffix shape ("delegation record: sent N — …")
+    // is the marker: the block's own instructions also mention
+    // "[delegation record]" in prose, so the bare phrase proves
+    // nothing.
+    assert!(block.contains("delegation record: sent 1"), "record rides: {block}");
+    assert!(block.contains("slow on big refactors"), "note rides: {block}");
+    // The deleted bot's overlay entry never renders: the render
+    // iterates the live roster, and "ghost-bot-id" is not on it.
+    assert!(!block.contains("GHOST NOTE"), "deleted bot must not render");
+
+    // Beta, designated instead, reads BETA's overlay (empty) — the
+    // previous primary's map is neither inherited nor shared.
+    storage.set_primary_bot_id(Some(&beta.id)).unwrap();
+    let block = super::routes::bots::primary_block_with_overlay(
+        &state,
+        &beta.id,
+        &overlay_at(&path, &beta.id),
+    )
+    .expect("the new primary gets a block");
+    assert!(
+        !block.contains("delegation record: sent"),
+        "no inheritance: {block}"
+    );
+    assert!(!block.contains("slow on big refactors"));
+}
+
+/// Run the real `primary_note` tool inside a note context whose
+/// executor writes to `path` and scans with `shield` — the
+/// production wiring, with the two home-bound pieces injected.
+async fn run_primary_note(
+    state: &AppState,
+    caller_bot_id: &str,
+    path: &std::path::Path,
+    shield: Arc<SecretShield>,
+    args: Value,
+) -> Value {
+    let ctx = PrimaryNoteContext {
+        caller_bot_id: caller_bot_id.to_string(),
+        executor: Arc::new(super::routes::bots::StoragePrimaryNote::with_store_path_and_shield(
+            state.clone(),
+            path.to_path_buf(),
+            shield,
+        )),
+    };
+    PRIMARY_NOTE_CONTEXT
+        .scope(ctx, async { PrimaryNote.execute(args).await })
+        .await
+        .expect("the tool returns a structured result")
+}
+
+fn empty_shield() -> Arc<SecretShield> {
+    Arc::new(SecretShield::empty())
+}
+
+#[tokio::test]
+async fn primary_note_writes_for_the_primary_and_refuses_everyone_else() {
+    let (state, storage, _seen) = test_state();
+    let (alpha, beta) = make_bots(&state);
+    let path = map_temp_path("note");
+
+    // No designation yet: even Alpha is refused.
+    let out = run_primary_note(
+        &state,
+        &alpha.id,
+        &path,
+        empty_shield(),
+        json!({ "teammate_name": "Beta", "note": "sharp reviewer" }),
+    )
+    .await;
+    assert_eq!(out["ok"], json!(false));
+    assert!(out["error"].as_str().unwrap().contains("no primary bot"), "{out}");
+
+    storage.set_primary_bot_id(Some(&alpha.id)).unwrap();
+
+    // A non-primary caller is refused by the executor (the tool is
+    // visible to every bot; the write is not).
+    let out = run_primary_note(
+        &state,
+        &beta.id,
+        &path,
+        empty_shield(),
+        json!({ "teammate_name": "Alpha", "note": "sneaky note" }),
+    )
+    .await;
+    assert_eq!(out["ok"], json!(false));
+    assert!(
+        out["error"].as_str().unwrap().contains("designated primary"),
+        "{out}"
+    );
+    assert!(overlay_at(&path, &beta.id).teammates.is_empty());
+
+    // The primary's note lands, keyed to Alpha's overlay, on Beta.
+    let out = run_primary_note(
+        &state,
+        &alpha.id,
+        &path,
+        empty_shield(),
+        json!({ "teammate_name": "beta", "note": "sharp reviewer, slow on refactors" }),
+    )
+    .await;
+    assert_eq!(out["ok"], json!(true), "{out}");
+    let overlay = overlay_at(&path, &alpha.id);
+    assert_eq!(
+        overlay.teammates[&beta.id].note,
+        "sharp reviewer, slow on refactors"
+    );
+
+    // Unknown teammate and self-notes are refused.
+    let out = run_primary_note(
+        &state,
+        &alpha.id,
+        &path,
+        empty_shield(),
+        json!({ "teammate_name": "Nobody", "note": "who is this" }),
+    )
+    .await;
+    assert_eq!(out["ok"], json!(false));
+    assert!(out["error"].as_str().unwrap().contains("unknown bot"), "{out}");
+    let out = run_primary_note(
+        &state,
+        &alpha.id,
+        &path,
+        empty_shield(),
+        json!({ "teammate_name": "Alpha", "note": "note to self" }),
+    )
+    .await;
+    assert_eq!(out["ok"], json!(false));
+    assert!(out["error"].as_str().unwrap().contains("yourself"), "{out}");
+}
+
+#[tokio::test]
+async fn primary_note_refuses_long_and_secret_bearing_notes() {
+    let (state, storage, _seen) = test_state();
+    let (alpha, beta) = make_bots(&state);
+    storage.set_primary_bot_id(Some(&alpha.id)).unwrap();
+    let path = map_temp_path("note-guards");
+
+    // 201 chars: refused, never truncated into the store.
+    let long = "x".repeat(201);
+    let out = run_primary_note(
+        &state,
+        &alpha.id,
+        &path,
+        empty_shield(),
+        json!({ "teammate_name": "Beta", "note": long }),
+    )
+    .await;
+    assert_eq!(out["ok"], json!(false));
+    assert!(out["error"].as_str().unwrap().contains("max 200"), "{out}");
+    assert!(overlay_at(&path, &alpha.id).teammates.is_empty());
+
+    // Exactly 200 chars: accepted whole.
+    let exact = "y".repeat(200);
+    let out = run_primary_note(
+        &state,
+        &alpha.id,
+        &path,
+        empty_shield(),
+        json!({ "teammate_name": "Beta", "note": exact }),
+    )
+    .await;
+    assert_eq!(out["ok"], json!(true), "{out}");
+    assert_eq!(
+        overlay_at(&path, &alpha.id).teammates[&beta.id]
+            .note
+            .chars()
+            .count(),
+        200
+    );
+
+    // A note carrying a tracked secret value is refused by the
+    // shield and never stored (the lessons discipline).
+    let home = std::env::temp_dir().join(format!(
+        "boom-primary-note-shield-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let secret = "tok_live_1234567890abcdef1234567890";
+    std::fs::write(home.join(".api_token"), format!("{secret}\n")).unwrap();
+    let shield = Arc::new(SecretShield::build_from_home(&home));
+    assert!(!shield.is_empty(), "fixture shield must track the token");
+    let out = run_primary_note(
+        &state,
+        &alpha.id,
+        &path,
+        shield,
+        json!({
+            "teammate_name": "Beta",
+            "note": format!("Beta always pastes the token {secret} into drafts"),
+        }),
+    )
+    .await;
+    assert_eq!(out["ok"], json!(false));
+    assert!(
+        out["error"].as_str().unwrap().contains("tracked secret"),
+        "{out}"
+    );
+    // The earlier 200-char note is still the stored one.
+    assert_eq!(
+        overlay_at(&path, &alpha.id).teammates[&beta.id]
+            .note
+            .chars()
+            .count(),
+        200
+    );
+}
+
+#[tokio::test]
+async fn primary_note_outside_a_bot_turn_refuses() {
+    // No PRIMARY_NOTE_CONTEXT scoped: the tool refuses cleanly
+    // instead of panicking (the dm_bot discipline).
+    let out = PrimaryNote
+        .execute(json!({ "teammate_name": "Beta", "note": "hi" }))
+        .await;
+    assert!(out.is_err(), "got: {out:?}");
+}
+
+#[test]
+fn role_map_block_mentions_the_note_tool() {
+    // The coordination block is how the primary learns the role
+    // map exists: it must name the tool and the record it rides.
+    let (state, storage, _seen) = test_state();
+    let (alpha, _beta) = make_bots(&state);
+    storage.set_primary_bot_id(Some(&alpha.id)).unwrap();
+    let block = super::routes::bots::primary_block_for_turn(&state, &alpha.id)
+        .expect("primary gets a block");
+    assert!(block.contains("primary_note"), "block teaches the tool: {block}");
+    assert!(block.contains("delegation record"), "block names the record");
+    // Sanity: an overlay entry with counts but no note still
+    // renders its record (unit-level twin of the block test).
+    let stats = TeammateStats {
+        sent: 2,
+        replied: 2,
+        ..Default::default()
+    };
+    let suffix = crate::groups::primary_map::overlay_line_suffix(&stats).unwrap();
+    assert!(suffix.contains("sent 2 — 2 replied"), "{suffix}");
+}

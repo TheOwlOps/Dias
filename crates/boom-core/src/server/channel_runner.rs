@@ -1473,9 +1473,13 @@ async fn dispatch_turn(
         &bot.id,
         &bot.name,
         crate::groups::dm::DmOrigin::Direct,
-        with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
-            state.harness.run_turn(req).await
-        }),
+        super::routes::bots::with_primary_note_scope(
+            state,
+            &bot.id,
+            with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
+                state.harness.run_turn(req).await
+            }),
+        ),
     )
     .await
     .map_err(|e| match e {

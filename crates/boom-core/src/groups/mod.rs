@@ -25,6 +25,7 @@ use std::sync::OnceLock;
 
 pub mod bot_factory;
 pub mod dm;
+pub mod primary_map;
 
 /// One parsed delegation directive.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -275,6 +276,11 @@ pub fn primary_system_block(primary_name: &str, roster: &str) -> String {
          it to the owner unless it directly answers what they are asking now. If a delegated job came back with no \
          result (timed out / failed), re-delegate it to another teammate or tell the owner that part died — never \
          let delegated work vanish silently.\n\
+         6. A roster line may carry a [delegation record] in brackets: your own tallied history with that teammate \
+         (DMs you sent them and how they ended) plus any note you left. Trust it when picking who gets the next job. \
+         When you learn something durable about a teammate — a strength, a weakness, how they like tasks phrased — \
+         save it with the `primary_note` tool (teammate_name, note of at most 200 characters); it rides their roster \
+         line on your future turns. The role map is yours alone: no other bot sees it, and only you can write it.\n\
          \n\
          LIMITS THAT APPLY TO YOU (the same rails as every bot — you get no exceptions):\n\
          - At most 20 cold DMs per day in total, and at most 5 per day to the same teammate. Spend them \

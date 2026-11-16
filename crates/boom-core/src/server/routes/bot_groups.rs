@@ -1914,6 +1914,7 @@ impl GroupDmExecutor {
             let bot_id = prepared.to_bot.id.clone();
             let bot_name = prepared.to_bot_name.clone();
             let run = worker.run_prepared_dm(prepared);
+            let run = super::bots::with_primary_note_scope(&state, &bot_id, run);
             let outcome = tokio::time::timeout(
                 leash,
                 super::bots::with_bot_factory_scope(&state, group_id, &bot_id, &bot_name, run),
@@ -2052,7 +2053,7 @@ where
                 Some(group_id),
                 from_bot_id,
                 from_bot_name,
-                f,
+                super::bots::with_primary_note_scope(state, from_bot_id, f),
             ),
         )
         .await

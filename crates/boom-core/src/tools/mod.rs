@@ -22,6 +22,7 @@ pub mod documents;
 pub mod bot_admin;
 pub mod brief;
 pub mod dm;
+pub mod primary_note;
 pub mod extract;
 pub mod fs;
 pub mod http;
@@ -260,6 +261,9 @@ impl ToolRegistry {
         reg.register("shared", shared::SharedRead);
         // Bot-to-bot DM (multi-agent groups)
         reg.register("dm", dm::DmBot);
+        // Primary Bot role map: the designated primary's note writer
+        // (executor refuses every non-primary caller server-side).
+        reg.register("dm", primary_note::PrimaryNote);
         // Bots creating new focused teammate bots (Grok Bot parity)
         reg.register("bots", bot_admin::CreateBot);
         // Subagent delegation: fresh isolated turn for substantial subtasks.
@@ -702,7 +706,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 149); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15)
+        assert_eq!(reg.tool_names().len(), 150); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16)
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -794,14 +798,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 149); // +2 learning-loop tools, +1 my_usage, +6 data/archive/download tools (2026-11-15)
+        assert_eq!(defs.len(), 150); // +2 learning-loop tools, +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16)
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 149); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15)
+        assert_eq!(reg.tool_names().len(), 150); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16)
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");

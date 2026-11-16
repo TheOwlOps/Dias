@@ -229,6 +229,27 @@ pub(crate) const PRIMARY_ROSTER_CAP: usize = 20;
 /// two or more bots is marked on its line, because DM routing
 /// resolves by first name match (§3.2/Q29).
 pub(crate) fn primary_block_for_turn(state: &AppState, bot_id: &str) -> Option<String> {
+    if state.storage.primary_bot_id().as_deref() != Some(bot_id) {
+        return None;
+    }
+    let overlay = crate::groups::primary_map::overlay(bot_id);
+    primary_block_with_overlay(state, bot_id, &overlay)
+}
+
+/// [`primary_block_for_turn`] with the role-map overlay supplied by
+/// the caller (design §3.4): each teammate's roster line carries
+/// the primary's OWN learned record for that teammate — tallied DM
+/// outcomes plus its `primary_note` note — rendered by
+/// [`crate::groups::primary_map::overlay_line_suffix`]. The overlay
+/// is keyed by the PRIMARY's id and read only for the primary's own
+/// block; an entry for a bot no longer on the roster never renders
+/// (the render iterates the live roster), and another bot's overlay
+/// is never consulted here.
+pub(crate) fn primary_block_with_overlay(
+    state: &AppState,
+    bot_id: &str,
+    overlay: &crate::groups::primary_map::PrimaryOverlay,
+) -> Option<String> {
     let primary_id = state.storage.primary_bot_id()?;
     if primary_id != bot_id {
         return None;
@@ -247,6 +268,13 @@ pub(crate) fn primary_block_for_turn(state: &AppState, bot_id: &str) -> Option<S
             let mut line = roster_line(&b.id, &b.name, &b.description, false);
             if name_counts.get(b.name.as_str()).copied().unwrap_or(0) > 1 {
                 line.push_str(" [duplicate name — dm_bot resolves the first match]");
+            }
+            if let Some(stats) = overlay.teammates.get(&b.id) {
+                if let Some(suffix) =
+                    crate::groups::primary_map::overlay_line_suffix(stats)
+                {
+                    line.push_str(&suffix);
+                }
             }
             line
         })
@@ -273,6 +301,51 @@ pub(crate) fn with_primary_block(system_prompt: Option<String>, block: &str) -> 
         }
         None => block.to_string(),
     })
+}
+
+/// End-of-turn role-map tally (design §3.4/§10.1-Q10): fold every
+/// DM row `bot_id` sent — global rows plus the rows of the groups
+/// it belongs to — into its primary overlay by DM-id watermark.
+/// Called at the end of the primary's owner 1:1 turns on both 1:1
+/// paths (`POST /api/chat` and the bot-message dispatch); a no-op
+/// for any bot that is not the currently designated primary, so
+/// both routes can call it unconditionally for their turn's bot.
+/// Best-effort by design: a tally failure is logged, never allowed
+/// to fail the turn it trails.
+pub(crate) fn tally_primary_overlay(storage: &dyn super::super::state::Storage, bot_id: &str) {
+    tally_primary_overlay_at(
+        storage,
+        bot_id,
+        &crate::groups::primary_map::primary_map_path(),
+    )
+}
+
+/// [`tally_primary_overlay`] with the store path supplied (tests).
+pub(crate) fn tally_primary_overlay_at(
+    storage: &dyn super::super::state::Storage,
+    bot_id: &str,
+    path: &std::path::Path,
+) {
+    if storage.primary_bot_id().as_deref() != Some(bot_id) {
+        return;
+    }
+    let mut dms = storage.list_global_dms();
+    for group in storage.list_bot_groups() {
+        if group.bot_ids.iter().any(|id| id == bot_id) {
+            dms.extend(storage.list_bot_dms(&group.id));
+        }
+    }
+    if dms.is_empty() {
+        return;
+    }
+    if let Err(e) = crate::groups::primary_map::tally_dms_at(
+        path,
+        bot_id,
+        &dms,
+        super::super::state::now_epoch(),
+    ) {
+        eprintln!("[boom-core] primary role-map tally failed for {bot_id}: {e}");
+    }
 }
 
 /// `PUT /api/bots/{id}` — partial update → 200 `{ok: true, bot}`.
@@ -795,9 +868,13 @@ async fn run_bot_message_turn_inner(
             &bot.id,
             &bot.name,
             dm_origin,
-            with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
-                state.harness.run_turn(req).await
-            }),
+            with_primary_note_scope(
+                state,
+                &bot.id,
+                with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
+                    state.harness.run_turn(req).await
+                }),
+            ),
         ),
     )
     .await
@@ -832,6 +909,14 @@ async fn run_bot_message_turn_inner(
         .get("watchdog")
         .and_then(|v| v.as_str())
         .map(str::to_string);
+    // Primary Bot role map (design §3.4/Q10): the primary's owner
+    // 1:1 turn just ended — fold the DM rows it sent into its
+    // overlay. Direct turns only: a routine turn is not a 1:1 turn
+    // (same gate as the coordination block above), and the tally is
+    // a no-op for any bot that is not the designated primary.
+    if is_direct {
+        tally_primary_overlay(&*state.storage, &bot.id);
+    }
     // Unsuccessful / cancelled turn (Bug B): surface it next to
     // the watchdog cut so the cron caller records the truth.
     let failure = result
@@ -1117,6 +1202,172 @@ where
 {
     let ctx = bot_factory_context(state, group_id, requester_bot_id, requester_bot_name);
     BOT_FACTORY_CONTEXT.scope(ctx, f).await
+}
+
+// ---------------------------------------------------------------------------
+// primary_note tool support (Primary Bot design §3.4/Q12). The
+// executor + scope helpers live here, next to the bot store; the
+// tool itself is a stateless shell in `tools::primary_note`.
+// ---------------------------------------------------------------------------
+
+use crate::groups::primary_map::{
+    PrimaryNoteContext, PrimaryNoteExecutor, MAX_NOTE_CHARS, PRIMARY_NOTE_CONTEXT,
+};
+
+/// Server-side executor for `primary_note`: every guard lives here,
+/// next to the store (Q12) — (1) the caller must be the CURRENT
+/// designated primary, checked against storage at call time, not
+/// against anything the prompt claimed; (2) the teammate name
+/// resolves against the whole roster (first match, actor-aware —
+/// the DM executor's resolver); (3) the note passes the secret
+/// shield (a hit refuses the write, as with lessons: role-map notes
+/// ride future prompts); (4) a note over [`MAX_NOTE_CHARS`] is
+/// refused, never truncated; (5) the write goes through the
+/// role-map module's locked store.
+pub struct StoragePrimaryNote {
+    state: AppState,
+    store_path: std::path::PathBuf,
+    shield: std::sync::Arc<crate::security::secret_shield::SecretShield>,
+}
+
+impl StoragePrimaryNote {
+    pub(crate) fn new(state: AppState) -> Self {
+        Self {
+            state,
+            store_path: crate::groups::primary_map::primary_map_path(),
+            shield: crate::security::secret_shield::shield(),
+        }
+    }
+
+    /// Test constructor: write to a caller-supplied store file
+    /// instead of `$BOOM_HOME/primary_map.json`, scanning notes
+    /// with a caller-supplied shield instead of the process-global
+    /// one (the lessons `*_at` injection pattern).
+    #[cfg(test)]
+    pub(crate) fn with_store_path_and_shield(
+        state: AppState,
+        store_path: std::path::PathBuf,
+        shield: std::sync::Arc<crate::security::secret_shield::SecretShield>,
+    ) -> Self {
+        Self {
+            state,
+            store_path,
+            shield,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl PrimaryNoteExecutor for StoragePrimaryNote {
+    async fn record_note(
+        &self,
+        caller_bot_id: &str,
+        teammate_name: &str,
+        note: &str,
+    ) -> Result<String, String> {
+        // 1. Caller must be the currently designated primary.
+        let primary_id = self.state.storage.primary_bot_id().ok_or_else(|| {
+            "primary_note refused: no primary bot is currently designated for this roster."
+                .to_string()
+        })?;
+        if caller_bot_id != primary_id {
+            return Err(
+                "primary_note refused: only the roster's designated primary bot keeps the \
+                 team role map. Your notes about teammates belong in your own memory/lessons."
+                    .to_string(),
+            );
+        }
+        // 2. The note itself: non-empty, within the cap (refuse,
+        //    never truncate), and secret-free.
+        let note = note.trim();
+        if note.is_empty() {
+            return Err(
+                "primary_note refused: the note is empty — write the durable thing you \
+                 learned about this teammate."
+                    .to_string(),
+            );
+        }
+        if note.chars().count() > MAX_NOTE_CHARS {
+            return Err(format!(
+                "primary_note refused: note is {} characters (max {MAX_NOTE_CHARS}) — \
+                 distil it to the fact that changes who you pick next time.",
+                note.chars().count()
+            ));
+        }
+        if let Some(class) = self.shield.first_hit(note) {
+            return Err(format!(
+                "primary_note refused: it contains a tracked secret ({}) — role-map notes \
+                 ride future prompts and must never carry secret values; rephrase without the value.",
+                class.label()
+            ));
+        }
+        // 3. Resolve the teammate against the whole roster.
+        let bots = self.state.storage.list_bots();
+        let roster: Vec<(String, String)> = bots
+            .iter()
+            .map(|b| (b.id.clone(), b.name.clone()))
+            .collect();
+        let teammate_id = crate::groups::resolve_handoff_target_for_actor(
+            teammate_name,
+            &roster,
+            Some(caller_bot_id),
+        )
+        .ok_or_else(|| {
+            format!(
+                "primary_note refused: unknown bot '@{teammate_name}'. Available bots: {}",
+                roster
+                    .iter()
+                    .map(|(_, n)| format!("@{n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
+        if teammate_id == caller_bot_id {
+            return Err(
+                "primary_note refused: the role map tracks teammates — you cannot keep a \
+                 note on yourself."
+                    .to_string(),
+            );
+        }
+        let teammate_name = bots
+            .iter()
+            .find(|b| b.id == teammate_id)
+            .map(|b| b.name.clone())
+            .unwrap_or_else(|| teammate_name.to_string());
+        // 4. The locked write through the owning module (Q13).
+        crate::groups::primary_map::set_note_at(
+            &self.store_path,
+            caller_bot_id,
+            &teammate_id,
+            note,
+        )?;
+        Ok(format!(
+            "Role-map note saved for @{teammate_name}: \"{note}\" — it will ride their \
+             roster line in your coordination block on future turns."
+        ))
+    }
+}
+
+/// Build the per-turn `primary_note` context for bot `bot_id`: the
+/// storage-backed executor plus the caller's identity, which the
+/// tool reads to know whose note this would be (the executor still
+/// verifies the designation itself at call time).
+pub(crate) fn primary_note_context(state: &AppState, caller_bot_id: &str) -> PrimaryNoteContext {
+    PrimaryNoteContext {
+        caller_bot_id: caller_bot_id.to_string(),
+        executor: std::sync::Arc::new(StoragePrimaryNote::new(state.clone())),
+    }
+}
+
+/// Run `f` with the `primary_note` context set for this turn, so
+/// the tool can reach the executor. Used by every bot-turn surface
+/// that scopes the bot-factory context (1:1, group, channel).
+pub(crate) async fn with_primary_note_scope<F, T>(state: &AppState, caller_bot_id: &str, f: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    let ctx = primary_note_context(state, caller_bot_id);
+    PRIMARY_NOTE_CONTEXT.scope(ctx, f).await
 }
 
 #[cfg(test)]
