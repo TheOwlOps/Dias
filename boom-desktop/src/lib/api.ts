@@ -779,7 +779,7 @@ export async function getGoogleOAuthUrl(connectorId: string): Promise<string> {
   return v.url;
 }
 
-/* ---------------- Custom bots (Grok-style) -------------------------------- */
+/* ---------------- Custom bots ------------------------------------------- */
 
 export function parseBot(v: unknown): Bot {
   if (!isRecord(v)) throw new Error('malformed response: bot entry');

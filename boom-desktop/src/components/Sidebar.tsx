@@ -364,7 +364,7 @@ const TeammateRow = memo(function TeammateRow({
   const { t } = useLanguage();
   const online = bot.is_active;
   const preview = (bot.description ?? "").trim() || t("sidebar.noDescription");
-  // Working presence (Grok clone): the row shows a "working" subtitle in
+  // Working presence: the row shows a "working" subtitle in
   // --status-working while the bot is mid-turn. The parent's working set
   // (reported by ChatView) is the live source; the legacy per-bot field
   // is kept as a fallback — the backend never sets it, so on its own the
@@ -664,7 +664,7 @@ export default function Sidebar({
       connectionStatus.connectedChannelIds.length
     : 0;
   const [creatingBot, setCreatingBot] = useState(false);
-  // A just-created bot celebrates in the list (Son, 2026-10-26):
+  // A just-created bot celebrates in the list:
   // its avatar draws from the engine's celebrate pool for one
   // short beat, then falls back to idle. (The pool itself bans
   // bounce/hop, like every automatic pool.)
@@ -727,7 +727,7 @@ export default function Sidebar({
     };
   }, []);
 
-  // Unread tracking for groups (Grok Bot's blue unread dot): a group is
+  // Unread tracking for groups (blue unread dot): a group is
   // unread when its latest preview is newer than the last time it was
   // open. First run seeds every current preview as read, so the dots
   // only flag activity from now on.
@@ -816,7 +816,7 @@ export default function Sidebar({
     return groups.filter((g) => g.name.toLowerCase().includes(q));
   }, [groups, query]);
 
-  // Unified sidebar ordering: ONE list for groups + bots (like Grok).
+  // Unified sidebar ordering: ONE list for groups + bots.
   // Dragging a row reorders it; the order persists server-side
   // (GET/PUT /api/sidebar/order). Disabled while searching.
   const [savedOrder, setSavedOrder] = useState<string[]>([]);
@@ -1149,7 +1149,7 @@ export default function Sidebar({
       )}
 
       <nav className="teammate-list" role="listbox" aria-label={t("sidebar.chats")} aria-busy={loadingBots || loadingGroups}>
-        {/* "More unread" pill (Grok clone): jumps to the first conversation
+        {/* "More unread" pill: jumps to the first conversation
             with unread activity in the current list order. */}
         {unreadGroupCount > 0 && firstUnreadGroupId && (
           <button
@@ -1160,7 +1160,7 @@ export default function Sidebar({
             {t("sidebar.moreUnread")}
           </button>
         )}
-        {/* Groups first, then individual bots — single unified list like Grok. */}
+        {/* Groups first, then individual bots — one unified list. */}
         {/* Group skeleton only while groups are loading AND no group data yet —
             existing entries must never vanish just because a source reloads. */}
         {loadingGroups &&

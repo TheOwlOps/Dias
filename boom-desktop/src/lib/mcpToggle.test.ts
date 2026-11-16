@@ -144,7 +144,7 @@ describe("configFromStatus — Facebook-Personal register() rebuild path", () =>
 });
 
 describe("configFromStatus — C5: a stdio server's url survives a toggle save", () => {
-  it("preserves url for a stdio server whose status reports one (Hunter C probe)", () => {
+  it("preserves url for a stdio server whose status reports one", () => {
     const status: McpServerStatus = {
       name: "dual",
       command: "npx",

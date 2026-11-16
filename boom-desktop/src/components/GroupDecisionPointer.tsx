@@ -1,6 +1,6 @@
 /**
- * GroupDecisionPointer — Wave 2, item 5: no approval/secret/draft
- * cards inside groups (GrokBot's group rule). The group view renders
+ * GroupDecisionPointer — no approval/secret/draft cards
+ * inside groups (the group rule). The group view renders
  * NO ApprovalCard; when a member bot has a pending decision, this
  * compact transcript-adjacent line names the bot in plain language
  * and points to where the decision lives — the bot's own DM, where

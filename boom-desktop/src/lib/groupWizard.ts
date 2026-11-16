@@ -6,7 +6,7 @@
  * same thresholds. Pure and React-free so the rules can be unit-tested
  * without rendering the modal.
  *
- * W2 (Maus UI census): the create flow collapsed from a 4-step wizard
+ * The create flow collapsed from a 4-step wizard
  * (Members → Name → Chief → Review) into ONE dialog, so validity no
  * longer depends on a step — the per-step `canProceed` gate is gone
  * and `canSubmit` is the only gate. The file keeps its historical

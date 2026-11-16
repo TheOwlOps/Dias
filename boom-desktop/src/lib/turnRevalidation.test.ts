@@ -216,8 +216,8 @@ describe("reconcilePolledMessages", () => {
 });
 
 /**
- * Regression tests ported from Hunter A's huntA.test.ts (bughunt
- * 2026-10-29, batch A1–A6). Each asserts the CORRECT behavior and
+ * Regression tests (batch A1–A6). Each asserts the CORRECT
+ * behavior and
  * failed on the pre-fix tree:
  * - A1 (bug #3): out-of-order status answers resurrect busy.
  * - A2 (bug #2): the 429 path left the view busy forever because the
@@ -237,7 +237,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-describe("TurnRevalidator races (Hunter A regressions)", () => {
+describe("TurnRevalidator races (regressions)", () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -351,7 +351,7 @@ describe("TurnRevalidator races (Hunter A regressions)", () => {
   });
 });
 
-describe("reconcilePolledMessages (Hunter A regressions)", () => {
+describe("reconcilePolledMessages (regressions)", () => {
   it("A4: identical reply texts must keep their OWN thoughts (no first-match theft)", () => {
     type Thought = { phase: string; atMs: number; detail: string };
     type R = { id: string; role: string; text: string; thoughts?: Thought[] };

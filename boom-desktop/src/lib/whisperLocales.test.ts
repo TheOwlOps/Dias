@@ -40,7 +40,7 @@ describe("whisper locale guard", () => {
 
   it("flattened key sets are identical across all 8 locale files (1865 keys)", () => {
     const sets = LOCALES.map((loc) => flatten(load(loc)));
-    // 1488 at the Wave 1 mark; +28 in the 2026-11-05 bughunt (3 app.*
+    // 1488 at the Wave 1 mark; +28 in the 2026-11-05 regression pass (3 app.*
     // aria labels, 15 approvals.ticket*, 10 botPanel.admission.reason.*);
     // +12 in the DM session-guard fix (chat.errorSessionMismatch,
     // chat.errorRequestFailed, chat.errorTurnFailed, 9 chat.providerError.*);
@@ -78,22 +78,22 @@ describe("whisper locale guard", () => {
     // +9 in the Initiative-lite wave (initiative.cardLabel/accept/
     // dismiss card labels + botPanel.initiative.* panel labels).
     // Count re-anchored by measurement at 1760.
-    // +4 in Maus census W1 (chat.noProviderBanner, chat.details,
+    // +4 in wave W1 (chat.noProviderBanner, chat.details,
     // chat.today, chat.yesterday — the single no-provider gate and
     // the transcript day stamps);
-    // −9 net in Maus census W2 (group.exportTranscript added; the
+    // −9 net in wave W2 (group.exportTranscript added; the
     // group.create.step* 4 keys and the group.onboard.step* 6 keys
     // removed with the wizard steps and the explainer cards).
     // Count re-anchored by measurement at 1755.
-    // +6 in Maus census W5 (botPanel.activity.* — the per-bot
+    // +6 in wave W5 (botPanel.activity.* — the per-bot
     // Activity panel; bot.routines.explainer/askInChatHint).
     // Count re-anchored by measurement at 1761.
-    // −4 net in Maus census W6 (setup.connectAi/otherWays/
+    // −4 net in wave W6 (setup.connectAi/otherWays/
     // otherWaysDesc/setUpLater added; the 2-step wizard's
     // stepWelcome/stepDone/step/back/getStarted/doneTitle/doneDesc/
     // startUsingBoom removed with the wizard).
     // Count re-anchored by measurement at 1757.
-    // +1 in Maus census W7 (providers.manageAccounts — the model
+    // +1 in wave W7 (providers.manageAccounts — the model
     // pill dropdown's footer).
     // Count re-anchored by measurement at 1758.
     // +9 in the web-change wave (botPanel.routine.triggerWebChange/

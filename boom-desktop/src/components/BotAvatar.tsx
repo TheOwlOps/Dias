@@ -6,20 +6,20 @@
 // of time. Boom stores a bot's look as avatar_variant
 // "<shape>[.<face>[.<accessory>]]" plus a hex colour; this file
 // maps those onto the engine's silhouettes / expressions /
-// accessories (the accessory segment arrived with the Rogue port,
-// 2026-11-14; variants without it render bare, exactly as before):
+// accessories (variants without an accessory segment render
+// bare, exactly as before):
 //
 //   shape   -> engine silhouette radii (BLOUB_SHAPE_FR)
 //   face    -> engine expression on the idle state (BLOUB_FACE_FR),
 //              the bot's resting personality
-//   status  -> the live work phase, and (Rogue port, 2026-11-14)
-//              its borrowed FACE from CHAT_PHASE_EXPRESSIONS:
+//   status  -> the live work phase, and its borrowed FACE from
+//              CHAT_PHASE_EXPRESSIONS:
 //              thinking wears penseur, working determine,
 //              streaming attentif, listening curieux, speaking and
 //              happy heureux, blocked degoute — while presence
 //              phases wear the bot's own resting face (see
 //              effectiveAvatarExpression). Motion is FULLY AUTOMATIC
-//              and RANDOMISED (Son, 2026-10-26): there is no
+//              and RANDOMISED: there is no
 //              avatar picker and no fixed animation sequence —
 //              each phase draws states at random from its own
 //              pool, never repeating the previous draw, so the
@@ -35,17 +35,14 @@
 //              notify dot, a blocked turn goes dizzy. Idle
 //              heroes breathe, blink, and every so often perform
 //              a random antic from the catalogue. bounce / hop
-//              are banned from EVERY automatic pool (Son,
-//              2026-10-25) — they exist in the catalogue only.
+//              are banned from EVERY automatic pool — they exist
+//              in the catalogue only.
 //
-// (History: grokbot-web was the renderer from v0.1.5 to the bloub
-// graft; Son ordered it removed 2026-10-26 — "xoá mấy avt của
-// grokweb, để lại hết bloub". The manual AvatarPicker / Move
-// grid were removed the same day: a bot's look is its stored
-// identity, its motion is the engine's job. The CSS activity
-// layer in BotAvatar.css still wraps the avatar: aura in the
-// bot's colour, thought sparkles, ripples — motion on a
-// wrapper, never a redrawn silhouette.)
+// (There is no manual AvatarPicker / Move grid: a bot's look
+// is its stored identity, its motion is the engine's job. The
+// CSS activity layer in BotAvatar.css still wraps the avatar:
+// aura in the bot's colour, thought sparkles, ripples — motion
+// on a wrapper, never a redrawn silhouette.)
 
 import { memo, useEffect, useRef, useState } from "react";
 import { BloubView } from "./bloub/BloubView";
@@ -79,10 +76,10 @@ export type BotAvatarStatus =
   | "streaming";
 
 /** The stored shape keys (bot data layer). Each renders as the
- *  bloub silhouette in BLOUB_SHAPE_FR; names from earlier avatar
+ *  engine silhouette in BLOUB_SHAPE_FR; names from earlier avatar
  *  systems map onto these (LEGACY_SHAPE_MAP). The first 9 are the
- *  original catalogue; the last 12 arrived with the bloub
- *  expansion pack v0.2 (bloub's etoile/carre/diamant/…). New keys
+ *  original catalogue; the last 12 arrived with the expansion
+ *  pack (the engine's etoile/carre/diamant/…). New keys
  *  were chosen to never collide with a legacy name, so a stored
  *  variant always renders the silhouette it was saved with. */
 export const BOT_AVATAR_SHAPES = [
@@ -106,8 +103,8 @@ export type BotAvatarFace = (typeof BOT_AVATAR_FACES)[number];
 export const BOT_AVATAR_VARIANTS = BOT_AVATAR_SHAPES;
 export type BotAvatarVariant = BotAvatarShape;
 
-/** The colour swatches: the original 12 (bloub's base palette,
- *  same order) plus the expansion pack's 24, appended so the
+/** The colour swatches: the original 12 (the engine's base
+ *  palette, same order) plus the expansion pack's 24, appended so the
  *  hash-derived colour of an existing bot never shifts. */
 export const BOT_AVATAR_COLORS = [
   "#0a0a0c", "#8b5e3c", "#e8483f", "#f08a24", "#f0b429", "#3ecf8e",
@@ -146,10 +143,10 @@ const LEGACY_FACE_MAP: Record<string, BotAvatarFace> = {
   smile: "happy", grin: "laughing", sleepy: "sleepy", happy: "happy",
 };
 
-/** The accessory catalogue (bloub's accessories.ts ids, kept in
- *  upstream order). An accessory is part of a bot's look identity
- *  since the Rogue port (2026-11-14): stored as the third segment
- *  of avatar_variant, "<shape>.<face>.<accessory>". */
+/** The accessory catalogue (the engine's accessories.ts ids,
+ *  kept in engine order). An accessory is part of a bot's look
+ *  identity: stored as the third segment of avatar_variant,
+ *  "<shape>.<face>.<accessory>". */
 export const BOT_AVATAR_ACCESSORIES = BLOUB_ACCESSORY_IDS;
 export type BotAvatarAccessory = BloubAccessoryId;
 
@@ -268,22 +265,22 @@ export function botColor(botId: string, override?: string | null): string {
   return BOT_AVATAR_COLORS[botHue(botId) % 12];
 }
 
-/* --- Boom <-> bloub mappings -------------------------------------- */
+/* --- Boom <-> engine mappings ------------------------------------- */
 
-/** Boom shapes -> bloub silhouettes (French ids in bloub's skins).
- *  Bloub's set is kept whole, per Son's call: dome lands on
- *  bloub's own droplet. */
+/** Boom shapes -> engine silhouettes (French ids in the
+ *  engine's skins). The engine's set is kept whole: dome lands
+ *  on the engine's own droplet. */
 const BLOUB_SHAPE_FR: Record<BotAvatarShape, string> = {
   blob: "cercle", pebble: "galet", squircle: "squircle", tablet: "squircle",
   capsule: "capsule", cylinder: "capsule", hex: "hexagone", dome: "goutte",
   arch: "cercle",
-  // Expansion pack v0.2 silhouettes.
+  // Expansion-pack silhouettes.
   nova: "etoile", square: "carre", diamond: "diamant", pentagon: "pentagone",
   octagon: "octogone", heart: "coeur", sun: "soleil", bloom: "fleur",
   ellipse: "ovale", pill: "pilule", pear: "poire", goo: "blob",
 };
 
-/** Boom faces -> bloub expressions. */
+/** Boom faces -> engine expressions. */
 const BLOUB_FACE_FR: Record<BotAvatarFace, string> = {
   neutral: "neutre", attentive: "attentif", surprised: "surpris",
   excited: "excite", happy: "heureux", laughing: "hilare",
@@ -291,7 +288,7 @@ const BLOUB_FACE_FR: Record<BotAvatarFace, string> = {
   suspicious: "mefiant", confused: "confus", curious: "curieux",
   proud: "fier", shy: "timide", unimpressed: "blase", sleepy: "somnolent",
   playful: "excite", celebrate: "hilare",
-  // Expansion pack v0.2 expressions.
+  // Expansion-pack expressions.
   inlove: "amoureux", amazed: "bahi", furious: "furieux",
   disgusted: "degoute", sly: "sournois", dreamy: "reveur",
   sick: "malade", panicked: "panique", zen: "zen", dazzled: "ebloui",
@@ -306,8 +303,8 @@ function bloubExpression(face: BotAvatarFace): BloubExpression | null {
   return BLOUB_EXPRESSION_BY_ID.get(BLOUB_FACE_FR[face]) ?? null;
 }
 
-/** Boom status -> Rogue chat phase, for the phase-face layer
- *  (CHAT_PHASE_EXPRESSIONS, ported from Rogue affdee0): while a
+/** Boom status -> chat phase, for the phase-face layer
+ *  (CHAT_PHASE_EXPRESSIONS): while a
  *  work phase holds, the bot BORROWS the phase's face; presence
  *  phases (idle / online / waiting / offline) borrow nothing and
  *  keep the bot's own resting face. Boom has no separate
@@ -352,12 +349,12 @@ const STATUS_BLOUB: Partial<Record<BotAvatarStatus, BloubStateId>> = {
   offline: "sleep",
 };
 
-/** Phase pools for the RANDOM automatic player (Son, 2026-10-26:
+/** Phase pools for the RANDOM automatic player:
  *  no fixed sequences — while a phase holds, the avatar draws a
  *  fresh state from the phase's pool after every measured
  *  duration, never repeating the previous draw, so the chat
  *  avatar keeps moving and no two turns move alike).
- *  bounce / hop are banned from EVERY pool (Son, 2026-10-25). */
+ *  bounce / hop are banned from EVERY pool. */
 const THINK_POOL: BloubStateId[] = ["ponder", "thinking", "swirl", "wide", "orbit"];
 const WORK_POOL: BloubStateId[] = [
   "float", "drift", "spin", "orbit", "comet", "burst", "play", "swirl",
@@ -445,7 +442,7 @@ const SHOT_FX: Partial<Record<BloubStateId, string>> = {
 
 /** Poking a live avatar plays a random engine trick; idle heroes
  *  entertain themselves with a random antic from the catalogue
- *  every so often. No bounce/hop in either pool (Son, 2026-10-25)
+ *  every so often. No bounce/hop in either pool
  *  — and no phase states (no sleep, no alert, no dizzy): antics
  *  are the fun, neutral slice of the catalogue. */
 const POKE_POOL: BloubStateId[] = [
@@ -481,7 +478,7 @@ interface BotAvatarProps {
   className?: string;
   /** Custom body colour — overrides the stored/hash colour. */
   color?: string;
-  /** Track the pointer with bloub's gaze. Defaults to on for
+  /** Track the pointer with the engine's gaze. Defaults to on for
    *  heroes (>= 56px); the chat header passes it explicitly so the
    *  bot watches the user work in the chat window. */
   followGaze?: boolean;
@@ -504,7 +501,7 @@ export const BotAvatar = memo(function BotAvatar({
   const customEmoji = emoji && !STOCK_EMOJIS.has(emoji) ? emoji : null;
   const offline = status === "offline";
 
-  /* One-shots: a temporary bloub state that clears itself after
+  /* One-shots: a temporary engine state that clears itself after
    * the state's own measured duration. */
   const [shot, setShot] = useState<BloubStateId | null>(null);
   const shotTimer = useRef<number | null>(null);
@@ -603,7 +600,7 @@ export const BotAvatar = memo(function BotAvatar({
    * the richer the wrapper show — stage 2 (4s+) deepens the aura,
    * stage 3 (11s+) beats it like a heartbeat and pops an idea
    * spark (or a quick swirl) every few seconds. The dots
-   * themselves are bloub's now (gw-bloub-thinking stands the CSS
+   * themselves are the engine's now (gw-bloub-thinking stands the CSS
    * dot stream down). Resets the moment the phase changes. */
   const thinking = animated && status === "thinking";
   /* Reasoning draws at random from THINK_POOL — never pinned to
@@ -655,8 +652,9 @@ export const BotAvatar = memo(function BotAvatar({
   /* Non-animated tiles freeze mid-idle (a calm, readable pose). */
   const frozenAt = !animated ? 0.9 : undefined;
 
-  /* Cursor gaze (heroes, dialog preview, chat header): bloub's
-   * own look system, fed by BloubView's pointer tracking. */
+  /* Cursor gaze (heroes, dialog preview, chat header): the
+   * engine's own look system, fed by BloubView's pointer
+   * tracking. */
   const follow = animated && (size >= 56 || followGaze === true);
 
   const fxClass = animated

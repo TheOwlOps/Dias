@@ -5,7 +5,7 @@ import { useLanguage } from "../lib/language";
 import { SkeletonCard } from "./Skeleton";
 
 /**
- * Usage section (Q1 — Grok Bot parity): the owner's per-bot window
+ * Usage section: the owner's per-bot window
  * onto Boom's usage ledger. It reads GET /api/usage/bot, the exact
  * aggregation the bot's own `my_usage` tool reads
  * (`server::usage::bot_usage_detail`), so what the owner sees here

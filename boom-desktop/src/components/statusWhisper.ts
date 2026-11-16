@@ -1,6 +1,6 @@
 /**
- * Status whisper — the ONE working indicator for a bot turn (Wave 1,
- * GrokBot chat feel). While a turn runs, the transcript shows a single
+ * Status whisper — the ONE working indicator for a bot turn.
+ * While a turn runs, the transcript shows a single
  * plain-language, present-tense sentence derived from the bot's REAL
  * current activity. It must never claim an activity the bot is not
  * doing, so the derivation is a strict priority chain over facts the
@@ -19,7 +19,7 @@
  *   3. A generic localized phrase ("Working on it…") — used for pure
  *      reasoning and for tools with no honest human label. Generic
  *      whispers are DELAYED by `WHISPER_GENERIC_DELAY_MS` before they
- *      show (GrokBot: specific statuses appear immediately, generic
+ *      show (specific statuses appear immediately, generic
  *      ones — "Working on it", "Thinking" — wait a beat; a 1:1 turn
  *      with nothing concrete to report shows just the avatar).
  *      The delay lives in the render layer (`useWhisperVisible`);
@@ -42,8 +42,8 @@ type Translate = (
 ) => string;
 
 /** How long a generic whisper waits before appearing (ms). Specific
- * statuses render immediately; 1s matches GrokBot's "delayed briefly"
- * for generic "Working on it" / "Thinking" phrases. */
+ * statuses render immediately; 1s is the "delayed briefly"
+ * interval for generic "Working on it" / "Thinking" phrases. */
 export const WHISPER_GENERIC_DELAY_MS = 1000;
 
 export interface Whisper {

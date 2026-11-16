@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 /**
- * BotAdmissionDecisions raw-internal leak (bughunt 2026-11-05).
+ * BotAdmissionDecisions raw-internal leak.
  *
  * The admission decisions list rendered the server's snake_case
  * reason code verbatim (not_on_allowlist, mode_off, bot_sender, …

@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 /**
- * HeaderModelPill dropdown (census W7) — account rows + footer.
+ * HeaderModelPill dropdown — account rows + footer.
  *
  * Pins: each provider group header is an account row (logo + name +
  * the truthful stored-credential 'Connected' state when has_key);

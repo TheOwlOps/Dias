@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 /**
- * BotPanel bot-switch stale state (bughunt 2026-11-05, lane desktop).
+ * BotPanel bot-switch stale state.
  *
  * App keeps ONE BotPanel mounted and swaps its `bot` prop when the
  * owner switches bots. Two surfaces kept the previous bot's local

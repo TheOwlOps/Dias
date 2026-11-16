@@ -2,7 +2,7 @@
  * GroupMessageParts — rich rendering + mention autocomplete for group chat.
  *
  * - `getMentionQuery`: detect an `@query` being typed before the caret.
- * - `MentionDropdown`: Grok/Discord-style autocomplete popup listing group
+ * - `MentionDropdown`: autocomplete popup listing group
  *   members filtered by the query. Keyboard navigable.
  * - `GroupMessageBody`: renders message text with `@name` mention pills and
  *   `> ` blockquote lines (reply quotes) styled.
@@ -19,7 +19,7 @@ import { mdComponents } from "./MessageParts";
 import { isAudioAttachment, VoiceMemoPlayer } from "./VoiceMemoPlayer";
 import { useLanguage } from "../lib/language";
 
-/** Quick-pick emojis for message reactions (Grok/Discord style). */
+/** Quick-pick emojis for message reactions. */
 export const QUICK_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🎉"] as const;
 
 /**
@@ -34,8 +34,7 @@ export function getMentionQuery(
 ): { query: string; start: number } | null {
   const before = value.slice(0, caret);
   // The query may be EMPTY: a bare "@" already opens the picker
-  // (Discord/Grok behavior) — requiring a letter first made typing
-  // "@" look dead.
+  // — requiring a letter first made typing "@" look dead.
   const m = /(?:^|[\s(\["'])@([\p{L}\p{N}_-][\p{L}\p{N}\s_-]*)?$/u.exec(before);
   if (!m) return null;
   const query = m[1] ?? "";
@@ -215,7 +214,7 @@ export const RichText = memo(function RichText({
 /**
  * Remark plugin: turn @Member mentions in markdown text nodes into
  * links with a `#mention:<botId>` href, which the components override
- * in GroupMessageBody renders as an avatar pill (Grok Bot style).
+ * in GroupMessageBody renders as an avatar pill.
  * Code spans are not text nodes, so they are never rewritten, and
  * existing links keep their subtrees untouched.
  */
@@ -443,7 +442,7 @@ export const GroupMessageStreamExtras = memo(function GroupMessageStreamExtras({
   const { thought, narration } = message;
   // The plan is an execution trace, not conversation — a sealed
   // message keeps only the bot's own words (thought + narration),
-  // matching the live bubble (Son's no-log call, 2026-10-23).
+  // matching the live bubble (the no-log rule).
   if (!thought && !narration) return null;
   return (
     <>

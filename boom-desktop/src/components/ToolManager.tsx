@@ -250,7 +250,7 @@ export default function ToolManager({
     return connectors.find((c) => c.id.toLowerCase() === id.toLowerCase()) ?? null;
   };
 
-  // Son's request: hide system/built-in tools, only show connector tools
+  // Hide system/built-in tools; only show connector tools.
   // (the external services/channels like Gmail, GitHub, Spotify, etc.)
   const CONNECTOR_PREFIXES = [
     "gmail_", "gcalendar_", "gdrive_", "email_",

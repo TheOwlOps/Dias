@@ -10,8 +10,8 @@ import {
  * Tests for lib/groupWizard groupWizardValidity — the pure validity rules
  * of NewGroupModal (components/BotGroupManager.tsx).
  *
- * Case ids (WZ-01..WZ-22) follow REPORT-tests-design.md §4a. W2 (Maus UI
- * census) collapsed the 4-step wizard into one dialog: the step input
+ * Case ids are WZ-01..WZ-22. The create flow collapsed from a
+ * 4-step wizard into one dialog: the step input
  * and the per-step canProceed gate are gone, so WZ-13..WZ-18 and WZ-20
  * (which pinned step behavior) were retired with the wizard; the
  * remaining cases pin the same expressions and thresholds as before,

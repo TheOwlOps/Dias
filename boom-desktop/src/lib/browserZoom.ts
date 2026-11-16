@@ -1,9 +1,9 @@
 /**
- * Browser-view zoom math (WS-B) — pure helpers behind BrowserViewPanel.
+ * Browser-view zoom math — pure helpers behind BrowserViewPanel.
  *
  * Model: 100% == fit-to-panel. The bot's frame is scaled so the whole
- * screen fits the viewport (that is the default and the GrokBot-evidenced
- * behaviour, see wsb-grokbot-findings.md); a zoom of 200% shows the frame
+ * screen fits the viewport (that is the default behaviour);
+ * a zoom of 200% shows the frame
  * at twice the fit size, 50% at half. Zoom only changes how the already
  * received frame is laid out — it never asks the sidecar for a different
  * stream.

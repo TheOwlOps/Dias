@@ -175,7 +175,7 @@ div[class*="max-w-5xl"] /* SettingsModal panel (Tailwind-only classes) */ {
    * keep their static (in-flow) position — no top/left offsets —
    * and paint above the rail. NOTE: the App.tsx column clips with
    * overflow-hidden, so whether the overlay is fully visible must
-   * be checked by hand at integration (see REPORT-responsive-css.md).
+   * be checked by hand at integration.
    * The height:auto undoes the 52px rail-row height above, which
    * these rows also carry via .teammate-item. */
   .h-dvh > div > div:has(> aside.sidebar):not(.absolute) .teammate-item-editing,

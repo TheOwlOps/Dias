@@ -151,7 +151,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  // Grok-style per-conversation draft, keyed by group.
+  // Per-conversation draft, keyed by group.
   const { draft: input, setDraft: setInput, clearDraft } = useDraft(`group:${groupId}`);
   const [fromBotId, setFromBotId] = useState("");
   const [sending, setSending] = useState(false);
@@ -294,7 +294,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
   >([]);
   // Reply/quote target.
   const [replyTo, setReplyTo] = useState<{ id: string; botName: string; text: string } | null>(null);
-  // Thread view (Grok Bot): when set, the stream shows only the root
+  // Thread view: when set, the stream shows only the root
   // message and everything chained under it via reply_to_id.
   const [threadRootId, setThreadRootId] = useState<string | null>(null);
   const messageById = useMemo(
@@ -432,7 +432,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
     }
   }, []);
 
-  // W2 (Maus UI census): header Export — download the loaded group
+  // Header Export — download the loaded group
   // transcript as Markdown (the blob pattern from ShareTemplateDialog).
   // DM-handoff marker rows are skipped: their text is a card marker,
   // not conversation content.
@@ -643,7 +643,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
   // autoresize() calls (send, group switch) run in the same tick as
   // setInput(""), so they still measure the pre-clear long text and
   // pin the composer at its old height — the box stayed ballooned
-  // for the whole turn after sending (Son, 2026-10-26). Keyed on
+  // for the whole turn after sending. Keyed on
   // the input value, this effect always measures what's actually
   // in the box, so the composer shrinks back the moment it empties.
   useEffect(() => {
@@ -1284,7 +1284,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
   // members were unchanged.
   // Status level: watch member browsers so the header Monitor button
   // can show a dot while any member is browsing. Opening the panel is
-  // the user's call (Grokbot: ambient signal, deliberate access).
+  // the user's call (ambient signal, deliberate access).
   const memberIdsKey = members.map((m) => m.id).join(",");
   useEffect(() => {
     if (!memberIdsKey) return;
@@ -1488,7 +1488,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
         )}
 
         {!loading && !error && visibleMessages.map((m, msgIdx) => {
-          // W1 (Maus census): centered day stamp when the local
+          // Centered day stamp when the local
           // calendar day changes between consecutive visible messages.
           // Rendered as the row's first child in every branch below.
           const msgTs = Date.parse(m.created_at);
@@ -1597,7 +1597,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                 </div>
               )}
               {daySep}
-              {/* Hover actions: reply + quick reactions (Grok style). */}
+              {/* Hover actions: reply + quick reactions. */}
               <div className="msg-actions" role="toolbar" aria-label={t("group.messageActions")}>
                 <button
                   type="button"
@@ -1906,8 +1906,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
           transcript now has exactly one indicator family: each
           working bot's own status whisper row. */}
 
-      {/* Wave 2, item 5: NO approval/secret/draft cards inside the
-          group (GrokBot's group rule). A member bot parked on a
+      {/* NO approval/secret/draft cards inside the group
+          (the group rule). A member bot parked on a
           broker/consent decision or a needs-human ticket gets ONE
           compact pointer line naming the bot; the decision itself
           lives in that bot's DM, whose ApprovalCard polls the same

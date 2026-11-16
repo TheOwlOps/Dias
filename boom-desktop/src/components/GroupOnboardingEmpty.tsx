@@ -21,7 +21,7 @@
  * onSamplePrompt(text) so the CALLER can fill its composer. Nothing is
  * ever auto-sent and no fake data is created here.
  *
- * W2 (Maus UI census): the static explainer-steps list was removed —
+ * The static explainer-steps list was removed —
  * the empty state keeps the welcome line, the member stack and the
  * sample chips, nothing else.
  */
@@ -163,7 +163,7 @@ export function GroupOnboardingEmpty({
   const showProgress =
     (variant === "no-bots" || variant === "needs-one-more") &&
     Boolean(needBotsNote);
-  // Placeholder choice (documented in REPORT-empty-onboarding.md): a
+  // Placeholder choice: a
   // "{count}" placeholder in the caller's note is replaced with
   // botCount; a note without one gets " {botCount}/2" appended.
   const progressText = needBotsNote

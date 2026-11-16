@@ -152,7 +152,7 @@
 }
 
 
-/* ---------- menus & dialogs (Grok-smooth, Son 2026-10-26) ----------
+/* ---------- menus & dialogs ----------------------------------------
  * Small surfaces appear fast and quiet: fade + a few px of rise,
  * never a bounce, on the Phase-1 motion tokens (theme.css). */
 

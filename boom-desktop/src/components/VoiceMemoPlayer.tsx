@@ -1,7 +1,7 @@
 // VoiceMemoPlayer.tsx — inline player for a voice-memo attachment:
 // play/pause, a seekable progress bar with elapsed/total time, and a
-// speed button cycling 0.5→0.75→1→1.25→1.5→2→0.5 (the GrokBot voice
-// speed range), applied to the real <audio> element's playbackRate.
+// speed button cycling 0.5→0.75→1→1.25→1.5→2→0.5, applied to
+// the real <audio> element's playbackRate.
 // Styles live in styles/grokchat.css (.gc-voice-player*).
 
 import { useRef, useState } from "react";

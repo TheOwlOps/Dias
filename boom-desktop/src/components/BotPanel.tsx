@@ -666,7 +666,7 @@ export function botScreenState(status: BrowserBotStatus | null): BotScreenState 
 }
 
 /**
- * Screen card — Grok Bot's "<Bot>'s screen" panel pattern. Collapsed
+ * Screen card — the "<Bot>'s screen" panel. Collapsed
  * it is a thumbnail-style status area fed by the existing browser pool
  * status (current page + tier); expanding embeds the existing
  * BrowserViewPanel (its own SSE stream and control arbitration) —
@@ -790,8 +790,8 @@ function BotScreenCard({ bot }: { bot: Bot }) {
 type RoutinePreset = "daily" | "weekdays" | "weekly" | "every";
 
 /**
- * Routines — the bot's scheduled jobs, Grok Bot's Routines panel
- * pattern: a status dot (green = active, gray = paused), the routine
+ * Routines — the bot's scheduled jobs: a status dot
+ * (green = active, gray = paused), the routine
  * name, the schedule in words, and a blue chip for the last run.
  * Listed via GET /api/bots/{id}/crons; the "+ Create routine" pill at
  * the bottom opens an inline form that POSTs to the same endpoint.
@@ -1125,8 +1125,8 @@ export function BotRoutines({
   }, [load]);
 
   // Switching bots must not leak the previous bot's one-time secret,
-  // drill-in, loaded draft, or half-typed form values (bughunt
-  // 2026-11-05: the create form's fields survived the switch, so a
+  // drill-in, loaded draft, or half-typed form values: the
+  // create form's fields survived the switch, so a
   // routine typed for bot A could be saved under bot B).
   useEffect(() => {
     setWebhookCreated(null);
@@ -2664,7 +2664,7 @@ export function BotAllowedSenders({
  * Locale key for an admission reason CODE. The server's reason is a
  * snake_case code from the closed set in crates/boom-core
  * admission.rs — it is mapped to a plain-language phrase and NEVER
- * rendered raw (bughunt 2026-11-05); an unmapped code degrades to
+ * rendered raw; an unmapped code degrades to
  * the generic phrase. The raw ticket_id is likewise never rendered:
  * it is an internal identifier with no meaning to the owner.
  */
@@ -2751,7 +2751,7 @@ export function BotAdmissionDecisions({ botId }: { botId: string }) {
 }
 
 /**
- * One quiet navigation row (MausBot NavRow): a 28px icon tile, a
+ * One quiet navigation row: a 28px icon tile, a
  * 14px medium label, an optional right-aligned value, and a
  * tertiary chevron. Rows stack inside a .botpanel-card with
  * hairline dividers.
@@ -2778,9 +2778,9 @@ function BotPanelNavRow({
 }
 
 /**
- * Lightweight dialog for the panel's heavy blocks (MausBot seats
- * this content behind rows/pages; Boom's panel has no page stack,
- * so a dialog is the equivalent seat). Follows the app's dialog
+ * Lightweight dialog for the panel's heavy blocks (the panel
+ * seats this content behind rows; with no page stack, a dialog
+ * is the equivalent seat). Follows the app's dialog
  * idiom (ShareTemplateDialog): overlay click and Escape close,
  * an X in the head, the title carried by the head — inner section
  * titles are suppressed by CSS inside the body.
@@ -2834,7 +2834,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
   const [name, setName] = useState(bot.name);
   const [description, setDescription] = useState(bot.description ?? "");
   const [systemPrompt, setSystemPrompt] = useState(bot.system_prompt ?? "");
-  // No avatar editing here (Son, 2026-10-26): the picker is gone —
+  // No avatar editing here: the picker is gone —
   // a bot's look is its stored identity, passed through untouched
   // on save; new bots derive their look from the id hash.
   const [providerId, setProviderId] = useState<string>(bot.provider_id ?? "");
@@ -2843,7 +2843,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
-  // MausBot seating (2026-11-06): the panel's heavy blocks (system
+  // Panel seating: the panel's heavy blocks (system
   // prompt, allowed senders, admission decisions) sit behind quiet
   // nav rows and open in a dialog — never as full-height walls.
   const [panelDialog, setPanelDialog] = useState<null | "senders" | "activity" | "ssh" | "botActivity">(null);
@@ -2852,7 +2852,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
   const [promptOpen, setPromptOpen] = useState(false);
 
   // Switching bots must not leak the previous bot's edit session
-  // (bughunt 2026-11-05): the panel stays mounted while App swaps
+  // The panel stays mounted while App swaps
   // the `bot` prop, and the edit fields were seeded only once from
   // the initial bot — a mid-edit switch showed bot A's unsaved
   // name/prompt/provider on bot B, and Save would have written
@@ -2872,8 +2872,8 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bot.id]);
 
-  // Grok-style panel (Son, 2026-10-26): one content area under three
-  // small tabs — Details | Library | Computer.
+  // Panel layout: one content area under three small tabs —
+  // Details | Library | Computer.
   const [tab, setTab] = useState<"details" | "library" | "computer">("details");
   // Wave 3 panel shell: user-resizable width (persisted) on wide
   // layouts; below 1024px the panel becomes a right drawer over a
@@ -3188,7 +3188,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
               </>
             )}
 
-            {/* MausBot seating: the heavy blocks live behind quiet
+            {/* Panel seating: the heavy blocks live behind quiet
                 nav rows in one card and open in a dialog — the
                 Details tab stays a short, scannable stack. */}
             <div className="botpanel-card botpanel-navcard">

@@ -9,8 +9,8 @@ import {
 import type { BotRef } from "./botGroups";
 
 /**
- * Tests for lib/groupAudience — matrix from REPORT-tests-design.md §1
- * (worker/w2-tests-design): 39 cases = deriveGroupAudience 23 +
+ * Tests for lib/groupAudience — the case matrix: 39 cases =
+ * deriveGroupAudience 23 +
  * effectiveChief 8 + audienceHasIgnoredMentions 8.
  *
  * All expectations are the frontend code's real behaviour (read from
@@ -26,7 +26,7 @@ import type { BotRef } from "./botGroups";
  */
 
 // ---------------------------------------------------------------------------
-// Fixtures (REPORT-tests-design.md §1.2)
+// Fixtures
 // ---------------------------------------------------------------------------
 
 const ala: BotRef = { id: "bot-a", name: "Ala", avatar_emoji: "🦉" };

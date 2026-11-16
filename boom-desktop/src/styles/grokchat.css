@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------
- * grokchat.css — iMessage/Grok-style bubble chat for Boom desktop.
+ * grokchat.css — bubble chat for Boom desktop.
  * Prefix `gc-`. Replaces the team-chat (Slack-like) skin for the main
  * chat view: bot bubbles on the LEFT with avatar, user bubbles on the
  * RIGHT. Monochrome: CSS vars only, works in dark + light themes.
@@ -24,12 +24,12 @@
 }
 
 .gc-column {
-  /* Wave S2 (G7, addendum #1): fixed 960px cap (was 720px). */
+  /* Wave S2 (G7): fixed 960px cap (was 720px). */
   max-width: var(--chat-column-max);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  /* Wave S2 (G4, MausBot addendum #8): DM rows sit 16px apart rect
+  /* Wave S2 (G4): DM rows sit 16px apart rect
      (this 12px gap + the rows' 4px bottom margin). The group column
      overrides the gap back to 22px in .group-doc-column below —
      group density is S4/G13, untouched here. */
@@ -37,7 +37,7 @@
   padding-bottom: 12px;
 }
 
-/* Wave S2 (G4, addendum #8): consecutive same-sender DM rows stack
+/* Wave S2 (G4): consecutive same-sender DM rows stack
    tight — a -12px top margin over the 12px gap + 4px row margin
    leaves a 4px effective gap. Pure CSS adjacency: an approval card
    or any other column child between two rows breaks the stack, as
@@ -102,13 +102,13 @@
 
 .gc-row-user .gc-main { align-items: flex-end; }
 .gc-row-bot .gc-main { align-items: flex-start; }
-/* Wave S2 (G5, MausBot addendum #5): the DM user column caps at
+/* Wave S2 (G5): the DM user column caps at
    min(560px, 80%) of the reading column (was min(78%, 640px)).
    Scoped to the DM scroller (.gc-scroll); the bot override below
    (max-width: 100%, later, equal specificity) still wins for bot
    rows, and group rows keep the base cap until S4. */
 .gc-scroll .gc-main { max-width: min(560px, 80%); }
-/* Grok clone: bot replies are documents that flow across the whole
+/* Bot replies are documents that flow across the whole
    reading column, not narrow bubbles. */
 .gc-row-bot .gc-main { max-width: 100%; }
 
@@ -127,7 +127,7 @@
   contain: content;
 }
 
-/* Bot: NO bubble (Grok clone) — the reply is a document on the canvas;
+/* Bot: NO bubble — the reply is a document on the canvas;
    cards inside it (Thoughts, plans) carry their own surfaces. */
 .gc-bubble-bot {
   background: transparent;
@@ -135,7 +135,7 @@
   border: none;
   box-shadow: none;
   padding: 2px 0;
-  /* Wave S2 (G7, addendum #4): the document measure caps at 704px
+  /* Wave S2 (G7): the document measure caps at 704px
      inside the 960px column — the column widened, the reading line
      did not. (Cards inside the reply keep the column width; only
      the prose block is capped, via its own max-width here on the
@@ -147,7 +147,7 @@
   box-shadow: none;
 }
 
-/* User bubble (UI Slim S3/G9, MausBot addendum #17/#19): the fill is
+/* User bubble (UI Slim S3/G9): the fill is
    the dedicated --bubble-user tone (dark #5a5a5a / light inverted
    #1c1c1c, light ink in both themes) and the border is GONE — the
    fill step alone separates the bubble from the canvas. The base
@@ -164,7 +164,7 @@
   box-shadow: none;
 }
 
-/* Wave S2 (G5, MausBot addendum #6): the DM user bubble slims —
+/* Wave S2 (G5): the DM user bubble slims —
    padding 12px horizontal / 7px vertical (was 14/20) and the
    radius returns to the 18px --radius-bubble token (the 24px +
    6px-corner override above is removed in the DM). With Boom's
@@ -350,21 +350,21 @@
 
 /* -- Composer --------------------------------------------------------- */
 
-/* Wave 1, item 3 — the composer is a DOCKED BOTTOM BAR (GrokBot
-   geometry): the wrap spans the full chat-column width with a
+/* Wave 1, item 3 — the composer is a DOCKED BOTTOM BAR:
+   the wrap spans the full chat-column width with a
    hairline top rule and no floating gap; it ends at the BotPanel's
    left edge structurally (the wrap lives in the chat flex column,
    left of the panel column). The pill itself keeps Boom's settled
    contents and order, shadow-lift removed so it reads anchored, not
    floating.
-   Wave S2 (G7, MausBot addendum #1/#2): the dock rule — the wrap
+   Wave S2 (G7): the dock rule — the wrap
    stays full-width (the hairline keeps spanning the pane) and
    carries the scroller's 20px horizontal padding; the inner is
    capped at the 960px transcript column and centered, so the
    pill's edges meet the column's edges exactly (edge delta 0).
    The plan bar and approval stack above follow the same column. */
 .gc-composer-wrap {
-  /* Wave S2 (G8, addendum #9): dock padding is the scroller's 20px
+  /* Wave S2 (G8): dock padding is the scroller's 20px
      horizontal and 16px bottom (pb-4); zone height is content-driven. */
   padding: 0 20px 16px;
   flex-shrink: 0;
@@ -380,7 +380,7 @@
 
 .gc-composer {
   /* Pill: ONE row — [+ circle] [text] [voice] [send circle].
-     Wave S2 (G8, MausBot addendum #9): radius 22px single-line /
+     Wave S2 (G8): radius 22px single-line /
      18px wrapped (.is-multi, toggled by autoresize), inner padding
      p-2 (8px); the buttons anchor to the bottom row as the text
      wraps. Contents and the send button's style are unchanged. */
@@ -454,7 +454,7 @@
   height: 32px;
   border-radius: 50%;
   border: 0;
-  /* Grok: the send circle is ALWAYS the solid accent circle; with
+  /* The send circle is ALWAYS the solid accent circle; with
      an empty draft only the arrow dims, the button never greys out. */
   background: var(--accent);
   color: var(--accent-fg);
@@ -490,7 +490,7 @@
   border-color: color-mix(in srgb, var(--danger) 40%, transparent);
 }
 
-/* W1 (Maus census): the no-provider gate — one card (title + collapsed
+/* The no-provider gate — one card (title + collapsed
    Details + primary action) plus one slim banner above the composer. */
 .gc-card-provider {
   flex-direction: column;
@@ -558,7 +558,7 @@
   white-space: nowrap;
 }
 
-/* W1 (Maus census): centered day stamp between transcript days. */
+/* Centered day stamp between transcript days. */
 .gc-day-sep {
   display: flex;
   justify-content: center;
@@ -615,7 +615,7 @@
    chatHelpers), so formatting is live and nothing reflows when the
    stream completes. The only ornament is a slim caret riding the
    tail of the last block, pulsing softly — no per-word pop, no
-   fat blinking block (Son: the old SSE text effect was ugly). */
+   fat blinking block. */
 .gc-streaming .gc-md > :last-child:not(ul):not(ol)::after,
 .gc-streaming .gc-md > ul:last-child > li:last-child::after,
 .gc-streaming .gc-md > ol:last-child > li:last-child::after {
@@ -651,9 +651,9 @@
   .gc-streaming .gc-md > ol:last-child > li:last-child::after { animation: none; }
 }
 
-/* -- Thoughts (Grok-style collapsible reasoning timeline) -------------- */
+/* -- Thoughts (collapsible reasoning timeline) ----------------------- */
 
-/* Grok clone: the steps live in a bordered card on the canvas. */
+/* The steps live in a bordered card on the canvas. */
 .thoughts {
   /* chat-grok pattern: reasoning is a bare disclosure line on the
      canvas ("Thought for N seconds"), not a boxed card. */
@@ -688,7 +688,7 @@
 
 .thoughts-summary { font-weight: 500; }
 
-/* Live phase label: a soft light sweep across the text (Grok-style
+/* Live phase label: a soft light sweep across the text
    shimmer) instead of a static grey line. */
 .thoughts-summary.is-live {
   background: linear-gradient(
@@ -725,7 +725,7 @@
 
 /* The expanded body holds ONLY the model's own words (narration and
    reasoning prose) — tool calls are an execution log and are never
-   rendered (Son's call, 2026-10-23). */
+   rendered. */
 .thoughts-body {
   margin: 2px 0 4px 2px;
   animation: gc-thoughts-in var(--motion-reveal);
@@ -741,7 +741,7 @@
   animation: gc-thoughts-in var(--motion-reveal);
 }
 
-/* Grok Bot's signature: the bot's account of its work reads as
+/* The bot's account of its work reads as
    numbered steps. Each narration segment takes the next number; the
    in-progress one pulses in the working color. */
 .thoughts-step {
@@ -1358,7 +1358,7 @@
   background: color-mix(in srgb, var(--danger) 30%, transparent);
 }
 
-/* -- System lines + relay rows (Grok clone) --------------------------- */
+/* -- System lines + relay rows --------------------------------------- */
 
 
 
@@ -1390,7 +1390,7 @@
 
 /* Wave S4 (G13): consecutive rows from the same sender (marked in
    GroupChatView with .msg-row--stacked) sit 4px apart — the DM's
-   in-stack value (MausBot addendum #8, group half). 16px column
+   in-stack value (group half). 16px column
    gap − 12px pull-up = 4px effective. Bot attribution is NOT
    affected: every bot row keeps its in-flow speaker head below. */
 .group-doc-column > .msg-row--stacked {

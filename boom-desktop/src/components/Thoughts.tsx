@@ -9,7 +9,7 @@
  * on demand. Afterwards it collapses to the familiar one-line
  * summary ("Thought for 12s") with the same drill-in.
  *
- * Deliberately NOT an execution log (Son's call, 2026-10-23): tool
+ * Deliberately NOT an execution log: tool
  * calls, their arguments and per-step timestamps are never rendered —
  * the expanded body holds only the model's own words, plus a plain
  * error line when a step failed. Turns with no prose render nothing
@@ -35,7 +35,7 @@ interface ThoughtsProps {
    * The status whisper for the live header (see statusWhisper.ts).
    * Specific text shows immediately; generic text is delayed by
    * `WHISPER_GENERIC_DELAY_MS` (the line stays blank — avatar only —
-   * until then, per GrokBot's 1:1 rule).
+   * until then, per the 1:1 rule).
    */
   liveWhisper?: Whisper | null;
   /** The model's reasoning text, streaming in while `live`. */

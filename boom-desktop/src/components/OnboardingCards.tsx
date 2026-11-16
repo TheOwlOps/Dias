@@ -11,7 +11,7 @@ type Props = {
 };
 
 /**
- * Grok Bot-style first-chat onboarding: shown in a 1:1 bot chat while
+ * First-chat onboarding: shown in a 1:1 bot chat while
  * it still has zero messages. One question + five option rows; picking
  * a concrete option sends its `onboarding.msg.*` text as the first user
  * message, "other" only focuses the composer so the user can type freely.

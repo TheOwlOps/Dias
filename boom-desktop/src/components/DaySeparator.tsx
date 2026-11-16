@@ -1,7 +1,7 @@
 /**
  * DaySeparator — centered day stamp between transcript days
- * (Maus UI census W1, copied from MausBot's "Today 11:02 AM"-style
- * centered stamp, simplified to a day label). Renders "Today" /
+ * (a centered "Today 11:02 AM"-style stamp, simplified to a
+ * day label). Renders "Today" /
  * "Yesterday" for the two most common cases and a locale date
  * otherwise; renders nothing for an invalid timestamp.
  */

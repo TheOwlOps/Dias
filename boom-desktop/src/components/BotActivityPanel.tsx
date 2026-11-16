@@ -1,6 +1,6 @@
 /**
- * BotActivityPanel — per-bot Activity (MausBot census W5, decision
- * D-5): what this bot is waiting on and what it has been running,
+ * BotActivityPanel — per-bot Activity: what this bot is
+ * waiting on and what it has been running,
  * inside the bot's own panel.
  *
  * Two real sources only, both filtered to this bot:

@@ -1,7 +1,7 @@
 /**
  * First-run completion state.
  *
- * Since census W6 the onboarding is a single welcome screen (no step
+ * The onboarding is a single welcome screen (no step
  * machine): this hook owns the one write that matters — the
  * `boom.setupComplete` localStorage flag WelcomeGate reads — plus the
  * Settings-section handoff the welcome screen's "Connect an AI" CTA

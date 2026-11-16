@@ -10,7 +10,7 @@
  * Selector note: rules are parent-qualified (.dm-handoff-card .x) so
  * they beat the legacy single-class block that still lives in
  * styles/teamchat.css even before that block is removed. The sheet
- * must still be imported AFTER teamchat.css (see REPORT-dm-css.md).
+ * must still be imported AFTER teamchat.css.
  * ------------------------------------------------------------------ */
 
 /* ---- Row shell (Wave 2: a quiet transcript citizen, not a card) ---- */

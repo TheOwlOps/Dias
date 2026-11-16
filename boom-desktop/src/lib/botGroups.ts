@@ -651,7 +651,7 @@ export async function apiToggleReaction(
 }
 
 /**
- * One bot-to-bot DM record (Grok Bot style async DM).
+ * One bot-to-bot DM record (async DM).
  */
 export interface BotDM {
   id: string;

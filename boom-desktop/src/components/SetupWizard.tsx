@@ -1,8 +1,8 @@
 /**
- * SetupWizard — first-run onboarding for Boom desktop (census W6).
+ * SetupWizard — first-run onboarding for Boom desktop.
  *
  * ONE welcome screen, replacing the old 2-step rail wizard:
- *   - the Boomi/Rogue mascot, the greeting, one primary CTA —
+ *   - the Boomi mascot, the greeting, one primary CTA —
  *     "Connect an AI" completes setup and hands off to
  *     Settings → Providers (see OPEN_SETTINGS_SECTION_KEY);
  *   - "Other ways to connect" explains the other paths (subscription

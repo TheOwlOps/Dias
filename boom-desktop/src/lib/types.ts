@@ -28,7 +28,7 @@ export interface AllowedSender {
 }
 
 /**
- * One custom bot (Grok-style). Every bot can use ALL tools: the
+ * One custom bot. Every bot can use ALL tools: the
  * stored `allowed_tools` is legacy data that no longer gates
  * anything; `denied_tools` is the only per-bot tool restriction.
  */
@@ -578,7 +578,7 @@ export interface ChatMessage {
   strategy?: string;
   ts: number;
   /**
-   * Grok-style "Thoughts": phase timeline collected from SSE `status`
+   * "Thoughts": phase timeline collected from SSE `status`
    * events during this message's turn. Rendered as a collapsible panel
    * above the assistant bubble. Empty/absent = no panel.
    */

@@ -1,9 +1,9 @@
 /**
  * TasksPanel — one read-only view over all background work:
  * subagent jobs, MCP tasks, routines, shell background jobs and
- * meeting watches (GET /api/tasks). Grok Bot surfaces its cloud
- * agents as conversations + a Tasks pane; Boom's equivalent is this
- * dialog: delegation you can SEE, refreshed while open.
+ * meeting watches (GET /api/tasks). This dialog is the one
+ * place delegation is visible: every background job, refreshed
+ * while open.
  *
  * Read-only on purpose — cancelling/pausing stays with the surface
  * that owns the work (chat tools, the bot's Routines panel).

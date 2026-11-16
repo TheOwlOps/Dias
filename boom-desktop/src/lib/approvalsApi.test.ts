@@ -4,7 +4,7 @@
  * Pins the client against the REAL server shapes in
  * crates/boom-core/src/server/routes/approvals.rs +
  * server/approvals.rs. After the payments-only policy change
- * (owner directive 2026-11-07):
+ * (payments-only policy):
  * - GET /api/approvals: `{pending, grants, broker_timeout_secs, …}`
  *   where pendings carry {id, tool, bot_id, session_id, class, kind,
  *   summary, created_at, expires_at} — payment pendings also carry

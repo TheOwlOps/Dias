@@ -127,7 +127,7 @@ button.teammate-rail-item:active {
 }
 
 /* ---------- 8. Composer animations (chat input) ---------- */
-/* Monochrome, subtle, Grok-like. All additive; layout untouched. */
+/* Monochrome, subtle. All additive; layout untouched. */
 
 /* 8a. Composer entrance: gentle rise on mount. */
 @keyframes gc-composer-in {

@@ -1,6 +1,6 @@
 /**
  * Locale parity + coverage test for the `app` subtree, written for
- * the bughunt 2026-11-05 re-verification of the 2026-10-29 suspect
+ * the re-verification of the suspect
  * "hardcoded English aria-labels in App.tsx" (CONFIRMED: the chat
  * tabpanel, the mobile sessions dialog and its trigger button all
  * carried literal English strings). The fix routes those three

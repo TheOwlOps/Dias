@@ -1,8 +1,8 @@
 /** @vitest-environment jsdom */
 /**
- * Chat-phase faces (Rogue port, 2026-11-14) — mechanism pins:
+ * Chat-phase faces — mechanism pins:
  *
- * - CHAT_PHASE_EXPRESSIONS is upstream's table verbatim
+ * - CHAT_PHASE_EXPRESSIONS is the engine's table, verbatim
  *   (thinking→penseur, working→determine, typing→attentif,
  *   listening→curieux, speaking/happy→heureux, celebrating→hilare,
  *   sleeping→dodo, error→degoute, idle/offline→own face);

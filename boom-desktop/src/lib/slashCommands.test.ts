@@ -8,8 +8,8 @@
  *
  * The describes appended at the bottom (commandsForContext / catalogue
  * constants, getSlashQuery, filterSlashCommands, plus extra parse /
- * isSlashInput edges) follow REPORT-tests-design.md §2 (IDs CC/GQ/FS/
- * PG/IG/CT); they do not duplicate the 15 cases above.
+ * isSlashInput edges) use IDs CC/GQ/FS/PG/IG/CT; they do not
+ * duplicate the 15 cases above.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -104,7 +104,7 @@ describe("SLASH_COMMANDS", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Appended per REPORT-tests-design.md §2 — 38 cases (CC/CT, GQ, FS, PG/IG).
+// Appended cases — 38 (CC/CT, GQ, FS, PG/IG).
 // ---------------------------------------------------------------------------
 
 describe("commandsForContext + catalogue constants", () => {

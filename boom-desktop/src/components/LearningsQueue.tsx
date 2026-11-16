@@ -1,7 +1,7 @@
 /**
  * LearningsQueue — the owner's Review-learnings surface: everything
  * a bot has learned that is WAITING for a human decision, in one
- * place (the Grok Bot "Review learnings" pattern, owner-only scale).
+ * place (the "Review learnings" surface, owner-only scale).
  *
  * Actionable here: staged skills — from `learn_from_conversation`,
  * `skill_teach_from_session`, marketplace installs, or file/URL
@@ -16,8 +16,8 @@
  * the queue points there instead of duplicating that editor.
  *
  * Personal facts are NOT queued: bots apply those directly, the
- * same split Grok Bot uses (personal learnings are private to the
- * pair; shared/procedural learnings get reviewed).
+ * same split used everywhere in Boom (personal learnings are
+ * private to the pair; shared/procedural learnings get reviewed).
  *
  * Learned LESSONS (the closed learning loop) are listed per bot
  * below the skills: machine-drafted lessons (failure fixes, gate

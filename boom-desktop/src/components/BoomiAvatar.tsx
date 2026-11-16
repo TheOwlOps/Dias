@@ -112,7 +112,7 @@ function BoomiAvatarInner({
       return next;
     });
 
-  // Animated video for lively states (like Muse's live avatar).
+  // Animated video for lively states.
   // Thinking cycles through 5 variants for variety — picked ONCE per
   // mount via useMemo (never during render, which would reload the
   // video on every re-render and waste RAM on video decode).

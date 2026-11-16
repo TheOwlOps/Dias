@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 /**
- * Interactive tests for BrowserViewPanel zoom (WS-B), mounted in jsdom
+ * Interactive tests for BrowserViewPanel zoom, mounted in jsdom
  * with the browser-view API mocked and a fake EventSource feeding one
  * frame. The end-to-end assertion that matters: after zooming in, a
  * click whose visual position shows frame pixel (640, 400) is forwarded

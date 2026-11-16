@@ -9,7 +9,7 @@
  * releases control (best effort) and closes the stream, which stops the
  * screencast server-side once the last viewer disconnects.
  *
- * Zoom (WS-B) is a pure view concern: 100% = fit-to-panel, steppers go
+ * Zoom is a pure view concern: 100% = fit-to-panel, steppers go
  * 25–400%, the zoomed stage can be panned (wheel / drag), and the
  * transition is a short ease-out transform on the <img> — the frame
  * stream is never re-requested at a different size. Input mapping goes
@@ -17,7 +17,7 @@
  * element's visual rect, so clicks stay exact at every zoom/pan.
  * No bot-action indicator is drawn: the frame payload carries only
  * { jpeg_base64, width, height } — no cursor/action coordinates exist
- * to draw from (see wsb-grokbot-findings.md).
+ * to draw from.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -71,11 +71,11 @@ interface BrowserViewPanelProps {
   botId: string;
   botName?: string;
   onClose: () => void;
-  /** Grokbot's two access levels beyond the status dot: "side" = the
+  /** Two access levels beyond the status dot: "side" = the
    *  pinned preview panel inside the chat layout (spectator), and
-   *  "takeover" = the full-screen driving seat. A floating window was
-   *  tried by xAI and dropped (it covers the conversation) — so the
-   *  preview is pinned in-flow and never overlays the chat. */
+   *  "takeover" = the full-screen driving seat. A floating window
+   *  would cover the conversation — so the preview is pinned
+   *  in-flow and never overlays the chat. */
   mode: BrowserViewMode;
   onModeChange: (mode: BrowserViewMode) => void;
 }
@@ -879,7 +879,7 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
       ) : handBackActive ? (
         /* Hand-back window (Wave 6): while a help request is
          * pending and this panel holds control, the footer IS the
-         * window GrokBot titles by the task — the bot's help
+         * window titled by the task — the bot's help
          * reason verbatim — with EXACTLY two buttons. Skip and
          * Done are different server-side outcomes, not two labels
          * for one release. */

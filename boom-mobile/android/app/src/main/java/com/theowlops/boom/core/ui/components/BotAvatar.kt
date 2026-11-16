@@ -39,7 +39,7 @@ import com.theowlops.boom.core.ui.motion.isReducedMotion
 import kotlin.math.abs
 
 /**
- * BotAvatar — per-bot avatar, Grok-style (matches the desktop reference
+ * BotAvatar — per-bot avatar (matches the desktop reference
  * design: 12 organic SHAPES + plain oval eyes + a freely chosen body
  * COLOR, drawn with Canvas — no image assets).
  *

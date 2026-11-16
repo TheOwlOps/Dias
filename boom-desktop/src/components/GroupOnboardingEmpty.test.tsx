@@ -1,8 +1,8 @@
 /**
  * SSR tests for GroupOnboardingEmpty.
  *
- * No DOM environment and no testing-library in this repo (see
- * REPORT-tests-design.md §0/§4b): each case renders with
+ * No DOM environment and no testing-library in this repo:
+ * each case renders with
  * renderToStaticMarkup in the node environment and asserts on the HTML
  * string. No LanguageProvider is mounted, so useLanguage() falls back to
  * its default context where t() returns the key itself — every label
@@ -31,7 +31,7 @@ import { GroupOnboardingEmpty } from "./GroupOnboardingEmpty";
 import type { GroupOnboardingEmptyProps } from "./GroupOnboardingEmpty";
 import type { BotRef } from "../lib/botGroups";
 
-// Fixtures from REPORT-tests-design.md §1.2.
+// Fixtures.
 const ala: BotRef = { id: "bot-a", name: "Ala", avatar_emoji: "🦉" };
 const bee: BotRef = { id: "bot-b", name: "Bee", avatar_emoji: "🐝" };
 

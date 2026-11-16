@@ -1,6 +1,5 @@
 /**
- * Chat-phase faces, ported from Rogue's CHAT_PHASE_EXPRESSIONS
- * (packages/avatar-core/src/chat.ts, main dd57fb2): the FACE each
+ * Chat-phase faces (CHAT_PHASE_EXPRESSIONS): the FACE each
  * chat phase wears on top of its motion. A phase that only moves
  * reads as a loading spinner with good choreography; a phase that
  * also changes expression reads as a mood.
@@ -8,8 +7,8 @@
  * A phase only BORROWS its face. `null` restores the avatar's own
  * resting expression — the one from its stored look — never a
  * global default and never another bot's face. The engine applies
- * an expression only on baseFace states (idle, swirl), exactly as
- * upstream: the borrowed face is the engine's current expression
+ * an expression only on baseFace states (idle, swirl): the
+ * borrowed face is the engine's current expression
  * and surfaces whenever a baseFace state is on screen, while pure
  * animation states keep their own eyes.
  */

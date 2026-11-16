@@ -7,8 +7,8 @@ import App from "./App";
 // on cold start until the user opened Settings.
 try {
   const savedTheme: unknown = JSON.parse(window.localStorage.getItem("boom.theme") ?? "null");
-  // Grok clone (2026-10-24): light is the default look, as in the Grok Bot
-  // app. Only an explicitly saved "dark" choice keeps the dark theme.
+  // Light is the default look. Only an explicitly saved "dark"
+  // choice keeps the dark theme.
   if (savedTheme !== "dark") {
     document.documentElement.classList.add("light");
     document.documentElement.dataset.theme = "light";

@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 /**
- * SetupWizard (census W6) — the single welcome screen.
+ * SetupWizard — the single welcome screen.
  *
  * Pins: one screen with exactly one primary CTA and no step rail;
  * "Connect an AI" completes setup AND stashes the providers handoff

@@ -4,7 +4,7 @@
 .gw-emoji { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; line-height: 1; z-index: 2; }
 
 /* ------------------------------------------------------------------
- * Activity FX — body language layered AROUND the bloub engine
+ * Activity FX — body language layered AROUND the avatar engine
  * (the silhouette itself is never redrawn). Every
  * live status stacks up to three layers, all tinted with the bot's
  * own colour (--gw-ink, set inline by BotAvatar):
@@ -299,7 +299,7 @@
   50% { transform: rotate(5deg) translateY(-2.6%); }
 }
 
-/* -- Playfulness (bloub-style): poke reactions, antics, sleep ------ */
+/* -- Playfulness: poke reactions, antics, sleep ------------------- */
 
 /* Poking a live avatar plays a random trick — show it's tappable. */
 .gw-pokeable { cursor: pointer; }
@@ -368,10 +368,11 @@
   to { opacity: 0.35; transform: translateX(16%) scaleX(1.05); }
 }
 
-/* bloub graft — the bloub renderer (BloubView) mounted inside the
- * wrapper. A short fade-settle on mount; and while bloub's own
+/* The avatar renderer (BloubView) mounted inside the wrapper.
+ * A short fade-settle on mount; and while the engine's own
  * thinking dot-morph is on screen, the CSS thought-dot stream
- * stands down (bloub's dots ARE the body — doubling them is noise).
+ * stands down (the engine's dots ARE the body — doubling them
+ * is noise).
  * The aura (::after) and the FX v5 stage timing still apply. */
 .bloub-svg { display: block; }
 .gw-bloub-in { animation: gw-bloub-in 0.18s ease-out; }

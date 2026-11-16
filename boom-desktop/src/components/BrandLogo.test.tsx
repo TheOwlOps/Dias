@@ -148,7 +148,7 @@ describe("ConnectorLogo (via BrandLogo)", () => {
     expect(hasConnectorLogo("email")).toBe(false);
   });
 
-  it("brand-named connectors the census found tile-only now render marks", () => {
+  it("brand-named connectors that were tile-only now render marks", () => {
     for (const id of ["duffel", "ticketmaster", "tailscale", "meta_ads", "social", "places", "flightaware", "health", "finances"]) {
       const html = renderToStaticMarkup(<ConnectorLogo connectorId={id} />);
       expect(html, id).toContain("<svg");

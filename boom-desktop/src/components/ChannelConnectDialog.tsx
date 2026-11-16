@@ -49,7 +49,7 @@ export default function ChannelConnectDialog({
   }, [channelId]);
 
   // Escape closes the dialog through the same wipe-and-close path
-  // as the backdrop / X (bughunt 2026-11-05). This dialog also
+  // as the backdrop / X. This dialog also
   // renders in the Sidebar (ChannelMonitor), where the Marketplace's
   // nested-overlay Escape machinery does not exist and App's global
   // Escape only closes settings/the mobile drawer — Escape used to

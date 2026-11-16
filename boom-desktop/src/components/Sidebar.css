@@ -1,4 +1,4 @@
-/* Teammate rows (Grokbot-style bots list). Monochrome only: theme CSS vars. */
+/* Teammate rows (bots list). Monochrome only: theme CSS vars. */
 
 /* File-local danger token: every danger usage in this file lives inside
    aside.sidebar (Sidebar.tsx), so the token is scoped there instead of
@@ -9,7 +9,7 @@
      the light override at the end of this file keeps its calibrated
      light value. */
   --danger-action: var(--danger);
-  /* Grok clone: sidebar surface with a hairline right border. The light
+  /* Sidebar surface with a hairline right border. The light
      theme's #f5f5f5 tint ([data-theme="light"] .sidebar in theme.css,
      S3/G9) out-specifies this and still applies. */
   background: var(--surface);
@@ -26,9 +26,9 @@
   padding: 2px 0;
 }
 
-/* ---- Grok clone: header create button, search, unread pill ---- */
+/* ---- Header create button, search, unread pill ----------------- */
 
-/* UI Slim S3 (G10 owner override, MausBot addendum #14): the create
+/* UI Slim S3 (G10): the create
    affordance is a bare "+" ghost icon button — 26x26, radius 8px, no
    slab, no label on the face (tooltip/aria-label carry the copy).
    The collapse toggle keeps its slot at the header's right edge. */
@@ -61,7 +61,7 @@
   color: var(--text);
 }
 
-/* Search (Grok clone): rounded 10 on --surface-2, borderless at rest;
+/* Search: rounded 10 on --surface-2, borderless at rest;
    the focus ring/border from tokens/components.css still applies. */
 .sidebar .sidebar-search input {
   border-radius: 10px;
@@ -95,7 +95,7 @@
   background: var(--fill-hover);
 }
 
-/* UI Slim S3 (MausBot addendum #13): roster rows are a fixed 54px box
+/* UI Slim S3: roster rows are a fixed 54px box
    (was ~62-66px), radius 10px, px-2 py-2 — the 40px avatar plus the
    14/20 name + 13/18 preview meta (40px) fit exactly. One mixed list:
    bot rows and group rows share this box. */
@@ -124,7 +124,7 @@
   min-height: 54px;
 }
 
-/* Fill states (addendum #13): hover is the raised step at 50%, the
+/* Fill states: hover is the raised step at 50%, the
    selected row is the solid raised fill — full-row fill, never a
    left-edge marker. */
 .teammate-item:hover {
@@ -146,7 +146,7 @@
   line-height: 0;
 }
 
-/* Grok Bot's unread signal: bold name + an 8px blue dot at the row's
+/* Unread signal: bold name + an 8px blue dot at the row's
    right edge, until the conversation is opened. */
 .teammate-unread-dot {
   flex-shrink: 0;
@@ -198,8 +198,8 @@
   white-space: nowrap;
 }
 
-/* Primary Bot badge: quiet, flat, white-on-dark per the Grok
-   palette — a label, not a decoration. */
+/* Primary Bot badge: quiet, flat, white-on-dark — a label,
+   not a decoration. */
 .teammate-primary-badge {
   flex-shrink: 0;
   font-size: var(--text-micro-size);
@@ -225,7 +225,7 @@
   white-space: nowrap;
 }
 
-/* Working presence line (Grok clone): replaces the preview while the
+/* Working presence line: replaces the preview while the
    bot is mid-turn. */
 .teammate-preview-working {
   color: var(--status-working);
@@ -540,7 +540,7 @@
 }
 
 /* ---- Light theme parity ----
-   The Grok-clone base rules above are token-driven and read correctly
+   The base rules above are token-driven and read correctly
    on the light sidebar (#f5f5f5 per [data-theme="light"] .sidebar in
    tokens/theme.css, against --surface-2 #f0f0ef), so no hover/active
    overrides remain here. Only the presence-dot ring still needs the

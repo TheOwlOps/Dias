@@ -13,7 +13,7 @@
  * class, the label key, and the presence of an icon SVG for each of the
  * four `BotDM["status"]` values. Icon identity per status is only pinned
  * indirectly (an `<svg` is present; the four outputs are pairwise
- * distinct) — see REPORT-tests-slash-pill.md.
+ * distinct).
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";

@@ -1,4 +1,4 @@
-/* ---- BotPanel — right-side bot info panel (Grok card layout) ---- */
+/* ---- BotPanel — right-side bot info panel (card layout) ---- */
 /* Type-scale sweep (Wave 0 item 3, 2026-11-04): every font-size in
    this file is a theme.css type-scale token. Raw values mapped to
    the nearest step: 18px -> --text-subhead-size (exact), 13px ->
@@ -66,7 +66,7 @@
   transition: border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-/* Grok-style top bar: just the share + close icons, top-right.
+/* Top bar: just the share + close icons, top-right.
    P3.3 unified chrome: this is the panel's header in the single 48px
    top band (was an auto-height row with 10px top padding), with no
    text selection in the row. */
@@ -81,7 +81,7 @@
   user-select: none;
 }
 
-/* MausBot panel language (2026-11-06): the header strip carries
+/* Panel language: the header strip carries
    quiet 34px ROUND filled buttons, not ghost icons. */
 .botpanel-close {
   display: inline-flex;
@@ -102,7 +102,7 @@
   color: var(--text);
 }
 
-/* Content layout (MausBot language, owner directive 2026-11-06,
+/* Content layout (panel language,
    superseding the 2026-10-26 flat-column rule for this panel):
    sections are a quiet label OUTSIDE, above one subtle grouped
    surface (see .botpanel-card) — never per-row boxes. */
@@ -115,7 +115,7 @@
   gap: 6px;
 }
 
-/* MausBot hero scale: the name is a quiet 17px-class medium line,
+/* Hero scale: the name is a quiet 17px-class medium line,
    not a page heading (was 26px/600). Nearest type token: subhead. */
 .botpanel-name {
   margin: 2px 0 0;
@@ -127,8 +127,8 @@
   overflow-wrap: anywhere;
 }
 
-/* The label line under the name — small and muted; in the Grok
-   sample an unlabelled bot shows a faint "Add a label" there. */
+/* The label line under the name — small and muted; an
+   unlabelled bot shows a faint "Add a label" there. */
 .botpanel-label {
   margin: 0;
   font-size: var(--text-caption-size);
@@ -148,7 +148,7 @@
   gap: 4px;
 }
 
-/* MausBot tab metrics: 26px-tall text pills, regular weight — the
+/* Tab metrics: 26px-tall text pills, regular weight — the
    active pill is a soft fill, never semibold chrome. */
 .botpanel-tab {
   padding: 4px 8px;
@@ -180,7 +180,7 @@
   padding: 0;
 }
 
-/* Section label — MausBot CardLabel: 13px regular secondary, set
+/* Section label (CardLabel): 13px regular secondary, set
    OUTSIDE and above the section's card, inset 4px like the card's
    own text column. */
 .botpanel-section-title {
@@ -213,7 +213,7 @@
   gap: 6px;
 }
 
-/* MausBot chips: borderless fills, never outlined pills. Inside a
+/* Chips: borderless fills, never outlined pills. Inside a
    card the chip takes the surface tone so it reads on surface-2. */
 .botpanel-chip {
   display: inline-block;
@@ -262,7 +262,7 @@
   overflow-wrap: anywhere;
 }
 
-/* MausBot button treatment: no full-width footer slab — quiet
+/* Button treatment: no full-width footer slab — quiet
    32px buttons, right-aligned (Save keeps its accent fill). */
 .botpanel-footer {
   margin-top: auto;
@@ -405,7 +405,7 @@
   border-color: var(--danger);
   color: var(--danger);
 }
-/* Grok clone fix: the panel is narrow — stack the grant form so the
+/* The panel is narrow — stack the grant form so the
    button never clips past the card's right edge. */
 .botpanel-grant-form {
   display: flex;
@@ -510,7 +510,7 @@
   cursor: default;
 }
 
-/* MausBot seating (2026-11-06): "Add a routine" is a centered TEXT
+/* Panel seating: "Add a routine" is a centered TEXT
    link, not a button slab — the Routines section already explains
    itself in words, so the entry point stays a quiet line of text.
    (Was: 42px surface-2 slab after the S3 flattening.) */
@@ -553,7 +553,7 @@
   cursor: default;
 }
 
-/* ---- Routines (Grok Bot pattern): status dot, name, schedule in
+/* ---- Routines: status dot, name, schedule in
    words, and a blue chip for the last run. ---- */
 .botpanel-routines {
   display: flex;
@@ -561,7 +561,7 @@
   gap: 10px;
 }
 
-/* Inside the routines card the rows take MausBot row metrics:
+/* Inside the routines card the rows take the standard row metrics:
    14px row padding, hairline dividers, no per-row boxes. */
 .botpanel-routines-card .botpanel-routines {
   gap: 0;
@@ -694,7 +694,7 @@
 }
 
 /* Preset/segmented chips: borderless fills; the active one is a
-   soft ink fill, not an accent slab (MausBot segmented control). */
+   soft ink fill, not an accent slab (segmented control). */
 .botpanel-preset-chip {
   padding: 5px 11px;
   font-size: var(--text-caption-size);
@@ -984,7 +984,7 @@
  *   (user-resizable, persisted). The sub-1024px drawer rule lives
  *   in the media block above, NOT here, so it wins over this width.
  * ================================================================== */
-/* MausBot panel language (2026-11-06): the panel melts into the
+/* Panel language: the panel melts into the
    app canvas — NO surface step (the Wave 3 override that painted it
    var(--surface) is gone; the base rule's var(--bg) stands). The
    sub-1024px drawer keeps its own var(--surface) background in the
@@ -1074,7 +1074,7 @@
   margin-top: 4px;
 }
 
-/* Group titles are section labels (MausBot CardLabel), not
+/* Group titles are section labels (CardLabel), not
    uppercase micro eyebrows. */
 .botpanel-lib-group-title {
   margin: 0 4px 8px;
@@ -1091,7 +1091,7 @@
   border-top: 1px solid var(--border-soft);
 }
 
-/* Library rows inside their group card: MausBot row padding, and
+/* Library rows inside their group card: standard row padding, and
    the card edge replaces the first row's top hairline. */
 .botpanel-card .botpanel-lib-item {
   padding: 11px 14px;
@@ -1164,7 +1164,7 @@
 .botpanel-section .botpanel-field { margin-top: 12px; }
 
 /* Run history */
-/* Run history: flat hairline rows (MausBot drill-in pages), not a
+/* Run history: flat hairline rows (drill-in pages), not a
    stack of bordered boxes. */
 .botpanel-history { display: flex; flex-direction: column; gap: 0; }
 .botpanel-history-row {
@@ -1290,7 +1290,7 @@
 }
 
 /* ==================================================================
- * MausBot seating (2026-11-06) — nav rows + panel dialogs.
+ * Panel seating — nav rows + panel dialogs.
  * The Details tab's heavy blocks (system prompt, allowed senders,
  * admission decisions) sit behind quiet NavRow-style rows in one
  * card and open in a dialog, instead of rendering as full-height

@@ -26,7 +26,7 @@ function effortLabelKey(id: Effort): string {
 
 /**
  * Composer "+" button — the only control on the composer bar
- * besides voice and send (Grok pill layout). Its menu carries:
+ * besides voice and send (pill layout). Its menu carries:
  * add file/folder, switch model, and the active provider's
  * reasoning effort (stored per provider, same config route
  * Settings uses).
@@ -529,7 +529,7 @@ export function ComposerVoiceButton() {
 /**
  * Voice-memo button — the second mic, next to dictation: click to
  * record, click again to stop, and the clip is SENT as a voice memo
- * message (GrokBot-style dictation-as-memo), not pasted into the
+ * message (dictation-as-memo), not pasted into the
  * draft. On stop it transcribes when STT is available and dispatches
  * `boom:voice-memo` with `{ file, transcript, transcriptError }`;
  * ChatView owns the rest (attachment pipeline + send). When STT is
@@ -716,10 +716,10 @@ export function MessageSpeakButton({ text }: { text: string }) {
 /**
  * Header model pill (UI Slim S3/G14) — the ONE model element in the
  * chat headers, converged from the previous dead-code pill (it was
- * exported but never rendered; the S2 study's "model pill when
- * configured" was this component's earlier life).
+ * exported but never rendered; the "model pill when configured"
+ * was this component's earlier life).
  *
- * Construction (MausBot addendum #10, ModelPicker metrics): 32px
+ * Construction (ModelPicker metrics): 32px
  * height, 13px/18px text, 14px provider glyph in a rounded-full
  * frame, pl-2.5 pr-2, gap-1.5, rounded-full, flat fill + hairline —
  * never a black slab. It shows the ACTIVE BOT's current model (the

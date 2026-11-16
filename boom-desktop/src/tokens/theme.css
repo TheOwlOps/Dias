@@ -11,9 +11,9 @@
   /* Native controls (select popups, scrollbars, form widgets)
      follow the app theme instead of the OS default. */
   color-scheme: dark;
-  /* Grok clone palette (2026-10-24): the dark variant is Grok's
-     near-black — pure-black canvas, #0e0e0e panels, white primary.
-     Light (below) is the default look, as in the Grok Bot app. */
+  /* Palette: the dark variant is a near-black — pure-black
+     canvas, #0e0e0e panels, white primary. Light (below) is
+     the default look. */
   --bg: #000000;
   --surface: #0e0e0e;
   --surface-2: #1a1a1a;
@@ -21,9 +21,9 @@
      step above bubbles; modal/dialog is the top step. No step beyond 4. */
   --surface-3: #242424;
   --surface-4: #2e2e2e;
-  /* User-bubble tone (UI Slim S3/G9, MausBot addendum #17): a dedicated
+  /* User-bubble tone (UI Slim S3/G9): a dedicated
      bubble-only step — the palette tokens above keep their meanings;
-     the dark user bubble is Grok/MausBot's #5a5a5a gray with light ink,
+     the dark user bubble is a #5a5a5a gray with light ink,
      separated by its fill alone (no border). */
   --bubble-user: #5a5a5a;
   --bubble-user-ink: #f5f5f5;
@@ -66,7 +66,7 @@
      --muted does not reach readable contrast (wave-2 light design §4). */
   --muted-strong: #d4d4d8;
 
-  /* Semantic status hues (D-1/D-2, decided by Son 2026-10-23): the
+  /* Semantic status hues (D-1/D-2): the
      one deliberate exception to the monochrome palette, carried by
      dedicated tokens instead of hard-coded values. --status-working
      marks a bot actively working (avatar ring + roster tint);
@@ -98,20 +98,20 @@
   --warning-rgb: 255 159 10;
   --danger-rgb: 255 69 58;
 
-  /* Typography — Inter first (Grok's UI face); Work Sans stays as the
+  /* Typography — Inter first; Work Sans stays as the
      offline fallback ahead of the system stack. */
   --font-display: "Inter", "Work Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-body: "Inter", "Work Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
 
-  /* Shape — Grok clone radii: generous cards/modals/bubbles. */
+  /* Shape — radii: generous cards/modals/bubbles. */
   --radius-card: 16px;
   --radius-modal: 24px;
   --radius-bubble: 18px;
   --radius-control: 10px;
   --radius-pill: 999px;
 
-  /* Chat geometry (Wave S2/G7, MausBot addendum #1/#4): the
+  /* Chat geometry (Wave S2/G7): the
      transcript column is a fixed 960px cap, centered — wider
      windows only grow the gutters. Bot reply prose keeps a 704px
      reading measure inside that column. The composer dock carries
@@ -198,14 +198,14 @@
    <html data-theme="light"> or document.documentElement.dataset.theme. */
 [data-theme="light"] {
   color-scheme: light;
-  /* Grok-style light (UI Slim S3/G9, MausBot addendum #18 — the
+  /* Light theme (UI Slim S3/G9 — the
      source's Daylight values): a near-white #fcfcfc canvas, pure-white
      panels on top of it, hairline borders. Separation is carried by
      hairlines + the one remaining tint step (the #f5f5f5 sidebar),
      not by stacked gray tints. */
   --bg: #fcfcfc;
   --surface: #ffffff;
-  /* Light user bubble (addendum #19, owner-adopted): inverted
+  /* Light user bubble: inverted
      #1c1c1c with light ink — "your own messages, inverted". The
      recorded fallback is the slim plan's flat #f0f0ef if vetoed. */
   --bubble-user: #1c1c1c;
@@ -272,8 +272,8 @@
   --danger-rgb: 13 13 13;
 }
 
-/* Light-only component polish (Grok look): the sidebar is the ONE
-   remaining tint step (UI Slim S3/G9, MausBot addendum #18: Daylight
+/* Light-only component polish: the sidebar is the ONE
+   remaining tint step (UI Slim S3/G9: Daylight
    panel #f5f5f5) against the #fcfcfc canvas, divided by the sidebar's
    existing 1px hairline; the composer is a white floating pill with
    a soft shadow instead of a flat gray slab. */

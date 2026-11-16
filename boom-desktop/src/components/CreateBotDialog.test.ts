@@ -8,7 +8,7 @@
  * untouched by construction — this change only affects what a
  * create draft sends.
  *
- * Accessories (Rogue port, 2026-11-14): the dialog preview renders
+ * Accessories: the dialog preview renders
  * the DRAFT variant (resolveCreateDraftLook's output), so the
  * invariant is stated against the draft: preview look =
  * resolveAvatarLook(seed, draft.avatar_variant), saved look =

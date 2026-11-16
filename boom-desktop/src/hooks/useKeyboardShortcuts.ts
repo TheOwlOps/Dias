@@ -42,7 +42,7 @@ export function useKeyboardShortcuts(): void {
         return;
       }
 
-      // `/` focuses the chat composer (Grok-style quick input access).
+      // `/` focuses the chat composer (quick input access).
       if (e.key === "/" && !inEditableField(e.target)) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent("boom:focus-composer"));

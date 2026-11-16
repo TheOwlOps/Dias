@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 /**
- * ChannelConnectDialog keyboard discipline (bughunt 2026-11-05).
+ * ChannelConnectDialog keyboard discipline.
  *
  * The dialog renders in two hosts: inside the Marketplace (whose
  * own Escape machinery dismisses nested overlays via their backdrop

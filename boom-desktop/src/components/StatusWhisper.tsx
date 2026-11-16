@@ -2,7 +2,7 @@
  * StatusWhisper — renders the one status whisper line for a running
  * turn (see statusWhisper.ts for the derivation rules). Specific
  * statuses show immediately; the generic phrase waits
- * `WHISPER_GENERIC_DELAY_MS` (GrokBot's delayed generic status), and
+ * `WHISPER_GENERIC_DELAY_MS` (the delayed generic status), and
  * once any whisper text has shown, the line never blanks again
  * mid-turn (a later generic phase must not flicker the line away).
  */

@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 /**
- * BoomiAvatar asset-failure regression (bughunt 2026-11-05, lane desktop).
+ * BoomiAvatar asset-failure regression.
  *
  * Bug: BoomiAvatar called `useState` then returned EARLY on asset
  * failure, before its `useMemo` — so the render after an <video>/<img>

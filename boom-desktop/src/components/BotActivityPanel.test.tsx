@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 /**
- * BotActivityPanel (census W5 / D-5) — per-bot activity from the two
+ * BotActivityPanel — per-bot activity from the two
  * real sources: pending approvals (parked payments decidable in
  * place) and this bot's background tasks.
  *

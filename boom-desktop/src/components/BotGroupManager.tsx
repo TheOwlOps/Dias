@@ -80,7 +80,7 @@ function ModalShell({
   // below does not re-run (and steal focus) on re-renders.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  // Exit motion (Grok-smooth, Son 2026-10-26): closes the shell
+  // Exit motion: closes the shell
   // itself owns (overlay click, Escape) play a 140ms fade-out
   // before the caller's onClose unmounts the modal. Entrance is
   // the shared .fade-in / .dialog-pop-in pair (<=180ms, no bounce).
@@ -200,10 +200,10 @@ export function NewGroupModal({
   onCreated(group: BotGroup): void;
 }) {
   const { t } = useLanguage();
-  // W2 (Maus UI census): the 4-step wizard (Members → Name → Chief →
-  // Review) collapsed into ONE dialog — name, member toggles with
-  // search, and the chief picker inline — per MausBot's group-create
-  // shape. Boom's chief concept survives as the inline ChiefPicker;
+  // The 4-step wizard (Members → Name → Chief → Review)
+  // collapsed into ONE dialog — name, member toggles with search,
+  // and the chief picker inline. Boom's chief concept survives as
+  // the inline ChiefPicker;
   // the review step's job (showing errors + the chief-retry path)
   // moves into the dialog body above the footer.
   const [name, setName] = useState("");

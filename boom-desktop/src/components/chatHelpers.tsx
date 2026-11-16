@@ -49,8 +49,8 @@ export function partialMarkdown(text: string, wordsShown: number): string {
 }
 
 /**
- * Split `text` into safely-completed blocks for Grok-style block
- * reveal (see ChatView's TEXT REVEAL note).
+ * Split `text` into safely-completed blocks for block reveal
+ * (see ChatView's TEXT REVEAL note).
  *
  * A block is REVEALED only when safely complete:
  *  - terminated by a blank line outside any fenced code block, or

@@ -108,7 +108,7 @@ describe("multi-word token matching (C7)", () => {
   });
 });
 
-describe("Vietnamese no-diacritic palette search (C7, Hunter C probe)", () => {
+describe("Vietnamese no-diacritic palette search (C7)", () => {
   const T: Record<string, string> = {
     "command.newChat": "New chat",
     "command.createGroup": "Create group",

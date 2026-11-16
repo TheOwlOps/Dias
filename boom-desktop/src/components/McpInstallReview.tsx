@@ -62,7 +62,7 @@ export function McpInstallReview({
   const [error, setError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [validation, setValidation] = useState<McpValidation | null>(null);
-  // Exit motion (Grok-smooth, Son 2026-10-26): the same entrance/exit
+  // Exit motion: the same entrance/exit
   // pair the parent Marketplace dialog uses — overlay .fade-in /
   // .fade-out, card .dialog-pop-in / .dialog-pop-out. USER dismissals
   // (backdrop, X, Cancel) play a 140ms fade-out before onCancel fires,

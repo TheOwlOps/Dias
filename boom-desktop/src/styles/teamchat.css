@@ -174,7 +174,7 @@
 }
 
 /* ------------------------------------------------------------------
- * @mention autocomplete dropdown (Grok/Discord style).
+ * @mention autocomplete dropdown.
  * ------------------------------------------------------------------ */
 
 .tc-input-wrap {
@@ -308,10 +308,10 @@
   align-items: center;
   gap: 4px;
   font-weight: 600;
-  /* Grok Bot's mention pills are unmistakably blue. The old
+  /* Mention pills are unmistakably blue. The old
      color-mix (38% blue into the text color over a 24% wash)
      rendered as a dim grey pill — a tagged bot replied but the
-     @tag never visibly "lit up" (Son, 2026-10-26). Theme tokens
+     @tag never visibly "lit up". Theme tokens
      now carry a saturated blue on both themes. */
   background: var(--mention-bg);
   color: var(--mention-text);
@@ -341,7 +341,7 @@
  * Reply quote bar above the composer.
  * ------------------------------------------------------------------ */
 
-/* Grok clone: the group composer floats as a card like the 1:1 one —
+/* The group composer floats as a card like the 1:1 one —
    no top hairline slab. */
 .tc-composer-wrap {
   flex-shrink: 0;
@@ -591,7 +591,7 @@
   font-weight: 600;
 }
 
-/* W2 (Maus UI census): the members toggle takes MausBot's compact
+/* The members toggle takes the compact
    "Manage members: N bots" pill geometry (28px tall) and carries the
    member count in its label. */
 .group-members-pill {
@@ -638,7 +638,7 @@
    full-width bottom bar of the conversation column (hairline top
    rule, no floating card margin/radius/shadow). Contents unchanged:
    quote bar, .tc-composer pill, hint row.
-   Wave S2 (G7/G8, MausBot addendum #2/#9): ONE composer geometry
+   Wave S2 (G7/G8): ONE composer geometry
    with the DM — the dock carries the scroller's 20px horizontal
    padding and 16px bottom padding; the pill and its dock-mates
    (quote bar, audience hint, attachment chips) cap at the 960px
@@ -1066,7 +1066,7 @@
 
 /* T3 — Workspace planes (L-07/L-08/L-09/L-11): the accent glow drops
  * from 7% to 3% so it stops reading as a gray smudge (visual check
- * still owed — see REPORT-light-teamchat.md); the header firms up to
+ * still owed); the header firms up to
  * a 92% surface mix; the inspector goes one shade DOWN from the page
  * (same #efefef the sidebar uses in theme.css, via --surface-sidebar
  * when that token lands) since every whiter mix stays at ~1.05:1;
@@ -1095,7 +1095,7 @@
 }
 
 /* Threading: the reply chip above a threaded message + the thread
-   view's bar (Grok Bot's isolated sub-conversation). */
+   view's bar (the isolated sub-conversation). */
 .group-reply-chip {
   display: inline-flex;
   align-items: center;

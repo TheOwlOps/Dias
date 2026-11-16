@@ -6,7 +6,7 @@
  *
  * Host history: this contract was first driven through the
  * Marketplace dialog, back when its "Connections" tab hosted the
- * MCP section. Son's OP-1 redesign shrank that tab to a button
+ * MCP section. The OP-1 redesign shrank that tab to a button
  * that hands over to the standalone ConnectionsDialog, and the MCP
  * section — catalog, mandatory review, installed list — moved
  * there with the wiring intact (McpInstallReview still names this

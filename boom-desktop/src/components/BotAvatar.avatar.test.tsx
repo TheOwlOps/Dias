@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 /**
- * Accessories (Rogue port, 2026-11-14) — mechanism pins:
+ * Accessories — mechanism pins:
  *
  * - the stored variant gains a third segment, "<shape>.<face>.
  *   <accessory>"; every pre-accessory form resolves to accessory

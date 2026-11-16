@@ -1,6 +1,5 @@
 /**
- * Marketplace — the bot-template catalog modal, Grok Bot style
- * (GROK_CLONE_SPEC.md, "Marketplace"):
+ * Marketplace — the bot-template catalog modal:
  *
  *   - One modal (~860px, radius 24): header with title + close, a
  *     search input, a category chips row (All / Featured / one chip
@@ -13,7 +12,7 @@
  *     content, not connections). Beside the tab sits a Connections
  *     BUTTON (not a tab): every connection — channels, connectors,
  *     MCP, SSH — lives in the standalone ConnectionsDialog now
- *     (DESIGN: boom-ts-bridges/connections-dialog), and the button
+ *     (the Connections dialog), and the button
  *     hands over to it via onOpenConnections.
  *   - Cards stay deliberately thin: blob avatar, name, "by
  *     <author>", a 2-line description, an includes line composed
@@ -26,8 +25,8 @@
  *     off the cards exactly as before.
  *   - Clicking a card opens the detail view, which publishes the
  *     FULL instructions verbatim, lists what is included (skills),
- *     and carries the only commerce field Grok shows: "Price:
- *     0 USD". Add creates an independent copy of the template as a
+ *     and carries the only commerce field: "Price: 0 USD".
+ *     Add creates an independent copy of the template as a
  *     regular bot (recipe, not a clone — the backend strips
  *     secrets/memory/bindings at publish time).
  *
@@ -93,7 +92,7 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
    *  catalog (SkillsSection) that moved in from the old Connections
    *  tab in Wave 3. */
   const [botsSegment, setBotsSegment] = useState<"templates" | "skills">("templates");
-  // Exit motion (Grok-smooth, Son 2026-10-26): the same entrance/exit
+  // Exit motion: the same entrance/exit
   // pair CreateBotDialog and BotGroupManager use — overlay .fade-in /
   // .fade-out, panel .dialog-pop-in / .dialog-pop-out. Closes this
   // dialog owns (backdrop click, X, Escape) play a 140ms fade-out
@@ -401,7 +400,7 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
             >
               {t("marketplace.tabBots")}
             </button>
-            {/* Connections is a BUTTON, not a tab (Son's OP-1 call):
+            {/* Connections is a BUTTON, not a tab:
                 every connection lives in the ConnectionsDialog; this
                 hands over to it and plays this dialog's fade-out. */}
             <button

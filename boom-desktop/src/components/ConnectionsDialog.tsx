@@ -1,6 +1,5 @@
 /**
- * ConnectionsDialog — the ONE home for every Boom connection
- * (DESIGN: boom-ts-bridges/connections-dialog/DESIGN.md).
+ * ConnectionsDialog — the ONE home for every Boom connection.
  *
  * A standalone dialog opened from the sidebar's "Connections" pill:
  * header + subtitle, a "Connected: X channels · Y apps" summary line

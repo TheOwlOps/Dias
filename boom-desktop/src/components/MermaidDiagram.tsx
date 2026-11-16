@@ -1,5 +1,5 @@
 // MermaidDiagram.tsx — renders a ```mermaid fenced block in a chat
-// message as an SVG process diagram (Q2, Grok Bot parity).
+// message as an SVG process diagram.
 //
 // Safety model:
 //  - The `mermaid` package is loaded LAZILY (dynamic import on the

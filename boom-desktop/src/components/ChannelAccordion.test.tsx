@@ -1,7 +1,6 @@
 /** @vitest-environment jsdom */
 /**
- * ChannelAccordion search + row-dedupe regressions (bughunt 2026-10-29,
- * Hunter B). Ported from the hunt scratch rig:
+ * ChannelAccordion search + row-dedupe regressions:
  *
  * 1. Typing "zalo" in the accordion search must narrow the visible
  *    rows to the Zalo Personal row only. The old predicate OR-ed in

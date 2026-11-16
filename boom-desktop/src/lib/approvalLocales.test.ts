@@ -1,6 +1,6 @@
 /**
  * Locale guard for the approval surfaces after the payments-only
- * policy change (owner directive 2026-11-07): the only APPROVAL
+ * policy change (payments-only): the only APPROVAL
  * card left is the payment card, so the guard pins exactly the
  * `approvals.*` keys the surviving surfaces render (payment card +
  * Auto Review annotation + needs-human tickets + the owner

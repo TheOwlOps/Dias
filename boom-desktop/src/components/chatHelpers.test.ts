@@ -1,6 +1,6 @@
 /**
  * Unit tests for `splitRevealedSegments` in chatHelpers: the pure
- * splitter behind Grok-style block-reveal streaming in ChatView.
+ * splitter behind block-reveal streaming in ChatView.
  *
  * No rendering: only the exported pure function is exercised, in the
  * plain node environment (same style as GroupMessageParts.test.ts).

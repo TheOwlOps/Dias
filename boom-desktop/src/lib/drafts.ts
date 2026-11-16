@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /**
- * useDraft — Grok-style per-conversation draft persistence.
+ * useDraft — per-conversation draft persistence.
  *
  * Saves the composer's text to localStorage (`boom.draft.<sessionId>`,
  * debounced) and restores it when the conversation is revisited.

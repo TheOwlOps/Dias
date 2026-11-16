@@ -14,11 +14,11 @@ import {
 } from "./BotAvatar";
 
 /**
- * CreateBotDialog — Grok-style create flow: large centered avatar
+ * CreateBotDialog — the create flow: large centered avatar
  * preview, name / role / instructions fields, a "Suggestions"
  * grid of starter templates, and a full-width black pill submit.
  *
- * There is NO avatar picker (Son, 2026-10-26): a new bot's look
+ * There is NO avatar picker: a new bot's look
  * is assigned automatically. Preview seed = saved look (Wave 0
  * item 7): the preview renders the look derived from the typed
  * name's seed, and on submit that exact look is pinned into the
@@ -31,7 +31,7 @@ import {
  * description / instructions and carries the template's bundled
  * look + tools + skills into the draft.
  *
- * Accessories (Rogue port, 2026-11-14): the same pinning extends
+ * Accessories: the same pinning extends
  * to the accessory segment — a manually created bot's draft
  * variant gains ".<accessory>" drawn deterministically from the
  * seed (botAccessory), and the preview renders the draft variant
@@ -101,8 +101,8 @@ export function CreateBotDialog({
   } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Exit motion (Grok-smooth, Son 2026-10-26): closing plays a
-  // 140ms fade-out, then the parent unmounts us.
+  // Exit motion: closing plays a 140ms fade-out, then the
+  // parent unmounts us.
   const [closing, setClosing] = useState(false);
   const closeTimer = useRef<number | null>(null);
   useEffect(

@@ -1,5 +1,5 @@
 /**
- * Zoom math for the bot-browser view (WS-B). The load-bearing test is
+ * Zoom math for the bot-browser view. The load-bearing test is
  * the coordinate proof: at EVERY zoom level and pan offset, the visual
  * point that displays a given frame pixel must map back to exactly
  * that pixel — otherwise take-control clicks would land in the wrong

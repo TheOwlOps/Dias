@@ -1,10 +1,10 @@
 /**
- * NoProviderGate — the MausBot-pattern no-AI gate (Maus UI census W1).
+ * NoProviderGate — the no-AI gate.
  *
  * When no AI provider is configured, Boom used to stack TWO near-identical
  * cards (the provider prompt card + an error card repeating the same
  * sentence) — and, in older builds, a toast saying it a third time. The
- * census pattern replaces that with exactly ONE card in the transcript
+ * pattern replaces that with exactly ONE card in the transcript
  * (title + a collapsed Details disclosure + the primary action) plus ONE
  * slim banner above the composer that stays until a provider exists.
  * Both pieces key off the same state in ChatView, so dismissing the card
