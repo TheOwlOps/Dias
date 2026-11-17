@@ -1535,6 +1535,7 @@ export function parseMcpServerConfig(v: unknown): McpServerConfig {
     }
     cfg.disabled_tools = [...v.disabled_tools];
   }
+  if (typeof v.vendored === 'string') cfg.vendored = v.vendored;
   return cfg;
 }
 
@@ -1557,6 +1558,7 @@ export function serializeMcpServerConfig(cfg: McpServerConfig): Record<string, u
   if (cfg.url !== undefined) out.url = cfg.url;
   if (cfg.headers !== undefined) out.headers = { ...cfg.headers };
   if (cfg.disabled_tools !== undefined) out.disabled_tools = [...cfg.disabled_tools];
+  if (cfg.vendored !== undefined) out.vendored = cfg.vendored;
   return out;
 }
 

@@ -362,6 +362,13 @@ export interface McpServerConfig {
   headers?: Record<string, string>;
   /** Raw tool names as the server reports them, for tools the user has disabled (Phase 1). */
   disabled_tools?: string[];
+  /**
+   * Name of a vendored server under `thirdparty/` whose code ships
+   * inside Boom and is provisioned into $BOOM_HOME/thirdparty/<name>
+   * by the backend at connect time. Set by the catalog only; must
+   * survive the same round-trip as headers/disabled_tools.
+   */
+  vendored?: string;
 }
 
 /* ---------------- MCP Phase 1: catalog / import / approval -------------- */
