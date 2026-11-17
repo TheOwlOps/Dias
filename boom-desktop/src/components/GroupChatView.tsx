@@ -1230,8 +1230,16 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
     }
   };
 
+  // Leave motion: the member row fades on the exit token BEFORE the
+  // removal lands, instead of vanishing the moment the API answers.
+  // Skipped entirely under reduced motion.
+  const [leavingId, setLeavingId] = useState<string | null>(null);
   const removeBot = async (botId: string) => {
-    if (removingId) return;
+    if (removingId || leavingId) return;
+    setLeavingId(botId);
+    if (!reducedMotion) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
     setRemovingId(botId);
     try {
       const updated = await apiRemoveBotFromGroup(groupId, botId);
@@ -1242,6 +1250,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
       setError(err instanceof Error ? err.message : t("group.removeBotFailed"));
     } finally {
       setRemovingId(null);
+      setLeavingId(null);
     }
   };
 
@@ -2225,7 +2234,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                     return (
                       <li
                         key={m.id}
-                        className={`group-member-row${working ? " is-working" : ""}`}
+                        className={`group-member-row${working ? " is-working" : ""}${leavingId === m.id ? " is-leaving" : ""}`}
                         style={botIdentityVars(identityFor(m.id))}
                       >
                         <BotAvatar

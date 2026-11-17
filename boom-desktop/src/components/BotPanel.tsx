@@ -2901,15 +2901,47 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
+  // Exit motion (house pattern, cf. SettingsModal): closing plays
+  // the slide/fade-out pair on the modal-exit token and only then
+  // reports the close upward, so the parent unmount lands after the
+  // exit has played — the panel used to vanish in one frame while
+  // its entrance cascaded. A bot switch mid-close cancels the exit:
+  // the user picked another bot, so the panel stays for it.
+  const [closing, setClosing] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const requestClose = useCallback(() => {
+    if (closeTimer.current !== null) return;
+    setClosing(true);
+    closeTimer.current = window.setTimeout(() => {
+      closeTimer.current = null;
+      onCloseRef.current();
+    }, 200);
+  }, []);
+  useEffect(() => {
+    setClosing(false);
+    if (closeTimer.current !== null) {
+      window.clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  }, [bot.id]);
+  useEffect(
+    () => () => {
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    },
+    [],
+  );
+
   // Drawer mode: Escape closes through the same path as the X button.
   useEffect(() => {
     if (!narrow) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") requestClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [narrow, onClose]);
+  }, [narrow, requestClose]);
 
   const startResize = (e: ReactPointerEvent) => {
     e.preventDefault();
@@ -2994,13 +3026,13 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
     <>
       {narrow && (
         <div
-          className="botpanel-backdrop"
+          className={`botpanel-backdrop${closing ? " is-closing" : ""}`}
           aria-hidden="true"
-          onClick={onClose}
+          onClick={requestClose}
         />
       )}
       <aside
-        className={`botpanel${narrow ? " is-drawer" : ""}${resizing ? " is-resizing" : ""}`}
+        className={`botpanel${narrow ? " is-drawer" : ""}${resizing ? " is-resizing" : ""}${closing ? " is-closing" : ""}`}
         style={{ "--botpanel-width": `${panelWidth}px`, ...identityStyle } as CSSProperties}
         aria-label={`${t("bot.panelAria")} ${bot.name}`}
       >
@@ -3031,7 +3063,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
         <button data-tauri-drag-region="false"
           type="button"
           className="botpanel-close"
-          onClick={onClose}
+          onClick={requestClose}
           aria-label={t("bot.closePanel")}
         >
           <X size={16} />

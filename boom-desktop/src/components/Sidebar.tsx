@@ -501,11 +501,11 @@ const TeammateRow = memo(function TeammateRow({
             default description preview. A waiting bot must never
             read as merely idle or working. */}
         {attention ? (
-          <span className="teammate-preview teammate-preview-attention">{t("sidebar.waitingForYou")}</span>
+          <span key="attention" className="teammate-preview teammate-preview-attention whisper-swap">{t("sidebar.waitingForYou")}</span>
         ) : working ? (
-          <span className="teammate-preview teammate-preview-working">{t("sidebar.working")}</span>
+          <span key="working" className="teammate-preview teammate-preview-working whisper-swap">{t("sidebar.working")}</span>
         ) : (
-          <span className="teammate-preview">{preview}</span>
+          <span key="preview" className="teammate-preview whisper-swap">{preview}</span>
         )}
       </span>
       <span className="teammate-hover-actions">

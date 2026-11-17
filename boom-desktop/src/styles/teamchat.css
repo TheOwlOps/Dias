@@ -814,7 +814,17 @@
   padding: 8px;
   border: 1px solid transparent;
   border-radius: 15px;
-  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  /* Join: a member row rises in on the enter token instead of
+     popping into the list (mount-only — React keeps the node for
+     existing members, so state changes never replay it). */
+  animation: anim-msg-appear var(--motion-enter) both;
+  transition: background-color var(--motion-enter-sm), border-color var(--motion-enter-sm);
+}
+
+/* Leave: removeBot holds the row for the exit token while this
+   fade plays, then the removal lands. */
+.group-member-row.is-leaving {
+  animation: anim-fade-out var(--motion-exit-sm) both;
 }
 
 .group-member-row:hover,

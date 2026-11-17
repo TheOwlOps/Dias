@@ -30,6 +30,29 @@
   }
 }
 
+/* Exit pair (motion completion): the mirror of the slide-in on the
+   modal-exit token. BotPanel holds its unmount for the duration
+   (requestClose) so the exit can play — it used to vanish in one
+   frame. Reduced motion collapses the token to 1ms via theme.css. */
+.botpanel.is-closing {
+  animation: botpanel-slide-out var(--motion-modal-exit) forwards;
+}
+
+@keyframes botpanel-slide-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+
+.botpanel-backdrop.is-closing {
+  animation: anim-fade-out var(--motion-modal-exit) forwards;
+}
+
 /* Staggered fade-in — pleasant cascade effect. */
 .botpanel-hero,
 .botpanel-tabs,
