@@ -827,6 +827,23 @@ function parseBotTemplate(v: unknown): BotTemplate {
     price: isRecord(v.price) && typeof v.price.amount === 'number'
       ? { amount: v.price.amount, currency: typeof v.price.currency === 'string' ? v.price.currency : 'USD' }
       : undefined,
+    keywords: isStringArray(v.keywords) ? v.keywords : undefined,
+    domains: isStringArray(v.domains) ? v.domains : undefined,
+    components: isRecord(v.components)
+      ? {
+          skills: Array.isArray(v.components.skills)
+            ? v.components.skills
+                .filter(isRecord)
+                .map((s) => ({
+                  name: typeof s.name === 'string' ? s.name : '',
+                  description: typeof s.description === 'string' ? s.description : '',
+                }))
+                .filter((s) => s.name !== '')
+            : [],
+          routines: isStringArray(v.components.routines) ? v.components.routines : [],
+          requires: isStringArray(v.components.requires) ? v.components.requires : [],
+        }
+      : undefined,
   };
 }
 
@@ -1663,6 +1680,7 @@ function parseMcpCatalogEntry(v: unknown): McpCatalogEntry {
     risk_notes: isStringArray(v.risk_notes) ? v.risk_notes : [],
     ...(typeof v.tool_count_estimate === 'number' ? { tool_count_estimate: v.tool_count_estimate } : {}),
     ...(typeof v.source_url === 'string' ? { source_url: v.source_url } : {}),
+    ...(isStringArray(v.domains) ? { domains: v.domains } : {}),
   };
 }
 

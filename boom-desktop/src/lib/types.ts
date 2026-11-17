@@ -173,6 +173,19 @@ export interface BotTemplate {
   author_handle?: string;
   author_url?: string;
   price?: { amount: number; currency: string };
+  /** Discovery metadata from the catalog index (community
+   * listings): search terms, and the hosts that suggest this
+   * listing when a link is pasted into Marketplace search. */
+  keywords?: string[];
+  domains?: string[];
+  /** What the listing contains, from the generated component
+   * index — present only when the index record matches the
+   * listing's current pin (the backend drops stale records). */
+  components?: {
+    skills: { name: string; description: string }[];
+    routines: string[];
+    requires: string[];
+  };
 }
 
 /** The stripped-items report of a community export (§6 step 5). */
@@ -401,6 +414,10 @@ export interface McpCatalogEntry {
   risk_notes: string[];
   tool_count_estimate?: number;
   source_url?: string;
+  /** Hosts that suggest this server when a link is pasted into
+   * catalog search: declared in the catalog file, or derived by
+   * the backend from the server's own remote endpoint. */
+  domains?: string[];
 }
 
 export interface McpCatalog {

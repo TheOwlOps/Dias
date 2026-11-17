@@ -485,3 +485,107 @@ describe("Marketplace Bots tab — community listings (Đường A W2)", () => {
     expect(dialogText()).toContain("marketplace.detail.packageUnavailable");
   });
 });
+
+describe("Marketplace Bots tab — discovery metadata (keywords / domains / components)", () => {
+  const discovered = {
+    key: "gh-ryanowlops/scout",
+    name: "Scout",
+    description: "Watches competitor prices daily and reports changes.",
+    system_prompt: "",
+    instructions: "",
+    avatar_variant: "",
+    avatar_color: "",
+    allowed_tools: [],
+    skill_names: ["price-watch"],
+    author: "Son",
+    author_handle: "ryanowlops",
+    author_url: "https://github.com/ryanowlops",
+    category: "Research",
+    featured: false,
+    install_count: 0,
+    source: "community",
+    version: "1.0.0",
+    license: "MIT",
+    price: { amount: 0, currency: "USD" },
+    keywords: ["price tracking", "competitor pricing"],
+    domains: ["example.com"],
+    components: {
+      skills: [{ name: "price-watch", description: "Watches prices." }],
+      routines: ["Morning brief"],
+      requires: ["gmail"],
+    },
+  };
+
+  const plain = {
+    key: "plain",
+    name: "Plain Helper",
+    description: "A plain template.",
+    system_prompt: "You are plain.",
+    avatar_variant: "bloub",
+    avatar_color: "#888888",
+    allowed_tools: [],
+    skill_names: [],
+    author: "Boom",
+    category: "General",
+    featured: false,
+    instructions: "Be plain.",
+    install_count: 0,
+    source: "builtin",
+  };
+
+  async function mountBotsTab() {
+    await act(async () => {
+      root.render(<Marketplace onClose={() => {}} onBotAdded={() => {}} onOpenConnections={() => {}} />);
+    });
+    await flushUntil(() => dialogText().includes("Scout"));
+  }
+
+  async function typeSearch(text: string) {
+    const input = container.querySelector<HTMLInputElement>('input[type="search"]');
+    if (!input) throw new Error("search input not found");
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(input, text);
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+  }
+
+  it("search matches a listing's declared keywords", async () => {
+    botTemplatesFixture = [discovered, plain];
+    await mountBotsTab();
+    await typeSearch("price tracking");
+    expect(dialogText()).toContain("Scout");
+    expect(dialogText()).not.toContain("Plain Helper");
+  });
+
+  it("search matches component skill and routine names from the index", async () => {
+    botTemplatesFixture = [discovered, plain];
+    await mountBotsTab();
+    await typeSearch("price-watch");
+    expect(dialogText()).toContain("Scout");
+    expect(dialogText()).not.toContain("Plain Helper");
+    await typeSearch("morning brief");
+    expect(dialogText()).toContain("Scout");
+  });
+
+  it("a pasted link suggests the listings whose domains cover its host", async () => {
+    botTemplatesFixture = [discovered, plain];
+    await mountBotsTab();
+    await typeSearch("https://app.example.com/pricing");
+    const text = dialogText();
+    expect(text).toContain("marketplace.suggestedForLink");
+    expect(text).toContain("Scout");
+    expect(text).not.toContain("Plain Helper");
+  });
+
+  it("a pasted link for an unclaimed host suggests nothing", async () => {
+    botTemplatesFixture = [discovered, plain];
+    await mountBotsTab();
+    await typeSearch("https://unclaimed.example.org/page");
+    expect(dialogText()).not.toContain("marketplace.suggestedForLink");
+    expect(dialogText()).toContain("marketplace.noBots");
+  });
+});

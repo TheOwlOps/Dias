@@ -4,7 +4,11 @@
  *   - One modal (~860px, radius 24): header with title + close, a
  *     search input, a category chips row (All / Featured / one chip
  *     per category from the template data), and a 2–3 column card
- *     grid for bot templates.
+ *     grid for bot templates. Search matches names, descriptions,
+ *     authors, categories, a listing's declared keywords, and the
+ *     component names from the generated catalog index; when the
+ *     search text is a pasted link, listings whose declared
+ *     domains cover the link's host are suggested above the grid.
  *   - One tab: "Bots", the template catalog, with two segments —
  *     "Bots" (templates) and "Skills" (the marketplace skills
  *     catalog, SkillsSection — it lived in the old Connections tab
@@ -45,6 +49,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Check, Plug, Plus, Search, Store, X } from "lucide-react";
 import { useLanguage } from "../lib/language";
 import { getBotTemplatePackage, listBotTemplates, useBotTemplate } from "../lib/api";
+import { domainsSuggest, hostFromLinkLikeQuery } from "../lib/catalogMatch";
 import type { Bot, BotPackageDetail, BotTemplate } from "../lib/types";
 import { BotAvatar } from "./BotAvatar";
 import { CommunityInstallDialog } from "./CommunityInstallDialog";
@@ -149,6 +154,18 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
     return seen;
   }, [templates]);
 
+  /** When the search text is a pasted link, the listings whose
+   * declared `domains` cover the link's host are suggested above
+   * the grid (see lib/catalogMatch for the matching rule). */
+  const queryHost = useMemo(() => hostFromLinkLikeQuery(query), [query]);
+  const suggested = useMemo(() => {
+    if (!queryHost) return [];
+    let list = templates ?? [];
+    if (chip === CHIP_FEATURED) list = list.filter((tpl) => tpl.featured);
+    else if (chip !== CHIP_ALL) list = list.filter((tpl) => tpl.category === chip);
+    return list.filter((tpl) => domainsSuggest(tpl.domains, queryHost));
+  }, [templates, chip, queryHost]);
+
   const visible = useMemo(() => {
     let list = templates ?? [];
     if (chip === CHIP_FEATURED) list = list.filter((tpl) => tpl.featured);
@@ -156,14 +173,27 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
     const q = query.trim().toLowerCase();
     if (q) {
       list = list.filter((tpl) =>
-        [tpl.name, tpl.description, tpl.author, tpl.category]
+        [
+          tpl.name,
+          tpl.description,
+          tpl.author,
+          tpl.category,
+          ...(tpl.keywords ?? []),
+          ...(tpl.components?.skills.map((s) => s.name) ?? []),
+          ...(tpl.components?.routines ?? []),
+        ]
           .join(" ")
           .toLowerCase()
           .includes(q),
       );
     }
+    // Suggested listings render in their own section, not twice.
+    if (suggested.length > 0) {
+      const suggestedKeys = new Set(suggested.map((tpl) => tpl.key));
+      list = list.filter((tpl) => !suggestedKeys.has(tpl.key));
+    }
     return list;
-  }, [templates, chip, query]);
+  }, [templates, chip, query, suggested]);
 
   const detail =
     view.kind === "detail"
@@ -501,7 +531,7 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
 
           {botsSegment === "templates" && templates !== null && templates.length > 0 && view.kind === "home" && (
             <>
-              {visible.length === 0 ? (
+              {visible.length === 0 && suggested.length === 0 ? (
                 <div className="py-16 text-center">
                   <p className="text-sm font-medium text-[var(--text)]">
                     {t("marketplace.noBots")}
@@ -511,9 +541,23 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {visible.map((tpl) => card(tpl))}
-                </div>
+                <>
+                  {suggested.length > 0 && (
+                    <div className="mb-4">
+                      <p className="mb-2 text-xs font-medium text-[var(--muted)]">
+                        {t("marketplace.suggestedForLink")}
+                      </p>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        {suggested.map((tpl) => card(tpl))}
+                      </div>
+                    </div>
+                  )}
+                  {visible.length > 0 && (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {visible.map((tpl) => card(tpl))}
+                    </div>
+                  )}
+                </>
               )}
             </>
           )}

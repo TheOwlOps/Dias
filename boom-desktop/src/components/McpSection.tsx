@@ -37,6 +37,7 @@ import { McpInstallReview } from "./McpInstallReview";
 import { McpServerForm } from "./McpServerForm";
 import { McpServers } from "./McpServers";
 import { drainMcpReviews, subscribeMcpReviews } from "../lib/mcpReviewBus";
+import { domainsSuggest, hostFromLinkLikeQuery } from "../lib/catalogMatch";
 
 /** One pending mandatory review, from any entry point. */
 export interface McpPendingReview {
@@ -200,12 +201,16 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
     t(`mcp.badge.${badge}`);
 
   const catalogQ = catalogQuery.trim().toLowerCase();
+  const catalogHost = hostFromLinkLikeQuery(catalogQuery);
   const catalogMatches = (entry: McpCatalogEntry): boolean =>
     !catalogQ ||
-    [entry.name, entry.description, entry.publisher, entry.id]
+    [entry.name, entry.description, entry.publisher, entry.id, ...(entry.domains ?? [])]
       .join(" ")
       .toLowerCase()
-      .includes(catalogQ);
+      .includes(catalogQ) ||
+    // A pasted link also matches the servers whose declared (or
+    // endpoint-derived) domains cover the link's host.
+    domainsSuggest(entry.domains, catalogHost);
   const featuredEntries = (catalog ?? []).filter(
     (e) => e.featured && catalogMatches(e),
   );

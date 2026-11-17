@@ -75,6 +75,7 @@ const CATALOG = {
       transport: "http",
       config_template: { transport: "http", url: "https://example.com/mcp" },
       source_url: "https://github.com/example/hosted-featured",
+      domains: ["example.com"],
     }),
     catalogEntry({
       id: "pinned-featured",
@@ -218,6 +219,28 @@ describe("McpSection MCP catalog (C8, C9)", () => {
       String(u).includes("/api/mcp/catalog"),
     );
     expect(catalogCalls.length).toBe(1);
+  });
+
+  it("a pasted link matches the entry whose domains cover its host", async () => {
+    await mountSection();
+    const input = container.querySelector<HTMLInputElement>(
+      'input[placeholder="marketplace.searchPlugins"]',
+    );
+    if (!input) throw new Error("catalog search input not found");
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set;
+    await act(async () => {
+      setter?.call(input, "https://app.example.com/dashboard");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {});
+    // The URL text itself matches nothing; the domain rule keeps
+    // the hosted entry whose declared domains cover the host.
+    expect(sectionText()).toContain("Hosted Featured");
+    expect(sectionText()).not.toContain("Community One");
+    expect(sectionText()).not.toContain("Pinned Featured");
   });
 
   it("renders community entries in the same card grid markup as featured", async () => {
