@@ -67,6 +67,10 @@ static FILE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Minimum `every_minutes` interval accepted at add time.
 pub const MIN_INTERVAL_MINUTES: u32 = 5;
+/// Maximum `every_minutes` interval accepted at add time: one
+/// year. A longer interval is indistinguishable from "never" and
+/// would only squat on one of the bot's active-job slots.
+pub const MAX_INTERVAL_MINUTES: u32 = 525_600;
 /// Maximum enabled jobs for one bot; adds beyond this are rejected.
 pub const MAX_ACTIVE_JOBS_PER_BOT: usize = 10;
 /// Failed runs in a row after which a job auto-disables itself.
@@ -499,6 +503,12 @@ pub fn parse_schedule(v: &Value) -> Result<CronSchedule, ToolError> {
                 return Err(ToolError::InvalidArgs(format!(
                     "schedule.minutes must be at least {MIN_INTERVAL_MINUTES} \
                      (minimum cron interval)"
+                )));
+            }
+            if minutes > u64::from(MAX_INTERVAL_MINUTES) {
+                return Err(ToolError::InvalidArgs(format!(
+                    "schedule.minutes must be at most {MAX_INTERVAL_MINUTES} \
+                     (one year — a longer interval never fires in practice)"
                 )));
             }
             let minutes = u32::try_from(minutes).map_err(|_| {
@@ -940,6 +950,12 @@ fn add_job_inner(
                  (minimum cron interval)"
             )));
         }
+        if *minutes > MAX_INTERVAL_MINUTES {
+            return Err(ToolError::InvalidArgs(format!(
+                "schedule.minutes must be at most {MAX_INTERVAL_MINUTES} \
+                 (one year — a longer interval never fires in practice)"
+            )));
+        }
     }
     let deliver_to = match deliver_to {
         Some(raw) if !raw.trim().is_empty() => Some(validate_deliver_to(raw)?),
@@ -1106,6 +1122,29 @@ pub fn set_accept_mode_at(
     Ok(Some(updated))
 }
 
+/// Is a schedule loaded from disk inside the shapes the add path
+/// accepts? Jobs are deserialized from `crons.json` without going
+/// through [`parse_schedule`], so a hand-edited or corrupt file
+/// could carry shapes creation rejects — a zero-minute interval
+/// would re-fire on every scheduler tick, a broken `HH:MM` would
+/// silently fire at 00:00 (the `next_run_after` fallback), an empty
+/// weekday list would fire at the wrong wall time. The claim path
+/// re-validates and simply never claims an invalid schedule; the
+/// job stays in the file for the owner to fix or remove.
+fn schedule_is_valid(schedule: &CronSchedule) -> bool {
+    match schedule {
+        CronSchedule::EveryMinutes { minutes } => {
+            (MIN_INTERVAL_MINUTES..=MAX_INTERVAL_MINUTES).contains(minutes)
+        }
+        CronSchedule::DailyAt { time } => parse_hhmm(time).is_some(),
+        CronSchedule::WeeklyAt { weekdays, time } => {
+            !weekdays.is_empty()
+                && weekdays.iter().all(|d| (1..=7).contains(d))
+                && parse_hhmm(time).is_some()
+        }
+    }
+}
+
 /// Scheduler step: claim every enabled job due at `now`. Claimed jobs
 /// are marked fired (`last_run_at = now`) and rescheduled from *now*
 /// — so if the server was down across several periods, the job runs
@@ -1127,6 +1166,12 @@ pub fn take_due_jobs_at(path: &Path, now: i64) -> Result<Vec<CronJob>, ToolError
         // "check the page", never "fire the prompt": the checks —
         // and any fire — run from `server::routine_triggers`.
         if matches!(job.trigger, Some(CronTrigger::WebChange { .. })) {
+            continue;
+        }
+        // A schedule that could never have passed creation
+        // validation (only reachable via a hand-edited file) is
+        // never claimed — see `schedule_is_valid`.
+        if !schedule_is_valid(&schedule) {
             continue;
         }
         // Paused jobs are NOT claimed and their `next_run_at` is

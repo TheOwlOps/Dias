@@ -1444,3 +1444,111 @@ fn mark_web_checked_advances_the_check_clock_only() {
     assert!(mark_web_checked_at(&home, "cron_nope", t0).unwrap().is_none());
     std::fs::remove_dir_all(&home).ok();
 }
+
+// -- guardrails: interval ceiling ------------------------------------------
+
+#[test]
+fn parse_schedule_rejects_intervals_above_the_ceiling() {
+    let v = serde_json::json!({"kind": "every_minutes", "minutes": MAX_INTERVAL_MINUTES + 1});
+    let err = parse_schedule(&v).unwrap_err();
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "got {err:?}");
+    // Exactly at the ceiling (one year) is accepted.
+    let v = serde_json::json!({"kind": "every_minutes", "minutes": MAX_INTERVAL_MINUTES});
+    assert_eq!(
+        parse_schedule(&v).unwrap(),
+        CronSchedule::EveryMinutes {
+            minutes: MAX_INTERVAL_MINUTES
+        }
+    );
+}
+
+#[test]
+fn add_rejects_interval_above_ceiling_even_when_called_directly() {
+    let home = tmp_home("ceiling");
+    seed_bot(&home, "bot_ceiling");
+    let err = add_job_at(
+        &home,
+        "bot_ceiling",
+        "Effectively never",
+        CronSchedule::EveryMinutes {
+            minutes: MAX_INTERVAL_MINUTES + 1,
+        },
+        None,
+        1_700_000_000,
+    )
+    .unwrap_err();
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "got {err:?}");
+    assert_eq!(list_jobs_at(&home, None).len(), 0);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+// -- claim path: file-loaded schedules are re-validated ---------------------
+
+#[test]
+fn take_due_never_claims_schedules_creation_would_reject() {
+    // Jobs are deserialized from crons.json without going through
+    // parse_schedule, so a hand-edited file can carry shapes the
+    // add path rejects. The claim path must never fire them: a
+    // zero-minute interval would re-fire on every scheduler tick,
+    // a broken HH:MM would silently fire at 00:00, an empty weekday
+    // list at the wrong wall time.
+    let home = tmp_home("invalid-schedules");
+    seed_bot(&home, "bot1");
+    let now = 1_700_000_000;
+    let mk = |id: &str, schedule: CronSchedule| CronJob {
+        id: id.to_string(),
+        bot_id: "bot1".to_string(),
+        name: None,
+        prompt: "p".to_string(),
+        schedule: Some(schedule),
+        trigger: None,
+        accept_mode: AcceptMode::Auto,
+        enabled: true,
+        paused: false,
+        created_at: now - 10_000,
+        last_run_at: None,
+        next_run_at: now - 10,
+        deliver_to: None,
+        consecutive_failures: 0,
+        disabled_reason: None,
+        history: Vec::new(),
+    };
+    let jobs = vec![
+        mk(
+            "job_zero_minutes",
+            CronSchedule::EveryMinutes { minutes: 0 },
+        ),
+        mk(
+            "job_broken_time",
+            CronSchedule::DailyAt {
+                time: "99:99".to_string(),
+            },
+        ),
+        mk(
+            "job_empty_weekdays",
+            CronSchedule::WeeklyAt {
+                weekdays: Vec::new(),
+                time: "09:00".to_string(),
+            },
+        ),
+        mk(
+            "job_ok",
+            CronSchedule::EveryMinutes { minutes: 30 },
+        ),
+    ];
+    let path = home.join("crons.json");
+    std::fs::write(
+        &path,
+        serde_json::to_string(&serde_json::json!({ "jobs": jobs })).unwrap(),
+    )
+    .unwrap();
+    let due = take_due_jobs_at(&path, now).unwrap();
+    assert_eq!(due.len(), 1, "only the valid job is claimed: {due:?}");
+    assert_eq!(due[0].id, "job_ok");
+    // An hour later the invalid jobs are STILL never claimed (no
+    // hot loop, no late surprise fire), while the valid job's next
+    // slot is claimed normally.
+    let due = take_due_jobs_at(&path, now + 3600).unwrap();
+    assert!(due.iter().all(|j| j.id == "job_ok"), "got: {due:?}");
+    std::fs::remove_dir_all(&home).ok();
+}
