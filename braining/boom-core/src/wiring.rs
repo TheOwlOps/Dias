@@ -1101,6 +1101,7 @@ impl WiredHarness {
                     usage.cache_read_tokens,
                     usage.cache_write_tokens,
                     req.bot_id.as_deref(),
+                    Some(&req.session_id),
                 );
             }
             return Ok(result);
@@ -1243,6 +1244,7 @@ impl WiredHarness {
             ledger.cache_read_tokens,
             ledger.cache_write_tokens,
             req.bot_id.as_deref(),
+            Some(&req.session_id),
         );
         // Evidence digest: the first programmatic consumer of the
         // turn's recorded trajectory. Computed from the steps the loop

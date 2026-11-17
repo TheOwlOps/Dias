@@ -50,6 +50,16 @@ pub struct UsageRecord {
     /// main-chat turns. Older ledger lines have no field at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_id: Option<String>,
+    /// The session this turn ran in, when the caller knows it.
+    /// The session namespace is what separates a bot's background
+    /// turns from its owner conversations in the ledger: routine
+    /// fires run in `cron_<job_id>`, bot-to-bot DM turns in
+    /// `botmsg_dm_<bot>`, channel turns in `chan_…`. Without it, a
+    /// background turn's spend was visible only as an unattributed
+    /// part of the bot's totals. Older ledger lines have no field
+    /// at all and parse as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 fn usage_path() -> PathBuf {
@@ -73,6 +83,7 @@ pub fn record_usage(
     cache_read_tokens: u64,
     cache_write_tokens: u64,
     bot_id: Option<&str>,
+    session_id: Option<&str>,
 ) {
     if input_tokens == 0 && output_tokens == 0 && cache_read_tokens == 0 && cache_write_tokens == 0
     {
@@ -87,6 +98,7 @@ pub fn record_usage(
         cache_read_tokens,
         cache_write_tokens,
         bot_id: bot_id.map(str::to_string),
+        session_id: session_id.map(str::to_string),
     };
     let line = match serde_json::to_string(&rec) {
         Ok(l) => l,
@@ -620,15 +632,18 @@ mod tests {
             cache_read_tokens: 7,
             cache_write_tokens: 0,
             bot_id: Some("bot_1".to_string()),
+            session_id: Some("cron_job_9".to_string()),
         };
         let line = serde_json::to_string(&rec).unwrap();
         assert!(line.contains("\"bot_id\":\"bot_1\""));
+        assert!(line.contains("\"session_id\":\"cron_job_9\""));
         // Cache counters serialize when non-zero, and are omitted at
         // zero so ordinary lines stay byte-identical to before.
         assert!(line.contains("\"cache_read_tokens\":7"));
         assert!(!line.contains("cache_write_tokens"));
         let back: UsageRecord = serde_json::from_str(&line).unwrap();
         assert_eq!(back.bot_id.as_deref(), Some("bot_1"));
+        assert_eq!(back.session_id.as_deref(), Some("cron_job_9"));
         assert_eq!(back.cache_read_tokens, 7);
         assert_eq!(back.cache_write_tokens, 0);
         // Ledger lines written before per-bot attribution have no
@@ -638,6 +653,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(old.bot_id, None);
+        // …and before session attribution: `None` ("not recorded"),
+        // never a guessed namespace.
+        assert_eq!(old.session_id, None);
         // …and before cache attribution: counters default to 0
         // ("not reported"), never invented.
         assert_eq!(old.cache_read_tokens, 0);
@@ -670,6 +688,7 @@ mod tests {
             cache_read_tokens: cr,
             cache_write_tokens: cw,
             bot_id: bot_id.map(str::to_string),
+            session_id: None,
         }
     }
 

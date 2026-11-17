@@ -1347,6 +1347,7 @@ async fn chitchat_turn_records_usage_with_agent_turn_shape() {
         "model",
         "output_tokens",
         "provider",
+        "session_id",
         "ts",
     ]
     .into_iter()
@@ -1354,6 +1355,10 @@ async fn chitchat_turn_records_usage_with_agent_turn_shape() {
     .collect();
     assert_eq!(key_set(&lines[0]), expected_keys);
     assert_eq!(key_set(&lines[1]), expected_keys);
+    // Both paths record the turn's own session ("s1" in
+    // turn_request) — the ledger's origin attribution.
+    assert_eq!(lines[0]["session_id"], "s1");
+    assert_eq!(lines[1]["session_id"], "s1");
     let by_tokens = |want: (u64, u64)| {
         lines.iter().find(|v| {
             v["input_tokens"].as_u64() == Some(want.0)
