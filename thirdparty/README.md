@@ -7,15 +7,17 @@ surface, sharper tool schemas, Boom's own sign-in, friendlier errors). A
 vendored server is not a catalogue pointer — its code lives here and ships
 with Boom.
 
-**Status (2026-11-17): the directory and its rules are established; no fork
-has landed yet.** The first fork candidates passed Boom's MCP security review
-the same day, but every candidate inspected ships a build that still needs
-its runtime dependencies installed (for example `@infisical/mcp` requires
-`@modelcontextprotocol/sdk`, `axios` and `zod` externally), and the catalogue
-has no local-path provisioning yet. A fork lands only together with the
-provisioning path that extracts it under `$BOOM_HOME/thirdparty/` and spawns
-it from there — never as dead code. The full scoring and the mechanism design
-are recorded in the wave report (`mcp-actions-2026-11`, 2026-11-17).
+**Status (2026-11-17): the provisioning path is built and the first fork
+has landed — `infisical/`** (see its `UPSTREAM.md` / `CHANGES.md`). The
+catalogue marks the entry with a `vendored` install hint; at install the
+owner approves it like any other MCP server, and at connect time the core
+extracts the vendored files under `$BOOM_HOME/thirdparty/infisical/`,
+installs the pinned runtime dependencies there (`@modelcontextprotocol/sdk`,
+`axios`, `zod` for this fork), and spawns the server from that directory.
+The approval hash covers the vendored tree, so any change to the fork's
+content pauses the server for re-approval like a config change. The full
+scoring and the mechanism design are recorded in the wave reports
+(`mcp-actions-2026-11` and `thirdparty-2026-11`, 2026-11-17).
 
 ## Admission rules — a server may be forked only when ALL hold
 
