@@ -1929,7 +1929,42 @@
       "test": "Chạy thử",
       "testRunning": "Đang chạy thử…",
       "whenLabel": "Khi nào chạy",
-      "deleteConfirm": "Xoá routine này?"
+      "deleteConfirm": "Xoá routine này?",
+      "transcript": "Bản ghi",
+      "transcriptTitle": "Bản ghi lượt chạy",
+      "transcriptEmpty": "Lượt chạy này không có bản ghi.",
+      "transcriptFailed": "Không tải được bản ghi của lượt chạy này.",
+      "transcriptPrompt": "Lệnh",
+      "transcriptReply": "Trả lời",
+      "deferredTitle": "Lượt đang hoãn",
+      "deferredReasonAcceptOff": "Đang chờ — chế độ tiếp nhận đang tắt",
+      "deferredReasonInactive": "Đang chờ — routine đang tạm dừng hoặc đã tắt",
+      "deferredReasonRetry": "Đang chờ thử lại sau lỗi",
+      "deferredNext": "Lần thử kế: {when}"
+    },
+    "parks": {
+      "title": "Đang chờ bạn",
+      "empty": "Hiện không có gì đang chờ bạn.",
+      "kindPayment": "Thanh toán",
+      "kindChallenge": "Kiểm tra người thật",
+      "kindQuestion": "Câu hỏi",
+      "kindPlan": "Duyệt kế hoạch",
+      "tool": "Công cụ: {tool}"
+    },
+    "coldDms": {
+      "title": "Tin nhắn giữa các bot",
+      "explainer": "Tin nhắn trực tiếp bot này đã trao đổi với các bot khác ngoài group chat. Chỉ đọc — các bot tự nhắn cho nhau.",
+      "empty": "Chưa có tin nhắn giữa các bot.",
+      "sent": "Đã gửi",
+      "received": "Đã nhận",
+      "statusPending": "Đang chờ",
+      "statusReplied": "Đã trả lời",
+      "statusTimeout": "Hết giờ",
+      "statusFailed": "Thất bại",
+      "task": "Việc",
+      "context": "Ngữ cảnh",
+      "reply": "Trả lời",
+      "ack": "Xác nhận đã nhận"
     },
     "library": {
       "resultsTitle": "Kết quả",

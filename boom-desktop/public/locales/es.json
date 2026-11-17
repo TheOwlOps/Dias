@@ -1929,7 +1929,42 @@
       "test": "Probar",
       "testRunning": "Probando…",
       "whenLabel": "Cuándo se ejecuta",
-      "deleteConfirm": "¿Eliminar esta rutina?"
+      "deleteConfirm": "¿Eliminar esta rutina?",
+      "transcript": "Transcripción",
+      "transcriptTitle": "Transcripción de la ejecución",
+      "transcriptEmpty": "No se grabó ninguna transcripción de esta ejecución.",
+      "transcriptFailed": "No se pudo cargar la transcripción de esta ejecución.",
+      "transcriptPrompt": "Instrucción",
+      "transcriptReply": "Respuesta",
+      "deferredTitle": "Ejecuciones aplazadas",
+      "deferredReasonAcceptOff": "En espera — el modo de aceptación está desactivado",
+      "deferredReasonInactive": "En espera — la rutina está en pausa o desactivada",
+      "deferredReasonRetry": "En espera de reintento tras un error",
+      "deferredNext": "Siguiente intento: {when}"
+    },
+    "parks": {
+      "title": "Esperándote",
+      "empty": "Nada te está esperando ahora mismo.",
+      "kindPayment": "Pago",
+      "kindChallenge": "Verificación humana",
+      "kindQuestion": "Pregunta",
+      "kindPlan": "Aprobación del plan",
+      "tool": "Herramienta: {tool}"
+    },
+    "coldDms": {
+      "title": "MD entre bots",
+      "explainer": "Mensajes directos que este bot intercambió con otros bots fuera de los chats grupales. Solo lectura: los bots se escriben por su cuenta.",
+      "empty": "Aún no hay MD entre bots.",
+      "sent": "Enviado",
+      "received": "Recibido",
+      "statusPending": "Pendiente",
+      "statusReplied": "Respondido",
+      "statusTimeout": "Tiempo agotado",
+      "statusFailed": "Falló",
+      "task": "Tarea",
+      "context": "Contexto",
+      "reply": "Respuesta",
+      "ack": "Confirmación"
     },
     "library": {
       "resultsTitle": "Resultados",

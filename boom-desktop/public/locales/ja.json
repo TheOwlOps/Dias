@@ -1929,7 +1929,42 @@
       "test": "テスト",
       "testRunning": "テスト中…",
       "whenLabel": "実行タイミング",
-      "deleteConfirm": "このルーチンを削除しますか？"
+      "deleteConfirm": "このルーチンを削除しますか？",
+      "transcript": "記録",
+      "transcriptTitle": "実行の記録",
+      "transcriptEmpty": "この実行の記録は保存されていません。",
+      "transcriptFailed": "この実行の記録を読み込めませんでした。",
+      "transcriptPrompt": "指示",
+      "transcriptReply": "返信",
+      "deferredTitle": "延期中の実行",
+      "deferredReasonAcceptOff": "待機中 — 受付モードがオフです",
+      "deferredReasonInactive": "待機中 — ルーチンは一時停止または無効です",
+      "deferredReasonRetry": "失敗後の再試行を待機中",
+      "deferredNext": "次の試行: {when}"
+    },
+    "parks": {
+      "title": "あなたを待っています",
+      "empty": "現在、あなたを待っているものはありません。",
+      "kindPayment": "支払い",
+      "kindChallenge": "本人確認",
+      "kindQuestion": "質問",
+      "kindPlan": "計画の承認",
+      "tool": "ツール: {tool}"
+    },
+    "coldDms": {
+      "title": "ボット間DM",
+      "explainer": "このボットがグループチャット外で他のボットと交わしたダイレクトメッセージ。読み取り専用 — ボット同士は自律的にメッセージを送ります。",
+      "empty": "ボット間DMはまだありません。",
+      "sent": "送信",
+      "received": "受信",
+      "statusPending": "保留中",
+      "statusReplied": "返信済み",
+      "statusTimeout": "タイムアウト",
+      "statusFailed": "失敗",
+      "task": "タスク",
+      "context": "コンテキスト",
+      "reply": "返信",
+      "ack": "受領確認"
     },
     "library": {
       "resultsTitle": "結果",

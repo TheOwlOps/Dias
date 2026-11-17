@@ -1929,7 +1929,42 @@
       "test": "Testen",
       "testRunning": "Test läuft…",
       "whenLabel": "Ausführung",
-      "deleteConfirm": "Diese Routine löschen?"
+      "deleteConfirm": "Diese Routine löschen?",
+      "transcript": "Verlauf",
+      "transcriptTitle": "Ausführungsverlauf",
+      "transcriptEmpty": "Für diese Ausführung wurde kein Verlauf aufgezeichnet.",
+      "transcriptFailed": "Der Verlauf dieser Ausführung konnte nicht geladen werden.",
+      "transcriptPrompt": "Anweisung",
+      "transcriptReply": "Antwort",
+      "deferredTitle": "Zurückgestellte Ausführungen",
+      "deferredReasonAcceptOff": "Wartet — Annahmemodus ist aus",
+      "deferredReasonInactive": "Wartet — Routine ist pausiert oder deaktiviert",
+      "deferredReasonRetry": "Wartet auf Wiederholung nach einem Fehler",
+      "deferredNext": "Nächster Versuch: {when}"
+    },
+    "parks": {
+      "title": "Wartet auf dich",
+      "empty": "Gerade wartet nichts auf dich.",
+      "kindPayment": "Zahlung",
+      "kindChallenge": "Menschenprüfung",
+      "kindQuestion": "Frage",
+      "kindPlan": "Planfreigabe",
+      "tool": "Werkzeug: {tool}"
+    },
+    "coldDms": {
+      "title": "Bot-zu-Bot-DMs",
+      "explainer": "Direktnachrichten, die dieser Bot außerhalb von Gruppenchats mit anderen Bots ausgetauscht hat. Nur lesen — Bots schreiben sich eigenständig.",
+      "empty": "Noch keine Bot-zu-Bot-DMs.",
+      "sent": "Gesendet",
+      "received": "Empfangen",
+      "statusPending": "Ausstehend",
+      "statusReplied": "Beantwortet",
+      "statusTimeout": "Zeit überschritten",
+      "statusFailed": "Fehlgeschlagen",
+      "task": "Aufgabe",
+      "context": "Kontext",
+      "reply": "Antwort",
+      "ack": "Bestätigung"
     },
     "library": {
       "resultsTitle": "Ergebnisse",

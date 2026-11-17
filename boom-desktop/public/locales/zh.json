@@ -1929,7 +1929,42 @@
       "test": "测试",
       "testRunning": "测试中…",
       "whenLabel": "运行时机",
-      "deleteConfirm": "删除此例程？"
+      "deleteConfirm": "删除此例程？",
+      "transcript": "记录",
+      "transcriptTitle": "运行记录",
+      "transcriptEmpty": "这次运行没有保存记录。",
+      "transcriptFailed": "无法加载这次运行的记录。",
+      "transcriptPrompt": "指令",
+      "transcriptReply": "回复",
+      "deferredTitle": "已延期的运行",
+      "deferredReasonAcceptOff": "等待中 — 接受模式已关闭",
+      "deferredReasonInactive": "等待中 — 例程已暂停或禁用",
+      "deferredReasonRetry": "失败后等待重试",
+      "deferredNext": "下次尝试：{when}"
+    },
+    "parks": {
+      "title": "等待你处理",
+      "empty": "目前没有等待你处理的内容。",
+      "kindPayment": "付款",
+      "kindChallenge": "真人验证",
+      "kindQuestion": "问题",
+      "kindPlan": "计划审批",
+      "tool": "工具：{tool}"
+    },
+    "coldDms": {
+      "title": "机器人间私信",
+      "explainer": "此机器人在群聊之外与其他机器人往来的私信。只读 — 机器人之间自行发送消息。",
+      "empty": "暂无机器人间私信。",
+      "sent": "已发送",
+      "received": "已收到",
+      "statusPending": "等待中",
+      "statusReplied": "已回复",
+      "statusTimeout": "已超时",
+      "statusFailed": "失败",
+      "task": "任务",
+      "context": "上下文",
+      "reply": "回复",
+      "ack": "接收确认"
     },
     "library": {
       "resultsTitle": "结果",

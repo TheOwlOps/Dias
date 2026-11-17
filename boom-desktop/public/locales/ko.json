@@ -1929,7 +1929,42 @@
       "test": "테스트",
       "testRunning": "테스트 중…",
       "whenLabel": "실행 시점",
-      "deleteConfirm": "이 루틴을 삭제할까요?"
+      "deleteConfirm": "이 루틴을 삭제할까요?",
+      "transcript": "기록",
+      "transcriptTitle": "실행 기록",
+      "transcriptEmpty": "이 실행에 대한 기록이 없습니다.",
+      "transcriptFailed": "이 실행의 기록을 불러오지 못했습니다.",
+      "transcriptPrompt": "지시",
+      "transcriptReply": "답변",
+      "deferredTitle": "연기된 실행",
+      "deferredReasonAcceptOff": "대기 중 — 수락 모드가 꺼져 있습니다",
+      "deferredReasonInactive": "대기 중 — 루틴이 일시 중지되었거나 비활성화되었습니다",
+      "deferredReasonRetry": "실패 후 재시도 대기 중",
+      "deferredNext": "다음 시도: {when}"
+    },
+    "parks": {
+      "title": "사용자를 기다리는 중",
+      "empty": "현재 기다리고 있는 항목이 없습니다.",
+      "kindPayment": "결제",
+      "kindChallenge": "사람 확인",
+      "kindQuestion": "질문",
+      "kindPlan": "계획 승인",
+      "tool": "도구: {tool}"
+    },
+    "coldDms": {
+      "title": "봇 간 DM",
+      "explainer": "이 봇이 그룹 채팅 밖에서 다른 봇과 주고받은 다이렉트 메시지입니다. 읽기 전용 — 봇들은 스스로 메시지를 주고받습니다.",
+      "empty": "아직 봇 간 DM이 없습니다.",
+      "sent": "보냄",
+      "received": "받음",
+      "statusPending": "대기 중",
+      "statusReplied": "답변함",
+      "statusTimeout": "시간 초과",
+      "statusFailed": "실패",
+      "task": "작업",
+      "context": "맥락",
+      "reply": "답변",
+      "ack": "수신 확인"
     },
     "library": {
       "resultsTitle": "결과",

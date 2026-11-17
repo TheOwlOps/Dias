@@ -1929,7 +1929,42 @@
       "test": "Tester",
       "testRunning": "Test en cours…",
       "whenLabel": "Quand l'exécuter",
-      "deleteConfirm": "Supprimer cette routine ?"
+      "deleteConfirm": "Supprimer cette routine ?",
+      "transcript": "Transcription",
+      "transcriptTitle": "Transcription de l'exécution",
+      "transcriptEmpty": "Aucune transcription n'a été enregistrée pour cette exécution.",
+      "transcriptFailed": "Impossible de charger la transcription de cette exécution.",
+      "transcriptPrompt": "Instruction",
+      "transcriptReply": "Réponse",
+      "deferredTitle": "Exécutions différées",
+      "deferredReasonAcceptOff": "En attente — le mode d'acceptation est désactivé",
+      "deferredReasonInactive": "En attente — la routine est en pause ou désactivée",
+      "deferredReasonRetry": "En attente d'un nouvel essai après un échec",
+      "deferredNext": "Prochain essai : {when}"
+    },
+    "parks": {
+      "title": "En attente de vous",
+      "empty": "Rien ne vous attend pour le moment.",
+      "kindPayment": "Paiement",
+      "kindChallenge": "Vérification humaine",
+      "kindQuestion": "Question",
+      "kindPlan": "Approbation du plan",
+      "tool": "Outil : {tool}"
+    },
+    "coldDms": {
+      "title": "MP entre bots",
+      "explainer": "Messages directs que ce bot a échangés avec d'autres bots hors des discussions de groupe. Lecture seule — les bots s'écrivent entre eux de façon autonome.",
+      "empty": "Aucun MP entre bots pour le moment.",
+      "sent": "Envoyé",
+      "received": "Reçu",
+      "statusPending": "En attente",
+      "statusReplied": "Répondu",
+      "statusTimeout": "Délai dépassé",
+      "statusFailed": "Échec",
+      "task": "Tâche",
+      "context": "Contexte",
+      "reply": "Réponse",
+      "ack": "Accusé de réception"
     },
     "library": {
       "resultsTitle": "Résultats",

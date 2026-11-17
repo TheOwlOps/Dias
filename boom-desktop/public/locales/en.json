@@ -1929,7 +1929,42 @@
       "test": "Test",
       "testRunning": "Testing…",
       "whenLabel": "When",
-      "deleteConfirm": "Delete this routine?"
+      "deleteConfirm": "Delete this routine?",
+      "transcript": "Transcript",
+      "transcriptTitle": "Run transcript",
+      "transcriptEmpty": "No transcript was recorded for this run.",
+      "transcriptFailed": "Couldn't load this run's transcript.",
+      "transcriptPrompt": "Prompt",
+      "transcriptReply": "Reply",
+      "deferredTitle": "Deferred runs",
+      "deferredReasonAcceptOff": "Waiting — accept mode is off",
+      "deferredReasonInactive": "Waiting — routine is paused or disabled",
+      "deferredReasonRetry": "Waiting to retry after a failure",
+      "deferredNext": "Next try: {when}"
+    },
+    "parks": {
+      "title": "Waiting for you",
+      "empty": "Nothing is waiting on you right now.",
+      "kindPayment": "Payment",
+      "kindChallenge": "Human check",
+      "kindQuestion": "Question",
+      "kindPlan": "Plan approval",
+      "tool": "Tool: {tool}"
+    },
+    "coldDms": {
+      "title": "Bot-to-bot DMs",
+      "explainer": "Direct messages this bot exchanged with other bots outside group chats. Read-only — bots message each other on their own.",
+      "empty": "No bot-to-bot DMs yet.",
+      "sent": "Sent",
+      "received": "Received",
+      "statusPending": "Pending",
+      "statusReplied": "Replied",
+      "statusTimeout": "Timed out",
+      "statusFailed": "Failed",
+      "task": "Task",
+      "context": "Context",
+      "reply": "Reply",
+      "ack": "Acknowledgement"
     },
     "library": {
       "resultsTitle": "Results",
