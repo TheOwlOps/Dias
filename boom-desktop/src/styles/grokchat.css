@@ -771,8 +771,11 @@
   font-variant-numeric: tabular-nums;
 }
 .thoughts-step-num.is-live {
-  border-color: var(--status-working);
-  color: var(--status-working);
+  /* Inside a bot's chat the live step marker takes that bot's
+     identity colour (view-scoped --bot-graphic); elsewhere the
+     universal working purple remains. */
+  border-color: var(--bot-graphic, var(--status-working));
+  color: var(--bot-graphic, var(--status-working));
   animation: thoughts-num-pulse 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 @keyframes thoughts-num-pulse {

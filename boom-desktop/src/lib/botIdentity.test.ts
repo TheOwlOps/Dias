@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { BOT_AVATAR_COLORS, botColor } from "../components/BotAvatar";
+import { BOT_AVATAR_COLORS, botColor } from "./botPalette";
 import {
   GRAPHIC_MIN_CONTRAST,
   IDENTITY_SURFACES,

@@ -63,6 +63,7 @@ import { MessageFeedbackButtons } from "./MessageFeedbackButtons";
 import { isPersistedDmMessageId } from "../lib/feedback";
 import { notifyTaskComplete } from "../lib/notifications";
 import { useLanguage } from "../lib/language";
+import { useBotIdentity } from "../lib/botIdentity";
 import { useDraft } from "../lib/drafts";
 import { ComposerMenuWithPill, ComposerVoiceButton, ComposerVoiceMemoButton, HeaderModelPill, MessageSpeakButton } from "./ComposerMenu";
 import type { SettingsSection } from "./SettingsModal";
@@ -634,6 +635,16 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   }, [bots]);
 
   const activeBot: BotInfo | null = bots.find((b) => b.id === activeBotId) ?? null;
+
+  // Identity colour scope for the whole 1:1 view: the header ring,
+  // the live Thoughts marker, the empty-state glow and the onboarding
+  // icons read --bot-graphic / --bot-text from the section element.
+  // No active bot (the owner's own main chat) → no vars, every
+  // consumer falls back to its neutral token.
+  const { style: activeIdentityStyle } = useBotIdentity(
+    activeBot?.id ?? "",
+    activeBot?.avatar_color,
+  );
 
   // Report the working bot to the parent while a turn runs, so the
   // sidebar row can show its working presence + avatar motion. Clears
@@ -1739,7 +1750,11 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       : deriveWhisper({ plan: sessionPlan, steps: liveSteps, phase }, t);
 
   return (
-    <section className="chat-view view-switch-in relative" aria-label={t("chat.chatLabel")}>
+    <section
+      className="chat-view view-switch-in relative"
+      aria-label={t("chat.chatLabel")}
+      style={activeBot ? activeIdentityStyle : undefined}
+    >
       {/* Team-chat header: avatar + bot name + Online status.
           No bot-picker dropdown (sidebar owns selection via onBotApi),
           no panel toggle button. */}
@@ -1753,7 +1768,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         <button
           type="button"
           data-tauri-drag-region="false"
-          className="tc-header-identity"
+          className={`tc-header-identity${sending || remoteBusy ? " is-live" : ""}`}
           onClick={onTogglePanel}
           title={t("bot.panelAria")}
         >
@@ -1835,16 +1850,21 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         )}
 
         {messages.length === 0 && !sending && !loadingHistory && (
-          <div className="flex flex-1 items-center justify-center">
-            <OnboardingCards
-              onPick={(text) => {
-                if (text === null) {
-                  inputRef.current?.focus();
-                } else {
-                  void send(text);
-                }
-              }}
-            />
+          <div className="relative flex flex-1 items-center justify-center">
+            {/* Identity glow (design §5.5): the one aurora recipe,
+                behind the onboarding block, in this bot's colour. */}
+            {activeBot && <div className="bot-glow" aria-hidden="true" />}
+            <div className="relative flex w-full justify-center">
+              <OnboardingCards
+                onPick={(text) => {
+                  if (text === null) {
+                    inputRef.current?.focus();
+                  } else {
+                    void send(text);
+                  }
+                }}
+              />
+            </div>
           </div>
         )}
 

@@ -234,3 +234,33 @@
     transition: none;
   }
 }
+
+/* ---------------- bot identity glow ---------------- */
+
+/* The ONE aurora recipe (identity-colour design §5.5): a radial wash
+   in the scoped bot colour (--bot-graphic, set by lib/botIdentity)
+   at 8% alpha, centered behind the avatar. Used ONLY in the 1:1 chat
+   empty state and the BotPanel hero — nowhere else. The host is
+   position:relative; the glow centers itself and never takes
+   pointer events. Static paint (no animation), so reduced-motion
+   has nothing to collapse. */
+.bot-glow {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 480px;
+  height: 480px;
+  max-width: 92%;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--bot-graphic, transparent) 8%, transparent) 0%,
+    transparent 70%
+  );
+  pointer-events: none;
+}
+
+.bot-glow--sm {
+  width: 240px;
+  height: 240px;
+}

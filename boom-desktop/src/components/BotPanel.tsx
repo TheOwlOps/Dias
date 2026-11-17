@@ -35,6 +35,7 @@ import { BotSshHosts } from "./BotSshHosts";
 import { BotActivityPanel } from "./BotActivityPanel";
 import type { AllowedSender } from "../lib/types";
 import { useLanguage } from "../lib/language";
+import { useBotIdentity } from "../lib/botIdentity";
 import { formatSmartTime, formatFullTime } from "../lib/formatTime";
 import { formatReadableUrl, tierLocaleKey } from "../lib/browserDisplay";
 import BotMarketplaceCard from "./BotMarketplaceCard";
@@ -2830,6 +2831,10 @@ function BotPanelDialog({
 
 export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, routineDraftSignal, routineDraftSignalNonce }: BotPanelProps) {
   const { t } = useLanguage();
+  // Identity colour scope for the whole panel: the hero glow and the
+  // usage chart read --bot-graphic from the panel root (the resolver
+  // in lib/botIdentity — stored look colour first, else the id hash).
+  const { style: identityStyle } = useBotIdentity(bot.id, bot.avatar_color);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(bot.name);
   const [description, setDescription] = useState(bot.description ?? "");
@@ -2996,7 +3001,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
       )}
       <aside
         className={`botpanel${narrow ? " is-drawer" : ""}${resizing ? " is-resizing" : ""}`}
-        style={{ "--botpanel-width": `${panelWidth}px` } as CSSProperties}
+        style={{ "--botpanel-width": `${panelWidth}px`, ...identityStyle } as CSSProperties}
         aria-label={`${t("bot.panelAria")} ${bot.name}`}
       >
         {!narrow && (
@@ -3034,6 +3039,9 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
       </div>
 
       <div className="botpanel-hero">
+        {/* Identity glow (design §5.5): the one aurora recipe, behind
+            the hero avatar, in this bot's colour. */}
+        <div className="bot-glow bot-glow--sm" aria-hidden="true" />
         <BotAvatar
           botId={bot.id} avatarVariant={bot.avatar_variant}
           name={bot.name}

@@ -176,7 +176,9 @@
 }
 
 .teammate-presence.working {
-  background: var(--status-working);
+  /* The working bot's own identity colour (row-scoped --bot-graphic);
+     the universal working purple is only the no-bot fallback. */
+  background: var(--bot-graphic, var(--status-working));
 }
 
 .teammate-meta {
@@ -226,9 +228,9 @@
 }
 
 /* Working presence line: replaces the preview while the
-   bot is mid-turn. */
+   bot is mid-turn. Identity text tint of the working bot. */
 .teammate-preview-working {
-  color: var(--status-working);
+  color: var(--bot-text, var(--status-working));
 }
 
 /* Needs-attention presence (Wave 0 item 5): a bot parked on a pending

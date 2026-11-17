@@ -27,7 +27,7 @@
  * back to the neutral tokens when no bot is the subject.
  */
 import { useMemo, useSyncExternalStore, type CSSProperties } from "react";
-import { botColor } from "../components/BotAvatar";
+import { botColor } from "./botPalette";
 
 export type AppTheme = "dark" | "light";
 

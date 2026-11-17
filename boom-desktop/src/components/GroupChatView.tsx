@@ -67,6 +67,12 @@ import { closePartialMarkdown } from "./chatHelpers";
 import { useChatScroll } from "../lib/useChatScroll";
 import { usePrefersReducedMotion } from "../lib/usePrefersReducedMotion";
 import {
+  botIdentityVars,
+  resolveBotIdentity,
+  useAppTheme,
+  type BotIdentity,
+} from "../lib/botIdentity";
+import {
   anchorDelta,
   badgeLabel,
   captureAnchor,
@@ -502,6 +508,24 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
   const groupGenRef = useRef(0);
 
   const botById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
+  // Identity colours for group members (design §2.2): speaker names
+  // render in the bot's text tint, member rows scope --bot-* vars.
+  // Resolved once per roster + theme; unknown ids (a bot removed
+  // from the roster) still resolve from their id hash.
+  const appTheme = useAppTheme();
+  const identityByBot = useMemo(() => {
+    const map = new Map<string, BotIdentity>();
+    for (const b of bots) {
+      map.set(b.id, resolveBotIdentity(b.id, b.avatar_color, appTheme));
+    }
+    return map;
+  }, [bots, appTheme]);
+  const identityFor = useCallback(
+    (botId: string): BotIdentity =>
+      identityByBot.get(botId) ??
+      resolveBotIdentity(botId, botById.get(botId)?.avatar_color, appTheme),
+    [identityByBot, botById, appTheme],
+  );
   // Display names for the approval cards: the card labels a pending
   // with the bot's NAME resolved from this list — never the raw id.
   const botNames = useMemo(() => new Map(bots.map((b) => [b.id, b.name])), [bots]);
@@ -1650,7 +1674,16 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                 )}
                 <div className="gc-main">
                   <div className="group-speaker-head">
-                    <span className="group-speaker-name">{isYou ? t("group.you") : m.bot_name}</span>
+                    <span
+                      className="group-speaker-name"
+                      style={
+                        !isYou && m.bot_id !== "system" && m.bot_id !== "__dm__"
+                          ? { color: identityFor(m.bot_id).text }
+                          : undefined
+                      }
+                    >
+                      {isYou ? t("group.you") : m.bot_name}
+                    </span>
                     {!isYou && group?.chief_bot_id === m.bot_id && (
                       <span className="group-chief-badge" title={t("group.chiefTitle")}>
                         <Crown size={10} aria-hidden="true" /> {t("group.chief")}
@@ -1763,7 +1796,12 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                 </div>
                 <div className="gc-main">
                   <div className="group-speaker-head">
-                    <span className="group-speaker-name">{b.bot_name}</span>
+                    <span
+                      className="group-speaker-name"
+                      style={{ color: identityFor(b.bot_id).text }}
+                    >
+                      {b.bot_name}
+                    </span>
                     {group?.chief_bot_id === b.bot_id && (
                       <span className="group-chief-badge" title={t("group.chiefTitle")}>
                         <Crown size={10} aria-hidden="true" /> {t("group.chief")}
@@ -2185,7 +2223,11 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                   {members.map((m) => {
                     const working = workingBotIds.has(m.id);
                     return (
-                      <li key={m.id} className={`group-member-row${working ? " is-working" : ""}`}>
+                      <li
+                        key={m.id}
+                        className={`group-member-row${working ? " is-working" : ""}`}
+                        style={botIdentityVars(identityFor(m.id))}
+                      >
                         <BotAvatar
                           botId={m.id}
                           avatarVariant={m.avatar_variant}
@@ -2197,7 +2239,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                         />
                         <div className="group-member-main">
                           <div className="group-member-name-row">
-                            <span>{m.name}</span>
+                            <span style={{ color: identityFor(m.id).text }}>{m.name}</span>
                             {group.chief_bot_id === m.id && (
                               <span className="group-chief-badge" title={t("group.chiefTitle")}>
                                 <Crown size={10} aria-hidden="true" /> {t("group.chief")}

@@ -107,6 +107,7 @@
    sections are a quiet label OUTSIDE, above one subtle grouped
    surface (see .botpanel-card) — never per-row boxes. */
 .botpanel-hero {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1753,9 +1754,11 @@
 .botpanel-usage-bar-fill {
   height: 100%;
   border-radius: var(--radius-pill);
-  background: var(--text-2);
+  /* The usage chart draws in the bot's identity colour (panel-scoped
+     --bot-graphic); neutral text-2 is the no-identity fallback. */
+  background: var(--bot-graphic, var(--text-2));
   transform-origin: left center;
-  transition: transform 0.3s ease;
+  transition: transform var(--motion-panel);
 }
 
 .botpanel-usage-cost {

@@ -18,6 +18,7 @@ import { Skeleton, SkeletonAvatar } from "./Skeleton";
 import { BoomiEmptyState } from "./BoomiEmptyState";
 import "./Sidebar.css";
 import { useLanguage } from "../lib/language";
+import { useBotIdentity } from "../lib/botIdentity";
 
 /**
  * Hoisted render constants (perf-sidebar): these style objects and skeleton
@@ -362,6 +363,10 @@ const TeammateRow = memo(function TeammateRow({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const { t } = useLanguage();
+  // Identity colour scope for this row: the working presence dot and
+  // the "working" line read --bot-graphic / --bot-text (Sidebar.css),
+  // falling back to --status-working when no bot is the subject.
+  const { style: identityStyle } = useBotIdentity(bot.id, bot.avatar_color);
   const online = bot.is_active;
   const preview = (bot.description ?? "").trim() || t("sidebar.noDescription");
   // Working presence: the row shows a "working" subtitle in
@@ -444,6 +449,7 @@ const TeammateRow = memo(function TeammateRow({
   return (
     <div
       className={`teammate-item stagger-item${active ? " active" : ""}`}
+      style={identityStyle}
       onClick={() => onSelect(bot.id)}
       onDoubleClick={(e) => {
         e.stopPropagation();
