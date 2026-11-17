@@ -2494,6 +2494,46 @@ pub async fn test_bot_cron(
     ))
 }
 
+/// `POST /api/bots/{id}/crons/{job_id}/rotate-webhook-secret` —
+/// rotate a webhook routine's secret. The token (and with it the
+/// webhook URL the owner has configured at the sender) stays
+/// exactly as it was; only the secret changes. The new plaintext
+/// secret is returned exactly once, as `webhook_secret` in the
+/// job object — the same one-time reveal as creation — and only
+/// its sha256 hash is stored, so the old secret stops working
+/// the moment this call lands. Owner-only (no bot tool can reach
+/// this); a job under another bot is a 404, a job without a
+/// webhook trigger is a 400.
+pub async fn rotate_cron_webhook_secret(
+    Path((bot_id, job_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let home = crate::server::state::boom_home_dir();
+    // Bot-scoped lookup first, exactly like PATCH/DELETE: a job id
+    // that exists under ANOTHER bot is a 404 here.
+    let scoped = crate::tools::cron::list_jobs_at(&home, Some(&bot_id))
+        .into_iter()
+        .any(|j| j.id == job_id);
+    if !scoped {
+        return Err(ApiError::not_found(format!(
+            "unknown cron job: {job_id}"
+        )));
+    }
+    let (secret, secret_hash) =
+        crate::server::routine_triggers::generate_webhook_secret()
+            .map_err(ApiError::bad_request)?;
+    let updated = crate::tools::cron::rotate_webhook_secret_at(&home, &job_id, &secret_hash)
+        .map_err(|e| match e {
+            crate::tools::ToolError::NotFound(m) => ApiError::not_found(m),
+            other => ApiError::bad_request(other.to_string()),
+        })?
+        .ok_or_else(|| ApiError::not_found(format!("unknown cron job: {job_id}")))?;
+    let mut view = crate::tools::cron::job_view(&updated);
+    if let Some(obj) = view.as_object_mut() {
+        obj.insert("webhook_secret".to_string(), json!(secret));
+    }
+    Ok(Json(json!({ "bot_id": bot_id, "cron": view })))
+}
+
 /// `PUT /api/bots/{id}/machine-grants` `{paths: [...]}` — replace the
 /// bot's granted-folder list. Every path must be an absolute path to
 /// an existing directory.

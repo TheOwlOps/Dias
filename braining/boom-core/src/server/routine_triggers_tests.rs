@@ -1046,6 +1046,121 @@ async fn patch_enabled_reenables_auto_disabled_routine() {
 }
 
 #[tokio::test]
+async fn webhook_secret_rotation_invalidates_the_old_secret() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tmp_home("rotate");
+    seed_bot(&home, "bot_rot");
+    let _home = set_home(&home);
+    let token = "44444444444444444444444444444444";
+    let job = cron_tools::add_triggered_job_at(
+        &home,
+        "bot_rot",
+        None,
+        "hook prompt",
+        CronTrigger::Webhook {
+            token: token.to_string(),
+            secret_hash: sha256_hex(WEBHOOK_SECRET.as_bytes()),
+        },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    let rotate_uri = format!(
+        "/api/bots/bot_rot/crons/{}/rotate-webhook-secret",
+        job.id
+    );
+
+    // A job id under ANOTHER bot's path is a 404 — rotation has
+    // no cross-bot reach.
+    let (status, _) = call(
+        test_router(),
+        "POST",
+        &format!(
+            "/api/bots/bot_other/crons/{}/rotate-webhook-secret",
+            job.id
+        ),
+        OWNER_AUTH,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Rotate: 200, the new plaintext is revealed exactly once in
+    // the response, the token is unchanged, and the stored hash
+    // never appears in the view.
+    let (status, body) = call(test_router(), "POST", &rotate_uri, OWNER_AUTH, "").await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    let new_secret = v["cron"]["webhook_secret"]
+        .as_str()
+        .expect("new secret revealed once")
+        .to_string();
+    assert_ne!(new_secret, WEBHOOK_SECRET);
+    assert_eq!(v["cron"]["trigger"]["token"], token, "token (URL) unchanged");
+    assert!(
+        v["cron"]["trigger"].get("secret_hash").is_none(),
+        "the stored hash must never leave the file: {v}"
+    );
+    let stored = cron_tools::list_jobs_at(&home, Some("bot_rot"));
+    match &stored[0].trigger {
+        Some(CronTrigger::Webhook {
+            token: t,
+            secret_hash,
+        }) => {
+            assert_eq!(t, token);
+            assert_eq!(secret_hash, &sha256_hex(new_secret.as_bytes()));
+        }
+        other => panic!("webhook trigger must survive rotation, got {other:?}"),
+    }
+
+    // The old secret stops working the moment rotation lands
+    // (uniform 404); the new one is accepted.
+    let (status, _) = call(
+        test_router(),
+        "POST",
+        &format!("/api/routines/webhook/{token}"),
+        &[("x-boom-webhook-secret", WEBHOOK_SECRET)],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "old secret must be rejected");
+    let (status, _) = call(
+        test_router(),
+        "POST",
+        &format!("/api/routines/webhook/{token}"),
+        &[("x-boom-webhook-secret", new_secret.as_str())],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "new secret must be accepted");
+
+    // Rotating a job with no webhook trigger is a 400.
+    let sched = cron_tools::add_job_named_at(
+        &home,
+        "bot_rot",
+        None,
+        "sched prompt",
+        cron_tools::CronSchedule::DailyAt {
+            time: "07:30".to_string(),
+        },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    let (status, _) = call(
+        test_router(),
+        "POST",
+        &format!("/api/bots/bot_rot/crons/{}/rotate-webhook-secret", sched.id),
+        OWNER_AUTH,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
 async fn delete_kills_the_webhook_token() {
     use crate::security::secret_shield::SHIELD_ENV_LOCK;
     let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());

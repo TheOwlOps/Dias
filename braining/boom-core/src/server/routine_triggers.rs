@@ -402,15 +402,23 @@ pub fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
+/// Generate `(secret_plaintext, secret_hash)` — a fresh webhook
+/// secret on its own, for rotating an existing routine's secret
+/// without touching its token. Same CSPRNG source as below.
+pub fn generate_webhook_secret() -> Result<(String, String), String> {
+    let secret = super::auth::generate_token()?;
+    let hash = sha256_hex(secret.as_bytes());
+    Ok((secret, hash))
+}
+
 /// Generate `(token, secret_plaintext, secret_hash)` for a new
 /// webhook routine. Randomness comes from the same CSPRNG source as
 /// the per-install API token (`auth::generate_token`, getrandom):
 /// the token is 32 hex chars, the secret 64 hex chars.
 pub fn generate_webhook_credentials() -> Result<(String, String, String), String> {
     let token_full = super::auth::generate_token()?;
-    let secret = super::auth::generate_token()?;
     let token = token_full[..32].to_string();
-    let hash = sha256_hex(secret.as_bytes());
+    let (secret, hash) = generate_webhook_secret()?;
     Ok((token, secret, hash))
 }
 

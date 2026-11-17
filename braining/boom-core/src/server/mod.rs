@@ -605,6 +605,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             post(bots::test_bot_cron),
         )
         .route(
+            "/api/bots/{id}/crons/{job_id}/rotate-webhook-secret",
+            post(bots::rotate_cron_webhook_secret),
+        )
+        .route(
             "/api/bots/{id}/routine-drafts",
             get(routine_drafts::list_bot_routine_drafts),
         )
@@ -1875,6 +1879,7 @@ mod tests {
             ("PATCH", "/api/bots/b1/crons/cron_x", r#"{"paused":true}"#),
             ("DELETE", "/api/bots/b1/crons/cron_x", ""),
             ("POST", "/api/bots/b1/crons/cron_x/test", ""),
+            ("POST", "/api/bots/b1/crons/cron_x/rotate-webhook-secret", ""),
             ("GET", "/api/bots/b1/routine-drafts", ""),
             ("DELETE", "/api/bots/b1/routine-drafts/draft_x", ""),
             ("PUT", "/api/mcp/servers", r#"{"servers":{}}"#),

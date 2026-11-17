@@ -1168,6 +1168,38 @@ pub fn update_job_at(
     Ok(Some(updated))
 }
 
+/// Replace a webhook job's stored `secret_hash` with a new one,
+/// keeping the token (and therefore the webhook URL) unchanged —
+/// the store half of secret rotation. Owner-facing REST only, like
+/// [`set_accept_mode_at`]. Returns the updated job, or `None` when
+/// no such job exists; a job without a webhook trigger is an
+/// error, not a silent no-op.
+pub fn rotate_webhook_secret_at(
+    home: &Path,
+    job_id: &str,
+    new_secret_hash: &str,
+) -> Result<Option<CronJob>, ToolError> {
+    let _guard = FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let path = home.join("crons.json");
+    let mut jobs = load_jobs_at(&path);
+    let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) else {
+        return Ok(None);
+    };
+    match &mut job.trigger {
+        Some(CronTrigger::Webhook { secret_hash, .. }) => {
+            *secret_hash = new_secret_hash.to_string();
+        }
+        _ => {
+            return Err(ToolError::InvalidArgs(
+                "job has no webhook trigger — there is no secret to rotate".into(),
+            ));
+        }
+    }
+    let updated = job.clone();
+    save_jobs_at(&path, &jobs)?;
+    Ok(Some(updated))
+}
+
 /// Set a job's admission accept mode (IDEA 2). Owner-facing REST
 /// only — no tool path calls this. Returns the updated job, or
 /// `None` when no such job exists. Refuses schedule jobs (the mode
