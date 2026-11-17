@@ -24,7 +24,8 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use super::session_scope::{
-    context_bot_id, context_dm_depth, context_session_id, is_owner_direct, scoped_session_ids,
+    context_bot_id, context_dm_depth, context_session_id, cron_session_ids_for_bot,
+    is_owner_direct, scoped_session_ids,
 };
 use super::{opt_u64, req_str, schema_of, Tool, ToolError};
 use crate::server::state::boom_home_dir;
@@ -119,10 +120,15 @@ impl Tool for SessionSearch {
                     .list_sessions()
                     .map(|list| list.into_iter().map(|s| s.id).collect())
                     .unwrap_or_default();
+                // The bot's own routine sessions, resolved from
+                // the cron store (the session id alone cannot
+                // prove ownership).
+                let own_cron_sessions = cron_session_ids_for_bot(&bot_id);
                 let allowed = scoped_session_ids(
                     &bot_id,
                     &group_ids,
                     &all_session_ids,
+                    &own_cron_sessions,
                     current.as_deref(),
                     owner_direct,
                 );

@@ -15,8 +15,15 @@
 //!   is the current conversation and no DM chain is active): the
 //!   bot's own sessions — its owner 1:1 (`botmsg_<bot>` and its
 //!   variants, `botchat_<bot>_…`), its DM session
-//!   (`botmsg_dm_<bot>`), and its per-group sessions
-//!   (`botmsg_<group>_<bot>` for groups it belongs to).
+//!   (`botmsg_dm_<bot>`), its per-group sessions
+//!   (`botmsg_<group>_<bot>` for groups it belongs to), and its
+//!   own routine sessions (`cron_<job_id>` for jobs the cron store
+//!   proves are its own — so when the owner asks "what did your
+//!   routine do last night?", the bot can read the run it made).
+//!   Routine sessions join ONLY on this surface: a job's prompt is
+//!   the owner's own instruction text, so on bot-requested
+//!   surfaces they stay excluded like the rest of the
+//!   owner-private history.
 //! - **Bot turn, bot-requested surface** (DM recipient turn, group
 //!   turn, routine fire, subagent run — anything that is not the
 //!   owner's direct conversation with this bot): the owner-private
@@ -91,6 +98,10 @@ pub(crate) fn is_owner_direct(
 /// - `all_session_ids`: every session id in the store (used only to
 ///   enumerate the bot's own `botchat_<bot>_…` / `botmsg_<bot>_…`
 ///   prefixed namespaces by exact prefix match).
+/// - `own_cron_sessions`: the bot's own routine sessions
+///   (`cron_<job_id>`, store-resolved from the cron store — the
+///   session id itself carries no bot id, so ownership can only
+///   come from the job record). Owner-direct only.
 /// - `current_session`: the turn's own session — always in scope
 ///   (it is the conversation the bot is currently in).
 /// - `owner_direct`: whether the owner-private sessions
@@ -99,6 +110,7 @@ pub(crate) fn scoped_session_ids(
     bot_id: &str,
     group_ids: &[String],
     all_session_ids: &[String],
+    own_cron_sessions: &[String],
     current_session: Option<&str>,
     owner_direct: bool,
 ) -> Vec<String> {
@@ -117,6 +129,12 @@ pub(crate) fn scoped_session_ids(
         // The bot's own DM inbox session (bot-to-bot threads it
         // received) — its own coordination history.
         push(format!("botmsg_dm_{bot_id}"));
+        // Its own routine sessions (store-proven ownership — the
+        // caller resolved these from the cron store): what its
+        // scheduled / triggered runs actually said and did.
+        for sid in own_cron_sessions {
+            push(sid.clone());
+        }
         // Owner-private: the canonical 1:1, its variants, and the
         // chat route's per-bot scoped sessions.
         push(format!("botmsg_{bot_id}"));
@@ -144,6 +162,7 @@ pub(crate) fn scoped_session_ids(
 pub(crate) fn session_id_in_scope(
     bot_id: &str,
     group_ids: &[String],
+    own_cron_sessions: &[String],
     current_session: Option<&str>,
     owner_direct: bool,
     session_id: &str,
@@ -159,6 +178,9 @@ pub(crate) fn session_id_in_scope(
     }
     if owner_direct {
         if session_id == format!("botmsg_dm_{bot_id}") {
+            return true;
+        }
+        if own_cron_sessions.iter().any(|sid| sid == session_id) {
             return true;
         }
         if session_id == format!("botmsg_{bot_id}") {
@@ -198,6 +220,18 @@ pub(crate) fn group_ids_for_bot(bot_id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The bot's own routine session ids (`cron_<job_id>`), resolved
+/// from the cron store: the session id carries no bot id, so the
+/// job record is the only honest proof of ownership. Best-effort:
+/// an unreadable store yields none, which only ever shrinks the
+/// scope (fail closed).
+pub(crate) fn cron_session_ids_for_bot(bot_id: &str) -> Vec<String> {
+    crate::tools::cron::list_jobs_at(&boom_home_dir(), Some(bot_id))
+        .iter()
+        .map(|job| format!("cron_{}", job.id))
+        .collect()
+}
+
 /// Authorise one session id for the calling bot on THIS turn,
 /// using the turn context for identity and surface. `true` when
 /// there is no bot context (owner surfaces are unrestricted).
@@ -205,9 +239,11 @@ pub(crate) fn session_in_caller_scope(bot_id: &str, session_id: &str) -> bool {
     let current = context_session_id();
     let owner_direct = is_owner_direct(bot_id, current.as_deref(), context_dm_depth());
     let group_ids = group_ids_for_bot(bot_id);
+    let own_cron_sessions = cron_session_ids_for_bot(bot_id);
     session_id_in_scope(
         bot_id,
         &group_ids,
+        &own_cron_sessions,
         current.as_deref(),
         owner_direct,
         session_id,
@@ -237,26 +273,74 @@ mod tests {
             "main-chat-session".to_string(),
         ];
         let groups = vec!["bgroup_1".to_string()];
+        let cron_a = vec!["cron_job_a1".to_string()];
 
-        let full = scoped_session_ids(BOT_A, &groups, &all, Some("botmsg_bot_aaa"), true);
+        let full = scoped_session_ids(
+            BOT_A,
+            &groups,
+            &all,
+            &cron_a,
+            Some("botmsg_bot_aaa"),
+            true,
+        );
         for sid in &full {
             assert!(
-                session_id_in_scope(BOT_A, &groups, Some("botmsg_bot_aaa"), true, sid),
+                session_id_in_scope(
+                    BOT_A,
+                    &groups,
+                    &cron_a,
+                    Some("botmsg_bot_aaa"),
+                    true,
+                    sid
+                ),
                 "enumerated id {sid} not in predicate scope"
             );
         }
         for banned in ["botmsg_bot_bbb", "botchat_bot_bbb_s1", "main-chat-session"] {
             assert!(
-                !session_id_in_scope(BOT_A, &groups, Some("botmsg_bot_aaa"), true, banned),
+                !session_id_in_scope(
+                    BOT_A,
+                    &groups,
+                    &cron_a,
+                    Some("botmsg_bot_aaa"),
+                    true,
+                    banned
+                ),
                 "{banned} in predicate scope"
             );
         }
+        // Its own routine session is in on the owner-direct
+        // surface; another bot's routine session never is (it is
+        // simply absent from this bot's resolved list).
+        assert!(full.contains(&"cron_job_a1".to_string()));
+        assert!(!session_id_in_scope(
+            BOT_A,
+            &groups,
+            &cron_a,
+            Some("botmsg_bot_aaa"),
+            true,
+            "cron_job_b1"
+        ));
 
         // Restricted surface: only group sessions + current.
-        let restricted = scoped_session_ids(BOT_A, &groups, &all, Some("botmsg_dm_bot_aaa"), false);
+        let restricted = scoped_session_ids(
+            BOT_A,
+            &groups,
+            &all,
+            &cron_a,
+            Some("botmsg_dm_bot_aaa"),
+            false,
+        );
         for sid in &restricted {
             assert!(
-                session_id_in_scope(BOT_A, &groups, Some("botmsg_dm_bot_aaa"), false, sid),
+                session_id_in_scope(
+                    BOT_A,
+                    &groups,
+                    &cron_a,
+                    Some("botmsg_dm_bot_aaa"),
+                    false,
+                    sid
+                ),
                 "restricted id {sid} not in predicate scope"
             );
         }
@@ -265,6 +349,7 @@ mod tests {
         assert!(!session_id_in_scope(
             BOT_A,
             &groups,
+            &cron_a,
             Some("botmsg_dm_bot_aaa"),
             false,
             "botmsg_bot_aaa"
@@ -272,14 +357,26 @@ mod tests {
         assert!(!session_id_in_scope(
             BOT_A,
             &groups,
+            &cron_a,
             Some("botmsg_dm_bot_aaa"),
             false,
             "botchat_bot_aaa_s1"
+        ));
+        // Own routine sessions are owner-private too: OUT on a
+        // bot-requested surface.
+        assert!(!session_id_in_scope(
+            BOT_A,
+            &groups,
+            &cron_a,
+            Some("botmsg_dm_bot_aaa"),
+            false,
+            "cron_job_a1"
         ));
         // Another bot's sessions are out on every surface.
         assert!(!session_id_in_scope(
             BOT_A,
             &groups,
+            &cron_a,
             Some("botmsg_bot_aaa"),
             true,
             &format!("botmsg_{BOT_B}")
@@ -288,6 +385,7 @@ mod tests {
         assert!(!session_id_in_scope(
             BOT_A,
             &groups,
+            &cron_a,
             Some("botmsg_bot_aaa"),
             true,
             "botmsg_othergroup_bot_aaa"

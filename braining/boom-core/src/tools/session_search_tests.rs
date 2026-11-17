@@ -425,17 +425,33 @@ fn scope_computation_is_exact() {
         "main-chat-session".to_string(),
     ];
     let groups = vec!["bgroup_1".to_string()];
-    let full = scoped_session_ids(BOT_A, &groups, &all, Some("botmsg_bot_aaa"), true);
+    let cron_a = vec!["cron_job_a1".to_string()];
+    let full = scoped_session_ids(
+        BOT_A,
+        &groups,
+        &all,
+        &cron_a,
+        Some("botmsg_bot_aaa"),
+        true,
+    );
     for want in [
         "botmsg_bot_aaa",
         "botmsg_bot_aaa_notes",
         "botchat_bot_aaa_s1",
         "botmsg_dm_bot_aaa",
         "botmsg_bgroup_1_bot_aaa",
+        // The bot's own routine session joins on owner-direct.
+        "cron_job_a1",
     ] {
         assert!(full.contains(&want.to_string()), "full scope missing {want}: {full:?}");
     }
-    for banned in ["botmsg_bot_bbb", "botchat_bot_bbb_s1", "main-chat-session"] {
+    for banned in [
+        "botmsg_bot_bbb",
+        "botchat_bot_bbb_s1",
+        "main-chat-session",
+        // Another bot's routine session is never in this list.
+        "cron_job_b1",
+    ] {
         assert!(!full.contains(&banned.to_string()), "full scope has {banned}: {full:?}");
     }
 
@@ -443,6 +459,7 @@ fn scope_computation_is_exact() {
         BOT_A,
         &groups,
         &all,
+        &cron_a,
         Some("botmsg_dm_bot_aaa"),
         false,
     );
