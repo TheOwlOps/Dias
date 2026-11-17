@@ -434,9 +434,12 @@ mod tests {
         // community entries (15 stdio hints + 6 hosted remotes, every
         // one spawn- or probe-verified; a 16th stdio candidate, mysql,
         // was dropped after failing Boom's own validate route): 63 total.
+        // The 2026-11-17 security-vetted tranche added 13 more (8 stdio
+        // hints spawn-verified by tools/list, 4 hosted remotes probed,
+        // 1 metadata-only built-in): 76 total.
         assert!(
-            (60..=70).contains(&community.len()),
-            "community snapshot should hold ~60-70 entries after the more-tools tranche, got {}",
+            (70..=85).contains(&community.len()),
+            "community snapshot should hold ~70-85 entries after the 2026-11-17 tranche, got {}",
             community.len()
         );
         for e in &community {
