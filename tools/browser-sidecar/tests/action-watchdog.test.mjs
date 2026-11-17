@@ -71,6 +71,7 @@ const pageServer = http.createServer((req, res) => {
 <button id="alertbtn" onclick="alert('hello dialog')">Show dialog</button>
 <label for="field">Name</label><input id="field" type="text" name="username" aria-label="Name">
 <label for="field2">City</label><input id="field2" type="text" name="city" aria-label="City">
+<label for="focusfield">FocusFreeze</label><input id="focusfield" type="text" name="focusfreeze" aria-label="FocusFreeze" onfocus="while(true){}">
 </body>`);
 });
 await new Promise((r) => pageServer.listen(0, "127.0.0.1", r));
@@ -279,6 +280,36 @@ try {
   }
   ok("dialog accept watchdog fired with OP_TIMEOUT");
   await s2.stop();
+
+  // --- Instance 2b: fill timeout routes through actionError (Q4 F3a)
+  // A fill whose focus handler freezes the renderer: resolveRef
+  // succeeds (the page is alive at lookup time), then fill() hangs
+  // on its 10s Playwright timeout. Before F3a this surfaced as a
+  // bare INTERNAL "type failed: ..."; now it must be ACTION_TIMEOUT
+  // with next-step guidance. (Fresh bot: the freeze wedges its page.)
+  const s2b = startSidecar({});
+  const warm2b = await s2b.rpc("status", {});
+  if (warm2b.error) fail(`warmup status (sidecar 2b) should succeed, got: ${JSON.stringify(warm2b.error)}`);
+  const open2b = await s2b.rpc("open", { bot_id: "wd2b", url: `${base}/` });
+  if (open2b.error) fail(`open fixture (sidecar 2b) should succeed, got: ${JSON.stringify(open2b.error)}`);
+  const snap2b = await s2b.rpc("snapshot", { bot_id: "wd2b" });
+  if (snap2b.error) fail(`snapshot (sidecar 2b) should succeed, got: ${JSON.stringify(snap2b.error)}`);
+  const focusRef = findInputRef(snap2b.result, 2);
+  if (!focusRef) fail(`FocusFreeze input not found: ${JSON.stringify(snap2b.result).slice(0, 400)}`);
+  const fillStarted = Date.now();
+  const fillRes = await s2b.rpc("type", { bot_id: "wd2b", ref: focusRef, text: "x" });
+  const fillElapsed = Date.now() - fillStarted;
+  if (!fillRes.error || fillRes.error.data?.code !== "ACTION_TIMEOUT") {
+    fail(`frozen fill should fail with ACTION_TIMEOUT (not INTERNAL), got: ${JSON.stringify(fillRes).slice(0, 300)}`);
+  }
+  if (!/fresh snapshot/.test(fillRes.error.message || "")) {
+    fail(`fill ACTION_TIMEOUT must carry next-step guidance, got: ${fillRes.error.message}`);
+  }
+  if (fillElapsed < 9000 || fillElapsed > 20_000) {
+    fail(`fill timeout should fire at ~10s (Playwright fill timeout), took ${fillElapsed}ms`);
+  }
+  ok(`frozen fill surfaced as ACTION_TIMEOUT + guidance in ${fillElapsed}ms`);
+  await s2b.stop();
 
   // --- Instance 3: queue-wait deadline (T6) ---------------------------
   // A 3s CALL_TIMEOUT wedges the queue; the call behind it waits

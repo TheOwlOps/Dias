@@ -4818,14 +4818,19 @@ async function fillFieldValue(el, ref, text) {
     try {
       await el.selectOption({ index: hit.index }, { timeout: 10_000 });
     } catch (e) {
-      throw internal(`type failed: ${String(e).slice(0, 300)}`);
+      // Q4 (A-GAP-4): route through actionError, not internal() — a
+      // select that times out must reach the model as ACTION_TIMEOUT
+      // with its next-step guidance, not as a bare INTERNAL.
+      throw actionError("type", e);
     }
     return;
   }
   try {
     await el.fill(text, { timeout: 10_000 });
   } catch (e) {
-    throw internal(`type failed: ${String(e).slice(0, 300)}`);
+    // Q4 (A-GAP-4): same as above — a fill timeout is an
+    // ACTION_TIMEOUT, not an INTERNAL.
+    throw actionError("type", e);
   }
 }
 
@@ -5915,7 +5920,10 @@ const handlers = {
       await userEl.fill(username, { timeout: 10_000 });
       await passEl.fill(password, { timeout: 10_000 });
     } catch (e) {
-      throw internal(`fill_login failed: ${String(e).slice(0, 200)}`);
+      // Q4 (A-GAP-4): route through actionError, not internal() — a
+      // fill that times out must reach the model as ACTION_TIMEOUT
+      // with its next-step guidance, not as a bare INTERNAL.
+      throw actionError("fill_login", e);
     }
     b.usedAt = Date.now();
     return { filled: true, bot_id: botId, fields: ["username", "password"] };

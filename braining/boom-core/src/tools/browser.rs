@@ -135,6 +135,17 @@ pub struct BrowserFrame {
 /// timeout is 60s; this leaves room for the settle + snapshot after it.
 const CALL_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// Q4 (A-GAP-6): the message a 90s sidecar silence becomes for the
+/// model — method + correlation id + next step, not a bare "timeout
+/// after 90 seconds". Pure so tests can assert on it without
+/// waiting out a real 90s timeout.
+fn rpc_timeout_message(method: &str, id: u64) -> String {
+    format!(
+        "browser_{method} timed out after {} seconds (correlation_id=browser-rpc-{id}) — the sidecar did not answer in time; the page may still be loading, or the action may still run on the sidecar after this error. Take a fresh browser_snapshot before retrying, or try a different approach",
+        CALL_TIMEOUT.as_secs()
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Sidecar process (one JSON-RPC request in flight at a time)
 // ---------------------------------------------------------------------------
@@ -206,8 +217,16 @@ impl Sidecar {
             }
             Err(_) => {
                 self.pending.lock().unwrap().remove(&id);
-                return Err(CallError::Remote(ToolError::Timeout(
-                    CALL_TIMEOUT.as_secs(),
+                // Q4 (A-GAP-6): the old message was just "timeout
+                // after 90 seconds" — no method, no step, no
+                // next-step guidance, and the sidecar's code word
+                // never survived. Name the method, carry the
+                // correlation id (the same id the sidecar's
+                // CALL_TIMEOUT and recycle records use, so a timeout
+                // digest entry can be joined to them), and tell the
+                // model what to do next.
+                return Err(CallError::Remote(ToolError::Other(
+                    rpc_timeout_message(method, id),
                 )));
             }
         };
@@ -222,13 +241,35 @@ impl Sidecar {
                 .and_then(|d| d.get("code"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
+            // Q4 (A-GAP-6): core used to drop the sidecar's
+            // data.code — the model only ever saw the message text,
+            // so a timeout that arrived as a bare message lost its
+            // code word. Keep the code at the front of the message
+            // (the sidecar's own convention) unless the message
+            // already leads with it, and carry the correlation id
+            // when the sidecar attached one.
+            let correlation_id = err
+                .get("data")
+                .and_then(|d| d.get("correlation_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let with_code = if !code.is_empty() && !message.starts_with(code) {
+                format!("{code}: {message}")
+            } else {
+                message
+            };
+            let with_id = if !correlation_id.is_empty() && !with_code.contains(correlation_id) {
+                format!("{with_code} (correlation_id={correlation_id})")
+            } else {
+                with_code
+            };
             // CHROMIUM_NOT_FOUND's message already says exactly
             // what was looked for where; other errors get the
             // tool's prefix for context.
             return Err(CallError::Remote(if code == "CHROMIUM_NOT_FOUND" {
-                ToolError::Other(format!("browser automation unavailable: {message}"))
+                ToolError::Other(format!("browser automation unavailable: {with_id}"))
             } else {
-                ToolError::Other(format!("browser: {message}"))
+                ToolError::Other(format!("browser: {with_id}"))
             }));
         }
         Ok(msg.get("result").cloned().unwrap_or(Value::Null))
@@ -2602,6 +2643,8 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", id, result: { echoed_method: method, echoed_params: params || {} } });
   } else if (method === "boom") {
     send({ jsonrpc: "2.0", id, error: { code: -32001, message: "kaboom happened", data: { code: "FAKE_ERROR" } } });
+  } else if (method === "boom_id") {
+    send({ jsonrpc: "2.0", id, error: { code: -32001, message: "boom with id", data: { code: "FAKE_CODE", correlation_id: "browser-rpc-99" } } });
   } else {
     send({ jsonrpc: "2.0", id, error: { code: -32601, message: "unknown method", data: { code: "METHOD_NOT_FOUND" } } });
   }
@@ -3701,6 +3744,38 @@ rl.on("line", (line) => {
         assert!(
             err.to_string().contains("kaboom happened"),
             "sidecar message must survive mapping, got: {err}"
+        );
+        // Q4 (A-GAP-6): the sidecar's code word must survive too —
+        // core used to drop data.code on the way to the model.
+        assert!(
+            err.to_string().contains("FAKE_ERROR:"),
+            "sidecar code word must lead the mapped message, got: {err}"
+        );
+        // And a correlation id the sidecar attached must survive.
+        let err_id = mgr.call("boom_id", json!({})).await.unwrap_err();
+        assert!(
+            err_id.to_string().contains("FAKE_CODE:"),
+            "code word must survive, got: {err_id}"
+        );
+        assert!(
+            err_id.to_string().contains("correlation_id=browser-rpc-99"),
+            "correlation id must survive mapping, got: {err_id}"
+        );
+    }
+
+    #[test]
+    fn rpc_timeout_message_names_method_id_and_next_step() {
+        // Q4 (A-GAP-6): no bare "timeout after 90 seconds".
+        let msg = rpc_timeout_message("click", 42);
+        assert!(msg.contains("browser_click"), "method must be named, got: {msg}");
+        assert!(msg.contains("90 seconds"), "budget must be named, got: {msg}");
+        assert!(
+            msg.contains("correlation_id=browser-rpc-42"),
+            "correlation id must be carried, got: {msg}"
+        );
+        assert!(
+            msg.contains("fresh browser_snapshot"),
+            "next step must be named, got: {msg}"
         );
     }
 
