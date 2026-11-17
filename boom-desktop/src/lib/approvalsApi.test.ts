@@ -260,8 +260,69 @@ describe("tickets client (IDEA 1 needs-human surface)", () => {
         attempts: 4,
         created_at: NOW,
         updated_at: NOW,
+        job_id: null,
+        next_attempt_at: null,
+        last_note: null,
+        last_note_error: null,
       },
     ]);
+  });
+
+  it("parseTicketsList maps a deferred routine ticket (Q3 UI)", async () => {
+    const { parseTicketsList } = await import("./api");
+    const out = parseTicketsList({
+      ok: true,
+      total: 1,
+      tickets: [
+        {
+          id: "tkt_deferred1",
+          kind: "routine_webhook",
+          state: "failed",
+          bot_id: "bot-7",
+          session_id: "cron_job-9",
+          job_id: "job-9",
+          trigger_source: "webhook",
+          delivery: { status: "none", attempts: 0 },
+          attempts: 1,
+          next_attempt_at: NOW + 300,
+          created_at: NOW,
+          updated_at: NOW,
+          history: [
+            { at: NOW - 10, note: "intake" },
+            { at: NOW, note: "deferred_accept_mode_off" },
+          ],
+        },
+      ],
+    });
+    expect(out).toEqual([
+      {
+        id: "tkt_deferred1",
+        kind: "routine_webhook",
+        state: "failed",
+        bot_id: "bot-7",
+        reason: null,
+        last_error: null,
+        channel: null,
+        attempts: 1,
+        created_at: NOW,
+        updated_at: NOW,
+        job_id: "job-9",
+        next_attempt_at: NOW + 300,
+        last_note: "deferred_accept_mode_off",
+        last_note_error: null,
+      },
+    ]);
+  });
+
+  it("getBotTickets queries state + bot_id", async () => {
+    const { getBotTickets } = await import("./api");
+    const fetchMock = vi.fn(async (..._args: unknown[]) =>
+      jsonResponse(200, { ok: true, total: 0, tickets: [] }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await getBotTickets("bot-7", "failed");
+    const url = String(fetchMock.mock.calls[0][0]);
+    expect(url).toContain("/api/tickets?state=failed&bot_id=bot-7");
   });
 
   it("getNeedsHumanTickets queries state=needs_human; requeue/discard post to the ticket routes", async () => {
@@ -277,6 +338,96 @@ describe("tickets client (IDEA 1 needs-human surface)", () => {
     expect((fetchMock.mock.calls[1][1] as RequestInit).method).toBe("POST");
     await discardTicket("tkt_abc");
     expect(String(fetchMock.mock.calls[2][0])).toContain("/api/tickets/tkt_abc/discard");
+  });
+});
+
+describe("park questions in the approvals snapshot (Q3 UI)", () => {
+  it("parseApprovalsSnapshot maps the park_questions key", () => {
+    const snap = parseApprovalsSnapshot({
+      pending: [],
+      park_questions: [
+        {
+          id: "pq_1",
+          kind: "payment",
+          bot_id: "bot-7",
+          session_id: "botmsg_bot-7",
+          tool: "stripe_charge",
+          text: "Charge a card via Stripe — Pro plan (2500 USD)",
+          created_at: NOW,
+          expires_at: NOW + 900,
+        },
+        { id: "pq_broken" },
+      ],
+    });
+    expect(snap.park_questions).toEqual([
+      {
+        id: "pq_1",
+        kind: "payment",
+        bot_id: "bot-7",
+        session_id: "botmsg_bot-7",
+        tool: "stripe_charge",
+        text: "Charge a card via Stripe — Pro plan (2500 USD)",
+        created_at: NOW,
+        expires_at: NOW + 900,
+      },
+    ]);
+  });
+
+  it("park_questions defaults to [] when the key is absent (older core)", () => {
+    expect(parseApprovalsSnapshot({ pending: [] }).park_questions).toEqual([]);
+  });
+});
+
+describe("bot-dms client (Q3 UI cold-DM inbox)", () => {
+  it("parseBotDms maps the real GET /api/bot-dms shape", async () => {
+    const { parseBotDms } = await import("./api");
+    const out = parseBotDms({
+      ok: true,
+      dms: [
+        {
+          id: "dm_1",
+          group_id: null,
+          from_bot_id: "bot-1",
+          from_bot_name: "Alpha",
+          to_bot_id: "bot-2",
+          to_bot_name: "Beta",
+          task: "Check the deploy status",
+          context: "Owner asked for a summary",
+          reply: "Deploy is green",
+          status: "replied",
+          depth: 0,
+          reply_to_msg_id: null,
+          created_at: NOW,
+          ack_text: "On it",
+        },
+        { id: "" },
+      ],
+    });
+    expect(out).toEqual([
+      {
+        id: "dm_1",
+        from_bot_id: "bot-1",
+        from_bot_name: "Alpha",
+        to_bot_id: "bot-2",
+        to_bot_name: "Beta",
+        task: "Check the deploy status",
+        context: "Owner asked for a summary",
+        reply: "Deploy is green",
+        status: "replied",
+        created_at: NOW,
+        ack_text: "On it",
+      },
+    ]);
+  });
+
+  it("getBotDms queries /api/bot-dms", async () => {
+    const { getBotDms } = await import("./api");
+    const fetchMock = vi.fn(async (..._args: unknown[]) =>
+      jsonResponse(200, { ok: true, dms: [] }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await getBotDms();
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/api/bot-dms");
   });
 });
 

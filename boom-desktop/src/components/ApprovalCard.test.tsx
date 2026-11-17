@@ -234,6 +234,10 @@ function needsHumanTicket(): TicketSummary {
     attempts: 4,
     created_at: now - 3600,
     updated_at: now - 60,
+    job_id: null,
+    next_attempt_at: null,
+    last_note: null,
+    last_note_error: null,
   };
 }
 

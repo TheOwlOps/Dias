@@ -3029,6 +3029,55 @@ export function deleteBrowserLogin(host: string): Promise<void> {
   return sendJson('DELETE', `/api/browser/logins/${encodeURIComponent(host)}`, (v) => parseOkFlag(v, 'DELETE /api/browser/logins'));
 }
 
+/* ---------------- Bot-to-bot DMs (cold-DM inbox) ---------------- */
+
+/**
+ * One bot-to-bot DM from `GET /api/bot-dms` (the global inbox: DMs
+ * between bots that share no group). A persisted row is a DM that was
+ * actually sent — sends the secret shield blocks never persist, so
+ * they never appear here. Read-only: the owner observes bot-to-bot
+ * traffic; there is no reply/intervene verb on this surface.
+ */
+export interface BotDmView {
+  id: string;
+  from_bot_id: string;
+  from_bot_name: string;
+  to_bot_id: string;
+  to_bot_name: string;
+  task: string;
+  context: string;
+  reply: string | null;
+  /** "pending" | "replied" | "timeout" | "failed" (core DmStatus). */
+  status: string;
+  created_at: number;
+  ack_text: string | null;
+}
+
+export function parseBotDms(v: unknown): BotDmView[] {
+  if (!isRecord(v)) throw new Error("malformed response: /api/bot-dms");
+  return (Array.isArray(v.dms) ? v.dms : [])
+    .filter(isRecord)
+    .map((d) => ({
+      id: typeof d.id === "string" ? d.id : "",
+      from_bot_id: typeof d.from_bot_id === "string" ? d.from_bot_id : "",
+      from_bot_name: typeof d.from_bot_name === "string" ? d.from_bot_name : "",
+      to_bot_id: typeof d.to_bot_id === "string" ? d.to_bot_id : "",
+      to_bot_name: typeof d.to_bot_name === "string" ? d.to_bot_name : "",
+      task: typeof d.task === "string" ? d.task : "",
+      context: typeof d.context === "string" ? d.context : "",
+      reply: typeof d.reply === "string" && d.reply !== "" ? d.reply : null,
+      status: typeof d.status === "string" ? d.status : "",
+      created_at: typeof d.created_at === "number" ? d.created_at : 0,
+      ack_text: typeof d.ack_text === "string" && d.ack_text !== "" ? d.ack_text : null,
+    }))
+    .filter((d) => d.id !== "");
+}
+
+/** GET /api/bot-dms — the global cold-DM inbox, oldest first. */
+export function getBotDms(): Promise<BotDmView[]> {
+  return getJson("/api/bot-dms", parseBotDms);
+}
+
 /* ---------------- Approvals: permission broker + consent ---------------- */
 
 /**
@@ -3251,10 +3300,30 @@ export function parseApprovalQuestion(v: unknown): ApprovalQuestion | null {
   };
 }
 
+/**
+ * One durable owner-waiting park from the snapshot's `park_questions`
+ * key (core `server/park_questions.rs`): a payment approval, a human
+ * check (CAPTCHA), a tool question, or a plan gate, still waiting.
+ * Display data only — resolving a park happens on its own surface
+ * (the transcript approval card), never from this record.
+ */
+export interface ParkQuestionView {
+  id: string;
+  /** "payment" | "challenge" | "question" | "plan" (core KIND_*). */
+  kind: string;
+  bot_id: string;
+  session_id: string;
+  tool: string;
+  text: string;
+  created_at: number;
+  expires_at: number;
+}
+
 export interface ApprovalsSnapshot {
   pending: ApprovalPending[];
   questions: ApprovalQuestion[];
   broker_timeout_secs: number | null;
+  park_questions: ParkQuestionView[];
 }
 
 /**
@@ -3287,10 +3356,24 @@ export function parseApprovalsSnapshot(v: unknown): ApprovalsSnapshot {
   const questions: ApprovalQuestion[] = (Array.isArray(v.questions) ? v.questions : [])
     .map(parseApprovalQuestion)
     .filter((q): q is ApprovalQuestion => q !== null);
+  const park_questions: ParkQuestionView[] = (Array.isArray(v.park_questions) ? v.park_questions : [])
+    .filter(isRecord)
+    .map((p) => ({
+      id: typeof p.id === "string" ? p.id : "",
+      kind: typeof p.kind === "string" ? p.kind : "",
+      bot_id: typeof p.bot_id === "string" ? p.bot_id : "",
+      session_id: typeof p.session_id === "string" ? p.session_id : "",
+      tool: typeof p.tool === "string" ? p.tool : "",
+      text: typeof p.text === "string" ? p.text : "",
+      created_at: typeof p.created_at === "number" ? p.created_at : 0,
+      expires_at: typeof p.expires_at === "number" ? p.expires_at : 0,
+    }))
+    .filter((p) => p.id !== "" && p.bot_id !== "");
   return {
     pending,
     questions,
     broker_timeout_secs: typeof v.broker_timeout_secs === "number" ? v.broker_timeout_secs : null,
+    park_questions,
   };
 }
 
@@ -3399,29 +3482,59 @@ export interface TicketSummary {
   attempts: number;
   created_at: number;
   updated_at: number;
+  /** Routine tickets only: the cron job this ticket fires. */
+  job_id: string | null;
+  /** Epoch seconds of the next pump attempt, when one is scheduled. */
+  next_attempt_at: number | null;
+  /** Note of the most recent attempt record (`deferred_*`, …). */
+  last_note: string | null;
+  /** Error of the most recent attempt record, when it carried one. */
+  last_note_error: string | null;
 }
 
 export function parseTicketsList(v: unknown): TicketSummary[] {
   if (!isRecord(v)) throw new Error("malformed response: /api/tickets");
   return (Array.isArray(v.tickets) ? v.tickets : [])
     .filter(isRecord)
-    .map((tk) => ({
-      id: reqString(tk.id, "ticket.id"),
-      kind: typeof tk.kind === "string" ? tk.kind : "",
-      state: typeof tk.state === "string" ? tk.state : "",
-      bot_id: typeof tk.bot_id === "string" ? tk.bot_id : "",
-      reason: typeof tk.blocked_reason === "string" && tk.blocked_reason !== "" ? tk.blocked_reason : null,
-      last_error: typeof tk.last_error === "string" && tk.last_error !== "" ? tk.last_error : null,
-      channel: typeof tk.channel === "string" && tk.channel !== "" ? tk.channel : null,
-      attempts: typeof tk.attempts === "number" ? tk.attempts : 0,
-      created_at: typeof tk.created_at === "number" ? tk.created_at : 0,
-      updated_at: typeof tk.updated_at === "number" ? tk.updated_at : 0,
-    }));
+    .map((tk) => {
+      const history = Array.isArray(tk.history) ? tk.history.filter(isRecord) : [];
+      const lastAttempt = history.length > 0 ? history[history.length - 1] : null;
+      return {
+        id: reqString(tk.id, "ticket.id"),
+        kind: typeof tk.kind === "string" ? tk.kind : "",
+        state: typeof tk.state === "string" ? tk.state : "",
+        bot_id: typeof tk.bot_id === "string" ? tk.bot_id : "",
+        reason: typeof tk.blocked_reason === "string" && tk.blocked_reason !== "" ? tk.blocked_reason : null,
+        last_error: typeof tk.last_error === "string" && tk.last_error !== "" ? tk.last_error : null,
+        channel: typeof tk.channel === "string" && tk.channel !== "" ? tk.channel : null,
+        attempts: typeof tk.attempts === "number" ? tk.attempts : 0,
+        created_at: typeof tk.created_at === "number" ? tk.created_at : 0,
+        updated_at: typeof tk.updated_at === "number" ? tk.updated_at : 0,
+        job_id: typeof tk.job_id === "string" && tk.job_id !== "" ? tk.job_id : null,
+        next_attempt_at: typeof tk.next_attempt_at === "number" ? tk.next_attempt_at : null,
+        last_note:
+          lastAttempt && typeof lastAttempt.note === "string" && lastAttempt.note !== ""
+            ? lastAttempt.note
+            : null,
+        last_note_error:
+          lastAttempt && typeof lastAttempt.error === "string" && lastAttempt.error !== ""
+            ? lastAttempt.error
+            : null,
+      };
+    });
 }
 
 /** GET /api/tickets?state=needs_human — work waiting on the owner. */
 export function getNeedsHumanTickets(): Promise<TicketSummary[]> {
   return getJson("/api/tickets?state=needs_human&limit=50", parseTicketsList);
+}
+
+/** GET /api/tickets?state=<state>&bot_id=<bot> — one bot's tickets in one state. */
+export function getBotTickets(botId: string, state: string): Promise<TicketSummary[]> {
+  return getJson(
+    `/api/tickets?state=${encodeURIComponent(state)}&bot_id=${encodeURIComponent(botId)}&limit=50`,
+    parseTicketsList,
+  );
 }
 
 async function postTicketAction(path: string): Promise<void> {
