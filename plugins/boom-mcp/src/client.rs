@@ -374,6 +374,192 @@ pub struct McpServerStatus {
     /// byte-identical to before this feature.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth: Option<McpAuthStatus>,
+    /// Catalog entry this server matches (see
+    /// [`match_catalog_entry`]), when it was installed from — or
+    /// happens to coincide with — a catalog entry. `None` for
+    /// owner-custom servers, which keep working unchanged.
+    #[serde(default)]
+    pub catalog_id: Option<String>,
+    #[serde(default)]
+    pub publisher: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub verified: bool,
+    /// Version pinned in the installed config's package spec
+    /// (the part after the last `@`, when it starts with a digit).
+    #[serde(default)]
+    pub installed_version: Option<String>,
+    /// Version the matching catalog entry currently pins
+    /// (`None` when the entry pins none, e.g. hosted remotes).
+    #[serde(default)]
+    pub catalog_version: Option<String>,
+    /// True only when both versions parse as dotted numbers and
+    /// the catalog version is strictly newer.
+    #[serde(default)]
+    pub update_available: bool,
+}
+
+/// Extract the package spec from a stdio server's args: the first
+/// non-flag token (a leading `-y`/`--yes` and other flags are
+/// skipped; later tokens are the server's own arguments, not the
+/// package). Returns `(package_name, version)` where the version
+/// is the part after the LAST `@` — so a scoped package
+/// `@scope/name@1.2.3` yields (`@scope/name`, `Some("1.2.3")`) and
+/// `@scope/name` yields (`@scope/name`, `None`).
+pub fn extract_package_spec(args: &[String]) -> Option<(String, Option<String>)> {
+    let token = args.iter().find(|a| {
+        let t = a.trim();
+        !t.is_empty() && !t.starts_with('-')
+    })?;
+    let token = token.trim();
+    // Split at the last '@' that is not the leading scoped '@'.
+    if let Some(idx) = token.rfind('@') {
+        if idx > 0 {
+            let (name, version) = token.split_at(idx);
+            let version = &version[1..];
+            if !name.is_empty() {
+                return Some((
+                    name.to_string(),
+                    if version.is_empty() {
+                        None
+                    } else {
+                        Some(version.to_string())
+                    },
+                ));
+            }
+        }
+    }
+    Some((token.to_string(), None))
+}
+
+/// Parse a dotted version tolerantly: split on `.`, take the
+/// leading digits of each segment (`"7-beta"` → 7, `"1a8"` → 1).
+/// Returns `None` when the string is empty or any segment does
+/// not start with a digit — `"latest"`, `"beta"` and `""` are not
+/// versions. Missing segments compare as 0 (see
+/// [`update_available`]).
+pub fn parse_dotted_version(v: &str) -> Option<Vec<u64>> {
+    let v = v.trim();
+    if v.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for seg in v.split('.') {
+        let digits: String = seg.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            return None;
+        }
+        out.push(digits.parse::<u64>().ok()?);
+    }
+    Some(out)
+}
+
+/// True when `catalog_version` is strictly newer than
+/// `installed_version`, with both parsed by
+/// [`parse_dotted_version`] and the shorter one padded with 0.
+/// Any unparseable or missing version → `false`.
+pub fn update_available(
+    catalog_version: Option<&str>,
+    installed_version: Option<&str>,
+) -> bool {
+    let (Some(cat), Some(inst)) = (
+        catalog_version.and_then(parse_dotted_version),
+        installed_version.and_then(parse_dotted_version),
+    ) else {
+        return false;
+    };
+    let len = cat.len().max(inst.len());
+    for i in 0..len {
+        let c = cat.get(i).copied().unwrap_or(0);
+        let n = inst.get(i).copied().unwrap_or(0);
+        if c != n {
+            return c > n;
+        }
+    }
+    false
+}
+
+fn normalize_mcp_url(url: &str) -> &str {
+    url.trim().trim_end_matches('/')
+}
+
+/// Catalog metadata matched to one installed server config.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogMatch {
+    pub catalog_id: String,
+    pub publisher: Option<String>,
+    pub license: Option<String>,
+    pub verified: bool,
+    pub installed_version: Option<String>,
+    pub catalog_version: Option<String>,
+    pub update_available: bool,
+}
+
+fn non_empty(s: &str) -> Option<String> {
+    if s.trim().is_empty() {
+        None
+    } else {
+        Some(s.to_string())
+    }
+}
+
+/// Match an installed server config against catalog entries by
+/// their EFFECTIVE templates (file template, else the config
+/// derived from the entry's install hint). Stdio servers match
+/// on package name (see [`extract_package_spec`]); remote
+/// servers match on URL after stripping trailing `/`. Returns
+/// `None` when nothing matches.
+pub fn match_catalog_entry(
+    cfg: &McpServerConfig,
+    entries: &[crate::catalog::CatalogEntry],
+) -> Option<CatalogMatch> {
+    if cfg.is_remote() {
+        let want = normalize_mcp_url(&cfg.url);
+        if want.is_empty() {
+            return None;
+        }
+        let entry = entries.iter().find(|e| {
+            let eff = e.effective_template();
+            eff.is_remote() && normalize_mcp_url(&eff.url) == want
+        })?;
+        return Some(CatalogMatch {
+            catalog_id: entry.id.clone(),
+            publisher: non_empty(&entry.publisher),
+            license: non_empty(&entry.license),
+            verified: entry.verified,
+            installed_version: None,
+            catalog_version: non_empty(&entry.version),
+            update_available: false,
+        });
+    }
+    let (installed_pkg, installed_raw_version) = extract_package_spec(&cfg.args)?;
+    let entry = entries.iter().find(|e| {
+        let eff = e.effective_template();
+        if eff.is_remote() {
+            return false;
+        }
+        extract_package_spec(&eff.args)
+            .map(|(pkg, _)| pkg == installed_pkg)
+            .unwrap_or(false)
+    })?;
+    let installed_version = installed_raw_version.filter(|v| {
+        v.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+    });
+    let catalog_version = non_empty(&entry.version);
+    let update = update_available(
+        catalog_version.as_deref(),
+        installed_version.as_deref(),
+    );
+    Some(CatalogMatch {
+        catalog_id: entry.id.clone(),
+        publisher: non_empty(&entry.publisher),
+        license: non_empty(&entry.license),
+        verified: entry.verified,
+        installed_version,
+        catalog_version,
+        update_available: update,
+    })
 }
 
 /// OAuth state of one hosted remote server, for the Connections
@@ -4309,6 +4495,8 @@ impl McpManager {
 
     /// Per-server status for the API/UI.
     pub async fn statuses(&self) -> Vec<McpServerStatus> {
+        let catalog_entries =
+            crate::catalog::served_catalog(&crate::catalog::effective_catalog()).entries;
         let cfg = self.config.read().await.clone();
         let servers = self.servers.read().await;
         let errors = self.last_error.read().await;
@@ -4372,6 +4560,7 @@ impl McpManager {
             };
             let approval_state = self.approval_state_for(name).await;
             let auth = self.auth_status_for(name, srv_cfg, running);
+            let catalog_match = match_catalog_entry(srv_cfg, &catalog_entries);
             out.push(McpServerStatus {
                 name: name.clone(),
                 command: srv_cfg.command.clone(),
@@ -4399,6 +4588,29 @@ impl McpManager {
                 recent_log,
                 approval_state,
                 auth,
+                catalog_id: catalog_match
+                    .as_ref()
+                    .map(|m| m.catalog_id.clone()),
+                publisher: catalog_match
+                    .as_ref()
+                    .and_then(|m| m.publisher.clone()),
+                license: catalog_match
+                    .as_ref()
+                    .and_then(|m| m.license.clone()),
+                verified: catalog_match
+                    .as_ref()
+                    .map(|m| m.verified)
+                    .unwrap_or(false),
+                installed_version: catalog_match
+                    .as_ref()
+                    .and_then(|m| m.installed_version.clone()),
+                catalog_version: catalog_match
+                    .as_ref()
+                    .and_then(|m| m.catalog_version.clone()),
+                update_available: catalog_match
+                    .as_ref()
+                    .map(|m| m.update_available)
+                    .unwrap_or(false),
             });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -5943,6 +6155,148 @@ for line in sys.stdin:
             .expect("installed server yields a report");
         assert!(report.ok, "health check: {:?}", report.error);
         assert_eq!(report.tools, vec!["echo".to_string()]);
+    }
+
+    #[test]
+    fn extract_package_spec_handles_scoped_unscoped_and_flags() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Scoped package: version is after the LAST '@'.
+        assert_eq!(
+            extract_package_spec(&args(&["-y", "@scope/name@1.2.3"])),
+            Some(("@scope/name".to_string(), Some("1.2.3".to_string())))
+        );
+        // Scoped package without a version.
+        assert_eq!(
+            extract_package_spec(&args(&["-y", "@scope/name"])),
+            Some(("@scope/name".to_string(), None))
+        );
+        // Unscoped, with and without a version; trailing server
+        // arguments are not the package.
+        assert_eq!(
+            extract_package_spec(&args(&["-y", "pkg@2.0.0", "--demo"])),
+            Some(("pkg".to_string(), Some("2.0.0".to_string())))
+        );
+        assert_eq!(
+            extract_package_spec(&args(&["pkg"])),
+            Some(("pkg".to_string(), None))
+        );
+        assert_eq!(extract_package_spec(&args(&[])), None);
+        assert_eq!(extract_package_spec(&args(&["-y"])), None);
+    }
+
+    #[test]
+    fn update_available_compares_dotted_versions_tolerantly() {
+        // Equal → no update (including missing-segment padding).
+        assert!(!update_available(Some("1.2.3"), Some("1.2.3")));
+        assert!(!update_available(Some("1.2"), Some("1.2.0")));
+        // Older installed → update; newer installed → no update.
+        assert!(update_available(Some("1.2.3"), Some("1.2.2")));
+        assert!(!update_available(Some("1.2.3"), Some("1.3.0")));
+        // Numeric, not lexicographic.
+        assert!(update_available(Some("1.10.0"), Some("1.9.9")));
+        // Empty / missing / unparseable → no update.
+        assert!(!update_available(Some(""), Some("1.0.0")));
+        assert!(!update_available(None, Some("1.0.0")));
+        assert!(!update_available(Some("1.0.0"), None));
+        assert!(!update_available(Some("latest"), Some("1.0.0")));
+        // "2.2.7-beta": the tolerant parser reads the leading
+        // digits of each segment, so it compares as 2.2.7 —
+        // equal to a plain 2.2.7 pin, older than 2.2.8.
+        assert_eq!(parse_dotted_version("2.2.7-beta"), Some(vec![2, 2, 7]));
+        assert!(!update_available(Some("2.2.7"), Some("2.2.7-beta")));
+        assert!(update_available(Some("2.2.8"), Some("2.2.7-beta")));
+        assert_eq!(parse_dotted_version("beta"), None);
+        assert_eq!(parse_dotted_version(""), None);
+    }
+
+    #[test]
+    fn catalog_match_by_package_and_url() {
+        let entries = crate::catalog::catalog().entries.clone();
+        // Stdio via a derived Community hint (memory: npm
+        // @modelcontextprotocol/server-memory@2.1.0).
+        let old = McpServerConfig {
+            command: "npx".to_string(),
+            args: vec![
+                "-y".to_string(),
+                "@modelcontextprotocol/server-memory@2.0.0".to_string(),
+            ],
+            ..Default::default()
+        };
+        let m = match_catalog_entry(&old, &entries).expect("memory matches");
+        assert_eq!(m.catalog_id, "memory");
+        assert_eq!(m.installed_version.as_deref(), Some("2.0.0"));
+        assert_eq!(m.catalog_version.as_deref(), Some("2.1.0"));
+        assert!(m.update_available);
+        let current = McpServerConfig {
+            args: vec![
+                "-y".to_string(),
+                "@modelcontextprotocol/server-memory@2.1.0".to_string(),
+            ],
+            ..old.clone()
+        };
+        let m = match_catalog_entry(&current, &entries).expect("memory matches");
+        assert!(!m.update_available);
+        // HTTP matches on URL ignoring a trailing slash.
+        let http = McpServerConfig {
+            transport: Some("http".to_string()),
+            url: "https://mcp.context7.com/mcp/".to_string(),
+            ..Default::default()
+        };
+        let m = match_catalog_entry(&http, &entries).expect("context7 matches");
+        assert_eq!(m.catalog_id, "context7");
+        assert_eq!(m.catalog_version, None);
+        assert!(!m.update_available);
+        // A custom server matches nothing.
+        let custom = McpServerConfig {
+            command: "npx".to_string(),
+            args: vec!["-y".to_string(), "my-own-pkg@9.9.9".to_string()],
+            ..Default::default()
+        };
+        assert!(match_catalog_entry(&custom, &entries).is_none());
+    }
+
+    #[tokio::test]
+    async fn statuses_carry_catalog_metadata_and_update_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = McpConfig {
+            mcp_servers: [
+                (
+                    "memory".to_string(),
+                    McpServerConfig {
+                        command: "npx".to_string(),
+                        args: vec![
+                            "-y".to_string(),
+                            "@modelcontextprotocol/server-memory@2.0.0".to_string(),
+                        ],
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "custom".to_string(),
+                    McpServerConfig {
+                        command: "npx".to_string(),
+                        args: vec!["-y".to_string(), "my-own-pkg@9.9.9".to_string()],
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let cfg_path = dir.path().join("mcp.json");
+        std::fs::write(&cfg_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+        let mgr = McpManager::with_config_path(cfg_path);
+        let statuses = mgr.statuses().await;
+        let mem = statuses.iter().find(|s| s.name == "memory").unwrap();
+        assert_eq!(mem.catalog_id.as_deref(), Some("memory"));
+        assert_eq!(mem.installed_version.as_deref(), Some("2.0.0"));
+        assert_eq!(mem.catalog_version.as_deref(), Some("2.1.0"));
+        assert!(mem.update_available);
+        let custom = statuses.iter().find(|s| s.name == "custom").unwrap();
+        assert_eq!(custom.catalog_id, None);
+        assert_eq!(custom.publisher, None);
+        assert_eq!(custom.installed_version, None);
+        assert!(!custom.verified && !custom.update_available);
     }
 
     /// A stdio server that dies during the handshake explains

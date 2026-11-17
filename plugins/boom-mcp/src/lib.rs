@@ -31,7 +31,8 @@ mod error;
 mod home;
 
 pub use client::{
-    mcp_result_to_json, validate_config, ApprovalDiff, ApprovalInfo, ApprovalRecord,
+    extract_package_spec, match_catalog_entry, mcp_result_to_json, parse_dotted_version,
+    update_available, validate_config, ApprovalDiff, ApprovalInfo, ApprovalRecord, CatalogMatch,
     ConfigChange, ListCacheHint, McpAuthStatus, McpCallOutcome, McpConfig, McpInputAnswerer,
     McpManager, McpServerConfig, McpServerStatus, McpToolDef, ValidationReport,
 };
