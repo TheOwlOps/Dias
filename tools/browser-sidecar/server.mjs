@@ -172,7 +172,13 @@
 //
 // Requests still serialize on one queue, but every call has a
 // deadline (BOOM_BROWSER_CALL_TIMEOUT_MS): a wedged call fails with
-// CALL_TIMEOUT, its bot is recycled, and the queue moves on.
+// CALL_TIMEOUT, its bot is recycled, and the queue moves on. Inside
+// that outer deadline, each action phase has its own watchdog
+// (BOOM_BROWSER_ACTION_TIMEOUT_MS for click/type dispatch, ..._SNAPSHOT_
+// _MS for the whole snapshot, ..._KEY_PRESS_MS for Enter, ..._RESOLVE_
+// _MS for element lookup, ..._LAUNCH_MS for Chromium launch — see the
+// Q4 block at the constants): a hung phase fails fast with
+// ACTION_TIMEOUT instead of burning the whole 75s.
 // Shutdown is deadline-bounded (BOOM_BROWSER_SHUTDOWN_TIMEOUT_MS)
 // and force-kills shard roots, so a wedged call cannot hang exit.
 //
@@ -440,6 +446,50 @@ const MAX_TRACKED_URLS = 512;
 // gives up.
 const CALL_TIMEOUT_MS = envInt("BOOM_BROWSER_CALL_TIMEOUT_MS", 75_000);
 const OP_TIMEOUT_MS = envInt("BOOM_BROWSER_OP_TIMEOUT_MS", 15_000);
+// Q4 action watchdogs: per-action deadlines INSIDE the 75s outer
+// CALL_TIMEOUT. The outer deadline is a blunt instrument — a hung
+// click used to burn the whole 75s before the model heard anything.
+// Each watchdog below bounds one phase, so a stuck action fails fast
+// with ACTION_TIMEOUT (carrying the standard next-step guidance)
+// while the outer deadline still bounds the whole RPC (settle +
+// snapshot included).
+//
+// Numbers are derived from the timeouts already in this file, not
+// copied from any other product's changelog:
+//   * ACTION_TIMEOUT_MS 30s — click/type dispatch: Playwright click
+//     or fill is 10s + resolveRef 10s + dialog wait; 30s clears a
+//     healthy dispatch with headroom. It deliberately covers the
+//     DISPATCH phase only, not settle+snapshot: a click whose
+//     snapshot walks many slow frames must not be cut for the
+//     snapshot's sake (see SNAPSHOT_TIMEOUT_MS).
+//   * SNAPSHOT_TIMEOUT_MS 30s — the whole takeSnapshot (all frames),
+//     replacing the old per-frame-only 15s bound (15s x 20 frames
+//     could still reach the 75s outer deadline).
+//   * SCREENSHOT_TIMEOUT_MS 30s — a pure-perception capture has no
+//     reason to wait out the 75s outer deadline.
+//   * KEY_PRESS_TIMEOUT_MS 5s — keyboard.press had NO timeout at all;
+//     a keystroke either lands at once or the renderer is wedged.
+//   * DIALOG_OP_TIMEOUT_MS / TAB_CLOSE_TIMEOUT_MS 10s — CDP sends and
+//     a page close are control operations, normally sub-second.
+//   * RESOLVE_TIMEOUT_MS 10s — the element-lookup evaluates
+//     (resolveRef) had no deadline of their own.
+//   * LAUNCH_TIMEOUT_MS 60s — chromium.launchPersistentContext cannot
+//     be cancelled, but the RPC must still answer before the 75s
+//     outer deadline; 60s leaves room for the error to travel. A
+//     healthy launch is seconds.
+//   * BATCH_TYPE_DEADLINE_MS 60s — total budget for a batch `type`
+//     (<=12 fields); on expiry the fields already filled are
+//     returned as a partial result instead of being lost to the 75s
+//     outer deadline.
+const ACTION_TIMEOUT_MS = envInt("BOOM_BROWSER_ACTION_TIMEOUT_MS", 30_000);
+const SNAPSHOT_TIMEOUT_MS = envInt("BOOM_BROWSER_SNAPSHOT_TIMEOUT_MS", 30_000);
+const SCREENSHOT_TIMEOUT_MS = envInt("BOOM_BROWSER_SCREENSHOT_TIMEOUT_MS", 30_000);
+const KEY_PRESS_TIMEOUT_MS = envInt("BOOM_BROWSER_KEY_PRESS_TIMEOUT_MS", 5_000);
+const DIALOG_OP_TIMEOUT_MS = envInt("BOOM_BROWSER_DIALOG_TIMEOUT_MS", 10_000);
+const TAB_CLOSE_TIMEOUT_MS = envInt("BOOM_BROWSER_TAB_CLOSE_TIMEOUT_MS", 10_000);
+const RESOLVE_TIMEOUT_MS = envInt("BOOM_BROWSER_RESOLVE_TIMEOUT_MS", 10_000);
+const LAUNCH_TIMEOUT_MS = envInt("BOOM_BROWSER_LAUNCH_TIMEOUT_MS", 60_000);
+const BATCH_TYPE_DEADLINE_MS = envInt("BOOM_BROWSER_BATCH_TYPE_TIMEOUT_MS", 60_000);
 // Deadline for the Page.startScreencast CDP send inside
 // attachScreencast (N2): same 3s scale as the SSRF guard's bounded
 // sends (SSRF_SEND_DEADLINE_MS). A send Chromium never answers
@@ -514,7 +564,18 @@ function withDeadline(promise, ms, label, dataCode) {
   let timer = null;
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
-      reject(new RpcError(-32000, dataCode, `${label} did not complete within ${ms}ms`));
+      // Q4: the message LEADS with its code word — core drops the
+      // JSON-RPC dataCode on the way to the model, so the code must
+      // be readable from the text itself (the file's own convention
+      // for actionError). An ACTION_TIMEOUT also carries the standard
+      // next-step guidance, so the model can "try something else"
+      // instead of retrying blind.
+      const guidance =
+        dataCode === "ACTION_TIMEOUT"
+          ? " — the page may still be loading; use browser_wait or take a fresh snapshot, then retry"
+          : "";
+      const rpcCode = dataCode === "ACTION_TIMEOUT" ? -32021 : -32000;
+      reject(new RpcError(rpcCode, dataCode, `${dataCode}: ${label} did not complete within ${ms}ms${guidance}`));
     }, ms);
     if (timer.unref) timer.unref();
   });
@@ -1502,8 +1563,21 @@ async function launchBotContext(botId) {
   let context;
   const launchStartedAt = TIMING ? performance.now() : 0;
   try {
-    context = await chromium.launchPersistentContext(userDataDir, opts);
+    // Q4 (A-GAP-7): launchPersistentContext had no deadline — a
+    // wedged Chromium launch only died at the 75s outer deadline.
+    // 60s bounds the launch itself; the launch is NOT cancelled
+    // (Playwright cannot cancel it), but the RPC answers on time
+    // and teardown reclaims whatever the launch left behind.
+    // A launch timeout is its own code, not CHROMIUM_NOT_FOUND:
+    // Chromium exists, it just did not start in time.
+    context = await withDeadline(
+      chromium.launchPersistentContext(userDataDir, opts),
+      LAUNCH_TIMEOUT_MS,
+      "Chromium launch",
+      "LAUNCH_TIMEOUT"
+    );
   } catch (e) {
+    if (e instanceof RpcError) throw e;
     throw new RpcError(
       -32001,
       "CHROMIUM_NOT_FOUND",
@@ -4207,7 +4281,7 @@ function fetchFingerprintMatchInPage({ fp, ref }) {
 
 const MAX_SNAPSHOT_FRAMES = 20;
 
-async function takeSnapshot(botId, page) {
+async function takeSnapshotInner(botId, page) {
   const snapStartedAt = TIMING ? performance.now() : 0;
   // A page blocked by a JS dialog cannot be evaluated — the honest
   // snapshot of it IS the dialog.
@@ -4310,6 +4384,33 @@ async function takeSnapshot(botId, page) {
   });
   if (url && /^https?:\/\//i.test(url)) noteLastUrl(botId, url);
   return snap;
+}
+
+// Q4: the per-frame 15s bound did not bound the WHOLE snapshot —
+// 15s x up to 20 frames could still reach the 75s outer deadline
+// for what the model experiences as "one look". The 30s snapshot
+// watchdog bounds the entire walk. Residual (same class as the
+// outer deadline): the losing inner walk is not cancelled, so if it
+// finishes late it can still overwrite the baseline/registry with a
+// stale snapshot — see the CALL_TIMEOUT note at withDeadline.
+async function takeSnapshot(botId, page) {
+  try {
+    return await withDeadline(
+      takeSnapshotInner(botId, page),
+      SNAPSHOT_TIMEOUT_MS,
+      "snapshot",
+      "ACTION_TIMEOUT"
+    );
+  } catch (e) {
+    if (e instanceof RpcError && e.dataCode === "ACTION_TIMEOUT") {
+      throw new RpcError(
+        -32021,
+        "ACTION_TIMEOUT",
+        `ACTION_TIMEOUT: taking the page snapshot timed out after ${SNAPSHOT_TIMEOUT_MS}ms — the page may still be loading; use browser_wait, then retry`
+      );
+    }
+    throw e;
+  }
 }
 
 // Structural page signature for the DOM-quiet settle: a cheap
@@ -4550,7 +4651,7 @@ function sameFingerprint(a, b) {
 // frame for a live element with the exact snapshot fingerprint.
 // Unique match -> act on it, flagged. Zero -> ELEMENT_GONE,
 // several -> ELEMENT_AMBIGUOUS: never a guess.
-async function resolveRef(botId, page, ref) {
+async function resolveRefInner(botId, page, ref) {
   if (typeof ref !== "string" || !/^e\d+$/.test(ref)) {
     throw invalidParams(`ref must be a snapshot ref like "e3", got ${JSON.stringify(ref)}`);
   }
@@ -4623,6 +4724,31 @@ async function resolveRef(botId, page, ref) {
     );
   }
   return { el, regrounded: true };
+}
+
+// Q4 (A-GAP-7): the lookup evaluates inside resolveRefInner had no
+// deadline of their own — a wedged renderer could hold them until
+// the 75s outer deadline. The 10s lookup watchdog bounds the whole
+// resolution (fast path + re-grounding); a slow page that genuinely
+// needs longer fails here with ACTION_TIMEOUT instead of hanging.
+async function resolveRef(botId, page, ref) {
+  try {
+    return await withDeadline(
+      resolveRefInner(botId, page, ref),
+      RESOLVE_TIMEOUT_MS,
+      `resolveRef(${ref})`,
+      "ACTION_TIMEOUT"
+    );
+  } catch (e) {
+    if (e instanceof RpcError && e.dataCode === "ACTION_TIMEOUT") {
+      throw new RpcError(
+        -32021,
+        "ACTION_TIMEOUT",
+        `ACTION_TIMEOUT: looking up ref "${ref}" timed out after ${RESOLVE_TIMEOUT_MS}ms — the page may still be loading; take a fresh browser_snapshot, then retry`
+      );
+    }
+    throw e;
+  }
 }
 
 // Fill ONE resolved element with `text` — the shared core of single
@@ -4794,7 +4920,15 @@ const handlers = {
     assertNoPendingDialog(botId);
     const b = await botPageForRead(botId);
     const fullPage = !params || params.full_page !== false;
-    const buf = await b.page.screenshot({ type: "png", fullPage });
+    // Q4 (A-GAP-7): page.screenshot() had no deadline of its own —
+    // a very large full-page capture on a wedged renderer waited
+    // out the 75s outer deadline. 30s bounds the capture itself.
+    const buf = await withDeadline(
+      b.page.screenshot({ type: "png", fullPage }),
+      SCREENSHOT_TIMEOUT_MS,
+      "screenshot",
+      "ACTION_TIMEOUT"
+    );
     // Same mid-flight takeover re-check as snapshot: a capture
     // that started before the user took control must not deliver
     // page content after it.
@@ -4833,7 +4967,17 @@ const handlers = {
     })();
     let outcome;
     try {
-      outcome = await awaitActionOrDialog(botId, action);
+      // Q4 (A-GAP-1): awaitActionOrDialog used to poll forever when
+      // the action promise never settled and no dialog arrived — the
+      // only cut was the 75s outer deadline. The 30s dispatch
+      // watchdog bounds the click itself (dispatch + dialog wait);
+      // settle + snapshot run after it under their own deadlines.
+      outcome = await withDeadline(
+        awaitActionOrDialog(botId, action),
+        ACTION_TIMEOUT_MS,
+        "click action",
+        "ACTION_TIMEOUT"
+      );
     } catch (e) {
       throw actionError("click", e);
     }
@@ -4887,7 +5031,22 @@ const handlers = {
       const before = snapBaseline.get(botId) || null;
       const results = [];
       const batchStartUrl = b.page.url();
+      const batchStartedAt = Date.now();
+      let batchDeadlineHit = false;
       for (let fi = 0; fi < fields.length; fi++) {
+        // Q4 (A-GAP-8): total batch deadline. A 12-field batch at
+        // 10s per field could otherwise run past the 75s outer
+        // deadline and lose every field already filled. On expiry
+        // the remaining fields are skipped and the filled ones are
+        // returned as a partial result below — never lost.
+        if (Date.now() - batchStartedAt > BATCH_TYPE_DEADLINE_MS) {
+          batchDeadlineHit = true;
+          results.push({
+            skipped: fields.slice(fi).map((x) => x && x.ref),
+            note: `batch stopped: the ${Math.round(BATCH_TYPE_DEADLINE_MS / 1000)}s batch deadline was reached; the fields above were filled — take a fresh snapshot before filling the rest`,
+          });
+          break;
+        }
         const f = fields[fi];
         const ref = f && typeof f.ref === "string" ? f.ref : null;
         const text = f && typeof f.text === "string" ? f.text : null;
@@ -4927,17 +5086,62 @@ const handlers = {
           break;
         }
       }
-      if (submit) {
-        const outcome = await awaitActionOrDialog(botId, b.page.keyboard.press("Enter"));
-        if (outcome.dialog) {
+      if (submit && !batchDeadlineHit) {
+        // Q4: the Enter keystroke had no timeout of its own (5s
+        // watchdog), and the dialog wait is bounded by the 30s
+        // dispatch watchdog like click's. A submit that fails (e.g.
+        // keystroke watchdog) must NOT lose the fields already
+        // filled: return them with the snapshot and the submit
+        // error instead of throwing the batch away (A-GAP-8).
+        try {
+          const press = withDeadline(
+            b.page.keyboard.press("Enter"),
+            KEY_PRESS_TIMEOUT_MS,
+            "keystroke Enter",
+            "ACTION_TIMEOUT"
+          );
+          const outcome = await withDeadline(
+            awaitActionOrDialog(botId, press),
+            ACTION_TIMEOUT_MS,
+            "type submit action",
+            "ACTION_TIMEOUT"
+          );
+          if (outcome.dialog) {
+            b.usedAt = Date.now();
+            const stub = dialogStubSnapshot(botId, b.page);
+            stub.fields = results;
+            return stub;
+          }
+          await settle(botId, b.page);
+        } catch (e) {
           b.usedAt = Date.now();
-          const stub = dialogStubSnapshot(botId, b.page);
-          stub.fields = results;
-          return stub;
+          const snap = await takeSnapshot(botId, b.page);
+          snap.fields = results;
+          snap.submit_error = String((e && e.message) || e).slice(0, 300);
+          const submitChange = computeChange(before, snap);
+          if (submitChange) snap.change = submitChange;
+          scheduleSave(botId);
+          return snap;
         }
-        await settle(botId, b.page);
       }
       b.usedAt = Date.now();
+      if (batchDeadlineHit) {
+        // No snapshot here: the batch already spent its budget and
+        // a snapshot could push the call past the 75s outer
+        // deadline, losing the partial result too.
+        return {
+          bot_id: botId,
+          url: b.page.url(),
+          partial: true,
+          fields: results,
+          note:
+            `batch stopped at the ${Math.round(BATCH_TYPE_DEADLINE_MS / 1000)}s batch deadline; ` +
+            "the listed fields were filled, the skipped ones were not" +
+            (submit
+              ? " — submit was skipped too; send it in a separate browser_type call after a fresh snapshot"
+              : ""),
+        };
+      }
       const snap = await takeSnapshot(botId, b.page);
       snap.fields = results;
       const change = computeChange(before, snap);
@@ -4962,12 +5166,36 @@ const handlers = {
       throw actionError("type", e);
     }
     if (submit) {
-      const outcome = await awaitActionOrDialog(botId, b.page.keyboard.press("Enter"));
-      if (outcome.dialog) {
+      // Q4: same two watchdogs as the batch submit above. A submit
+      // that fails must not hide the fill that already succeeded:
+      // return the snapshot with the submit error attached.
+      try {
+        const press = withDeadline(
+          b.page.keyboard.press("Enter"),
+          KEY_PRESS_TIMEOUT_MS,
+          "keystroke Enter",
+          "ACTION_TIMEOUT"
+        );
+        const outcome = await withDeadline(
+          awaitActionOrDialog(botId, press),
+          ACTION_TIMEOUT_MS,
+          "type submit action",
+          "ACTION_TIMEOUT"
+        );
+        if (outcome.dialog) {
+          b.usedAt = Date.now();
+          return dialogStubSnapshot(botId, b.page);
+        }
+        await settle(botId, b.page);
+      } catch (e) {
         b.usedAt = Date.now();
-        return dialogStubSnapshot(botId, b.page);
+        const snap = await takeSnapshot(botId, b.page);
+        snap.submit_error = String((e && e.message) || e).slice(0, 300);
+        const submitChange = computeChange(before, snap);
+        if (submitChange) snap.change = submitChange;
+        scheduleSave(botId);
+        return snap;
       }
-      await settle(botId, b.page);
     }
     b.usedAt = Date.now();
     const snap = await takeSnapshot(botId, b.page);
@@ -5190,9 +5418,20 @@ const handlers = {
     const text = params && typeof params.text === "string" ? params.text : undefined;
     pendingDialogs.delete(botId);
     try {
-      if (accept) await pend.dialog.accept(text);
-      else await pend.dialog.dismiss();
+      // Q4 (A-GAP-7): accept/dismiss are CDP sends with no deadline
+      // of their own. 10s bounds them; on timeout the dialog is
+      // re-registered as still pending (the page really is still
+      // blocked on it), so the model can retry the resolve instead
+      // of the dialog being orphaned.
+      if (accept) {
+        await withDeadline(pend.dialog.accept(text), DIALOG_OP_TIMEOUT_MS, "dialog accept", "OP_TIMEOUT");
+      } else {
+        await withDeadline(pend.dialog.dismiss(), DIALOG_OP_TIMEOUT_MS, "dialog dismiss", "OP_TIMEOUT");
+      }
     } catch (e) {
+      if (e instanceof RpcError && e.dataCode === "OP_TIMEOUT") {
+        pendingDialogs.set(botId, pend);
+      }
       throw internal(`dialog handling failed: ${String(e).slice(0, 300)}`);
     }
     const b = await botPageForRead(botId);
@@ -5232,7 +5471,10 @@ const handlers = {
     else pageStack.set(botId, stack);
     b.page = back;
     try {
-      await current.close();
+      // Q4 (A-GAP-7): current.close() had no deadline of its own.
+      // 10s bounds it; a failure stays swallowed as before (the
+      // bot has already switched back to the previous page).
+      await withDeadline(current.close(), TAB_CLOSE_TIMEOUT_MS, "tab close", "OP_TIMEOUT");
     } catch {}
     bumpPerceptionGen(botId);
     await settle(botId, b.page);
@@ -5310,13 +5552,19 @@ const handlers = {
     while (Date.now() - started <= timeoutMs) {
       if (pendingDialogs.has(botId)) break;
       if (text) {
-        found = await b.page
-          .evaluate((t) => ((document.body && document.body.innerText) || "").includes(t), text)
-          .catch(() => false);
+        // Q4 (audit §4, wait row): one hung poll evaluate used to
+        // eat the whole wait timeout. Each poll is bounded at 5s;
+        // a hung poll just counts as "not found this round".
+        found = await withDeadline(
+          b.page.evaluate((t) => ((document.body && document.body.innerText) || "").includes(t), text),
+          5_000,
+          "wait poll evaluate",
+          "OP_TIMEOUT"
+        ).catch(() => false);
       } else {
         try {
           const { el } = await resolveRef(botId, b.page, ref);
-          found = await el.isVisible().catch(() => false);
+          found = await withDeadline(el.isVisible(), 5_000, "wait visibility check", "OP_TIMEOUT").catch(() => false);
         } catch {
           found = false;
         }
