@@ -2114,14 +2114,24 @@ pub async fn get_bot_subagent_jobs(Path(bot_id): Path<String>) -> Json<Value> {
 /// `GET /api/bots/{id}/crons` → the bot's scheduled routines from
 /// `$BOOM_HOME/crons.json` (see `tools::cron`), for the desktop
 /// Routines panel.
-pub async fn get_bot_crons(Path(bot_id): Path<String>) -> Json<Value> {
+pub async fn get_bot_crons(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    // Consistent with the create route (which 404s on an unknown
+    // bot via the store): listing the routines of a bot that does
+    // not exist is a 404, not an empty list — an empty list reads
+    // as "this bot has no routines", which hides stale ids.
+    if state.storage.get_bot(&bot_id).is_none() {
+        return Err(ApiError::not_found(format!("bot not found: '{bot_id}'")));
+    }
     let jobs = crate::tools::cron::list_jobs_at(
         &crate::server::state::boom_home_dir(),
         Some(&bot_id),
     );
     // Views, never raw jobs: webhook secret hashes stay in the file.
     let views: Vec<Value> = jobs.iter().map(crate::tools::cron::job_view).collect();
-    Json(json!({ "bot_id": bot_id, "crons": views }))
+    Ok(Json(json!({ "bot_id": bot_id, "crons": views })))
 }
 
 /// `POST /api/bots/{id}/crons` `{name?, prompt, schedule}` → create a
