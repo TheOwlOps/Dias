@@ -442,6 +442,7 @@ fn normalize_entry(
         url,
         headers,
         disabled_tools,
+        vendored: None,
     })
 }
 

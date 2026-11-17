@@ -247,6 +247,14 @@ pub struct McpServerConfig {
     /// [`canonical_config_value`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tools: Vec<String>,
+    /// Name of a vendored server (see [`crate::vendored`]) whose code
+    /// ships inside Boom under `thirdparty/<name>` and is provisioned
+    /// into `$BOOM_HOME/thirdparty/<name>` at connect time. The
+    /// approval hash covers the vendored tree (see
+    /// [`canonical_config_value`]), so a changed fork pauses the
+    /// server for re-approval like a config change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendored: Option<String>,
 }
 
 impl McpServerConfig {
@@ -721,10 +729,13 @@ struct LastSeen {
 
 /// Canonical config JSON for hashing/diffing: every field of
 /// [`McpServerConfig`] that decides WHAT the server is and runs —
-/// command, args, env, disabled, transport, url, headers — with
-/// `env` / `headers` as key-sorted objects (BTreeMap). Built
+/// command, args, env, disabled, transport, url, headers, and for
+/// vendored servers the vendored tree hash as `"<name>@<hash>"` —
+/// with `env` / `headers` as key-sorted objects (BTreeMap). Built
 /// through a struct so serialization order never depends on map
-/// iteration order.
+/// iteration order. The `vendored` key is omitted entirely for
+/// non-vendored configs, so their canonical JSON (and approval
+/// hash) is byte-identical to before vendored servers existed.
 ///
 /// `disabled_tools` is deliberately EXCLUDED. The approval hash
 /// exists to catch the SERVER (or whoever rewrote its config)
@@ -746,6 +757,8 @@ fn canonical_config_value(cfg: &McpServerConfig) -> Value {
         transport: Option<&'a str>,
         url: &'a str,
         headers: BTreeMap<&'a str, &'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        vendored: Option<String>,
     }
     let canon = Canon {
         command: &cfg.command,
@@ -759,6 +772,12 @@ fn canonical_config_value(cfg: &McpServerConfig) -> Value {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect(),
+        vendored: cfg.vendored.as_ref().map(|n| {
+            format!(
+                "{n}@{}",
+                crate::vendored::tree_hash(n).unwrap_or_else(|| "unknown".to_string())
+            )
+        }),
     };
     serde_json::to_value(&canon).unwrap_or(Value::Null)
 }
@@ -863,7 +882,7 @@ fn diff_config(approved: &Value, current: &Value) -> Vec<ConfigChange> {
     // so neither side of a current diff carries it. Legacy
     // baselines are stripped of it at load (see
     // `migrate_legacy_approvals`).
-    for field in ["command", "args", "url", "transport", "disabled"] {
+    for field in ["command", "args", "url", "transport", "disabled", "vendored"] {
         let from = approved.get(field);
         let to = current.get(field);
         if from != to {
@@ -2564,12 +2583,25 @@ async fn connect_sse(cfg: &McpServerConfig) -> Result<SseServer, McpError> {
 /// SSE transport predates the modern era entirely (the modern
 /// spec removed it), so it ignores the era hint by construction.
 async fn connect_any(cfg: &McpServerConfig, era_hint: EraHint) -> Result<ServerConnection, McpError> {
-    if cfg.is_sse() {
-        connect_sse(cfg).await.map(ServerConnection::Sse)
-    } else if cfg.is_http() {
-        connect_http_with_hint(cfg, era_hint).await.map(ServerConnection::Http)
+    // Vendored servers are provisioned first and spawned from
+    // their provisioned tree (the prepared config carries the
+    // absolute entry path); every other config dispatches exactly
+    // as stored. This single hook covers manager connects,
+    // `validate_config` and the health route, which all funnel
+    // through here.
+    let prepared;
+    let effective: &McpServerConfig = if cfg.vendored.is_some() {
+        prepared = crate::vendored::prepare_config(cfg).await?;
+        &prepared
     } else {
-        spawn_server_with_hint(cfg, era_hint)
+        cfg
+    };
+    if effective.is_sse() {
+        connect_sse(effective).await.map(ServerConnection::Sse)
+    } else if effective.is_http() {
+        connect_http_with_hint(effective, era_hint).await.map(ServerConnection::Http)
+    } else {
+        spawn_server_with_hint(effective, era_hint)
             .await
             .map(ServerConnection::Stdio)
             .map_err(hint_stdio_first_run)
@@ -3592,6 +3624,12 @@ impl McpManager {
         if let Some(old) = removed {
             if !old.url.is_empty() {
                 let _ = self.oauth.remove(&old.url);
+            }
+            // A removed vendored server's provisioned tree goes
+            // with it — it is Boom-managed code + installed deps,
+            // not user data, and a re-add re-provisions cleanly.
+            if let Some(vendored_name) = &old.vendored {
+                crate::vendored::remove_provisioned(vendored_name);
             }
         }
         self.auth_state.write().await.remove(name);
@@ -7296,6 +7334,96 @@ for line in sys.stdin:
                 "changing {field} must still change the approval config hash"
             );
         }
+    }
+
+    /// Vendored guard (a): a NON-vendored config's canonical JSON
+    /// must stay byte-identical to the pre-vendored shape — no
+    /// `"vendored"` key at all — so every existing approval
+    /// baseline keeps matching after this feature lands.
+    #[test]
+    fn canonical_non_vendored_has_no_vendored_key() {
+        let cfg = McpServerConfig {
+            command: "node".to_string(),
+            args: vec!["srv.js".to_string()],
+            ..Default::default()
+        };
+        let canon = canonical_config_value(&cfg);
+        assert!(
+            canon.get("vendored").is_none(),
+            "non-vendored canonical must not carry a vendored key: {canon}"
+        );
+        // Byte-identity with the pre-change canonical shape: a
+        // manually built value carrying exactly the old fields
+        // must equal the produced canonical AND hash the same.
+        let manual = json!({
+            "command": "node",
+            "args": ["srv.js"],
+            "env": {},
+            "disabled": false,
+            "transport": null,
+            "url": "",
+            "headers": {},
+        });
+        assert_eq!(canon, manual);
+        let h1 = config_hash("s", &canon);
+        assert_eq!(h1, config_hash("s", &manual));
+        // Hash stability across repeated calls.
+        assert_eq!(h1, config_hash("s", &canonical_config_value(&cfg)));
+    }
+
+    /// Vendored guard (b): a vendored config's canonical carries
+    /// `"<name>@<tree-hash>"` and its approval hash differs from
+    /// the same config without `vendored` — a changed fork (new
+    /// tree hash) therefore pauses for re-approval.
+    #[test]
+    fn canonical_vendored_carries_tree_hash_and_changes_hash() {
+        let tree = crate::vendored::tree_hash("infisical").expect("infisical tree hash");
+        let cfg = McpServerConfig {
+            command: "node".to_string(),
+            args: vec!["dist/index.js".to_string()],
+            vendored: Some("infisical".to_string()),
+            ..Default::default()
+        };
+        let canon = canonical_config_value(&cfg);
+        let rendered = canon
+            .get("vendored")
+            .and_then(Value::as_str)
+            .expect("vendored canonical must carry the vendored key");
+        assert_eq!(rendered, format!("infisical@{tree}"));
+        let hex = rendered.strip_prefix("infisical@").unwrap();
+        assert_eq!(hex.len(), 64);
+        assert!(hex.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        let mut plain = cfg.clone();
+        plain.vendored = None;
+        assert_ne!(
+            config_hash("infisical", &canon),
+            config_hash("infisical", &canonical_config_value(&plain)),
+            "vendored binding must change the approval config hash"
+        );
+    }
+
+    /// Vendored guard (c): two canonical values differing ONLY in
+    /// `vendored` diff as exactly one change, on the `vendored`
+    /// field — the approval card names the fork change, nothing
+    /// else.
+    #[test]
+    fn diff_config_reports_vendored_as_single_change() {
+        let tree = crate::vendored::tree_hash("infisical").expect("infisical tree hash");
+        let plain = McpServerConfig {
+            command: "node".to_string(),
+            args: vec!["dist/index.js".to_string()],
+            ..Default::default()
+        };
+        let mut vendored = plain.clone();
+        vendored.vendored = Some("infisical".to_string());
+        let diff = diff_config(
+            &canonical_config_value(&plain),
+            &canonical_config_value(&vendored),
+        );
+        assert_eq!(diff.len(), 1, "expected exactly one change: {diff:?}");
+        assert_eq!(diff[0].field, "vendored");
+        assert_eq!(diff[0].from, "");
+        assert_eq!(diff[0].to, format!("infisical@{tree}"));
     }
 
     /// C1 regression, end to end (the Hunter-C rig scenario at the

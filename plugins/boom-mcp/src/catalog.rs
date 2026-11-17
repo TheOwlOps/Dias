@@ -40,7 +40,7 @@ pub struct RequiredSecret {
 /// shape for its kind, with an exact pin or an https URL.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct InstallHint {
-    /// `"npm"` | `"pypi"` | `"remote"`.
+    /// `"npm"` | `"pypi"` | `"remote"` | `"vendored"`.
     pub kind: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub package: String,
@@ -110,7 +110,9 @@ impl CatalogEntry {
     /// Returns `None` when there is no hint, or the hint is invalid:
     /// npm/pypi hints need a package and an EXACT version (rejecting
     /// `latest`, empty, and any range operators / spaces); remote
-    /// hints need an https URL.
+    /// hints need an https URL; vendored hints need a package that
+    /// names a server Boom actually vendors (see
+    /// [`crate::vendored`]) and an exact version.
     pub fn derived_config(&self) -> Option<McpServerConfig> {
         let hint = self.install.as_ref()?;
         match hint.kind.as_str() {
@@ -141,6 +143,21 @@ impl CatalogEntry {
                 Some(McpServerConfig {
                     transport: Some("http".to_string()),
                     url: hint.url.clone(),
+                    ..Default::default()
+                })
+            }
+            "vendored" => {
+                if hint.package.is_empty()
+                    || !is_exact_version(&hint.version)
+                    || !crate::vendored::is_vendored(&hint.package)
+                {
+                    return None;
+                }
+                let entry = crate::vendored::entry_rel(&hint.package)?;
+                Some(McpServerConfig {
+                    command: "node".to_string(),
+                    args: vec![entry.to_string()],
+                    vendored: Some(hint.package.clone()),
                     ..Default::default()
                 })
             }
@@ -534,6 +551,10 @@ mod tests {
                             assert!(e.version.is_empty(), "remote entry {} must leave version empty", e.id);
                             assert_eq!(cfg.url, h.url);
                             assert_eq!(cfg.transport.as_deref(), Some("http"));
+                        }
+                        "vendored" => {
+                            assert_eq!(cfg.vendored.as_deref(), Some(h.package.as_str()), "entry {} vendored config must name its package", e.id);
+                            assert_eq!(cfg.command, "node", "entry {} vendored config must run via node", e.id);
                         }
                         other => panic!("entry {} unknown hint kind {other}", e.id),
                     }

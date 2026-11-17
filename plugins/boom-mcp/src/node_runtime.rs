@@ -68,7 +68,7 @@ pub fn node_exe_path() -> Option<PathBuf> {
 
 /// The bundled `npx`/`npm` CLIs are JS files run through the bundled node
 /// (avoids `.cmd`/`shell-script` launcher quirks across platforms).
-fn bundled_cli_js(name: &str) -> Option<PathBuf> {
+pub(crate) fn bundled_cli_js(name: &str) -> Option<PathBuf> {
     let dir = node_install_dir();
     let js = if cfg!(windows) {
         dir.join("node_modules")
