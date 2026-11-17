@@ -1258,3 +1258,143 @@ async fn pump_redrive_defers_paused_routine_and_fires_after_resume() {
     assert!(done.is_some(), "resumed routine fires via the pump");
     assert_eq!(turns.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn pump_redrive_defers_accept_mode_off_and_fires_when_mode_returns() {
+    use crate::tools::cron as cron_tools;
+    let home = PumpTempHome::set().await;
+    let turns = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tickets = std::sync::Arc::new(TicketStore::in_memory());
+    let state = pump_test_state(
+        std::sync::Arc::new(CountingHarness {
+            turns: turns.clone(),
+        }),
+        tickets.clone(),
+    );
+    let bot = state
+        .storage
+        .create_bot(crate::server::state::NewBot {
+            name: "ModeBot".to_string(),
+            description: String::new(),
+            system_prompt: "You are ModeBot.".to_string(),
+            avatar_emoji: "🤖".to_string(),
+            avatar_variant: None,
+            avatar_color: None,
+            allowed_tools: None,
+            denied_tools: None,
+            channel_bindings: None,
+            skill_names: Vec::new(),
+            provider_id: None,
+            model: None,
+            template_key: None,
+        })
+        .expect("create bot");
+    // An externally-triggered routine whose owner has meanwhile
+    // set the accept mode to Off. The job itself is enabled and
+    // unpaused — only the mode stands between the ticket and a
+    // fire.
+    let job = cron_tools::CronJob {
+        id: "job_pump_mode".to_string(),
+        bot_id: bot.id.clone(),
+        name: None,
+        prompt: "do the triggered thing".to_string(),
+        schedule: None,
+        trigger: Some(cron_tools::CronTrigger::ChannelMessage {
+            channel: "telegram".to_string(),
+            chat_id: None,
+            sender: None,
+            keyword: None,
+            allow_bot_messages: false,
+        }),
+        accept_mode: cron_tools::AcceptMode::Off,
+        enabled: true,
+        paused: false,
+        created_at: 1_700_000_000,
+        last_run_at: None,
+        next_run_at: 0,
+        deliver_to: None,
+        consecutive_failures: 0,
+        disabled_reason: None,
+        history: Vec::new(),
+    };
+    let write_job = |j: &cron_tools::CronJob| {
+        std::fs::write(
+            home.dir.path().join("crons.json"),
+            serde_json::to_string(&serde_json::json!({ "jobs": [j] })).unwrap(),
+        )
+        .expect("seed crons.json");
+    };
+    write_job(&job);
+    // A ticket admitted while the mode was still Auto, failed
+    // once, and now due for its pump retry.
+    let intake = tickets.intake(NewTicket::routine_channel(
+        &bot.id,
+        &job.id,
+        "telegram",
+        "msg-1",
+        "channel_message:telegram".to_string(),
+        job.prompt.clone(),
+    ));
+    let ticket = intake.ticket;
+    assert!(tickets.claim_one(&ticket.id, 100).is_some());
+    let failed = tickets
+        .fail_attempt_at(&ticket.id, "boom", "turn_failed_exhausted", 100)
+        .expect("fail attempt");
+    assert_eq!(failed.state, TicketState::Failed);
+    let _ = tickets.update_at(&ticket.id, 101, |t| {
+        t.next_attempt_at = Some(1);
+    });
+
+    pump_once(&state).await;
+    // Bounded settle windows, wider than the paused test's: the
+    // re-drive runs on a spawned task and this suite shares a
+    // small cell with thousands of tests — the window only waits
+    // for scheduling, the assertions below are unchanged.
+    let mut settled = None;
+    for _ in 0..100 {
+        let t = tickets.get(&ticket.id).expect("ticket stored");
+        if t.state == TicketState::Failed
+            && t.next_attempt_at.is_some_and(|at| at > 10_000)
+        {
+            settled = Some(t);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let settled = settled.expect("pump settled the ticket one way or another");
+    assert_eq!(
+        turns.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "accept mode Off must not be fired by the pump"
+    );
+    assert_eq!(settled.state, TicketState::Failed, "deferred, not dropped or done");
+    assert_eq!(settled.attempts, 1, "the deferral refunds the pump's claim");
+    assert!(
+        settled
+            .history
+            .iter()
+            .any(|h| h.note.contains("deferred_accept_mode_off")),
+        "the deferral reason is recorded on the ticket: {:?}",
+        settled.history
+    );
+
+    // Mode back to Auto + ticket due again: the pump fires it.
+    let mut restored = job.clone();
+    restored.accept_mode = cron_tools::AcceptMode::Auto;
+    write_job(&restored);
+    let _ = tickets.update(&ticket.id, |t| {
+        t.next_attempt_at = Some(1);
+    });
+    pump_once(&state).await;
+    let mut done = None;
+    for _ in 0..100 {
+        let t = tickets.get(&ticket.id).expect("ticket stored");
+        if t.state == TicketState::Done {
+            done = Some(t);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(done.is_some(), "mode restored to auto: the pump fires the ticket");
+    assert_eq!(turns.load(std::sync::atomic::Ordering::SeqCst), 1);
+}

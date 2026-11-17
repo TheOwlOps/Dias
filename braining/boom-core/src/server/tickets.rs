@@ -1516,6 +1516,37 @@ async fn redrive(state: &super::state::AppState, ticket: Ticket) {
                 });
                 return;
             }
+            // Accept-mode re-check: admission ran when the ticket
+            // was intaked, but the mode is the owner's STANDING
+            // instruction for externally-triggered work — if it has
+            // since been set to Off, an automatic re-drive must
+            // not fire the ticket either (the same reasoning as
+            // the pause gate above: the pump is an automatic
+            // path). Deferred with the same mechanics — no fire,
+            // no attempt burned, due again in 5 minutes — so
+            // switching the mode back lets a later pass pick the
+            // work up, and the ticket's history note records
+            // truthfully why it did not fire. Scheduled fires and
+            // owner test-runs carry no admission and are not gated
+            // here; delivery-only retries returned above, before
+            // this gate, exactly like the pause gate.
+            if matches!(
+                ticket.kind,
+                TicketKind::RoutineChannel
+                    | TicketKind::RoutineWebhook
+                    | TicketKind::RoutineEmail
+                    | TicketKind::RoutineWebChange
+            ) && job.accept_mode == crate::tools::cron::AcceptMode::Off
+            {
+                let now = now_epoch();
+                let _ = state.tickets.update(&ticket.id, |t| {
+                    t.state = TicketState::Failed;
+                    t.attempts = t.attempts.saturating_sub(1);
+                    t.next_attempt_at = Some(now + 300);
+                    t.note(now, "deferred_accept_mode_off", None);
+                });
+                return;
+            }
             let _ = state.tickets.transition(
                 &ticket.id,
                 &[TicketState::Claimed],
