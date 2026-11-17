@@ -245,11 +245,19 @@ describe("BotPanel shell — drawer + resize (Wave 3)", () => {
     mockMatchMedia(true);
     const onClose = vi.fn();
     await render(<BotPanel bot={BOT} onClose={onClose} onBotUpdated={() => {}} />);
+    // Close plays the exit motion first (house pattern): onClose
+    // lands after the 200ms modal-exit token, not synchronously.
+    const settleExit = () =>
+      act(async () => {
+        await new Promise((r) => setTimeout(r, 250));
+      });
     await click(container.querySelector(".botpanel-backdrop") as HTMLElement);
+    await settleExit();
     expect(onClose).toHaveBeenCalledTimes(1);
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });
+    await settleExit();
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 

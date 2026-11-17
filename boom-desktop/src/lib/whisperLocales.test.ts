@@ -38,7 +38,7 @@ describe("whisper locale guard", () => {
     }
   });
 
-  it("flattened key sets are identical across all 8 locale files (1877 keys)", () => {
+  it("flattened key sets are identical across all 8 locale files (1878 keys)", () => {
     const sets = LOCALES.map((loc) => flatten(load(loc)));
     // 1488 at the Wave 1 mark; +28 in the 2026-11-05 regression pass (3 app.*
     // aria labels, 15 approvals.ticket*, 10 botPanel.admission.reason.*);
@@ -139,7 +139,10 @@ describe("whisper locale guard", () => {
     // +2 in the MCP catalog-card wave (mcp.catalog.community /
     // needs — the Community chip and required-secrets line).
     // Count re-anchored by measurement at 1877.
-    expect(sets[0].length).toBe(1877);
+    // +1 in the UI identity-colour wave (botPanel.usage.live —
+    // the usage section's working indicator label).
+    // Count re-anchored by measurement at 1878.
+    expect(sets[0].length).toBe(1878);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }
