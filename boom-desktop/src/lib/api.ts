@@ -1301,6 +1301,13 @@ function parseMcpServerStatus(v: unknown): McpServerStatus {
     // implicitly approved, so default to "approved", never to a state
     // that would nag the user over nothing.
     approval_state: typeof v.approval_state === 'string' ? v.approval_state : 'approved',
+    catalog_id: typeof v.catalog_id === 'string' ? v.catalog_id : null,
+    publisher: typeof v.publisher === 'string' ? v.publisher : null,
+    license: typeof v.license === 'string' ? v.license : null,
+    verified: v.verified === true,
+    installed_version: typeof v.installed_version === 'string' ? v.installed_version : null,
+    catalog_version: typeof v.catalog_version === 'string' ? v.catalog_version : null,
+    update_available: v.update_available === true,
     // OAuth: absent unless the server is a hosted remote in the
     // OAuth flow; older backends omit it entirely.
     ...(isRecord(v.auth) && typeof v.auth.state === 'string'
@@ -1731,24 +1738,37 @@ export interface McpValidation {
   error?: string;
 }
 
+function parseMcpValidation(v: unknown, route: string): McpValidation {
+  if (!isRecord(v)) throw new Error(`malformed response: ${route}`);
+  return {
+    ok: v.ok === true,
+    transport: typeof v.transport === 'string' ? v.transport : '',
+    ...(typeof v.era === 'string' ? { era: v.era } : {}),
+    tools: isStringArray(v.tools) ? v.tools : [],
+    tool_count: typeof v.tool_count === 'number' ? v.tool_count : 0,
+    warnings: isStringArray(v.warnings) ? v.warnings : [],
+    ...(typeof v.error === 'string' ? { error: v.error } : {}),
+  };
+}
+
 /**
  * Live-validate one server config BEFORE install (real connect +
  * initialize + tools/list + schema sanity server-side; installs
  * nothing, writes no approval baseline): POST /api/mcp/validate.
  */
 export function validateMcpServer(name: string, config: McpServerConfig): Promise<McpValidation> {
-  return sendJson('POST', '/api/mcp/validate', (v) => {
-    if (!isRecord(v)) throw new Error('malformed response: /api/mcp/validate');
-    return {
-      ok: v.ok === true,
-      transport: typeof v.transport === 'string' ? v.transport : '',
-      ...(typeof v.era === 'string' ? { era: v.era } : {}),
-      tools: isStringArray(v.tools) ? v.tools : [],
-      tool_count: typeof v.tool_count === 'number' ? v.tool_count : 0,
-      warnings: isStringArray(v.warnings) ? v.warnings : [],
-      ...(typeof v.error === 'string' ? { error: v.error } : {}),
-    };
-  }, { name, config: serializeMcpServerConfig(config) });
+  return sendJson('POST', '/api/mcp/validate', (v) => parseMcpValidation(v, '/api/mcp/validate'),
+    { name, config: serializeMcpServerConfig(config) });
+}
+
+/**
+ * Health-check one INSTALLED server (live connect + tools/list
+ * against its stored config): POST /api/mcp/servers/{name}/health.
+ * Returns the same shape as validateMcpServer.
+ */
+export function testMcpServerInstalled(name: string): Promise<McpValidation> {
+  return sendJson('POST', `/api/mcp/servers/${encodeURIComponent(name)}/health`,
+    (v) => parseMcpValidation(v, '/api/mcp/servers/:name/health'));
 }
 
 /* ---------------- Skill marketplace (BoomMarketplace skills.json) ------ */

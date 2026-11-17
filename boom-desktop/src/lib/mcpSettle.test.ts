@@ -38,6 +38,8 @@ const BASE: McpServerStatus = {
   tools_dirty: false,
   recent_log: [],
   approval_state: "unapproved",
+  verified: false,
+  update_available: false,
 };
 
 const row = (overrides: Partial<McpServerStatus>): McpServerStatus => ({

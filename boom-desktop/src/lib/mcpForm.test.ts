@@ -96,6 +96,8 @@ function status(overrides: Partial<McpServerStatus>): McpServerStatus {
     disabled: false,
     running: false,
     approval_state: "approved",
+    verified: false,
+    update_available: false,
     transport: "stdio",
     url: "",
     header_keys: [],

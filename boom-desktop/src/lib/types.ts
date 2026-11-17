@@ -311,6 +311,20 @@ export interface McpServerStatus {
    * "pending_changes" until the user reviews and approves the diff.
    */
   approval_state: string;
+  /** Catalog entry this server was installed from; null/absent for manual installs. */
+  catalog_id?: string | null;
+  /** Publisher of the catalog entry, when installed from the catalog. */
+  publisher?: string | null;
+  /** License of the catalog entry, when installed from the catalog. */
+  license?: string | null;
+  /** Whether the catalog publisher is verified. */
+  verified: boolean;
+  /** Version recorded at install time, when installed from the catalog. */
+  installed_version?: string | null;
+  /** Current catalog version for this server, when known. */
+  catalog_version?: string | null;
+  /** Whether the catalog offers a newer version than the installed one. */
+  update_available: boolean;
   /**
    * OAuth connection state for hosted remote servers. Absent for
    * every server OAuth does not apply to (stdio, or a remote with

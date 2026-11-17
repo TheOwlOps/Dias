@@ -39,6 +39,8 @@ const STATUS: McpServerStatus = {
   tools_dirty: false,
   recent_log: [],
   approval_state: "approved",
+  verified: false,
+  update_available: false,
 };
 
 const TOOLS: McpServerTool[] = [
@@ -162,6 +164,8 @@ describe("configFromStatus — C5: a stdio server's url survives a toggle save",
       tools_dirty: false,
       recent_log: [],
       approval_state: "approved",
+      verified: false,
+      update_available: false,
     };
     const cfg = configFromStatus(status, []);
     expect(cfg.url).toBe("https://example.com/mcp");

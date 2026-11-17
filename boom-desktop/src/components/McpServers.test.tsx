@@ -55,6 +55,8 @@ const TRANSIENT: McpServerStatus = {
   tools_dirty: false,
   recent_log: [],
   approval_state: "unapproved",
+  verified: false,
+  update_available: false,
 };
 
 /** The same server after its connect + baseline landed. */

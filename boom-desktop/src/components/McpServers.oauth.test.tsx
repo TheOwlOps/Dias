@@ -58,6 +58,8 @@ const HOSTED: McpServerStatus = {
   tools_dirty: false,
   recent_log: [],
   approval_state: "approved",
+  verified: false,
+  update_available: false,
 };
 
 const NEEDS_CONNECT: McpServerStatus = {
