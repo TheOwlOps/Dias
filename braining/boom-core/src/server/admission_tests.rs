@@ -328,6 +328,37 @@ fn email_source_follows_the_channel_rules() {
 }
 
 #[test]
+fn rate_drop_record_names_the_drop_in_the_same_audit_shape() {
+    // A fire admitted by the evaluator but dropped by the rate
+    // guard gets a second audit record: same identity fields as
+    // the admission record, decision/reason naming the drop — so
+    // the audit never claims "admitted" for an event that did not
+    // run.
+    let rec = rate_drop_record(
+        AdmissionSource::RoutineEmail,
+        "bot_r",
+        "email",
+        None,
+        Some("boss@example.com"),
+        SenderKind::Human,
+        Some("job_r"),
+        "ticket_r".to_string(),
+    );
+    assert_eq!(rec.decision, "rate_dropped");
+    assert_eq!(rec.reason, "rate_limit");
+    assert_eq!(rec.source, "routine_email");
+    assert_eq!(rec.bot_id, "bot_r");
+    assert_eq!(rec.job_id.as_deref(), Some("job_r"));
+    assert_eq!(rec.ticket_id, "ticket_r");
+    // It round-trips through the audit file + read model.
+    let dir = tempfile::tempdir().unwrap();
+    record_decision_at(dir.path(), &rec);
+    let back = recent_decisions_at(dir.path(), Some("bot_r"), 10);
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].decision, "rate_dropped");
+}
+
+#[test]
 fn web_change_source_admits_unknown_sender_like_a_human() {
     // The watch poll passes SenderKind::Unknown (a page has no
     // sender kind); Auto must admit it exactly like the schedule

@@ -355,6 +355,63 @@ pub fn make_record(
     }
 }
 
+/// Record a fire the evaluator ADMITTED but the rate guard then
+/// dropped, in the same audit the admission verdict went to. The
+/// admission record alone said "admitted" for an event that never
+/// ran; for email / web-change triggers the event is consumed
+/// either way, so without this second record the drop was the one
+/// routine outcome with no durable trace at all (only the
+/// in-memory api_log ring, gone on restart).
+#[allow(clippy::too_many_arguments)]
+pub fn rate_drop_record(
+    source: AdmissionSource,
+    bot_id: &str,
+    channel: &str,
+    chat_id: Option<&str>,
+    sender: Option<&str>,
+    sender_kind: SenderKind,
+    job_id: Option<&str>,
+    ticket_id: String,
+) -> AdmissionRecord {
+    AdmissionRecord {
+        ts: now_epoch(),
+        source: source.as_str().to_string(),
+        bot_id: bot_id.to_string(),
+        channel: channel.to_string(),
+        chat_id: chat_id.map(str::to_string),
+        sender: sender.map(str::to_string),
+        sender_kind: sender_kind.as_str().to_string(),
+        decision: "rate_dropped".to_string(),
+        reason: "rate_limit".to_string(),
+        job_id: job_id.map(str::to_string),
+        ticket_id,
+    }
+}
+
+/// Append a [`rate_drop_record`] to the production audit log.
+#[allow(clippy::too_many_arguments)]
+pub fn record_rate_drop(
+    source: AdmissionSource,
+    bot_id: &str,
+    channel: &str,
+    chat_id: Option<&str>,
+    sender: Option<&str>,
+    sender_kind: SenderKind,
+    job_id: Option<&str>,
+    ticket_id: String,
+) {
+    record_decision(&rate_drop_record(
+        source,
+        bot_id,
+        channel,
+        chat_id,
+        sender,
+        sender_kind,
+        job_id,
+        ticket_id,
+    ));
+}
+
 /// Recent decisions for the management surface: scan the jsonl tail
 /// (at most the last 1 MiB), newest first, optionally filtered to
 /// one bot, at most `limit` records.

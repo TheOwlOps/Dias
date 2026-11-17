@@ -610,6 +610,25 @@ pub fn on_channel_message(
             }
         }
         if !global_guard().try_record(&job.id, now_epoch()) {
+            // Same sender classification the admission block above
+            // computed (it is scoped to that block).
+            let sender_kind = if bot_originated || msg.sender_is_bot {
+                super::admission::SenderKind::Bot
+            } else if msg.sender.is_some() {
+                super::admission::SenderKind::Human
+            } else {
+                super::admission::SenderKind::Unknown
+            };
+            super::admission::record_rate_drop(
+                super::admission::AdmissionSource::RoutineChannel,
+                &job.bot_id,
+                channel,
+                Some(&msg.chat_id),
+                msg.sender.as_deref(),
+                sender_kind,
+                Some(&job.id),
+                super::tickets::routine_channel_ticket_id(&job.id, channel, &msg.id),
+            );
             state.api_log(format!(
                 "routine trigger: job {} dropped — rate limit \
                  (min {TRIGGER_MIN_INTERVAL_SECS}s between fires, \
@@ -819,6 +838,18 @@ pub async fn webhook_receive(
         }
     }
     if !global_guard().try_record(&job.id, now_epoch()) {
+        // The sender of record, same label the admission block used.
+        let sender_label = format!("webhook:{token}");
+        super::admission::record_rate_drop(
+            super::admission::AdmissionSource::RoutineWebhook,
+            &job.bot_id,
+            "webhook",
+            None,
+            Some(&sender_label),
+            super::admission::SenderKind::System,
+            Some(&job.id),
+            super::tickets::routine_webhook_ticket_id(&job.id, &delivery_key),
+        );
         state.api_log(format!(
             "routine trigger: job {} webhook fire dropped — rate limit \
              (min {TRIGGER_MIN_INTERVAL_SECS}s between fires, \
@@ -1134,6 +1165,25 @@ async fn fire_email_match(
         }
     }
     if !global_guard().try_record(&job.id, now_epoch()) {
+        // Same sender classification the admission block above
+        // computed (it is scoped to that block).
+        let sender_kind = if self_sent {
+            super::admission::SenderKind::Bot
+        } else if sender_addr.is_empty() {
+            super::admission::SenderKind::Unknown
+        } else {
+            super::admission::SenderKind::Human
+        };
+        super::admission::record_rate_drop(
+            super::admission::AdmissionSource::RoutineEmail,
+            &job.bot_id,
+            "email",
+            None,
+            Some(sender_addr.as_str()),
+            sender_kind,
+            Some(&job.id),
+            super::tickets::routine_email_ticket_id(&job.id, &mail.id),
+        );
         state.api_log(format!(
             "routine trigger: job {} email fire dropped — rate limit \
              (min {TRIGGER_MIN_INTERVAL_SECS}s between fires, \
@@ -1544,6 +1594,16 @@ async fn fire_web_change(
         }
     }
     if !global_guard().try_record(&job.id, now_epoch()) {
+        super::admission::record_rate_drop(
+            super::admission::AdmissionSource::RoutineWebChange,
+            &job.bot_id,
+            "web_change",
+            None,
+            host.as_deref(),
+            super::admission::SenderKind::Unknown,
+            Some(&job.id),
+            super::tickets::routine_web_change_ticket_id(&job.id, new_hash),
+        );
         state.api_log(format!(
             "routine trigger: job {} web-change fire dropped — rate limit \
              (min {TRIGGER_MIN_INTERVAL_SECS}s between fires, \
