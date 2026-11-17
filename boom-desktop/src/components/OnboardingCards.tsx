@@ -32,21 +32,23 @@ export function OnboardingCards({ onPick }: Props) {
   const { t } = useLanguage();
   return (
     <div className="w-full max-w-[560px]" data-onboarding>
-      <p className="text-[15px] font-semibold text-[var(--text)]">
+      <p className="stagger-item text-[15px] font-semibold text-[var(--text)]">
         {t("onboarding.question")}
       </p>
       <div className="mt-3 flex flex-col">
-        {OPTIONS.map(({ key, Icon }) => (
+        {OPTIONS.map(({ key, Icon }, i) => (
           <button
             key={key}
             type="button"
-            className="flex w-full items-center gap-3 border-b border-[var(--border-soft)] px-1 py-2.5 text-left transition-colors last:border-b-0 hover:bg-[var(--fill-hover)]"
+            className="stagger-item flex w-full items-center gap-3 border-b border-[var(--border-soft)] px-1 py-2.5 text-left transition-colors last:border-b-0 hover:bg-[var(--fill-hover)]"
+            style={{ animationDelay: `${(i + 1) * 40}ms` }}
             onClick={() =>
               onPick(key === "other" ? null : t(`onboarding.msg.${key}`))
             }
           >
             <Icon
-              className="h-4 w-4 shrink-0 text-[var(--muted)]"
+              className="h-4 w-4 shrink-0"
+              style={{ color: "var(--bot-graphic, var(--muted))" }}
               aria-hidden="true"
             />
             <span className="flex min-w-0 flex-col">

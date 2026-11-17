@@ -1,0 +1,84 @@
+/* ---- First-run welcome: entrance sequence + quiet paths line ----
+   The sequence is staged on the theme.css motion scale and settles
+   in ~640ms: mesh (reveal) → mascot spring (spring-panel) → card,
+   headline, description, CTA, quiet line, later-button (enter,
+   staggered). Any pointer/key interaction adds .is-settled, which
+   collapses every stage to its end state at once. Reduced motion
+   (OS media query or the in-app setting, mirrored onto
+   :root[data-reduce-motion]) collapses the sequence to the plain
+   fade: durations are already zeroed by the global guard in
+   animations.css; the delays are zeroed here so nothing waits
+   off-screen. */
+
+.setup-wizard .wizard-mesh {
+  animation: wizard-mesh-in var(--motion-reveal) both;
+}
+
+@keyframes wizard-mesh-in {
+  from {
+    opacity: 0;
+    transform: scale(1.03);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* The mascot sits directly on the mesh (no tile behind it) and
+   springs in just after the mesh settles. */
+.wizard-mascot {
+  animation: wizard-mascot-in var(--motion-spring-panel) both;
+  animation-delay: 60ms;
+}
+
+@keyframes wizard-mascot-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.85);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.wizard-stage {
+  animation: anim-msg-appear var(--motion-enter) both;
+}
+
+.wizard-stage-1 { animation-delay: 140ms; }
+.wizard-stage-2 { animation-delay: 200ms; }
+.wizard-stage-3 { animation-delay: 260ms; }
+.wizard-stage-4 { animation-delay: 330ms; }
+.wizard-stage-5 { animation-delay: 390ms; }
+
+/* Fast-forward: the first interaction settles the whole sequence. */
+.setup-wizard.is-settled .wizard-mesh,
+.setup-wizard.is-settled .wizard-mascot,
+.setup-wizard.is-settled .wizard-stage {
+  animation-delay: 0ms;
+  animation-duration: 1ms;
+}
+
+/* The other connection paths, as one quiet line under the CTA —
+   informational only, no disclosure widget, no links. */
+.wizard-quiet-line {
+  font-size: var(--text-caption-size);
+  line-height: var(--text-caption-lh);
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .setup-wizard .wizard-mesh,
+  .setup-wizard .wizard-mascot,
+  .setup-wizard .wizard-stage {
+    animation-delay: 0ms;
+  }
+}
+
+:root[data-reduce-motion="true"] .setup-wizard .wizard-mesh,
+:root[data-reduce-motion="true"] .setup-wizard .wizard-mascot,
+:root[data-reduce-motion="true"] .setup-wizard .wizard-stage {
+  animation-delay: 0ms;
+}

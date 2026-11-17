@@ -1,0 +1,31 @@
+/* ---- WelcomeGate exit crossfade ----
+   While the wizard shows (and while it leaves) it lives in this
+   fixed overlay so its tree position never changes — the shell
+   mounts BENEATH it at the start of the exit, and the overlay
+   fades + scales down on the modal-exit token, then unmounts.
+   That ordering is what keeps the setup → Providers handoff
+   exactly-once: App's first mount (which consumes the stash)
+   happens once, when the exit begins. */
+
+.welcome-gate-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  overflow-y: auto;
+}
+
+.welcome-gate-overlay.is-leaving {
+  pointer-events: none;
+  animation: welcome-gate-out var(--motion-modal-exit) forwards;
+}
+
+@keyframes welcome-gate-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+}
