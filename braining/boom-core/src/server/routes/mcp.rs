@@ -18,8 +18,9 @@
 //! `POST /api/mcp/servers/{name}/refresh` — restart the server and relist
 //! its tools → `{ok: true, tool_count}`.
 //! `GET /api/mcp/servers/{name}/log` → `{name, log}` — the server's
-//! streamed `notifications/message` lines (HTTP transport only; 404
-//! when the server has no live stream log).
+//! log lines: the streamed `notifications/message` lines for HTTP
+//! servers, or the captured stderr lines for stdio servers (404
+//! when the server has no log at all).
 
 use std::path::{Path as FsPath, PathBuf};
 
@@ -312,10 +313,10 @@ pub async fn refresh_mcp_server(
     Ok(Json(json!({ "ok": true, "tool_count": tool_count })))
 }
 
-/// `GET /api/mcp/servers/{name}/log` — the server's streamed
-/// `notifications/message` log lines (oldest first). Only HTTP
-/// servers with a live server-initiated stream have a log; anything
-/// else is a 404.
+/// `GET /api/mcp/servers/{name}/log` — the server's log lines
+/// (oldest first): the streamed `notifications/message` lines for
+/// HTTP servers with a live server-initiated stream, or the
+/// captured stderr lines for stdio servers; anything else is a 404.
 pub async fn get_mcp_server_log(
     State(state): State<AppState>,
     Path(name): Path<String>,
