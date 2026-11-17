@@ -1400,6 +1400,10 @@ pub async fn pump_once(state: &super::state::AppState) {
     // outcome recording leaves a terminal ticket with no
     // CronOutcome — record it (once, keyed by the ticket) here.
     super::cron::sweep_unrecorded_outcomes(state);
+    // Follow-up: a scheduler claim whose host died BEFORE the
+    // fire's ticket was intaked leaves no ticket at all — record
+    // the slot as missed (once, keyed by its deterministic id).
+    super::cron::sweep_missed_schedule_slots(state);
     let due = state.tickets.claim_due(now_epoch(), 4);
     for ticket in due {
         let state = state.clone();

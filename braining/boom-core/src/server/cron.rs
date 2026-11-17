@@ -673,6 +673,82 @@ pub(crate) fn sweep_unrecorded_outcomes(state: &AppState) {
     }
 }
 
+/// Grace before a claimed schedule slot with no ticket is
+/// declared missed (see [`sweep_missed_schedule_slots`]): the
+/// claim → intake hop is one spawned task in-process, so two
+/// minutes is far beyond any live claim — and far below the
+/// 5-minute minimum interval, so a missed slot is always caught
+/// well before the job's next slot arrives.
+const MISSED_SLOT_GRACE_SECS: i64 = 120;
+
+/// Missed-slot sweep (called from the ticket pump, next to the
+/// F1 sweep): the scheduler's claim persists `last_run_at` /
+/// `next_run_at` in crons.json BEFORE the fire intakes its
+/// ticket in tickets.json — two files, no shared transaction. A
+/// host crash inside that window consumed the slot with no
+/// ticket and no history: the run vanished silently, and no
+/// other mechanism could see it (the F1 sweep and boot recovery
+/// only ever heal tickets that exist). This sweep detects
+/// exactly that shape — a claimed slot older than the grace
+/// bound with neither a ticket nor a recorded outcome — and
+/// records the truth: a `Skipped` outcome (neutral for the
+/// failure streak — the job did nothing wrong, the host died)
+/// keyed by the slot's deterministic ticket id, so the
+/// recording dedupes on later passes exactly like a real fire's.
+pub(crate) fn sweep_missed_schedule_slots(state: &AppState) {
+    let now = now_epoch();
+    let jobs = cron_tools::list_jobs_at(&super::state::boom_home_dir(), None);
+    for job in &jobs {
+        // Only scheduler-claimed slots can be missed this way:
+        // event-triggered jobs are never claimed, and a
+        // web-change job's schedule is its check interval (the
+        // check clock advancing without a fire is by design,
+        // and a detected change re-intakes by content hash).
+        if job.schedule.is_none()
+            || matches!(job.trigger, Some(cron_tools::CronTrigger::WebChange { .. }))
+        {
+            continue;
+        }
+        let Some(slot) = job.last_run_at else {
+            continue;
+        };
+        if now - slot < MISSED_SLOT_GRACE_SECS {
+            continue;
+        }
+        let tid = super::tickets::schedule_ticket_id(&job.id, slot);
+        if state.tickets.get(&tid).is_some() {
+            continue; // intaked — the ticket's own lifecycle owns it
+        }
+        if job
+            .history
+            .iter()
+            .any(|o| o.ticket_id.as_deref() == Some(tid.as_str()))
+        {
+            continue; // already recorded (a real fire, or this sweep)
+        }
+        state.api_log(format!(
+            "cron {}: schedule slot {slot} was claimed but never fired \
+             (host stopped between claim and intake) — recorded as missed",
+            job.id
+        ));
+        record(
+            state,
+            job,
+            CronOutcomeStatus::Skipped,
+            Instant::now(),
+            None,
+            Some(
+                "missed run: the host stopped after this slot was claimed, \
+                 before the run started"
+                    .to_string(),
+            ),
+            None,
+            "schedule",
+            Some(&tid),
+        );
+    }
+}
+
 /// Pure reconstruction of a terminal routine ticket's outcome
 /// (F1 sweep): `None` when the ticket is not in a terminal state
 /// whose outcome is fully determined by the ticket itself.
@@ -1161,5 +1237,103 @@ mod tests {
             .collect();
         assert_eq!(outcomes.len(), 1, "exactly one outcome for the ticket");
         assert_eq!(outcomes[0].status, CronOutcomeStatus::Error);
+    }
+
+    // -- missed schedule slots (claim → intake crash window) ----------
+
+    fn missed_slot_job(id: &str, slot: i64) -> CronJob {
+        CronJob {
+            id: id.to_string(),
+            bot_id: "bot_missed".to_string(),
+            name: None,
+            prompt: "do the routine thing".to_string(),
+            schedule: Some(cron_tools::CronSchedule::EveryMinutes { minutes: 30 }),
+            trigger: None,
+            accept_mode: cron_tools::AcceptMode::Auto,
+            enabled: true,
+            paused: false,
+            created_at: 1_700_000_000,
+            last_run_at: Some(slot),
+            next_run_at: slot + 1800,
+            deliver_to: None,
+            consecutive_failures: 0,
+            disabled_reason: None,
+            history: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn missed_slot_sweep_records_a_truthful_skipped_outcome_once() {
+        let home = TempHome::set().await;
+        let state = watchdog_test_state();
+        let now = now_epoch();
+        let slot = now - 3600; // claimed an hour ago, never intaked
+        let job = missed_slot_job("job_missed_1", slot);
+        std::fs::write(
+            home.dir.path().join("crons.json"),
+            serde_json::to_string(&serde_json::json!({ "jobs": [job] })).unwrap(),
+        )
+        .expect("seed crons.json");
+
+        sweep_missed_schedule_slots(&state);
+
+        let jobs = cron_tools::list_jobs_at(home.dir.path(), None);
+        let after = jobs.iter().find(|j| j.id == "job_missed_1").expect("job listed");
+        assert_eq!(after.history.len(), 1, "the missed slot is recorded");
+        let outcome = &after.history[0];
+        assert_eq!(outcome.status, CronOutcomeStatus::Skipped);
+        assert_eq!(outcome.trigger_source.as_deref(), Some("schedule"));
+        assert_eq!(
+            outcome.ticket_id.as_deref(),
+            Some(crate::server::tickets::schedule_ticket_id("job_missed_1", slot).as_str())
+        );
+        assert!(
+            outcome.error.clone().unwrap_or_default().contains("missed run"),
+            "outcome error: {:?}",
+            outcome.error
+        );
+        // Neutral for the health ledger: no streak, no disable.
+        assert_eq!(after.consecutive_failures, 0);
+        assert!(after.enabled);
+
+        // A second sweep pass records nothing new.
+        sweep_missed_schedule_slots(&state);
+        let jobs = cron_tools::list_jobs_at(home.dir.path(), None);
+        let after = jobs.iter().find(|j| j.id == "job_missed_1").expect("job listed");
+        assert_eq!(after.history.len(), 1, "recorded exactly once");
+    }
+
+    #[tokio::test]
+    async fn missed_slot_sweep_leaves_live_and_ticketed_slots_alone() {
+        let home = TempHome::set().await;
+        let state = watchdog_test_state();
+        let now = now_epoch();
+        // Inside the grace bound: the claim may still be on its
+        // way to intake — never judged.
+        let fresh = missed_slot_job("job_fresh_1", now - 10);
+        // Past the grace bound, but the ticket EXISTS (intaked,
+        // awaiting the pump): its own lifecycle owns the slot.
+        let ticketed = missed_slot_job("job_ticketed_1", now - 3600);
+        std::fs::write(
+            home.dir.path().join("crons.json"),
+            serde_json::to_string(&serde_json::json!({ "jobs": [fresh, ticketed.clone()] }))
+                .unwrap(),
+        )
+        .expect("seed crons.json");
+        let intake = state.tickets.intake(NewTicket::routine_schedule(
+            "bot_missed",
+            "job_ticketed_1",
+            now - 3600,
+            ticketed.prompt.clone(),
+        ));
+        assert!(intake.created);
+
+        sweep_missed_schedule_slots(&state);
+
+        let jobs = cron_tools::list_jobs_at(home.dir.path(), None);
+        for id in ["job_fresh_1", "job_ticketed_1"] {
+            let job = jobs.iter().find(|j| j.id == id).expect("job listed");
+            assert!(job.history.is_empty(), "{id} must not gain a missed outcome");
+        }
     }
 }
