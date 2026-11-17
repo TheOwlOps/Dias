@@ -24,9 +24,27 @@
 /* ==========================================================================
  * 2. GRADIENT MESH BACKGROUND — slow-drifting radial-gradient blobs.
  *
- *    The container holds absolutely-positioned blob layers. Each blob uses
- *    transform + opacity only, so the animation stays on the compositor.
- *    Keep blob count low (3–4) and blur moderate to avoid GPU stalls.
+ *    The container holds absolutely-positioned blob layers. Each blob
+ *    animates transform + opacity only, so the animation stays on the
+ *    compositor. The softness is baked into the gradient falloff
+ *    itself: an animated `filter: blur()` on a layer this size forces
+ *    a full re-filter of the layer every frame — measured on the
+ *    welcome screen (motion-smooth wave, 2026-11): median frame time
+ *    ~117ms with the blur vs 16.7ms without. Do NOT re-add a filter
+ *    to an animated blob; widen the gradient stops instead. The stop
+ *    profiles below approximate the old blurred cone (peak ≈ 0.66 of
+ *    the former flat mix, tail reaching zero at the disc edge so the
+ *    border-radius clip stays invisible).
+ *
+ *    The drift is stepped (steps(40)) on purpose: the path, duration
+ *    and endpoints are unchanged, but a continuously-moving gradient
+ *    layer this large re-rasterizes every frame under software
+ *    rendering (median 33.3ms measured), while a stepped one only
+ *    repaints at step boundaries (~4/s, ≈2.7px per step — below
+ *    perception for a background wash) and composites statically in
+ *    between (median back to 16.7ms). Layer promotion
+ *    (will-change) did not help; do not "smooth" this back to a
+ *    continuous timing function without re-measuring.
  *
  *    Usage:
  *      <div class="mesh-bg" aria-hidden="true">
@@ -49,16 +67,26 @@
   width: 55vmax;
   height: 55vmax;
   border-radius: 50%;
-  filter: blur(72px);
   opacity: 0.34;
-  animation: mesh-drift 20s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+  animation: mesh-drift 20s steps(40) infinite alternate;
 }
 
-/* Tint variants tuned for a dark theme */
+/* Tint variants tuned for a dark theme. Stop positions are
+ * gradient-ray percentages: the ray runs to the farthest corner,
+ * so the visible disc edge (border-radius clip) sits at ~70.7% —
+ * the falloff must reach zero just inside it, or the clip draws a
+ * visible arc on the black ground. */
 .mesh-blob--a {
   background: radial-gradient(circle at center,
-    color-mix(in srgb, var(--accent) 55%, transparent) 0%,
-    transparent 68%);
+    color-mix(in srgb, var(--accent) 36%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 32%, transparent) 12%,
+    color-mix(in srgb, var(--accent) 26%, transparent) 24%,
+    color-mix(in srgb, var(--accent) 20%, transparent) 36%,
+    color-mix(in srgb, var(--accent) 12%, transparent) 48%,
+    color-mix(in srgb, var(--accent) 6%, transparent) 58%,
+    color-mix(in srgb, var(--accent) 2%, transparent) 64%,
+    color-mix(in srgb, var(--accent) 1%, transparent) 68%,
+    transparent 71%);
   top: -18%;
   left: -12%;
   animation-delay: -6s;
@@ -66,8 +94,14 @@
 
 .mesh-blob--b {
   background: radial-gradient(circle at center,
-    color-mix(in srgb, var(--accent) 38%, transparent) 0%,
-    transparent 68%);
+    color-mix(in srgb, var(--accent) 25%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 22%, transparent) 12%,
+    color-mix(in srgb, var(--accent) 18%, transparent) 24%,
+    color-mix(in srgb, var(--accent) 13%, transparent) 36%,
+    color-mix(in srgb, var(--accent) 9%, transparent) 48%,
+    color-mix(in srgb, var(--accent) 4%, transparent) 58%,
+    color-mix(in srgb, var(--accent) 2%, transparent) 64%,
+    transparent 71%);
   bottom: -22%;
   right: -14%;
   animation-delay: -13s;
@@ -75,8 +109,14 @@
 
 .mesh-blob--c {
   background: radial-gradient(circle at center,
-    color-mix(in srgb, var(--accent) 30%, transparent) 0%,
-    transparent 68%);
+    color-mix(in srgb, var(--accent) 20%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 18%, transparent) 12%,
+    color-mix(in srgb, var(--accent) 14%, transparent) 24%,
+    color-mix(in srgb, var(--accent) 11%, transparent) 36%,
+    color-mix(in srgb, var(--accent) 7%, transparent) 48%,
+    color-mix(in srgb, var(--accent) 3%, transparent) 58%,
+    color-mix(in srgb, var(--accent) 1%, transparent) 64%,
+    transparent 71%);
   top: 28%;
   left: 42%;
   animation-duration: 26s;
