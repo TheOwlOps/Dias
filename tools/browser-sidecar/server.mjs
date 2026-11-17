@@ -499,6 +499,13 @@ const BATCH_TYPE_DEADLINE_MS = envInt("BOOM_BROWSER_BATCH_TYPE_TIMEOUT_MS", 60_0
 // QUEUE_TIMEOUT (distinct from CALL_TIMEOUT: "never ran" vs "ran
 // but wedged") and never executes its handler.
 const QUEUE_WAIT_TIMEOUT_MS = envInt("BOOM_BROWSER_QUEUE_WAIT_TIMEOUT_MS", 60_000);
+// Q4 (B-G8): the action-layer repeat ladder. The loop guard
+// (harness/loop_guard.rs) watches the model's whole turn in shadow
+// and is NOT touched here; this is the watchdog at the ACTION
+// layer — the sidecar itself refuses the 3rd consecutive identical
+// action that changed nothing or failed the same way. The number is
+// a named watchdog constant, not model-settable.
+const REPEAT_REFUSE_AFTER = 2;
 // Deadline for the Page.startScreencast CDP send inside
 // attachScreencast (N2): same 3s scale as the SSRF guard's bounded
 // sends (SSRF_SEND_DEADLINE_MS). A send Chromium never answers
@@ -1163,8 +1170,153 @@ function computeChange(before, snap) {
     change.note =
       "the action produced no visible change (same page, same elements) — " +
       "if the task is not done, try a different element or approach instead of repeating this action";
+  } else if (Object.keys(change).length === 0) {
+    // B-G7: only strict state moved (checked / disabled / value)
+    // with no label, text or URL movement — say so instead of
+    // returning an empty object the model cannot read.
+    change.state_changed = true;
   }
   return change;
+}
+
+// Q4 action-layer repeat tracking (B-G1/G2/G3/G4/G8).
+//
+// One streak per bot: { key, count, kind, detail }. `key` names the
+// action by STABLE element identity — the fingerprint
+// {tag,type,role,label,name,href} the refRegistry already keeps —
+// never by the ref string ("e3"/"e7"), which is re-issued on every
+// snapshot (B-G5). The page URL is part of the key, so the same
+// button on a different page is a different action. `kind` is
+// "no_change" (the action ran and changed nothing), "error" (it
+// failed), or "dialog" (it opened the same dialog again); `detail`
+// is the error code for kind "error", so two different failures on
+// the same element do not count as one streak.
+//
+// Consecutiveness is judged over repeatable ACTIONS: pure reads
+// (snapshot, status) neither count nor break a streak — otherwise
+// interleaving a snapshot between two identical clicks would evade
+// the ladder (audit scenario 4). Any other tracked action with a
+// different key, or a changed outcome, resets the streak.
+//
+// Ladder: 1st time = the existing note; 2nd consecutive time = a
+// stronger warning naming the count; 3rd consecutive time =
+// refused before running (REPEATED_NO_CHANGE /
+// REPEATED_SAME_ERROR) with an instruction to try a different
+// element or approach. A fresh snapshot resets an ERROR streak
+// only: the error may be stale perception (the element is back
+// after a re-render), while a no-change streak survives snapshots
+// — snapshotting does not make a no-op action productive.
+const repeatTracker = new Map(); // botId -> { key, count, kind, detail }
+function fingerprintKey(fp) {
+  if (!fp) return null;
+  return JSON.stringify([
+    fp.tag || "",
+    fp.type || "",
+    fp.role || "",
+    fp.label || "",
+    fp.name || "",
+    fp.href || "",
+  ]);
+}
+function registryFingerprint(botId, ref) {
+  if (typeof ref !== "string") return null;
+  const entry = (refRegistry.get(botId) || new Map()).get(ref);
+  return entry ? entry.fingerprint : null;
+}
+// Normalize a URL for repeat comparison: drop the fragment and a
+// trailing slash, so "…/page", "…/page/" and "…/page#top" count as
+// the same re-open. Query strings are kept — they usually mean a
+// different view.
+function normalizeUrlForRepeat(url) {
+  if (typeof url !== "string" || !url) return "";
+  try {
+    const u = new URL(url);
+    u.hash = "";
+    return u.toString().replace(/\/$/, "");
+  } catch {
+    return url;
+  }
+}
+// Stable action key: action + page URL + element fingerprint
+// (falling back to the ref string when the ref is unknown) + an
+// action-specific extra (typed-text hash, file name, ...). Typed
+// text is hashed, never stored raw — it may be a secret.
+function actionKey(botId, action, ref, url, extra) {
+  const fp = registryFingerprint(botId, ref);
+  const ident = fp ? fingerprintKey(fp) : `ref:${ref || "?"}`;
+  return `${action}|${url || ""}|${ident}${extra ? `|${extra}` : ""}`;
+}
+function repeatNote(botId, key, kind, detail) {
+  const st = repeatTracker.get(botId);
+  if (st && st.key === key && st.kind === kind && st.detail === detail) {
+    st.count += 1;
+    return st.count;
+  }
+  repeatTracker.set(botId, { key, count: 1, kind, detail: detail ?? null });
+  return 1;
+}
+function repeatReset(botId) {
+  repeatTracker.delete(botId);
+}
+function repeatResetErrors(botId) {
+  const st = repeatTracker.get(botId);
+  if (st && st.kind === "error") repeatTracker.delete(botId);
+}
+function repeatCheck(botId, key) {
+  const st = repeatTracker.get(botId);
+  if (!st || st.key !== key || st.count < REPEAT_REFUSE_AFTER) return;
+  if (st.kind === "error") {
+    throw new RpcError(
+      -32022,
+      "REPEATED_SAME_ERROR",
+      `REPEATED_SAME_ERROR: this exact action has already failed the same way (${st.detail || "same error"}) ${st.count} times in a row — stop repeating it; take a fresh browser_snapshot and try a different element or approach`
+    );
+  }
+  throw new RpcError(
+    -32022,
+    "REPEATED_NO_CHANGE",
+    `REPEATED_NO_CHANGE: this exact action has already produced no visible change ${st.count} times in a row — stop repeating it; pick a different element or try a different approach instead`
+  );
+}
+// Count one deterministic failure; on the 2nd consecutive identical
+// failure, strengthen the error message with the count. Passes
+// non-RpcError values through untouched.
+function repeatTrackError(botId, key, e) {
+  if (!(e instanceof RpcError)) return e;
+  const count = repeatNote(botId, key, "error", e.dataCode || "UNKNOWN");
+  if (count >= 2) {
+    e.message += ` (this exact action has now failed the same way ${count} times in a row — try a different element or approach instead of repeating it)`;
+  }
+  return e;
+}
+// Apply the repeat ladder to an action result's `change`: a changed
+// outcome breaks the streak; a no-change outcome extends it, and
+// the 2nd consecutive one carries a stronger warning in the note.
+function applyChangeLadder(botId, key, change) {
+  if (!change) return change;
+  if (change.nothing_changed) {
+    const count = repeatNote(botId, key, "no_change", null);
+    if (count >= 2) {
+      change.note =
+        `this action has now changed nothing ${count} times in a row — ` +
+        "stop repeating it; pick a different element or try a different approach instead";
+    }
+  } else {
+    repeatReset(botId);
+  }
+  return change;
+}
+// Count one dialog opening; on the 2nd consecutive appearance of
+// the same dialog, return a note for the dialog stub. Never refuses
+// — the click that would open the dialog a 3rd time is judged by
+// its own click streak, not by the dialog's.
+function dialogRepeatNote(botId, page, info) {
+  const key = `dialog|${safeUrl(page) || ""}|${info.type}|${String(info.message || "").slice(0, 120)}`;
+  const count = repeatNote(botId, key, "dialog", null);
+  if (count >= 2) {
+    return `this ${info.type} dialog has appeared ${count} times in a row — deal with what it asks for (or dismiss it and move on) instead of triggering it again`;
+  }
+  return null;
 }
 // Phase 5 — typed-password consent records (DESIGN-SIGNAL §1b).
 // `classify_refs` records each PASSWORD verdict here, per bot, keyed
@@ -4669,7 +4821,11 @@ async function resolveRefInner(botId, page, ref) {
     throw new RpcError(
       -32002,
       "BAD_REF",
-      `ref "${ref}" is not on the current page — take a fresh browser_snapshot first ` +
+      // Q4 (F4): lead with the code word like the other resolveRef
+      // errors — core drops data.code on the way to the model, and
+      // the repeat ladder's escalation text is appended to this
+      // message, so the code must be readable in the text itself.
+      `BAD_REF: ref "${ref}" is not on the current page — take a fresh browser_snapshot first ` +
         "(refs change on every snapshot and navigation)"
     );
   }
@@ -4857,6 +5013,14 @@ const handlers = {
       );
     }
     const b = await ensureBotPage(botId);
+    // Q4 (B-G2/G3/G8): re-opening the same URL is a repeatable
+    // action — keyed by the normalized URL, checked before the
+    // navigation runs, and counted when the re-open changes nothing.
+    const openKey = `open|${normalizeUrlForRepeat(url)}`;
+    repeatCheck(botId, openKey);
+    const openBefore = snapBaseline.get(botId) || null;
+    const alreadyHere =
+      normalizeUrlForRepeat(safeUrl(b.page) || "") === normalizeUrlForRepeat(url);
     let navNote = null;
     try {
       await gotoWithSsrfGuard(b, url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
@@ -4900,6 +5064,17 @@ const handlers = {
     b.usedAt = Date.now();
     const snap = await takeSnapshot(botId, b.page);
     if (navNote) snap.navigation_note = navNote;
+    const openChange = computeChange(openBefore, snap);
+    if (openChange) {
+      if (alreadyHere) {
+        openChange.same_url = true;
+        if (openChange.nothing_changed) {
+          openChange.note =
+            "already on this page — re-opening the same URL changed nothing; if the content you want is not here, try a different page or element instead of re-opening it";
+        }
+      }
+      snap.change = applyChangeLadder(botId, openKey, openChange);
+    }
     scheduleSave(botId);
     return snap;
   },
@@ -4920,6 +5095,12 @@ const handlers = {
     // after the take. (Snapshot is the bot's only perception;
     // password-field values are already omitted as a second layer.)
     assertNotHeld(botId);
+    // Q4 (B-G4): a fresh snapshot re-grounds perception, so an
+    // ERROR streak (stale refs, element gone) is cleared — the
+    // element may be back after a re-render. A NO-CHANGE streak is
+    // deliberately NOT cleared: snapshotting does not make a no-op
+    // action productive.
+    repeatResetErrors(botId);
     b.usedAt = Date.now();
     return snap;
   },
@@ -4972,7 +5153,20 @@ const handlers = {
     assertNoPendingDialog(botId);
     const b = await botPageForRead(botId);
     const before = snapBaseline.get(botId) || null;
-    const { el, regrounded } = await resolveRef(botId, b.page, params && params.ref);
+    // Q4 (B-G1/G8): the repeat ladder, keyed by stable element
+    // identity — checked BEFORE the action runs, so the 3rd
+    // consecutive identical no-change/error action never touches
+    // the page.
+    const ref = params && params.ref;
+    const key = actionKey(botId, "click", ref, safeUrl(b.page));
+    repeatCheck(botId, key);
+    let el;
+    let regrounded = false;
+    try {
+      ({ el, regrounded } = await resolveRef(botId, b.page, ref));
+    } catch (e) {
+      throw repeatTrackError(botId, key, e);
+    }
     const pagesBefore = b.context.pages().length;
     let retried = false;
     const action = (async () => {
@@ -4993,7 +5187,7 @@ const handlers = {
         "ACTION_TIMEOUT"
       );
     } catch (e) {
-      throw actionError("click", e);
+      throw repeatTrackError(botId, key, actionError("click", e));
     }
     if (outcome.dialog) {
       // The click opened a JS dialog and the page is now blocked
@@ -5002,6 +5196,8 @@ const handlers = {
       b.usedAt = Date.now();
       const stub = dialogStubSnapshot(botId, b.page);
       if (regrounded) stub.regrounded = [params && params.ref];
+      const repeatNoteText = dialogRepeatNote(botId, b.page, outcome.dialog);
+      if (repeatNoteText) stub.repeat_note = repeatNoteText;
       return stub;
     }
     await waitForPopupAdoption(botId, b.context, pagesBefore);
@@ -5011,7 +5207,7 @@ const handlers = {
     if (regrounded) snap.regrounded = [params && params.ref];
     if (retried) snap.retried = true;
     const change = computeChange(before, snap);
-    if (change) snap.change = change;
+    if (change) snap.change = applyChangeLadder(botId, key, change);
     scheduleSave(botId);
     return snap;
   },
@@ -5047,6 +5243,23 @@ const handlers = {
       const batchStartUrl = b.page.url();
       const batchStartedAt = Date.now();
       let batchDeadlineHit = false;
+      // Q4 (B-G1/G8): the batch as one repeatable action — keyed by
+      // every field's stable identity + text hash. Per-field errors
+      // are reported per field and do not feed the ladder; the
+      // batch-level outcome (change / no-change) does.
+      const batchKey =
+        `type-batch|${safeUrl(b.page) || ""}|` +
+        fields
+          .map((f) => {
+            const r = f && typeof f.ref === "string" ? f.ref : "?";
+            const fp = registryFingerprint(botId, r);
+            const ident = fp ? fingerprintKey(fp) : `ref:${r}`;
+            const t = f && typeof f.text === "string" ? f.text : "";
+            const h = createHash("sha1").update(t).digest("hex").slice(0, 16);
+            return `${ident}:${h}`;
+          })
+          .join(",");
+      repeatCheck(botId, batchKey);
       for (let fi = 0; fi < fields.length; fi++) {
         // Q4 (A-GAP-8): total batch deadline. A 12-field batch at
         // 10s per field could otherwise run past the 75s outer
@@ -5124,6 +5337,8 @@ const handlers = {
             b.usedAt = Date.now();
             const stub = dialogStubSnapshot(botId, b.page);
             stub.fields = results;
+            const repeatNoteText = dialogRepeatNote(botId, b.page, outcome.dialog);
+            if (repeatNoteText) stub.repeat_note = repeatNoteText;
             return stub;
           }
           await settle(botId, b.page);
@@ -5133,7 +5348,7 @@ const handlers = {
           snap.fields = results;
           snap.submit_error = String((e && e.message) || e).slice(0, 300);
           const submitChange = computeChange(before, snap);
-          if (submitChange) snap.change = submitChange;
+          if (submitChange) snap.change = applyChangeLadder(botId, batchKey, submitChange);
           scheduleSave(botId);
           return snap;
         }
@@ -5159,7 +5374,7 @@ const handlers = {
       const snap = await takeSnapshot(botId, b.page);
       snap.fields = results;
       const change = computeChange(before, snap);
-      if (change) snap.change = change;
+      if (change) snap.change = applyChangeLadder(botId, batchKey, change);
       scheduleSave(botId);
       return snap;
     }
@@ -5169,7 +5384,20 @@ const handlers = {
     }
     const b = await botPageForRead(botId);
     const before = snapBaseline.get(botId) || null;
-    const { el, regrounded } = await resolveRef(botId, b.page, params && params.ref);
+    // Q4 (B-G1/G8): same ladder as click, keyed by the field's
+    // stable identity + a hash of the typed text (never the text
+    // itself — it may be a secret).
+    const typeRef = params && params.ref;
+    const typeTextHash = createHash("sha1").update(text).digest("hex").slice(0, 16);
+    const typeKey = actionKey(botId, "type", typeRef, safeUrl(b.page), `text:${typeTextHash}`);
+    repeatCheck(botId, typeKey);
+    let el;
+    let regrounded = false;
+    try {
+      ({ el, regrounded } = await resolveRef(botId, b.page, typeRef));
+    } catch (e) {
+      throw repeatTrackError(botId, typeKey, e);
+    }
     // Phase 5 dispatch re-check (single-field form): refuses a live
     // password field with no valid classify record, dispatching
     // zero input to it.
@@ -5177,7 +5405,7 @@ const handlers = {
     try {
       await fillFieldValue(el, params && params.ref, text);
     } catch (e) {
-      throw actionError("type", e);
+      throw repeatTrackError(botId, typeKey, actionError("type", e));
     }
     if (submit) {
       // Q4: same two watchdogs as the batch submit above. A submit
@@ -5198,7 +5426,10 @@ const handlers = {
         );
         if (outcome.dialog) {
           b.usedAt = Date.now();
-          return dialogStubSnapshot(botId, b.page);
+          const stub = dialogStubSnapshot(botId, b.page);
+          const repeatNoteText = dialogRepeatNote(botId, b.page, outcome.dialog);
+          if (repeatNoteText) stub.repeat_note = repeatNoteText;
+          return stub;
         }
         await settle(botId, b.page);
       } catch (e) {
@@ -5206,7 +5437,7 @@ const handlers = {
         const snap = await takeSnapshot(botId, b.page);
         snap.submit_error = String((e && e.message) || e).slice(0, 300);
         const submitChange = computeChange(before, snap);
-        if (submitChange) snap.change = submitChange;
+        if (submitChange) snap.change = applyChangeLadder(botId, typeKey, submitChange);
         scheduleSave(botId);
         return snap;
       }
@@ -5215,7 +5446,7 @@ const handlers = {
     const snap = await takeSnapshot(botId, b.page);
     if (regrounded) snap.regrounded = [params && params.ref];
     const change = computeChange(before, snap);
-    if (change) snap.change = change;
+    if (change) snap.change = applyChangeLadder(botId, typeKey, change);
     scheduleSave(botId);
     return snap;
   },
@@ -5409,6 +5640,7 @@ const handlers = {
     }
     const wasOpen = bots.has(botId);
     if (wasOpen) await coolToCold(botId);
+    repeatTracker.delete(botId); // Q4: closing the computer clears its repeat streak
     return { closed: true, was_open: wasOpen };
   },
 
@@ -5449,6 +5681,7 @@ const handlers = {
       throw internal(`dialog handling failed: ${String(e).slice(0, 300)}`);
     }
     const b = await botPageForRead(botId);
+    const before = snapBaseline.get(botId) || null;
     await settle(botId, b.page);
     b.usedAt = Date.now();
     const snap = await takeSnapshot(botId, b.page);
@@ -5457,6 +5690,10 @@ const handlers = {
       message: pend.info.message,
       action: accept ? "accepted" : "dismissed",
     };
+    // Q4 (B-G2): resolving a dialog changes the page like any other
+    // action — attach the change summary the other actions carry.
+    const dialogChange = computeChange(before, snap);
+    if (dialogChange) snap.change = dialogChange;
     scheduleSave(botId);
     return snap;
   },
@@ -5491,10 +5728,15 @@ const handlers = {
       await withDeadline(current.close(), TAB_CLOSE_TIMEOUT_MS, "tab close", "OP_TIMEOUT");
     } catch {}
     bumpPerceptionGen(botId);
+    const tabBefore = snapBaseline.get(botId) || null;
     await settle(botId, b.page);
     b.usedAt = Date.now();
     const snap = await takeSnapshot(botId, b.page);
     snap.tab_closed = true;
+    // Q4 (B-G2): closing a tab returns to the previous page — a
+    // real change worth the same summary the other actions carry.
+    const tabChange = computeChange(tabBefore, snap);
+    if (tabChange) snap.change = tabChange;
     scheduleSave(botId);
     return snap;
   },
@@ -5515,33 +5757,44 @@ const handlers = {
     }
     const b = await botPageForRead(botId);
     const before = snapBaseline.get(botId) || null;
-    const { el, regrounded } = await resolveRef(botId, b.page, params && params.ref);
-    const kind = await el.evaluate((n) => ({
-      tag: n.tagName.toLowerCase(),
-      type: String(n.getAttribute("type") || "").toLowerCase(),
-    }));
-    if (!(kind.tag === "input" && kind.type === "file")) {
-      throw new RpcError(
-        -32005,
-        "BAD_TARGET",
-        `BAD_TARGET: ref "${params && params.ref}" is a <${kind.tag}${kind.type ? ` type=${kind.type}` : ""}>, not a file input — browser_upload only works on <input type="file"> elements`
-      );
-    }
+    // Q4 (B-G1/G8): same ladder as click, keyed by the file input's
+    // stable identity + the uploaded file's base name.
+    const uploadRef = params && params.ref;
+    const uploadKey = actionKey(botId, "upload", uploadRef, safeUrl(b.page), `file:${filePath.split(/[\\/]/).pop()}`);
+    repeatCheck(botId, uploadKey);
+    let el;
+    let regrounded = false;
     try {
-      await el.setInputFiles(filePath, { timeout: 10_000 });
-    } catch (e) {
-      const msg = String(e);
-      if (/does not exist|not found|ENOENT/i.test(msg)) {
-        throw new RpcError(-32017, "FILE_NOT_FOUND", `FILE_NOT_FOUND: no file at ${JSON.stringify(filePath)} — create it first (e.g. with the file tools in the bot's own workspace)`);
+      ({ el, regrounded } = await resolveRef(botId, b.page, uploadRef));
+      const kind = await el.evaluate((n) => ({
+        tag: n.tagName.toLowerCase(),
+        type: String(n.getAttribute("type") || "").toLowerCase(),
+      }));
+      if (!(kind.tag === "input" && kind.type === "file")) {
+        throw new RpcError(
+          -32005,
+          "BAD_TARGET",
+          `BAD_TARGET: ref "${params && params.ref}" is a <${kind.tag}${kind.type ? ` type=${kind.type}` : ""}>, not a file input — browser_upload only works on <input type="file"> elements`
+        );
       }
-      throw internal(`upload failed: ${msg.slice(0, 300)}`);
+      try {
+        await el.setInputFiles(filePath, { timeout: 10_000 });
+      } catch (e) {
+        const msg = String(e);
+        if (/does not exist|not found|ENOENT/i.test(msg)) {
+          throw new RpcError(-32017, "FILE_NOT_FOUND", `FILE_NOT_FOUND: no file at ${JSON.stringify(filePath)} — create it first (e.g. with the file tools in the bot's own workspace)`);
+        }
+        throw internal(`upload failed: ${msg.slice(0, 300)}`);
+      }
+    } catch (e) {
+      throw repeatTrackError(botId, uploadKey, e);
     }
     await settle(botId, b.page);
     b.usedAt = Date.now();
     const snap = await takeSnapshot(botId, b.page);
     if (regrounded) snap.regrounded = [params && params.ref];
     const change = computeChange(before, snap);
-    if (change) snap.change = change;
+    if (change) snap.change = applyChangeLadder(botId, uploadKey, change);
     snap.uploaded = { file: filePath.split(/[\\/]/).pop() };
     scheduleSave(botId);
     return snap;
@@ -5561,6 +5814,18 @@ const handlers = {
     }
     const timeoutMs = Math.min(30_000, Math.max(500, Number(params && params.timeout_ms) || 10_000));
     const b = await botPageForRead(botId);
+    const before = snapBaseline.get(botId) || null;
+    // Q4 (B-G2/G8): waiting for the same unmet condition is a
+    // repeatable action — keyed by the condition (text, capped, or
+    // the watched element's stable identity). The 3rd consecutive
+    // wait for the same unmet condition is refused.
+    const waitRefFp = text ? null : registryFingerprint(botId, ref);
+    const waitKey =
+      `wait|${safeUrl(b.page) || ""}|` +
+      (text
+        ? `text:${text.slice(0, 80)}`
+        : `ref:${waitRefFp ? fingerprintKey(waitRefFp) : `ref:${ref}`}`);
+    repeatCheck(botId, waitKey);
     const started = Date.now();
     let found = false;
     while (Date.now() - started <= timeoutMs) {
@@ -5593,6 +5858,21 @@ const handlers = {
       found,
       waited_ms: Date.now() - started,
     };
+    // Q4 (B-G2): a wait returns a snapshot like the other actions,
+    // so it carries the same change summary; an unmet condition
+    // feeds the ladder, a met one breaks the streak.
+    const waitChange = computeChange(before, snap);
+    if (waitChange) snap.change = waitChange;
+    if (!found) {
+      const count = repeatNote(botId, waitKey, "no_change", null);
+      if (count >= 2 && snap.change && snap.change.nothing_changed) {
+        snap.change.note =
+          `waited for this condition ${count} times in a row without it appearing — ` +
+          "stop waiting for it; check whether the page or the condition is wrong instead";
+      }
+    } else {
+      repeatReset(botId);
+    }
     return snap;
   },
 
@@ -5635,6 +5915,7 @@ const handlers = {
     perceptionIssuedGen.delete(botId);
     refRegistry.delete(botId);
     snapBaseline.delete(botId);
+    repeatTracker.delete(botId); // Q4: a purged bot's repeat streak dies with it
     const purgePend = pendingDialogs.get(botId);
     if (purgePend) {
       pendingDialogs.delete(botId);
@@ -5895,36 +6176,47 @@ const handlers = {
     // bot ids and element tags, never these values; the snapshot
     // builder additionally omits password-field values by design.)
     const b = await botPageForRead(botId);
-    const found = await b.page.evaluateHandle(findLoginFieldsInPage);
-    const userProp = await found.getProperty("username");
-    const passProp = await found.getProperty("password");
-    const userEl = userProp.asElement();
-    const passEl = passProp.asElement();
-    if (!passEl) {
-      throw new RpcError(
-        -32006,
-        "NO_LOGIN_FORM",
-        `bot "${botId}"'s page has no visible password field to fill — open the login page first`
-      );
-    }
-    if (!userEl) {
-      throw new RpcError(
-        -32006,
-        "NO_LOGIN_FORM",
-        `bot "${botId}"'s page has a password field but no visible text/email field before it`
-      );
-    }
+    // Q4 (B-G4): a login fill has no ref, so it is keyed by the page
+    // URL alone; repeating it on a page with no login form is a
+    // deterministic failure worth refusing after two tries.
+    const fillLoginKey = `fill_login|${safeUrl(b.page) || ""}`;
+    repeatCheck(botId, fillLoginKey);
     try {
-      // fill() dispatches the same input events as `type`, so
-      // framework-controlled forms (React/Vue) register the values.
-      await userEl.fill(username, { timeout: 10_000 });
-      await passEl.fill(password, { timeout: 10_000 });
+      const found = await b.page.evaluateHandle(findLoginFieldsInPage);
+      const userProp = await found.getProperty("username");
+      const passProp = await found.getProperty("password");
+      const userEl = userProp.asElement();
+      const passEl = passProp.asElement();
+      if (!passEl) {
+        throw new RpcError(
+          -32006,
+          "NO_LOGIN_FORM",
+          `bot "${botId}"'s page has no visible password field to fill — open the login page first`
+        );
+      }
+      if (!userEl) {
+        throw new RpcError(
+          -32006,
+          "NO_LOGIN_FORM",
+          `bot "${botId}"'s page has a password field but no visible text/email field before it`
+        );
+      }
+      try {
+        // fill() dispatches the same input events as `type`, so
+        // framework-controlled forms (React/Vue) register the values.
+        await userEl.fill(username, { timeout: 10_000 });
+        await passEl.fill(password, { timeout: 10_000 });
+      } catch (e) {
+        // Q4 (A-GAP-4): route through actionError, not internal() — a
+        // fill that times out must reach the model as ACTION_TIMEOUT
+        // with its next-step guidance, not as a bare INTERNAL.
+        throw actionError("fill_login", e);
+      }
     } catch (e) {
-      // Q4 (A-GAP-4): route through actionError, not internal() — a
-      // fill that times out must reach the model as ACTION_TIMEOUT
-      // with its next-step guidance, not as a bare INTERNAL.
-      throw actionError("fill_login", e);
+      throw repeatTrackError(botId, fillLoginKey, e);
     }
+    // A successful fill breaks any streak.
+    repeatReset(botId);
     b.usedAt = Date.now();
     return { filled: true, bot_id: botId, fields: ["username", "password"] };
   },

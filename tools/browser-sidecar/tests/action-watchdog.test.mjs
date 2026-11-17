@@ -21,6 +21,25 @@
 //       wedged call is dropped at dequeue with QUEUE_TIMEOUT —
 //       never run — when it waited longer than
 //       BOOM_BROWSER_QUEUE_WAIT_TIMEOUT_MS (1000ms here).
+//   T8. The no-change ladder (Q4 F4): clicking the no-op button
+//       1x notes nothing_changed, 2x escalates the note, 3x is
+//       refused with REPEATED_NO_CHANGE — and an interleaved
+//       snapshot does NOT clear the streak (audit scenario 4).
+//   T9. The same-error ladder (Q4 F4): clicking an unknown ref
+//       1x fails BAD_REF, 2x escalates the message, 3x is refused
+//       with REPEATED_SAME_ERROR; a fresh snapshot clears the
+//       error streak, and the element works again after a real
+//       remove/restore.
+//   T10. Re-opening the same URL (Q4 F4 / B-G2): 1x notes
+//       "already on this page", 2x escalates, 3x is refused with
+//       REPEATED_NO_CHANGE.
+//   T11. Waiting for the same unmet condition (Q4 F4 / B-G2): 1x
+//       found:false, 2x escalates the note, 3x is refused with
+//       REPEATED_NO_CHANGE.
+//   T12. The same dialog reappearing (Q4 F4 / B-G2): the 2nd
+//       consecutive alert stub carries repeat_note.
+//   T13. A strict-state-only change (Q4 F4 / B-G7): clicking the
+//       checkbox reports change.state_changed, not an empty {}.
 // Run with `npm test` in tools/browser-sidecar. Needs a Chromium in
 // the Playwright cache (or BOOM_CHROMIUM_PATH). If none can launch,
 // the test SKIPS loudly instead of passing vacuously.
@@ -72,6 +91,10 @@ const pageServer = http.createServer((req, res) => {
 <label for="field">Name</label><input id="field" type="text" name="username" aria-label="Name">
 <label for="field2">City</label><input id="field2" type="text" name="city" aria-label="City">
 <label for="focusfield">FocusFreeze</label><input id="focusfield" type="text" name="focusfreeze" aria-label="FocusFreeze" onfocus="while(true){}">
+<label><input id="agree" type="checkbox" name="agree" aria-label="I agree"> I agree</label>
+<span id="targetRow"><button id="goneBtn">Target button</button></span>
+<button id="removeBtn" onclick="document.getElementById('goneBtn').remove()">Remove target</button>
+<button id="restoreBtn" onclick="const b=document.createElement('button'); b.id='goneBtn'; b.textContent='Target button'; document.getElementById('targetRow').appendChild(b)">Restore target</button>
 </body>`);
 });
 await new Promise((r) => pageServer.listen(0, "127.0.0.1", r));
@@ -344,6 +367,212 @@ try {
   if (status3.error) fail(`status after queue drop should succeed, got: ${JSON.stringify(status3.error)}`);
   ok("queue unblocked after the drop");
   await s3.stop();
+
+  // --- Instance 4: the action-layer repeat ladder (Q4 F4) ---------
+  // One sidecar, fresh bot per test — the tracker is per-bot, so a
+  // fresh bot starts with a clean streak. Refs are re-issued on
+  // every snapshot, so each click re-resolves its ref from the
+  // latest snapshot; the ladder keys on the stable fingerprint,
+  // not on the ref string (B-G5).
+  const s4 = startSidecar({});
+  const warm4 = await s4.rpc("status", {});
+  if (warm4.error) fail(`warmup status (sidecar 4) should succeed, got: ${JSON.stringify(warm4.error)}`);
+  async function openFixture4(botId) {
+    const openRes = await s4.rpc("open", { bot_id: botId, url: `${base}/` });
+    if (openRes.error) fail(`open fixture (${botId}) should succeed, got: ${JSON.stringify(openRes.error)}`);
+    const snapRes = await s4.rpc("snapshot", { bot_id: botId });
+    if (snapRes.error) fail(`snapshot (${botId}) should succeed, got: ${JSON.stringify(snapRes.error)}`);
+    return snapRes.result;
+  }
+
+  // T8: no-change ladder + snapshot interleave does not clear it.
+  {
+    const botId = "wd4a";
+    let snap = await openFixture4(botId);
+    let noopRef = findRef(snap, "Do nothing");
+    if (!noopRef) fail("noop ref not found (T8)");
+    const c1 = await s4.rpc("click", { bot_id: botId, ref: noopRef });
+    if (c1.error) fail(`1st noop click should succeed, got: ${JSON.stringify(c1.error)}`);
+    if (!c1.result.change || c1.result.change.nothing_changed !== true) {
+      fail(`1st noop click should report nothing_changed, got: ${JSON.stringify(c1.result.change)}`);
+    }
+    noopRef = findRef(c1.result, "Do nothing");
+    const snapMid = await s4.rpc("snapshot", { bot_id: botId });
+    if (snapMid.error) fail(`interleaved snapshot should succeed, got: ${JSON.stringify(snapMid.error)}`);
+    noopRef = findRef(snapMid.result, "Do nothing");
+    const c2 = await s4.rpc("click", { bot_id: botId, ref: noopRef });
+    if (c2.error) fail(`2nd noop click should succeed, got: ${JSON.stringify(c2.error)}`);
+    if (!/2 times in a row/.test(c2.result.change?.note || "")) {
+      fail(`2nd noop click should escalate the note, got: ${JSON.stringify(c2.result.change)}`);
+    }
+    noopRef = findRef(c2.result, "Do nothing");
+    await s4.rpc("snapshot", { bot_id: botId });
+    const c3 = await s4.rpc("click", { bot_id: botId, ref: noopRef });
+    if (!c3.error || c3.error.data?.code !== "REPEATED_NO_CHANGE") {
+      fail(`3rd noop click should be refused with REPEATED_NO_CHANGE, got: ${JSON.stringify(c3).slice(0, 300)}`);
+    }
+    if (!/different element/.test(c3.error.message || "")) {
+      fail(`REPEATED_NO_CHANGE must tell the model to change element/approach, got: ${c3.error.message}`);
+    }
+    ok("no-change ladder: note, escalated note, REPEATED_NO_CHANGE refusal (snapshot interleave did not clear it)");
+    // A changed outcome breaks the streak: toggle the checkbox,
+    // then the noop click works again as a fresh 1st time.
+    const chkSnap = await s4.rpc("snapshot", { bot_id: botId });
+    const chkRef = findRef(chkSnap.result, "I agree");
+    if (!chkRef) fail("checkbox ref not found (T8 reset)");
+    const chkRes = await s4.rpc("click", { bot_id: botId, ref: chkRef });
+    if (chkRes.error) fail(`checkbox click should succeed, got: ${JSON.stringify(chkRes.error)}`);
+    if (chkRes.result.change?.nothing_changed) {
+      fail(`checkbox click must change state, got: ${JSON.stringify(chkRes.result.change)}`);
+    }
+    const snapAfter = await s4.rpc("snapshot", { bot_id: botId });
+    noopRef = findRef(snapAfter.result, "Do nothing");
+    const c4 = await s4.rpc("click", { bot_id: botId, ref: noopRef });
+    if (c4.error) fail(`noop click after a changed outcome should succeed, got: ${JSON.stringify(c4.error)}`);
+    if (!c4.result.change?.nothing_changed || /2 times in a row/.test(c4.result.change?.note || "")) {
+      fail(`noop click after reset must be a fresh 1st time, got: ${JSON.stringify(c4.result.change)}`);
+    }
+    ok("changed outcome resets the no-change streak");
+  }
+
+  // T9: same-error ladder + snapshot clears the error streak.
+  {
+    const botId = "wd4b";
+    await openFixture4(botId);
+    const e1 = await s4.rpc("click", { bot_id: botId, ref: "e999" });
+    if (!e1.error || e1.error.data?.code !== "BAD_REF") {
+      fail(`1st unknown-ref click should fail BAD_REF, got: ${JSON.stringify(e1).slice(0, 300)}`);
+    }
+    const e2 = await s4.rpc("click", { bot_id: botId, ref: "e999" });
+    if (!e2.error || e2.error.data?.code !== "BAD_REF") {
+      fail(`2nd unknown-ref click should fail BAD_REF, got: ${JSON.stringify(e2).slice(0, 300)}`);
+    }
+    if (!/failed the same way 2 times in a row/.test(e2.error.message || "")) {
+      fail(`2nd identical error should escalate the message, got: ${e2.error.message}`);
+    }
+    const e3 = await s4.rpc("click", { bot_id: botId, ref: "e999" });
+    if (!e3.error || e3.error.data?.code !== "REPEATED_SAME_ERROR") {
+      fail(`3rd unknown-ref click should be refused with REPEATED_SAME_ERROR, got: ${JSON.stringify(e3).slice(0, 300)}`);
+    }
+    ok("same-error ladder: BAD_REF, escalated BAD_REF, REPEATED_SAME_ERROR refusal");
+    // A fresh snapshot clears an ERROR streak (stale perception
+    // may be back after a re-render): the next click fails again
+    // as a fresh 1st time, not a refusal.
+    await s4.rpc("snapshot", { bot_id: botId });
+    const e4 = await s4.rpc("click", { bot_id: botId, ref: "e999" });
+    if (!e4.error || e4.error.data?.code !== "BAD_REF" || /2 times in a row/.test(e4.error.message || "")) {
+      fail(`click after a fresh snapshot must be a fresh BAD_REF (no escalation), got: ${JSON.stringify(e4).slice(0, 300)}`);
+    }
+    ok("fresh snapshot clears the error streak");
+    // Real recovery: remove the target, restore it, click it with
+    // its fresh ref — the tracker must not poison the element.
+    const snapR = await s4.rpc("snapshot", { bot_id: botId });
+    const removeRef = findRef(snapR.result, "Remove target");
+    const restoreRef = findRef(snapR.result, "Restore target");
+    if (!removeRef || !restoreRef) fail("remove/restore refs not found (T9)");
+    const rm = await s4.rpc("click", { bot_id: botId, ref: removeRef });
+    if (rm.error) fail(`remove click should succeed, got: ${JSON.stringify(rm.error)}`);
+    // Refs are re-issued on every snapshot, so the restore ref
+    // from before the removal is stale — resolve it fresh.
+    const restoreRef2 = findRef(rm.result, "Restore target");
+    if (!restoreRef2) fail("restore ref not found after removal (T9)");
+    const rs = await s4.rpc("click", { bot_id: botId, ref: restoreRef2 });
+    if (rs.error) fail(`restore click should succeed, got: ${JSON.stringify(rs.error)}`);
+    const snapT = await s4.rpc("snapshot", { bot_id: botId });
+    const targetRef = findRef(snapT.result, "Target button");
+    if (!targetRef) fail("restored target ref not found (T9)");
+    const tg = await s4.rpc("click", { bot_id: botId, ref: targetRef });
+    if (tg.error) fail(`restored target click should succeed, got: ${JSON.stringify(tg.error)}`);
+    ok("element works again after a real remove/restore");
+  }
+
+  // T10: re-opening the same URL.
+  {
+    const botId = "wd4c";
+    await openFixture4(botId);
+    const o1 = await s4.rpc("open", { bot_id: botId, url: `${base}/` });
+    if (o1.error) fail(`1st re-open should succeed, got: ${JSON.stringify(o1.error)}`);
+    if (!o1.result.change || o1.result.change.same_url !== true || o1.result.change.nothing_changed !== true) {
+      fail(`1st re-open should report same_url + nothing_changed, got: ${JSON.stringify(o1.result.change)}`);
+    }
+    if (!/already on this page/.test(o1.result.change.note || "")) {
+      fail(`1st re-open should note "already on this page", got: ${o1.result.change.note}`);
+    }
+    const o2 = await s4.rpc("open", { bot_id: botId, url: `${base}/` });
+    if (o2.error) fail(`2nd re-open should succeed, got: ${JSON.stringify(o2.error)}`);
+    if (!/2 times in a row/.test(o2.result.change?.note || "")) {
+      fail(`2nd re-open should escalate the note, got: ${JSON.stringify(o2.result.change)}`);
+    }
+    const o3 = await s4.rpc("open", { bot_id: botId, url: `${base}/` });
+    if (!o3.error || o3.error.data?.code !== "REPEATED_NO_CHANGE") {
+      fail(`3rd re-open should be refused with REPEATED_NO_CHANGE, got: ${JSON.stringify(o3).slice(0, 300)}`);
+    }
+    ok("re-open ladder: same_url note, escalated note, REPEATED_NO_CHANGE refusal");
+  }
+
+  // T11: waiting for the same unmet condition.
+  {
+    const botId = "wd4d";
+    await openFixture4(botId);
+    const cond = { text: "zzz-never-appears", timeout_ms: 500 };
+    const w1 = await s4.rpc("wait", { bot_id: botId, ...cond });
+    if (w1.error) fail(`1st wait should succeed, got: ${JSON.stringify(w1.error)}`);
+    if (w1.result.wait?.found !== false) {
+      fail(`1st wait should report found:false, got: ${JSON.stringify(w1.result.wait)}`);
+    }
+    const w2 = await s4.rpc("wait", { bot_id: botId, ...cond });
+    if (w2.error) fail(`2nd wait should succeed, got: ${JSON.stringify(w2.error)}`);
+    if (!/waited for this condition 2 times in a row/.test(w2.result.change?.note || "")) {
+      fail(`2nd wait should escalate the note, got: ${JSON.stringify(w2.result.change)}`);
+    }
+    const w3 = await s4.rpc("wait", { bot_id: botId, ...cond });
+    if (!w3.error || w3.error.data?.code !== "REPEATED_NO_CHANGE") {
+      fail(`3rd wait should be refused with REPEATED_NO_CHANGE, got: ${JSON.stringify(w3).slice(0, 300)}`);
+    }
+    ok("wait ladder: found:false, escalated note, REPEATED_NO_CHANGE refusal");
+  }
+
+  // T12: the same dialog reappearing.
+  {
+    const botId = "wd4e";
+    let snap = await openFixture4(botId);
+    let alertRef = findRef(snap, "Show dialog");
+    if (!alertRef) fail("alert ref not found (T12)");
+    const d1 = await s4.rpc("click", { bot_id: botId, ref: alertRef });
+    if (d1.error) fail(`1st alert click should return a stub, got: ${JSON.stringify(d1.error)}`);
+    if (!d1.result.dialog_pending) fail(`1st alert click should report dialog_pending, got: ${JSON.stringify(d1.result).slice(0, 300)}`);
+    if (d1.result.repeat_note) fail(`1st dialog must not carry repeat_note, got: ${d1.result.repeat_note}`);
+    const a1 = await s4.rpc("dialog", { bot_id: botId, accept: true });
+    if (a1.error) fail(`1st dialog accept should succeed, got: ${JSON.stringify(a1.error)}`);
+    snap = await s4.rpc("snapshot", { bot_id: botId });
+    alertRef = findRef(snap.result, "Show dialog");
+    const d2 = await s4.rpc("click", { bot_id: botId, ref: alertRef });
+    if (d2.error) fail(`2nd alert click should return a stub, got: ${JSON.stringify(d2.error)}`);
+    if (!/2 times in a row/.test(d2.result.repeat_note || "")) {
+      fail(`2nd consecutive dialog stub should carry repeat_note, got: ${JSON.stringify(d2.result).slice(0, 300)}`);
+    }
+    const a2 = await s4.rpc("dialog", { bot_id: botId, accept: true });
+    if (a2.error) fail(`2nd dialog accept should succeed, got: ${JSON.stringify(a2.error)}`);
+    ok("dialog repeat: 2nd consecutive alert stub carries repeat_note");
+  }
+
+  // T13: strict-state-only change (B-G7).
+  {
+    const botId = "wd4f";
+    const snap = await openFixture4(botId);
+    const chkRef = findRef(snap, "I agree");
+    if (!chkRef) fail("checkbox ref not found (T13)");
+    const res = await s4.rpc("click", { bot_id: botId, ref: chkRef });
+    if (res.error) fail(`checkbox click should succeed, got: ${JSON.stringify(res.error)}`);
+    if (!res.result.change || res.result.change.state_changed !== true) {
+      fail(`checkbox click should report change.state_changed, got: ${JSON.stringify(res.result.change)}`);
+    }
+    if (res.result.change.nothing_changed) {
+      fail(`checkbox click must not report nothing_changed, got: ${JSON.stringify(res.result.change)}`);
+    }
+    ok("checkbox click reports change.state_changed (not an empty {})");
+  }
+  await s4.stop();
 
   pageServer.close();
   console.log("\naction-watchdog: all checks passed");
