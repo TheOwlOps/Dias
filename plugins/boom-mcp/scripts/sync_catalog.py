@@ -147,8 +147,15 @@ def main(argv=None):
     print(f"feed: {len(feed)} server(s) changed since the snapshot")
 
     drift = []
+    vendored_drift = []
     blocked_in_feed = []
     new_community = {e["id"]: e for e in community}
+    # Vendored entries (install.kind == "vendored") point at code that
+    # ships inside Boom under thirdparty/ — the feed must never
+    # rewrite them back into registry packages. Report-only, exactly
+    # like Featured entries.
+    vendored_ids = {e["id"] for e in community
+                    if (e.get("install") or {}).get("kind") == "vendored"}
     added = updated = 0
     for srv in feed:
         meta = feed_metadata(srv)
@@ -163,6 +170,9 @@ def main(argv=None):
             continue
         if meta["id"] in featured_names or meta["name"].lower() in featured_names:
             drift.append(meta)
+            continue
+        if meta["id"] in vendored_ids:
+            vendored_drift.append(meta)
             continue
         existing = new_community.get(meta["id"])
         hint = feed_install_hint(server)
@@ -210,6 +220,11 @@ def main(argv=None):
         for d in drift:
             print(f"  - {d['name']} ({d['id']}): feed description/publisher differ; "
                   f"check the pin by hand before touching the entry")
+    if vendored_drift:
+        print(f"VENDORED (report only — vendored entries ship inside Boom and are never overwritten):")
+        for d in vendored_drift:
+            print(f"  - {d['name']} ({d['id']}): upstream changed; review the fork "
+                  f"under thirdparty/ by hand if the change matters")
     if blocked_in_feed:
         print("BLOCKLIST names present in the feed (expected — the block stands):")
         for b in blocked_in_feed:

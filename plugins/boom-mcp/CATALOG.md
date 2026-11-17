@@ -97,6 +97,10 @@ What it does:
 3. **Never overwrites Featured entries or their pins.** Feed entries
    colliding with a Featured entry are printed as a *featured drift*
    report — re-pin by hand after checking the upstream release.
+   The same protection covers **vendored entries** (`install.kind`
+   `"vendored"`, whose code ships inside Boom under `thirdparty/`):
+   they are printed as a *vendored* report and never rewritten back
+   into registry packages.
 4. Re-checks every blocklist name against the feed and reports hits
    (the block stands regardless).
 5. On `--write`, replaces the Community section and sets
