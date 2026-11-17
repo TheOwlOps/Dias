@@ -60,12 +60,21 @@ export function usePrefersReducedMotion(): boolean {
   );
 
   useEffect(() => {
-    const mq = window.matchMedia(MEDIA);
-    const onMq = () => setOs(mq.matches);
     const onSetting = () => setSetting(getReduceMotionSetting());
-    mq.addEventListener("change", onMq);
     window.addEventListener(CHANGE_EVENT, onSetting);
     window.addEventListener("storage", onSetting);
+    // matchMedia can be absent (bare jsdom in component tests) —
+    // the OS signal then simply stays at its initial value, the
+    // same guard osReduced() already applies.
+    if (typeof window.matchMedia !== "function") {
+      return () => {
+        window.removeEventListener(CHANGE_EVENT, onSetting);
+        window.removeEventListener("storage", onSetting);
+      };
+    }
+    const mq = window.matchMedia(MEDIA);
+    const onMq = () => setOs(mq.matches);
+    mq.addEventListener("change", onMq);
     return () => {
       mq.removeEventListener("change", onMq);
       window.removeEventListener(CHANGE_EVENT, onSetting);

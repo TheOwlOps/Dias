@@ -2102,7 +2102,8 @@
       "estimateNote": "按公开标价估算,不是账单。",
       "priceUnknown": "无价格",
       "empty": "该时段内尚无此机器人的用量记录。",
-      "perModel": "按模型"
+      "perModel": "按模型",
+      "live": "正在工作"
     }
   },
   "onboarding": {

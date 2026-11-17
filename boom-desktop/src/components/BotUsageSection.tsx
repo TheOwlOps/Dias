@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Coins } from "lucide-react";
 import { getBotUsage, type BotUsageDetail, type BotUsageWindow } from "../lib/api";
 import { useLanguage } from "../lib/language";
+import { useTweenedNumber } from "../lib/useTweenedNumber";
 import { SkeletonCard } from "./Skeleton";
 
 /**
@@ -18,6 +19,16 @@ import { SkeletonCard } from "./Skeleton";
  *
  * Costs are list-price ESTIMATES and are labeled as such; a model
  * with no known price shows "no price" instead of a fabricated $0.
+ *
+ * Liveliness: while the bot works, the section shows a live
+ * indicator in the bot's identity colour, polls the ledger every
+ * 5s, and refreshes the moment the turn ends (App reports the
+ * working edge through BotPanel's `working` prop). The ledger
+ * records one row per COMPLETED turn — there is no per-step usage
+ * event — so figures move at per-turn granularity and only ever
+ * show real recorded numbers: refreshes keep the current figures
+ * on screen and tween them to the new totals, never a skeleton
+ * flash and never an interpolated count.
  */
 
 const WINDOW_OPTIONS: { key: BotUsageWindow; labelKey: string }[] = [
@@ -38,15 +49,41 @@ function fmtPct(share: number): string {
   return `${(share * 100).toFixed(1)}%`;
 }
 
-export function BotUsageSection({ botId }: { botId: string }) {
+/** One model's share of the window's total tokens (input + output
+ *  across all models in the same ledger response) — the width of
+ *  its share bar. Real ledger numbers only; 0 when there are none. */
+function modelTokenShare(
+  byModel: BotUsageDetail["by_model"],
+  m: BotUsageDetail["by_model"][number],
+): number {
+  const total = byModel.reduce((s, x) => s + x.input_tokens + x.output_tokens, 0);
+  if (total <= 0) return 0;
+  return Math.min(1, Math.max(0, (m.input_tokens + m.output_tokens) / total));
+}
+
+export function BotUsageSection({
+  botId,
+  working = false,
+}: {
+  botId: string;
+  /** True while THIS bot is mid-turn (App's turn-active signal via
+   *  BotPanel). Drives the live indicator, the working poll and the
+   *  refresh on turn end. */
+  working?: boolean;
+}) {
   const { t } = useLanguage();
   const [window, setWindow] = useState<BotUsageWindow>("7d");
   const [data, setData] = useState<BotUsageDetail | null>(null);
   const [loaded, setLoaded] = useState(false);
+  /** The bot+window the current `data` belongs to — refreshes for
+   *  the same key keep figures on screen; a key change re-seeds. */
+  const dataKeyRef = useRef<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      setData(await getBotUsage(botId, window));
+      const next = await getBotUsage(botId, window);
+      setData(next);
+      dataKeyRef.current = `${botId}|${window}`;
     } catch {
       // Keep prior state on failure — the section snaps back on the
       // next successful read instead of blanking out.
@@ -54,18 +91,53 @@ export function BotUsageSection({ botId }: { botId: string }) {
     setLoaded(true);
   }, [botId, window]);
 
-  // Re-seed when the panel switches bots or the window changes.
+  // Re-seed when the panel switches bots or the window changes
+  // (figures from another bot/window would be wrong numbers, so
+  // they clear); same-key refreshes below never blank the section.
   useEffect(() => {
-    setData(null);
-    setLoaded(false);
+    if (dataKeyRef.current !== `${botId}|${window}`) {
+      setData(null);
+      setLoaded(false);
+    }
     void refresh();
-  }, [refresh]);
+  }, [refresh, botId, window]);
+
+  // Turn end for this bot: the ledger row lands with the turn, so
+  // refresh immediately on the working → idle edge.
+  const wasWorkingRef = useRef(false);
+  useEffect(() => {
+    if (wasWorkingRef.current && !working) void refresh();
+    wasWorkingRef.current = working;
+  }, [working, refresh]);
+
+  // While the bot works, poll modestly so completed sub-turns (and
+  // other surfaces' turns for this bot) surface without waiting
+  // for the panel to be reopened. Stops on unmount / turn end.
+  useEffect(() => {
+    if (!working) return;
+    const id = setInterval(() => void refresh(), 5000);
+    return () => clearInterval(id);
+  }, [working, refresh]);
+
+  // Displayed figures tween toward the latest ledger totals.
+  const turns = useTweenedNumber(data?.turns ?? 0);
+  const inputTokens = useTweenedNumber(data?.input_tokens ?? 0);
+  const outputTokens = useTweenedNumber(data?.output_tokens ?? 0);
+  const cacheReadTokens = useTweenedNumber(data?.cache_read_tokens ?? 0);
+  const cacheShare = useTweenedNumber(data?.cache_read_share ?? 0);
+  const costUsd = useTweenedNumber(data?.total_cost_usd ?? 0);
 
   return (
     <div className="botpanel-section">
       <h3 className="botpanel-section-title">
         <Coins size={14} aria-hidden="true" />
         {t("botPanel.usage.title")}
+        {working && (
+          <span className="botpanel-usage-live">
+            <span className="botpanel-usage-live-dot" aria-hidden="true" />
+            {t("botPanel.usage.live")}
+          </span>
+        )}
       </h3>
       <div className="botpanel-card botpanel-card-padded">
         <div className="botpanel-usage-windows" role="group" aria-label={t("botPanel.usage.title")}>
@@ -90,15 +162,15 @@ export function BotUsageSection({ botId }: { botId: string }) {
           <>
             <div className="botpanel-usage-stats">
               <div>
-                <div className="botpanel-usage-stat-value">{fmtNum(data.turns)}</div>
+                <div className="botpanel-usage-stat-value">{fmtNum(Math.round(turns))}</div>
                 <div className="botpanel-usage-stat-label">{t("botPanel.usage.turns")}</div>
               </div>
               <div>
-                <div className="botpanel-usage-stat-value">{fmtNum(data.input_tokens)}</div>
+                <div className="botpanel-usage-stat-value">{fmtNum(Math.round(inputTokens))}</div>
                 <div className="botpanel-usage-stat-label">{t("botPanel.usage.input")}</div>
               </div>
               <div>
-                <div className="botpanel-usage-stat-value">{fmtNum(data.output_tokens)}</div>
+                <div className="botpanel-usage-stat-value">{fmtNum(Math.round(outputTokens))}</div>
                 <div className="botpanel-usage-stat-label">{t("botPanel.usage.output")}</div>
               </div>
             </div>
@@ -107,13 +179,13 @@ export function BotUsageSection({ botId }: { botId: string }) {
               <div className="botpanel-usage-cache-head">
                 <span className="botpanel-usage-stat-label">{t("botPanel.usage.cacheRead")}</span>
                 <span className="botpanel-usage-cache-value">
-                  {fmtNum(data.cache_read_tokens)} · {fmtPct(data.cache_read_share)}
+                  {fmtNum(Math.round(cacheReadTokens))} · {fmtPct(cacheShare)}
                 </span>
               </div>
               <div className="botpanel-usage-bar" aria-hidden="true">
                 <div
                   className="botpanel-usage-bar-fill"
-                  style={{ transform: `scaleX(${Math.min(1, Math.max(0, data.cache_read_share))})` }}
+                  style={{ transform: `scaleX(${Math.min(1, Math.max(0, cacheShare))})` }}
                 />
               </div>
             </div>
@@ -121,7 +193,7 @@ export function BotUsageSection({ botId }: { botId: string }) {
             <div className="botpanel-usage-cost">
               <span className="botpanel-usage-stat-label">{t("botPanel.usage.estCost")}</span>
               <span className="botpanel-usage-cost-value">
-                {data.total_cost_usd !== null ? fmtUsd(data.total_cost_usd) : "—"}
+                {data.total_cost_usd !== null ? fmtUsd(costUsd) : "—"}
               </span>
             </div>
             <p className="botpanel-usage-note">{t("botPanel.usage.estimateNote")}</p>
@@ -143,6 +215,14 @@ export function BotUsageSection({ botId }: { botId: string }) {
                     {fmtNum(m.input_tokens)} {t("botPanel.usage.input")} ·{" "}
                     {fmtNum(m.output_tokens)} {t("botPanel.usage.output")} ·{" "}
                     {fmtPct(m.cache_read_share)} {t("botPanel.usage.cacheRead")}
+                  </div>
+                  <div className="botpanel-usage-model-bar" aria-hidden="true">
+                    <div
+                      className="botpanel-usage-model-bar-fill"
+                      style={{
+                        transform: `scaleX(${modelTokenShare(data.by_model, m)})`,
+                      }}
+                    />
                   </div>
                 </div>
               ))}

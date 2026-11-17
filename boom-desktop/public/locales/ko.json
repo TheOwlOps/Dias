@@ -2102,7 +2102,8 @@
       "estimateNote": "공개 정가 기준 추정치이며 청구서가 아닙니다.",
       "priceUnknown": "가격 없음",
       "empty": "이 기간에 이 봇의 사용 기록이 아직 없습니다.",
-      "perModel": "모델별"
+      "perModel": "모델별",
+      "live": "작업 중"
     }
   },
   "onboarding": {

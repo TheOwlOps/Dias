@@ -65,6 +65,9 @@ export interface BotPanelProps {
    * bot (Primary Bot designation moves between bots) — the parent
    * refetches the full roster so the previous holder's badge flips. */
   onRosterRefresh?(): void;
+  /** True while THIS bot is mid-turn in the 1:1 chat (App's
+   *  turn-active signal). Drives the usage section's live state. */
+  botWorking?: boolean;
 }
 
 /** Editor field values backing the BotPanel edit form. */
@@ -2829,7 +2832,7 @@ function BotPanelDialog({
   );
 }
 
-export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, routineDraftSignal, routineDraftSignalNonce }: BotPanelProps) {
+export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, routineDraftSignal, routineDraftSignalNonce, botWorking }: BotPanelProps) {
   const { t } = useLanguage();
   // Identity colour scope for the whole panel: the hero glow and the
   // usage chart read --bot-graphic from the panel root (the resolver
@@ -3167,7 +3170,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
 
             {/* Q1: the bot's own usage — same ledger its my_usage
                 tool reads; per-bot detail lives with the bot. */}
-            <BotUsageSection botId={bot.id} />
+            <BotUsageSection botId={bot.id} working={botWorking} />
 
             {/* Marketplace Đường A W5: provenance / withdrawal /
                 update card — renders only for catalog installs. */}

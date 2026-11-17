@@ -2102,7 +2102,8 @@
       "estimateNote": "Estimación según precios públicos de lista; no es una factura.",
       "priceUnknown": "sin precio",
       "empty": "Aún no se registró uso de este bot en este período.",
-      "perModel": "Por modelo"
+      "perModel": "Por modelo",
+      "live": "Trabajando ahora"
     }
   },
   "onboarding": {

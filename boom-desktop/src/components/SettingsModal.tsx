@@ -127,9 +127,15 @@ interface SettingsModalProps {
   /** Explicit section to open on (palette / deep link). When absent,
    *  the modal lands on the last-used section, or Appearance. */
   initialSection?: SettingsSection;
+  /** Bumped by App whenever a bot's turn ends — the Usage section
+   *  background-refreshes its ledger figures on the change. */
+  usageRefreshNonce?: number;
+  /** True while any bot is mid-turn — the Usage section polls
+   *  modestly while so. */
+  anyBotWorking?: boolean;
 }
 
-export function SettingsModal({ open, onClose, initialSection }: SettingsModalProps) {
+export function SettingsModal({ open, onClose, initialSection, usageRefreshNonce, anyBotWorking }: SettingsModalProps) {
   const { t } = useLanguage();
   const [section, setSectionState] = useState<SettingsSection>(() =>
     resolveSettingsLanding(initialSection, readStoredSection()),
@@ -287,7 +293,9 @@ export function SettingsModal({ open, onClose, initialSection }: SettingsModalPr
               )}
               {section === "providers" && <ProviderSettings />}
               {section === "plugins" && <ComboSettings />}
-              {section === "usage" && <UsageCost />}
+              {section === "usage" && (
+                <UsageCost refreshNonce={usageRefreshNonce} anyBotWorking={anyBotWorking} />
+              )}
               {section === "browserLogins" && <BrowserLoginsSettings />}
             </div>
           </div>

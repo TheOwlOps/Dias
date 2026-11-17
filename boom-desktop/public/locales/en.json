@@ -2102,7 +2102,8 @@
       "estimateNote": "Estimate from public list prices — not a bill.",
       "priceUnknown": "no price",
       "empty": "No usage recorded for this bot in this window yet.",
-      "perModel": "By model"
+      "perModel": "By model",
+      "live": "Working now"
     }
   },
   "onboarding": {

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Coins, Loader2 } from "lucide-react";
 import { API_BASE, apiAuthHeaders } from "../lib/api";
 import { useLanguage } from "../lib/language";
+import { useTweenedNumber } from "../lib/useTweenedNumber";
 import ProviderLogo from "./ProviderLogo";
 
 interface ProviderUsage {
@@ -100,30 +101,49 @@ function barColor(pct: number): string {
  * Antigravity) — NOT the local token estimate below. Renders nothing
  * when no subscription provider has data yet.
  */
-function PlanUsage() {
+function PlanUsage({
+  refreshNonce = 0,
+  anyBotWorking = false,
+}: {
+  refreshNonce?: number;
+  anyBotWorking?: boolean;
+}) {
   const { t } = useLanguage();
   const [plans, setPlans] = useState<PlanDto[]>([]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [showAllModels, setShowAllModels] = useState<Record<string, boolean>>({});
 
-  useEffect(() => {
-    let alive = true;
-    void (async () => {
-      try {
-        const res = await fetch(`${API_BASE}/api/usage/plan`, {
-          headers: { ...(await apiAuthHeaders()) },
-        });
-        if (!res.ok) return;
-        const body = (await res.json()) as { plans?: PlanDto[] };
-        if (alive && Array.isArray(body.plans)) setPlans(body.plans);
-      } catch {
-        // Plan usage is additive — the cost ledger below still works.
-      }
-    })();
-    return () => {
-      alive = false;
-    };
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/usage/plan`, {
+        headers: { ...(await apiAuthHeaders()) },
+      });
+      if (!res.ok) return;
+      const body = (await res.json()) as { plans?: PlanDto[] };
+      if (Array.isArray(body.plans)) setPlans(body.plans);
+    } catch {
+      // Plan usage is additive — the cost ledger below still works.
+    }
   }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // Same liveliness contract as the ledger below: refresh on a
+  // turn end, poll modestly while any bot works.
+  const nonceRef = useRef(refreshNonce);
+  useEffect(() => {
+    if (nonceRef.current === refreshNonce) return;
+    nonceRef.current = refreshNonce;
+    void load();
+  }, [refreshNonce, load]);
+
+  useEffect(() => {
+    if (!anyBotWorking) return;
+    const id = setInterval(() => void load(), 10000);
+    return () => clearInterval(id);
+  }, [anyBotWorking, load]);
 
   if (plans.length === 0) return null;
 
@@ -195,8 +215,11 @@ function PlanUsage() {
                   </div>
                   <div className="mt-1 h-1 overflow-hidden rounded-full bg-[var(--surface-2)]">
                     <div
-                      className={`h-full rounded-full ${barColor(w.used_percent)}`}
-                      style={{ width: `${Math.min(100, Math.max(0, w.used_percent))}%` }}
+                      className={`h-full w-full origin-left rounded-full ${barColor(w.used_percent)}`}
+                      style={{
+                        transform: `scaleX(${Math.min(100, Math.max(0, w.used_percent)) / 100})`,
+                        transition: "transform var(--motion-panel)",
+                      }}
                     />
                   </div>
                 </div>
@@ -218,9 +241,10 @@ function PlanUsage() {
                       </span>
                       <span className="h-1 w-14 shrink-0 overflow-hidden rounded-full bg-[var(--surface-2)]">
                         <span
-                          className={`block h-full rounded-full ${barColor(100 - m.remaining_percent)}`}
+                          className={`block h-full w-full origin-left rounded-full ${barColor(100 - m.remaining_percent)}`}
                           style={{
-                            width: `${Math.min(100, Math.max(0, m.remaining_percent))}%`,
+                            transform: `scaleX(${Math.min(100, Math.max(0, m.remaining_percent)) / 100})`,
+                            transition: "transform var(--motion-panel)",
                           }}
                         />
                       </span>
@@ -254,16 +278,34 @@ function PlanUsage() {
   );
 }
 
-export function UsageCost() {
+export function UsageCost({
+  refreshNonce = 0,
+  anyBotWorking = false,
+}: {
+  /** Bumped by App on every bot turn end (via SettingsModal). */
+  refreshNonce?: number;
+  /** True while any bot is mid-turn (via SettingsModal). */
+  anyBotWorking?: boolean;
+} = {}) {
   const { t } = useLanguage();
   const [days, setDays] = useState<number>(30);
   const [summary, setSummary] = useState<UsageSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async (d: number) => {
-    setLoading(true);
-    setError(null);
+  /**
+   * Foreground loads (mount, range switch) show the loading state
+   * and surface errors. Background loads (turn end, working poll)
+   * keep the current figures on screen and fail silently — the
+   * numbers tween to the new totals when the read lands. Only real
+   * ledger figures are ever shown; the ledger records one row per
+   * completed turn, so refresh granularity is per-turn.
+   */
+  const load = useCallback(async (d: number, background = false) => {
+    if (!background) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const res = await fetch(`${API_BASE}/api/usage/summary?days=${d}`, {
         headers: { ...(await apiAuthHeaders()) },
@@ -271,10 +313,13 @@ export function UsageCost() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const body = (await res.json()) as UsageSummary;
       setSummary(body);
+      if (background) setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "load failed");
+      if (!background) {
+        setError(e instanceof Error ? e.message : "load failed");
+      }
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
   }, []);
 
@@ -282,9 +327,32 @@ export function UsageCost() {
     void load(days);
   }, [days, load]);
 
+  // A bot's turn just ended — its ledger row has landed; refresh.
+  const nonceRef = useRef(refreshNonce);
+  useEffect(() => {
+    if (nonceRef.current === refreshNonce) return;
+    nonceRef.current = refreshNonce;
+    void load(days, true);
+  }, [refreshNonce, days, load]);
+
+  // While any bot works, poll modestly so the totals stay current
+  // without waiting for the screen to be reopened.
+  useEffect(() => {
+    if (!anyBotWorking) return;
+    const id = setInterval(() => void load(days, true), 10000);
+    return () => clearInterval(id);
+  }, [anyBotWorking, days, load]);
+
+  // Headline figures tween toward the latest totals.
+  const totalCost = useTweenedNumber(summary?.total_cost_usd ?? 0);
+  const totalTokens = useTweenedNumber(
+    (summary?.total_input_tokens ?? 0) + (summary?.total_output_tokens ?? 0),
+  );
+  const totalTurns = useTweenedNumber(summary?.total_turns ?? 0);
+
   return (
     <div className="space-y-4">
-      <PlanUsage />
+      <PlanUsage refreshNonce={refreshNonce} anyBotWorking={anyBotWorking} />
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Coins className="h-4 w-4 text-[var(--muted)]" aria-hidden="true" />
@@ -335,7 +403,7 @@ export function UsageCost() {
                 {t("usage.totalCost")}
               </div>
               <div className="mt-1 text-xl font-semibold text-[var(--text)]">
-                {fmtUsd(summary.total_cost_usd)}
+                {fmtUsd(totalCost)}
               </div>
             </div>
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
@@ -343,7 +411,7 @@ export function UsageCost() {
                 {t("usage.totalTokens")}
               </div>
               <div className="mt-1 text-xl font-semibold text-[var(--text)]">
-                {fmtNum(summary.total_input_tokens + summary.total_output_tokens)}
+                {fmtNum(Math.round(totalTokens))}
               </div>
             </div>
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
@@ -351,7 +419,7 @@ export function UsageCost() {
                 {t("usage.totalTurns")}
               </div>
               <div className="mt-1 text-xl font-semibold text-[var(--text)]">
-                {fmtNum(summary.total_turns)}
+                {fmtNum(Math.round(totalTurns))}
               </div>
             </div>
           </div>

@@ -2102,7 +2102,8 @@
       "estimateNote": "Ước tính theo giá niêm yết công khai — không phải hoá đơn.",
       "priceUnknown": "chưa có giá",
       "empty": "Bot này chưa có lượt dùng nào được ghi trong khoảng này.",
-      "perModel": "Theo model"
+      "perModel": "Theo model",
+      "live": "Đang làm việc"
     }
   },
   "onboarding": {

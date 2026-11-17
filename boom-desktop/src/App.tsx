@@ -322,7 +322,19 @@ function AppContent() {
    * motion — the Bot payload itself carries no working flag.
    */
   const [workingBotId, setWorkingBotId] = useState<string | null>(null);
+  /**
+   * Bumped on every working → idle edge: a bot's turn just ended
+   * and its usage-ledger row has landed. The Settings usage screen
+   * background-refreshes on it (BotPanel's per-bot section gets the
+   * same edge directly via its `working` prop).
+   */
+  const [turnEndNonce, setTurnEndNonce] = useState(0);
+  const prevWorkingRef = useRef<string | null>(null);
   const handleTurnActive = useCallback((botId: string | null) => {
+    if (prevWorkingRef.current !== null && botId === null) {
+      setTurnEndNonce((n) => n + 1);
+    }
+    prevWorkingRef.current = botId;
     setWorkingBotId(botId);
   }, []);
   const workingBotIds = useMemo(
@@ -765,6 +777,7 @@ function AppContent() {
         return (
           <BotPanel
             bot={activeBot}
+            botWorking={workingBotId === activeBot.id}
             routineDraftSignal={routineDraftSignal}
             routineDraftSignalNonce={routineDraftSignalNonce}
             onClose={() => setBotPanelOpen(false)}
@@ -830,6 +843,8 @@ function AppContent() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         initialSection={settingsSection}
+        usageRefreshNonce={turnEndNonce}
+        anyBotWorking={workingBotId !== null}
       />
 
       {creatingGroup && (

@@ -1778,7 +1778,48 @@
   height: 100%;
   border-radius: var(--radius-pill);
   /* The usage chart draws in the bot's identity colour (panel-scoped
-     --bot-graphic); neutral text-2 is the no-identity fallback. */
+     --bot-graphic); neutral text-2 is the no-identity fallback.
+     No CSS transition here: the value itself is tweened per-frame
+     (useTweenedNumber), a transition on top would double-ease. */
+  background: var(--bot-graphic, var(--text-2));
+  transform-origin: left center;
+}
+
+/* Live indicator (usage liveliness): shown in the section title
+   while this bot is mid-turn — a pulsing dot in the bot's identity
+   colour plus the quiet label. The pulse is the shared live-dot
+   keyframes; reduced motion stills it via animations.css. */
+.botpanel-usage-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  font-size: var(--text-micro-size);
+  color: var(--bot-text, var(--text-2));
+}
+
+.botpanel-usage-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bot-graphic, var(--status-working));
+  animation: anim-live-pulse 1.6s ease-in-out infinite;
+}
+
+/* Per-model token-share bar: this model's slice of the window's
+   tokens, in the identity colour, animating on the panel token. */
+.botpanel-usage-model-bar {
+  margin-top: 6px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.botpanel-usage-model-bar-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: var(--radius-pill);
   background: var(--bot-graphic, var(--text-2));
   transform-origin: left center;
   transition: transform var(--motion-panel);
