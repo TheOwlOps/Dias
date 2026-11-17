@@ -100,7 +100,7 @@ Practical notes:
   wiring ad-hoc calls.
 - **Locales are nested JSON.** UI strings live in
   `boom-desktop/public/locales/*.json` as a **nested** tree with full
-  parity across all 8 languages (1,869 keys each). Never flatten the
+  parity across all 8 languages (1,877 keys each). Never flatten the
   files; add keys inside the tree in every language.
 
 ## Working conventions
