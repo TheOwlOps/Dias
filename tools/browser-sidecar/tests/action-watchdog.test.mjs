@@ -40,6 +40,11 @@
 //       consecutive alert stub carries repeat_note.
 //   T13. A strict-state-only change (Q4 F4 / B-G7): clicking the
 //       checkbox reports change.state_changed, not an empty {}.
+//   F5. Correlation ids (Q4 F5 / C-G5): every queued-path result
+//       echoes correlation_id (asserted in openFixture4), timeout
+//       and queue-timeout errors carry it in data + message
+//       (asserted in T6), and status recycles names the wedged
+//       call's id + bot (asserted after T6).
 // Run with `npm test` in tools/browser-sidecar. Needs a Chromium in
 // the Playwright cache (or BOOM_CHROMIUM_PATH). If none can launch,
 // the test SKIPS loudly instead of passing vacuously.
@@ -351,10 +356,24 @@ try {
   if (!slowRes.error || slowRes.error.data?.code !== "CALL_TIMEOUT") {
     fail(`slow open should fail with CALL_TIMEOUT, got: ${JSON.stringify(slowRes).slice(0, 300)}`);
   }
+  // Q4 F5 (C-G5): the timeout error carries the correlation id in
+  // its data — and in the message, via the withDeadline label —
+  // so the digest and the recycle trace join on one id. The rpc
+  // ids in this block are deterministic: warmup status = 1, the
+  // slow open = 2, the queued open = 3.
+  if (slowRes.error.data?.correlation_id !== "browser-rpc-2") {
+    fail(`CALL_TIMEOUT error data should carry correlation_id browser-rpc-2, got: ${JSON.stringify(slowRes.error.data)}`);
+  }
+  if (!/correlation_id=browser-rpc-2/.test(slowRes.error.message || "")) {
+    fail(`CALL_TIMEOUT message should name its correlation id, got: ${slowRes.error.message}`);
+  }
   ok("wedged open failed with CALL_TIMEOUT as expected");
   const queuedRes = await queuedP;
   if (!queuedRes.error || queuedRes.error.data?.code !== "QUEUE_TIMEOUT") {
     fail(`queued call should fail with QUEUE_TIMEOUT, got: ${JSON.stringify(queuedRes).slice(0, 300)}`);
+  }
+  if (queuedRes.error.data?.correlation_id !== "browser-rpc-3") {
+    fail(`QUEUE_TIMEOUT error data should carry correlation_id browser-rpc-3, got: ${JSON.stringify(queuedRes.error.data)}`);
   }
   if (!/did not execute/.test(queuedRes.error.message || "")) {
     fail(`QUEUE_TIMEOUT must say the action did not execute, got: ${queuedRes.error.message}`);
@@ -366,6 +385,16 @@ try {
   const status3 = await s3.rpc("status", {});
   if (status3.error) fail(`status after queue drop should succeed, got: ${JSON.stringify(status3.error)}`);
   ok("queue unblocked after the drop");
+  // Q4 F5 (C-G5): status joins the timeout trace to the recycle
+  // trace — the wedge teardown recorded this call's id and bot.
+  const recycles3 = status3.result && status3.result.recycles;
+  if (!recycles3 || recycles3.last_wedged_correlation_id !== "browser-rpc-2") {
+    fail(`status recycles should name the wedged call browser-rpc-2, got: ${JSON.stringify(recycles3)}`);
+  }
+  if (recycles3.last_wedged_bot_id !== "wd3" || typeof recycles3.last_wedged_at_ms !== "number") {
+    fail(`status recycles should name the wedged bot + time, got: ${JSON.stringify(recycles3)}`);
+  }
+  ok("status recycles joins the timeout to its teardown via browser-rpc-2 / wd3");
   await s3.stop();
 
   // --- Instance 4: the action-layer repeat ladder (Q4 F4) ---------
@@ -380,8 +409,16 @@ try {
   async function openFixture4(botId) {
     const openRes = await s4.rpc("open", { bot_id: botId, url: `${base}/` });
     if (openRes.error) fail(`open fixture (${botId}) should succeed, got: ${JSON.stringify(openRes.error)}`);
+    // Q4 F5 (C-G5): OK results echo the correlation id, so the
+    // digest can join the action to its trace.
+    if (typeof openRes.result.correlation_id !== "string" || !openRes.result.correlation_id.startsWith("browser-rpc-")) {
+      fail(`open result should echo a correlation_id, got: ${JSON.stringify(openRes.result).slice(0, 200)}`);
+    }
     const snapRes = await s4.rpc("snapshot", { bot_id: botId });
     if (snapRes.error) fail(`snapshot (${botId}) should succeed, got: ${JSON.stringify(snapRes.error)}`);
+    if (typeof snapRes.result.correlation_id !== "string" || !snapRes.result.correlation_id.startsWith("browser-rpc-")) {
+      fail(`snapshot result should echo a correlation_id, got: ${JSON.stringify(snapRes.result).slice(0, 200)}`);
+    }
     return snapRes.result;
   }
 

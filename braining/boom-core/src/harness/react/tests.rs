@@ -1116,7 +1116,7 @@ async fn subagent_depth_limit_enforced() {
         args_error: None,
         thought_signature: None,
     };
-    let (_call, obs, is_error) = execute_one(&shared, &parsed).await;
+    let (_call, obs, is_error, _duration) = execute_one(&shared, &parsed).await;
     assert!(is_error);
     assert!(obs.contains("depth limit"), "got: {obs}");
 }
@@ -1244,7 +1244,7 @@ async fn subagent_background_depth_limit_refused_synchronously() {
         args_error: None,
         thought_signature: None,
     };
-    let (_call, obs, is_error) = execute_one(&shared, &parsed).await;
+    let (_call, obs, is_error, _duration) = execute_one(&shared, &parsed).await;
     assert!(is_error);
     assert!(obs.contains("depth limit"), "got: {obs}");
     // And no job was registered for the refused request.
@@ -1276,7 +1276,7 @@ async fn subagent_background_vague_task_refused_without_job() {
         args_error: None,
         thought_signature: None,
     };
-    let (_call, obs, is_error) = execute_one(&shared, &parsed).await;
+    let (_call, obs, is_error, _duration) = execute_one(&shared, &parsed).await;
     assert!(is_error);
     assert!(obs.contains("too vague"), "got: {obs}");
     assert!(subagent::list_jobs().iter().all(|j| j.task_digest != "help me"));
@@ -1394,7 +1394,7 @@ async fn subagent_fanout_never_exceeds_four_children_per_bot() {
         .collect();
     let futs = parseds.iter().map(|p| execute_one(&shared, p));
     let results = futures_util::future::join_all(futs).await;
-    for (_call, obs, is_error) in &results {
+    for (_call, obs, is_error, _duration) in &results {
         assert!(!is_error, "queued spawn must succeed, got: {obs}");
         assert!(obs.contains("subtask finished"), "got: {obs}");
     }
@@ -1420,7 +1420,7 @@ async fn subagent_spawn_refused_when_bot_budget_saturated() {
     let shared = shared_for_bot(key, llm as Arc<dyn LlmClient>);
     let parsed = spawn_parsed("A very concrete subtask description here", false);
     let started = std::time::Instant::now();
-    let (_call, obs, is_error) = execute_one(&shared, &parsed).await;
+    let (_call, obs, is_error, _duration) = execute_one(&shared, &parsed).await;
     assert!(is_error);
     assert!(obs.contains("already running for this bot"), "got: {obs}");
     assert!(obs.contains("subagent_cancel"), "got: {obs}");

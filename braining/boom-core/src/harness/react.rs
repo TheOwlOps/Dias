@@ -2418,6 +2418,10 @@ impl ReActLoop {
                                     pc.name
                                 ),
                                 true,
+                                // Q4 F5: no duration — the cut
+                                // aborted the batch future, so the
+                                // calls' runtimes are unknowable.
+                                None,
                             )
                         })
                         .collect()
@@ -2427,7 +2431,7 @@ impl ReActLoop {
             // the turn now moves on with what it has.
             watchdog.note("reasoning");
             // Real phase: each tool's result just landed (success or failure).
-            for (call, _observation, is_error) in &outcomes {
+            for (call, _observation, is_error, _duration) in &outcomes {
                 let detail = if *is_error {
                     format!("{}:error", call.name)
                 } else {
@@ -2460,7 +2464,7 @@ impl ReActLoop {
 
             // Recording stays strictly sequential in the original
             // tool_calls order, however the calls were executed.
-            for (call, mut observation, _is_error) in outcomes {
+            for (call, mut observation, _is_error, duration) in outcomes {
                 // Poll damping (finding N2): a parent polling the
                 // SAME still-running background job back-to-back
                 // gets the compact "still running, nothing new"
@@ -2544,11 +2548,12 @@ impl ReActLoop {
                     action: Some(call.clone()),
                     observation: Some(observation.clone()),
                 });
-                self.trajectory.record_step(
+                self.trajectory.record_step_with_duration(
                     thought.clone(),
                     Some(call.name.clone()),
                     Some(call.arguments.clone()),
                     Some(observation.clone()),
+                    duration.map(|d| d.as_millis() as u64),
                 );
                 // Only the model's copy is capped (see
                 // `cap_tool_result`): the trace, trajectory, source
@@ -2845,7 +2850,7 @@ impl ReActLoop {
                                 args_error: None,
                                 thought_signature: None,
                             };
-                            let (call, observation, is_error) =
+                            let (call, observation, is_error, duration) =
                                 execute_one(&self.shared, &parsed).await;
                             if !is_error {
                                 deliverable_last_write =
@@ -2857,11 +2862,12 @@ impl ReActLoop {
                                     action: Some(call.clone()),
                                     observation: Some(observation.clone()),
                                 });
-                                self.trajectory.record_step(
+                                self.trajectory.record_step_with_duration(
                                     "[harness] deliverable write-back".to_string(),
                                     Some(call.name.clone()),
                                     Some(call.arguments.clone()),
                                     Some(observation),
+                                    duration.map(|d| d.as_millis() as u64),
                                 );
                             }
                         }
@@ -2977,17 +2983,19 @@ impl ReActLoop {
             args_error: None,
             thought_signature: call.thought_signature.clone(),
         };
-        let (call, observation, _is_error) = execute_one(&self.shared, &parsed).await;
+        let (call, observation, _is_error, duration) =
+            execute_one(&self.shared, &parsed).await;
         let step = ReactStep {
             thought: thought.to_string(),
             action: Some(call.clone()),
             observation: Some(observation.clone()),
         };
-        self.trajectory.record_step(
+        self.trajectory.record_step_with_duration(
             thought,
             Some(call.name.clone()),
             Some(call.arguments.clone()),
             Some(observation),
+            duration.map(|d| d.as_millis() as u64),
         );
         step
     }
@@ -3012,7 +3020,16 @@ fn panic_payload_text(payload: Box<dyn std::any::Any + Send>) -> String {
 /// panics cross a harness boundary"). This is the single choke point
 /// for the sequential path, the parallel path (each spawned task),
 /// and `run_single_tool`, so wrapping here covers all of them.
-async fn execute_one(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, String, bool) {
+async fn execute_one(
+    shared: &Shared,
+    parsed: &ParsedToolCall,
+) -> (ToolCall, String, bool, Option<std::time::Duration>) {
+    // Q4 F5: the tool call's wall-clock duration rides along so the
+    // trajectory can record it and the digest can report each
+    // browser action's duration_ms. The clock covers the tool
+    // execution proper (execute_one_inner + panic handling), not
+    // the shield redaction / guard bookkeeping below it.
+    let started = std::time::Instant::now();
     let call = ToolCall {
         id: parsed.id.clone(),
         name: parsed.name.clone(),
@@ -3034,6 +3051,7 @@ async fn execute_one(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, Str
             true,
         ),
     };
+    let duration = Some(started.elapsed());
     // Secret-egress GĐ1 ingress (audit I1): EVERY result that flows
     // to the conversation passes the known-value shield here, before
     // the caller inserts it as the tool message. This wrapper is the
@@ -3051,6 +3069,7 @@ async fn execute_one(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, Str
         outcome.0,
         crate::security::shield().redact(&outcome.1).0,
         outcome.2,
+        duration,
     );
     // Loop guard (P1): record the result the model will actually
     // see — post-redaction, panic outcomes included — against the
@@ -4572,7 +4591,7 @@ fn compact_for_overflow(messages: &mut Vec<Message>) {
 async fn execute_calls(
     shared: &Shared,
     parsed_calls: &[ParsedToolCall],
-) -> Vec<(ToolCall, String, bool)> {
+) -> Vec<(ToolCall, String, bool, Option<std::time::Duration>)> {
     if !shared.config.parallel_tools || parsed_calls.len() < 2 {
         let mut out = Vec::with_capacity(parsed_calls.len());
         for pc in parsed_calls {
@@ -4580,7 +4599,8 @@ async fn execute_calls(
             // (side-effecting) calls. The remaining calls still get
             // a cancelled error observation each, in original order,
             // so transcript pairing (a tool message for every call)
-            // holds.
+            // holds. Duration is None: the call never ran, so there
+            // is nothing honest to measure (Q4 F5).
             if crate::harness::cancel::is_cancelled() {
                 out.push((
                     ToolCall {
@@ -4594,6 +4614,7 @@ async fn execute_calls(
                         pc.name
                     ),
                     true,
+                    None,
                 ));
                 continue;
             }
@@ -4611,7 +4632,8 @@ async fn execute_calls(
     // re-scope them inside every spawned task — the same treatment
     // background subagents already get.
     let caps = CapturedContexts::capture();
-    let mut set: JoinSet<(usize, (ToolCall, String, bool))> = JoinSet::new();
+    let mut set: JoinSet<(usize, (ToolCall, String, bool, Option<std::time::Duration>))> =
+        JoinSet::new();
     // Map each spawned task's tokio Id back to its call index, so a
     // task that fails to join (panic outside `execute_one`'s own
     // catch, abort) still lands in ITS OWN slot — a bare `JoinError`
@@ -4631,7 +4653,7 @@ async fn execute_calls(
         });
         task_index.insert(handle.id(), i);
     }
-    let mut ordered: Vec<Option<(ToolCall, String, bool)>> =
+    let mut ordered: Vec<Option<(ToolCall, String, bool, Option<std::time::Duration>)>> =
         (0..parsed_calls.len()).map(|_| None).collect();
     while let Some(joined) = set.join_next_with_id().await {
         match joined {
@@ -4643,6 +4665,8 @@ async fn execute_calls(
             Err(e) => {
                 // A JoinError becomes that call's error observation,
                 // in that call's own slot (resolved via the task Id).
+                // Duration is None: the task failed to join, so its
+                // runtime is unknowable (Q4 F5).
                 if let Some(idx) = task_index.remove(&e.id()) {
                     if idx < ordered.len() && ordered[idx].is_none() {
                         let pc = &parsed_calls[idx];
@@ -4655,6 +4679,7 @@ async fn execute_calls(
                             },
                             format!("Error: tool task failed to complete: {e}"),
                             true,
+                            None,
                         ));
                     }
                 }
@@ -4680,6 +4705,7 @@ async fn execute_calls(
                     },
                     "Error: tool task failed to complete".to_string(),
                     true,
+                    None,
                 )
             })
         })

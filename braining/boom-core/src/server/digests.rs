@@ -110,6 +110,7 @@ mod tests {
             urls_fetched: vec![],
             errors: vec![],
             subagents: 0,
+            browser_actions: vec![],
             plan: None,
             ticket_id: None,
         }

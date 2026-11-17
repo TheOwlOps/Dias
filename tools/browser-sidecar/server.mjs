@@ -983,6 +983,13 @@ const shards = []; // { botId, browser, context, botIds: Set<botId>, pid, userDa
 // when its process most needs killing if the graceful close failed.
 const liveBrowserPids = new Set();
 const recycleStats = { total: 0, last_at_ms: null, last_reason: null };
+// Q4 (C-G5): the last wedged-bot teardown (CALL_TIMEOUT path).
+// A timeout and its recycle are two separate traces; the shared
+// correlation id is what joins them. Shard recycles (recycleStats
+// above, the RSS/age watchdog) are a different event and keep
+// their own record — this one is set when the CALL_TIMEOUT
+// teardown is enqueued, and status reports it in `recycles`.
+const lastWedgedTeardown = { correlation_id: null, bot_id: null, at_ms: null };
 let lastPoolRssMb = null; // pool tree RSS at the last measured sweep
 const bots = new Map(); // botId -> { shard, context, page|null, usedAt, cdp, cdpPage, viewing }
 const lastUrls = new Map(); // botId -> last known http(s) URL
@@ -6296,6 +6303,12 @@ const handlers = {
         total: recycleStats.total,
         last_at_ms: recycleStats.last_at_ms,
         last_reason: recycleStats.last_reason,
+        // Q4 (C-G5): the last CALL_TIMEOUT teardown — the
+        // correlation id that joins the timeout trace to this
+        // recycle trace. Null until the first wedged teardown.
+        last_wedged_correlation_id: lastWedgedTeardown.correlation_id,
+        last_wedged_bot_id: lastWedgedTeardown.bot_id,
+        last_wedged_at_ms: lastWedgedTeardown.at_ms,
       },
       caps: { hot: CAPS.hot, warm: CAPS.warm },
       counts: { hot, warm, cold: cold.length, live: live.length },
@@ -6535,6 +6548,13 @@ function handleLine(line) {
 function enqueueQueuedRequest(req, enqueuedAt, enqueuedAtMs) {
   const id = req.id;
   const method = req.method;
+  // Q4 (C-G5): the correlation id. The Rust client formats the
+  // same id as `browser-rpc-<id>` in its own timeout message
+  // (browser.rs rpc_timeout_message), so a timeout, its recycle
+  // and its digest entry all carry one joinable id. It is echoed
+  // on every queued-path result and error below, and recorded
+  // when a CALL_TIMEOUT teardown is enqueued.
+  const correlationId = id !== undefined ? `browser-rpc-${id}` : null;
   // The step's bot (for the fast lane's queued-step vetoes). Methods
   // without a bot_id resolve to "default" exactly like the handlers
   // do; an unresolvable id keeps null (the vetoes treat it as
@@ -6569,7 +6589,7 @@ function enqueueQueuedRequest(req, enqueuedAt, enqueuedAtMs) {
             `QUEUE_TIMEOUT: method "${method}" waited ${waitedMs}ms in the queue ` +
             `(limit ${QUEUE_WAIT_TIMEOUT_MS}ms) and was dropped before running — ` +
             "the action did not execute; retry it",
-          data: { code: "QUEUE_TIMEOUT" },
+          data: { code: "QUEUE_TIMEOUT", correlation_id: correlationId },
         },
       });
       return;
@@ -6579,7 +6599,7 @@ function enqueueQueuedRequest(req, enqueuedAt, enqueuedAtMs) {
       sendOnce({
         jsonrpc: "2.0",
         id,
-        error: { code: -32601, message: `unknown method "${method}"`, data: { code: "METHOD_NOT_FOUND" } },
+        error: { code: -32601, message: `unknown method "${method}"`, data: { code: "METHOD_NOT_FOUND", correlation_id: correlationId } },
       });
       return;
     }
@@ -6587,10 +6607,18 @@ function enqueueQueuedRequest(req, enqueuedAt, enqueuedAtMs) {
       const result = await withDeadline(
         handler(req.params || {}),
         CALL_TIMEOUT_MS,
-        `method "${method}"`,
+        `method "${method}"${correlationId ? ` (correlation_id=${correlationId})` : ""}`,
         "CALL_TIMEOUT"
       );
-      sendOnce({ jsonrpc: "2.0", id, result });
+      // Q4 (C-G5): echo the correlation id on object results so
+      // the digest can join an OK action to its trace. Non-object
+      // results (none today — every handler returns an object)
+      // pass through untouched.
+      const resultWithId =
+        result && typeof result === "object" && !Array.isArray(result)
+          ? { ...result, correlation_id: correlationId }
+          : result;
+      sendOnce({ jsonrpc: "2.0", id, result: resultWithId });
       if (TIMING) tlog("rpc.run", runStartedAt, `method=${method}`);
     } catch (e) {
       if (TIMING) tlog("rpc.run_error", runStartedAt, `method=${method}`);
@@ -6598,8 +6626,8 @@ function enqueueQueuedRequest(req, enqueuedAt, enqueuedAtMs) {
       if (id !== undefined) {
         const err =
           e instanceof RpcError
-            ? { code: e.rpcCode, message: e.message, data: { code: e.dataCode } }
-            : { code: -32000, message: String(e).slice(0, 400), data: { code: "INTERNAL" } };
+            ? { code: e.rpcCode, message: e.message, data: { code: e.dataCode, correlation_id: correlationId } }
+            : { code: -32000, message: String(e).slice(0, 400), data: { code: "INTERNAL", correlation_id: correlationId } };
         sendOnce({ jsonrpc: "2.0", id, error: err });
       } else {
         // No id to answer, but still mark answered semantics consistent.
@@ -6618,6 +6646,12 @@ function enqueueQueuedRequest(req, enqueuedAt, enqueuedAtMs) {
         try {
           resolved = botIdOf(req.params || {});
         } catch {}
+        // Q4 (C-G5): record the wedge teardown with this call's
+        // correlation id, so status joins the timeout trace to the
+        // recycle trace.
+        lastWedgedTeardown.correlation_id = correlationId;
+        lastWedgedTeardown.bot_id = resolved;
+        lastWedgedTeardown.at_ms = Date.now();
         if (resolved && bots.has(resolved)) {
           enqueue(() => teardownWedgedBot(resolved), "teardown", resolved);
         }

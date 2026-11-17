@@ -591,6 +591,7 @@ mod tests {
             urls_fetched: vec!["https://example.com/pricing".to_string()],
             errors: vec!["web_fetch: 403".to_string()],
             subagents: 1,
+            browser_actions: vec![],
             plan: Some(PlanDigest { done: 3, total: 3 }),
             ticket_id: None,
         }

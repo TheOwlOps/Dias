@@ -29,6 +29,12 @@ pub struct TrajectoryStep {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub observation: Option<String>,
     pub timestamp: f64,
+    /// Wall-clock time the tool call took, when it was measured
+    /// (Q4 F5: the digest's `browser_actions[].duration_ms`).
+    /// `None` for thought-only steps and for calls that never
+    /// completed measurably (watchdog cut, cancelled, join failure).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub duration_ms: Option<u64>,
 }
 
 fn now_secs() -> f64 {
@@ -63,6 +69,21 @@ impl Trajectory {
         args: Option<Value>,
         observation: Option<String>,
     ) -> &TrajectoryStep {
+        self.record_step_with_duration(thought, tool, args, observation, None)
+    }
+
+    /// Append one step with the tool call's measured duration.
+    /// `duration_ms` is `None` when the call never completed
+    /// measurably (watchdog cut, cancelled, join failure) — the
+    /// digest omits the field rather than recording a false zero.
+    pub fn record_step_with_duration(
+        &mut self,
+        thought: impl Into<String>,
+        tool: Option<String>,
+        args: Option<Value>,
+        observation: Option<String>,
+        duration_ms: Option<u64>,
+    ) -> &TrajectoryStep {
         self.counter += 1;
         self.steps.push(TrajectoryStep {
             step_id: self.counter,
@@ -71,6 +92,7 @@ impl Trajectory {
             action_args: args,
             observation,
             timestamp: now_secs(),
+            duration_ms,
         });
         // Indexing is safe: we just pushed.
         &self.steps[self.steps.len() - 1]
@@ -159,6 +181,41 @@ const PATH_ARG_KEYS: &[&str] = &["path", "src", "dst"];
 const MAX_DIGEST_PATHS: usize = 50;
 const MAX_DIGEST_ERRORS: usize = 10;
 const MAX_ERROR_CHARS: usize = 200;
+/// Cap on per-action browser entries in a digest (Q4 F5 / C-G1):
+/// a turn that clicks fifty times still digests to a bounded size.
+const MAX_DIGEST_BROWSER_ACTIONS: usize = 20;
+/// Cap on a digest target's length (element labels, wait text).
+const MAX_TARGET_CHARS: usize = 80;
+
+/// One browser action's metadata in the turn digest (Q4 F5 / C-G1).
+/// Metadata only: the target is a URL or an element fingerprint
+/// (`tag|label` from the snapshot) — never typed text or snapshot
+/// content, so nothing the model typed (possibly a secret) can leak
+/// into the digest and the digest stays small.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BrowserActionDigest {
+    /// Registry tool name, e.g. `"browser_open"`.
+    pub tool: String,
+    /// Sidecar method, e.g. `"open"` (the tool name minus `browser_`).
+    pub method: String,
+    /// URL or element fingerprint; absent when unknowable (e.g. a
+    /// fill on a page whose snapshot carried no matching ref).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// `"ok"`, or an error code word (`"ACTION_TIMEOUT"`,
+    /// `"TIMEOUT"`, `"WATCHDOG_CUT"`, `"REPEATED_NO_CHANGE"`,
+    /// `"error"`, ...).
+    pub outcome: String,
+    /// Wall-clock time the tool call took, when measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// `"browser-rpc-<id>"` — the same id the sidecar's timeout
+    /// and recycle traces carry (C-G5), so the digest entry joins
+    /// to both. Absent when the observation carries none (older
+    /// sidecars, non-RPC paths).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlation_id: Option<String>,
+}
 
 /// One tool's call count within a turn.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -202,6 +259,12 @@ pub struct TurnDigest {
     pub errors: Vec<String>,
     /// How many `spawn_subagent` calls the turn made.
     pub subagents: usize,
+    /// One metadata entry per browser action in the turn, in call
+    /// order, capped at [`MAX_DIGEST_BROWSER_ACTIONS`] (Q4 F5 /
+    /// C-G1). The data already lived in the recorded trajectory —
+    /// the digest used to discard it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub browser_actions: Vec<BrowserActionDigest>,
     /// Plan progress when the session has a plan; `None` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<PlanDigest>,
@@ -246,6 +309,223 @@ fn step_error(tool: &str, observation: &str) -> Option<String> {
     Some(format!("{tool}: {capped}"))
 }
 
+// ---------------------------------------------------------------------------
+// Browser-action digest (Q4 F5 / C-G1)
+// ---------------------------------------------------------------------------
+
+/// The snapshot's page URL from an observation, when it parses as
+/// JSON and carries one. Shared fallback target for actions that
+/// return a snapshot.
+fn observation_page_url(observation: Option<&str>) -> Option<String> {
+    let obs = observation?;
+    serde_json::from_str::<Value>(obs)
+        .ok()
+        .and_then(|v| v.get("url").and_then(Value::as_str).map(str::to_string))
+}
+
+/// An element's digest fingerprint (`tag|label`, label capped) from
+/// a snapshot's `elements` array, looked up by the ref the call
+/// used. `None` when the ref is absent — the ref string itself is
+/// never a target: refs are re-issued on every snapshot and mean
+/// nothing on their own.
+fn find_element_label(elements: &Value, ref_: &str) -> Option<String> {
+    let els = elements.as_array()?;
+    let el = els
+        .iter()
+        .find(|e| e.get("ref").and_then(Value::as_str) == Some(ref_))?;
+    let tag = el.get("tag").and_then(Value::as_str).unwrap_or("?");
+    let label: String = el
+        .get("label")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .chars()
+        .take(MAX_TARGET_CHARS)
+        .collect();
+    if label.is_empty() {
+        Some(tag.to_string())
+    } else {
+        Some(format!("{tag}|{label}"))
+    }
+}
+
+/// An element's digest fingerprint from a snapshot observation.
+/// `fallback_elements` is the turn's most recent snapshot (see
+/// `digest()`): a refused or failed action's observation is an
+/// error string, not a snapshot, so its target resolves against
+/// the snapshot the model acted on instead.
+fn snapshot_element_target(
+    observation: Option<&str>,
+    fallback_elements: Option<&Value>,
+    ref_: &str,
+) -> Option<String> {
+    if let Some(obs) = observation {
+        if let Ok(v) = serde_json::from_str::<Value>(obs) {
+            if let Some(els) = v.get("elements") {
+                if let Some(label) = find_element_label(els, ref_) {
+                    return Some(label);
+                }
+            }
+        }
+    }
+    fallback_elements.and_then(|els| find_element_label(els, ref_))
+}
+
+/// The digest target for one browser action. Typed text is never a
+/// target (`browser_type`/`fill_login` arguments are secrets until
+/// proven otherwise); `browser_wait`'s condition text is the
+/// exception the audit names — it is a search condition, capped.
+/// `fallback_elements` / `fallback_url` are the turn's most recent
+/// snapshot, for actions whose own observation is an error string.
+fn browser_action_target(
+    tool: &str,
+    args: Option<&Value>,
+    observation: Option<&str>,
+    fallback_elements: Option<&Value>,
+    fallback_url: Option<&str>,
+) -> Option<String> {
+    let page_url = observation_page_url(observation)
+        .or_else(|| fallback_url.map(str::to_string));
+    match tool {
+        "browser_open" => args
+            .and_then(|a| a.get("url").and_then(Value::as_str))
+            .map(str::to_string)
+            .or(page_url),
+        "browser_click" | "browser_type" | "browser_upload" => args
+            .and_then(|a| a.get("ref").and_then(Value::as_str))
+            .and_then(|r| snapshot_element_target(observation, fallback_elements, r))
+            .or(page_url),
+        "browser_wait" => {
+            if let Some(text) = args.and_then(|a| a.get("text").and_then(Value::as_str)) {
+                let capped: String = text.chars().take(MAX_TARGET_CHARS).collect();
+                Some(format!("text:{capped}"))
+            } else {
+                args.and_then(|a| a.get("ref").and_then(Value::as_str))
+                    .and_then(|r| {
+                        snapshot_element_target(observation, fallback_elements, r)
+                    })
+                    .or(page_url)
+            }
+        }
+        _ => page_url,
+    }
+}
+
+/// The digest outcome for one browser action's observation: `"ok"`
+/// on success, else the error's code word. The two code-less
+/// timeout shapes are mapped explicitly: the Rust 90s client
+/// timeout (`browser_<method> timed out after 90 seconds`) has no
+/// leading code word, and a turn-watchdog cut's observation names
+/// the cut, not a code.
+fn browser_action_outcome(observation: Option<&str>) -> String {
+    let Some(obs) = observation else {
+        return "ok".to_string();
+    };
+    let text = obs.trim();
+    if text.contains("was cut by the turn watchdog") {
+        return "WATCHDOG_CUT".to_string();
+    }
+    if text.contains("timed out after 90 seconds") {
+        return "TIMEOUT".to_string();
+    }
+    if text.contains("was not executed because the turn was cancelled") {
+        return "CANCELLED".to_string();
+    }
+    // Error observations: harness `Error: ...` / `Error executing
+    // 'tool': ...`, or the `{"error": ...}` envelope (see
+    // `step_error`). The code word, when present, leads the
+    // message after those prefixes are stripped.
+    let message = if let Ok(v) = serde_json::from_str::<Value>(text) {
+        match v.get("error") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Object(o)) => {
+                return o
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "error".to_string());
+            }
+            Some(other) if !other.is_null() => other.to_string(),
+            _ => return "ok".to_string(),
+        }
+    } else if text.starts_with("Error") {
+        text.to_string()
+    } else {
+        return "ok".to_string();
+    };
+    let first = message.lines().next().unwrap_or("").trim();
+    // Strip the nested prefixes, in order, until the message
+    // itself leads: harness "Error: " / "Error executing 'tool': ",
+    // then the browser tool's own "browser: " (browser.rs maps a
+    // sidecar error into ToolError::Other("browser: ...")). The
+    // code word must LEAD what remains — scanning for a code word
+    // anywhere would misread a URL ("HTTP:") later in the text.
+    let mut s = first;
+    loop {
+        let t = s.trim();
+        if let Some(rest) = t.strip_prefix("Error:") {
+            s = rest;
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("Error executing") {
+            // "Error executing 'tool': <message>" — the message
+            // follows the first ": " after the quoted tool name.
+            if let Some((_, msg)) = rest.split_once(": ") {
+                s = msg;
+                continue;
+            }
+            break;
+        }
+        if let Some(rest) = t.strip_prefix("browser:") {
+            s = rest;
+            continue;
+        }
+        break;
+    }
+    let code = s.trim().split(':').next().unwrap_or("").trim();
+    let is_code = code.len() >= 3
+        && code
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    if is_code {
+        code.to_string()
+    } else {
+        "error".to_string()
+    }
+}
+
+/// The correlation id from an observation: the sidecar echoes it as
+/// a top-level `correlation_id` field on success results and in
+/// error `data` (which Rust appends to the error message as
+/// `(correlation_id=...)`), and the Rust 90s timeout message
+/// carries it the same way. The JSON fields are authoritative;
+/// the token scan covers the text forms.
+fn browser_action_correlation_id(observation: Option<&str>) -> Option<String> {
+    let obs = observation?;
+    if let Ok(v) = serde_json::from_str::<Value>(obs) {
+        if let Some(id) = v.get("correlation_id").and_then(Value::as_str) {
+            return Some(id.to_string());
+        }
+        if let Some(id) = v
+            .get("error")
+            .and_then(|e| e.get("correlation_id"))
+            .and_then(Value::as_str)
+        {
+            return Some(id.to_string());
+        }
+    }
+    let start = obs.find("browser-rpc-")?;
+    let rest = &obs[start..];
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .unwrap_or(rest.len());
+    let id = &rest[..end];
+    if id.len() > "browser-rpc-".len() {
+        Some(id.to_string())
+    } else {
+        None
+    }
+}
+
 impl Trajectory {
     /// Compute the evidence digest for the turn this trajectory
     /// recorded. `plan` is the session's plan progress at turn end
@@ -262,11 +542,31 @@ impl Trajectory {
         let mut urls_fetched: Vec<String> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
         let mut subagents = 0usize;
+        let mut browser_actions: Vec<BrowserActionDigest> = Vec::new();
+        // Q4 F5: the turn's most recent snapshot (elements array +
+        // page URL). A refused or failed action's observation is an
+        // error string, not a snapshot — its target resolves
+        // against this instead of coming back empty.
+        let mut last_elements: Option<Value> = None;
+        let mut last_page_url: Option<String> = None;
 
         for step in &self.steps {
             let Some(tool) = step.action_tool.as_deref() else {
                 continue;
             };
+            // The step's own snapshot wins; anything without an
+            // elements array (error strings, fill results) leaves
+            // the last snapshot untouched.
+            if let Some(obs) = step.observation.as_deref() {
+                if let Ok(v) = serde_json::from_str::<Value>(obs) {
+                    if let Some(els) = v.get("elements").and_then(Value::as_array) {
+                        last_elements = Some(Value::Array(els.clone()));
+                    }
+                    if let Some(u) = v.get("url").and_then(Value::as_str) {
+                        last_page_url = Some(u.to_string());
+                    }
+                }
+            }
             match counts.iter_mut().find(|c| c.name == tool) {
                 Some(c) => c.count += 1,
                 None => counts.push(ToolUseCount {
@@ -276,6 +576,33 @@ impl Trajectory {
             }
             if tool == "spawn_subagent" {
                 subagents += 1;
+            }
+            // Q4 F5 (C-G1): one metadata entry per browser action,
+            // in call order, capped — the trajectory already holds
+            // the tool, args, observation and duration; the digest
+            // used to throw them away.
+            if crate::tools::browser::BROWSER_TOOL_NAMES.contains(&tool)
+                && browser_actions.len() < MAX_DIGEST_BROWSER_ACTIONS
+            {
+                browser_actions.push(BrowserActionDigest {
+                    tool: tool.to_string(),
+                    method: tool
+                        .strip_prefix("browser_")
+                        .unwrap_or(tool)
+                        .to_string(),
+                    target: browser_action_target(
+                        tool,
+                        step.action_args.as_ref(),
+                        step.observation.as_deref(),
+                        last_elements.as_ref(),
+                        last_page_url.as_deref(),
+                    ),
+                    outcome: browser_action_outcome(step.observation.as_deref()),
+                    duration_ms: step.duration_ms,
+                    correlation_id: browser_action_correlation_id(
+                        step.observation.as_deref(),
+                    ),
+                });
             }
             if let Some(args) = &step.action_args {
                 if FILE_TOOLS.contains(&tool) {
@@ -321,6 +648,7 @@ impl Trajectory {
             urls_fetched,
             errors,
             subagents,
+            browser_actions,
             plan,
             ticket_id: None,
         }
@@ -492,6 +820,206 @@ mod tests {
         assert_eq!(d.errors[1], "http_get: connection refused");
         assert_eq!(d.subagents, 1);
         assert_eq!(d.plan, Some(PlanDigest { done: 2, total: 4 }));
+    }
+
+    #[test]
+    fn digest_records_browser_actions_with_targets_outcomes_and_ids() {
+        // Q4 F5 (C-G1/C-G5): the digest keeps one metadata entry
+        // per browser action — target, outcome, duration and the
+        // correlation id that joins the timeout/recycle traces —
+        // and never the text the model typed.
+        let mut t = Trajectory::new("sess-browser");
+        let snap = |elements: Value| {
+            json!({
+                "url": "https://example.com/shop",
+                "title": "shop",
+                "text": "shop page",
+                "elements": elements,
+                "correlation_id": "browser-rpc-7",
+            })
+            .to_string()
+        };
+        t.record_step_with_duration(
+            "open the shop",
+            Some("browser_open".into()),
+            Some(json!({"url": "https://example.com/shop"})),
+            Some(snap(json!([]))),
+            Some(123),
+        );
+        t.record_step_with_duration(
+            "click the no-op button",
+            Some("browser_click".into()),
+            Some(json!({"ref": "e2"})),
+            Some(snap(
+                json!([{"ref": "e2", "tag": "button", "label": "Do nothing"}]),
+            )),
+            Some(45),
+        );
+        t.record_step_with_duration(
+            "type the password",
+            Some("browser_type".into()),
+            Some(json!({"ref": "e5", "text": "hunter2-secret"})),
+            Some(snap(
+                json!([{"ref": "e5", "tag": "input", "label": "Password"}]),
+            )),
+            Some(67),
+        );
+        t.record_step(
+            "click, but the page hung",
+            Some("browser_click".into()),
+            Some(json!({"ref": "e2"})),
+            Some(
+                "Error: ACTION_TIMEOUT: the click timed out waiting for the page \
+                 (correlation_id=browser-rpc-9) — the page may still be loading; \
+                 use browser_wait or take a fresh snapshot, then retry"
+                    .into(),
+            ),
+        );
+        t.record_step(
+            "open, but the sidecar never answered",
+            Some("browser_open".into()),
+            Some(json!({"url": "https://example.com/slow"})),
+            Some(
+                "Error: browser_open timed out after 90 seconds \
+                 (correlation_id=browser-rpc-12) — the sidecar did not answer in time; \
+                 the page may still be loading"
+                    .into(),
+            ),
+        );
+        t.record_step(
+            "click, cut by the turn watchdog",
+            Some("browser_click".into()),
+            Some(json!({"ref": "e2"})),
+            Some(
+                "Error: tool 'browser_click' was cut by the turn watchdog \
+                 (budget 600s) before it completed; its result, if any, was discarded."
+                    .into(),
+            ),
+        );
+        t.record_step(
+            "wait for the confirmation text",
+            Some("browser_wait".into()),
+            Some(json!({"text": "Order confirmed"})),
+            Some(snap(
+                json!([{"ref": "e2", "tag": "button", "label": "Do nothing"}]),
+            )),
+        );
+        t.record_step(
+            "click again, refused by the repeat ladder",
+            Some("browser_click".into()),
+            Some(json!({"ref": "e2"})),
+            Some(
+                "Error: browser: REPEATED_NO_CHANGE: this exact action has already \
+                 produced no visible change 2 times in a row — stop repeating it; \
+                 pick a different element or try a different approach instead \
+                 (correlation_id=browser-rpc-17)"
+                    .into(),
+            ),
+        );
+        t.record_step(
+            "a non-browser tool",
+            Some("file_read".into()),
+            Some(json!({"path": "/tmp/a.txt"})),
+            Some("contents".into()),
+        );
+
+        let d = t.digest(None, true, "ok");
+        assert_eq!(d.browser_actions.len(), 8);
+
+        let open = &d.browser_actions[0];
+        assert_eq!(open.tool, "browser_open");
+        assert_eq!(open.method, "open");
+        assert_eq!(open.target.as_deref(), Some("https://example.com/shop"));
+        assert_eq!(open.outcome, "ok");
+        assert_eq!(open.duration_ms, Some(123));
+        assert_eq!(open.correlation_id.as_deref(), Some("browser-rpc-7"));
+
+        let click = &d.browser_actions[1];
+        assert_eq!(click.method, "click");
+        assert_eq!(click.target.as_deref(), Some("button|Do nothing"));
+        assert_eq!(click.outcome, "ok");
+        assert_eq!(click.duration_ms, Some(45));
+        assert_eq!(click.correlation_id.as_deref(), Some("browser-rpc-7"));
+
+        let typed = &d.browser_actions[2];
+        assert_eq!(typed.target.as_deref(), Some("input|Password"));
+        assert_eq!(typed.duration_ms, Some(67));
+        // The typed text must not appear anywhere in the digest.
+        let serialized = serde_json::to_string(&d).expect("digest serializes");
+        assert!(
+            !serialized.contains("hunter2-secret"),
+            "digest must never carry typed text: {serialized}"
+        );
+
+        let hung = &d.browser_actions[3];
+        assert_eq!(hung.outcome, "ACTION_TIMEOUT");
+        assert_eq!(hung.correlation_id.as_deref(), Some("browser-rpc-9"));
+        assert_eq!(hung.duration_ms, None);
+        // The hung click's own observation is an error string, and
+        // the most recent snapshot before it ([e5]) has no e2, so
+        // the target falls back to the page URL.
+        assert_eq!(
+            hung.target.as_deref(),
+            Some("https://example.com/shop")
+        );
+
+        let rust_timeout = &d.browser_actions[4];
+        assert_eq!(rust_timeout.outcome, "TIMEOUT");
+        assert_eq!(
+            rust_timeout.correlation_id.as_deref(),
+            Some("browser-rpc-12")
+        );
+
+        let cut = &d.browser_actions[5];
+        assert_eq!(cut.outcome, "WATCHDOG_CUT");
+        assert_eq!(cut.correlation_id, None);
+        assert_eq!(cut.duration_ms, None);
+
+        let wait = &d.browser_actions[6];
+        assert_eq!(wait.method, "wait");
+        assert_eq!(wait.target.as_deref(), Some("text:Order confirmed"));
+        assert_eq!(wait.outcome, "ok");
+
+        // The refused click: the "browser: " prefix must not hide
+        // the code word, and the target resolves against the
+        // turn's most recent snapshot (the wait's), which still
+        // carries e2.
+        let refused = &d.browser_actions[7];
+        assert_eq!(refused.method, "click");
+        assert_eq!(refused.outcome, "REPEATED_NO_CHANGE");
+        assert_eq!(refused.target.as_deref(), Some("button|Do nothing"));
+        assert_eq!(
+            refused.correlation_id.as_deref(),
+            Some("browser-rpc-17")
+        );
+    }
+
+    #[test]
+    fn digest_browser_actions_cap_at_twenty() {
+        let mut t = Trajectory::new("sess-many-clicks");
+        for i in 0..21 {
+            t.record_step(
+                "open",
+                Some("browser_open".into()),
+                Some(json!({"url": format!("https://example.com/p{i}")})),
+                Some("{\"url\": \"https://example.com\"}".into()),
+            );
+        }
+        let d = t.digest(None, true, "ok");
+        assert_eq!(d.browser_actions.len(), MAX_DIGEST_BROWSER_ACTIONS);
+        assert_eq!(d.browser_actions.len(), 20);
+    }
+
+    #[test]
+    fn digest_without_browser_actions_omits_the_field() {
+        let t = Trajectory::new("sess-empty");
+        let d = t.digest(None, false, "error");
+        assert!(d.browser_actions.is_empty());
+        let v = serde_json::to_value(&d).expect("digest serializes");
+        assert!(
+            v.get("browser_actions").is_none(),
+            "empty browser_actions must serialize absent, got: {v}"
+        );
     }
 
     #[test]
