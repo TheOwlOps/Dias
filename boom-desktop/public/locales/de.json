@@ -1321,7 +1321,9 @@
       "communityHint": "Einträge mit einer Installieren-Schaltfläche werden über dieselbe verpflichtende Prüfung wie Featured installiert. Einträge ohne Schaltfläche dienen nur zur Entdeckung — öffnen Sie ihren Quell-Link für eine Konfiguration und nutzen Sie dann den Einfüge-Import unten.",
       "empty": "Keine Katalogeinträge.",
       "loading": "Katalog wird geladen…",
-      "install": "Installieren"
+      "install": "Installieren",
+      "community": "Community",
+      "needs": "Benötigt: {names}"
     },
     "import": {
       "title": "Aus einer eingefügten Konfiguration importieren",

@@ -90,6 +90,10 @@ const CATALOG = {
       featured: false,
       version: "",
       source_url: "https://github.com/example/community-one",
+      required_secrets: [
+        { name: "EXAMPLE_API_KEY", description: "API key for the service.", in: "env" },
+      ],
+      risk_notes: ["Runs a local process with your files.", "Second risk note."],
     }),
     catalogEntry({
       id: "community-installable",
@@ -259,6 +263,23 @@ describe("McpSection MCP catalog (C8, C9)", () => {
     await act(async () => {});
     // The McpInstallReview modal is queued (its install action shows).
     expect(sectionText()).toContain("mcp.review.install");
+  });
+
+  it("renders the Community chip on unverified catalog cards", async () => {
+    await mountSection();
+    expect(sectionText()).toContain("mcp.catalog.community");
+  });
+
+  it("shows the required-secret names on a card that needs secrets", async () => {
+    await mountSection();
+    expect(sectionText()).toContain("mcp.catalog.needs");
+  });
+
+  it("shows the first risk note with a (+N more) suffix on a card with risk notes", async () => {
+    await mountSection();
+    expect(sectionText()).toContain("Runs a local process with your files.");
+    expect(sectionText()).toContain("(+1 more)");
+    expect(sectionText()).not.toContain("Second risk note.");
   });
 
   it("exposes each community entry's source_url as a real link (C9)", async () => {

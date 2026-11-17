@@ -19,7 +19,7 @@
  * — the review machinery stays mounted in both.
  */
 import { useCallback, useEffect, useState } from "react";
-import { BadgeCheck, Plus, Search } from "lucide-react";
+import { AlertTriangle, BadgeCheck, Plus, Search } from "lucide-react";
 import { useLanguage } from "../lib/language";
 import {
   exportMcpServers,
@@ -249,7 +249,28 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
         <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
           {entry.transport}
         </span>
+        {!entry.verified && (
+          <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
+            {t("mcp.catalog.community")}
+          </span>
+        )}
       </span>
+      {entry.required_secrets.length > 0 && (
+        <span className="block text-xs leading-snug text-[var(--muted)]">
+          {t("mcp.catalog.needs", {
+            names: entry.required_secrets.map((s) => s.name).join(", "),
+          })}
+        </span>
+      )}
+      {entry.risk_notes.length > 0 && (
+        <span className="flex items-start gap-1.5 rounded-lg bg-[rgb(var(--warning-rgb)/0.1)] px-2.5 py-2 text-xs font-medium leading-snug text-[var(--warning)]">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-none" aria-hidden="true" />
+          <span className="line-clamp-2">
+            {entry.risk_notes[0]}
+            {entry.risk_notes.length > 1 ? ` (+${entry.risk_notes.length - 1} more)` : ""}
+          </span>
+        </span>
+      )}
       {entry.license_note && (
         <span className="block rounded-lg bg-[rgb(var(--warning-rgb)/0.1)] px-2.5 py-2 text-xs font-medium leading-snug text-[var(--warning)]">
           {entry.license_note}

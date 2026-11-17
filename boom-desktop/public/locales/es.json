@@ -1321,7 +1321,9 @@
       "communityHint": "Las entradas con botón Instalar se instalan mediante la misma revisión obligatoria que Destacados. Las que no lo tienen son solo de descubrimiento: abre su enlace de origen para obtener una configuración y luego usa la importación por pegado de abajo.",
       "empty": "No hay entradas en el catálogo.",
       "loading": "Cargando catálogo…",
-      "install": "Instalar"
+      "install": "Instalar",
+      "community": "Comunidad",
+      "needs": "Necesita: {names}"
     },
     "import": {
       "title": "Importar desde una configuración pegada",

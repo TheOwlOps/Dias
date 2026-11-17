@@ -1321,7 +1321,9 @@
       "communityHint": "Les entrées avec un bouton Installer s'installent via la même vérification obligatoire que la sélection. Celles sans bouton sont uniquement à découvrir — ouvrez leur lien source pour obtenir une configuration, puis utilisez l'import par collage ci-dessous.",
       "empty": "Aucune entrée dans le catalogue.",
       "loading": "Chargement du catalogue…",
-      "install": "Installer"
+      "install": "Installer",
+      "community": "Communauté",
+      "needs": "Requis : {names}"
     },
     "import": {
       "title": "Importer depuis une configuration collée",

@@ -1321,7 +1321,9 @@
       "communityHint": "Entries with an Install button install through the same mandatory review as Featured. Entries without one are discovery only — open their source link to get a config, then use the paste-import below.",
       "empty": "No catalog entries.",
       "loading": "Loading catalog…",
-      "install": "Install"
+      "install": "Install",
+      "community": "Community",
+      "needs": "Needs: {names}"
     },
     "import": {
       "title": "Import from a pasted config",

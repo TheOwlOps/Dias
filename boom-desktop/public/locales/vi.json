@@ -1321,7 +1321,9 @@
       "communityHint": "Mục có nút Cài đặt sẽ cài qua cùng bước duyệt bắt buộc như mục Nổi bật. Mục không có nút chỉ để khám phá — mở liên kết nguồn để lấy cấu hình, rồi dùng ô dán cấu hình bên dưới.",
       "empty": "Chưa có mục nào trong catalog.",
       "loading": "Đang tải catalog…",
-      "install": "Cài đặt"
+      "install": "Cài đặt",
+      "community": "Cộng đồng",
+      "needs": "Cần: {names}"
     },
     "import": {
       "title": "Nhập từ cấu hình dán vào",
