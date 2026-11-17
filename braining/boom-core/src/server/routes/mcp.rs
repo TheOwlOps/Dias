@@ -17,6 +17,9 @@
 //! `DELETE /api/mcp/servers/{name}` → `{ok: true}`.
 //! `POST /api/mcp/servers/{name}/refresh` — restart the server and relist
 //! its tools → `{ok: true, tool_count}`.
+//! `POST /api/mcp/servers/{name}/health` — one-shot live health check
+//! of an installed server by name → validation report (404 when the
+//! server is not installed).
 //! `GET /api/mcp/servers/{name}/log` → `{name, log}` — the server's
 //! log lines: the streamed `notifications/message` lines for HTTP
 //! servers, or the captured stderr lines for stdio servers (404
@@ -311,6 +314,30 @@ pub async fn refresh_mcp_server(
         }
     };
     Ok(Json(json!({ "ok": true, "tool_count": tool_count })))
+}
+
+/// `POST /api/mcp/servers/{name}/health` — one-shot live health
+/// check of an installed server by name, using its stored config.
+/// Returns the same validation report shape as `POST /api/mcp/validate`;
+/// 404 when no server with that name is installed.
+pub async fn health_mcp_server(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if name.trim().is_empty() {
+        return Err(ApiError::bad_request("server name is required"));
+    }
+    let report = state
+        .mcp
+        .health_check(&name)
+        .await
+        .ok_or_else(|| ApiError::not_found(format!("mcp server not found: '{name}'")))?;
+    Ok(Json(serde_json::to_value(&report).map_err(|e| {
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("mcp: failed to serialize health report: {e}"),
+        )
+    })?))
 }
 
 /// `GET /api/mcp/servers/{name}/log` — the server's log lines
@@ -1135,6 +1162,16 @@ mod tests {
         assert_eq!(tools[0]["name"], json!("alpha"));
         assert_eq!(tools[0]["disabled"], json!(false));
         assert_eq!(tools[1]["disabled"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn health_unknown_server_is_404() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = put_test_state(dir.path());
+        let err = health_mcp_server(State(state), Path("nope".to_string()))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), axum::http::StatusCode::NOT_FOUND);
     }
 
     #[test]

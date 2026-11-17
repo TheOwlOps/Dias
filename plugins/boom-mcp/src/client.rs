@@ -2980,6 +2980,21 @@ impl McpManager {
         self.config.read().await.clone()
     }
 
+    /// Stored config for one server by name, if it exists.
+    pub async fn server_config(&self, name: &str) -> Option<McpServerConfig> {
+        self.config.read().await.mcp_servers.get(name).cloned()
+    }
+
+    /// Health-check one installed server by name: run the same
+    /// one-shot live validation as [`validate_config`] against its
+    /// stored config. Returns `None` when no server with that name
+    /// is installed. Does not touch live manager state — validation
+    /// shuts its probe connection down before returning.
+    pub async fn health_check(&self, name: &str) -> Option<ValidationReport> {
+        let cfg = self.server_config(name).await?;
+        Some(validate_config(&cfg).await)
+    }
+
     /// Test-only: replace the in-memory config without touching the disk.
     /// Also resets approval state: the mock-HTTP tests point the
     /// DEFAULT manager (real `$BOOM_HOME` approvals file) at
@@ -5910,6 +5925,24 @@ for line in sys.stdin:
         };
         let report = validate_config(&dead_stdio).await;
         assert!(!report.ok, "dead stdio must be caught");
+    }
+
+    #[tokio::test]
+    async fn health_check_unknown_server_is_none_and_known_server_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        assert!(mgr.health_check("nope").await.is_none());
+        assert!(mgr.server_config("nope").await.is_none());
+
+        let mock = start_mock_http_mcp(MockHttpBehavior::default()).await;
+        mgr.set_config_for_test(http_cfg(&mock)).await;
+        assert!(mgr.server_config("fakehttp").await.is_some());
+        let report = mgr
+            .health_check("fakehttp")
+            .await
+            .expect("installed server yields a report");
+        assert!(report.ok, "health check: {:?}", report.error);
+        assert_eq!(report.tools, vec!["echo".to_string()]);
     }
 
     /// A stdio server that dies during the handshake explains
