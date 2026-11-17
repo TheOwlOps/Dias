@@ -17,6 +17,10 @@
 //       returns the filled fields as a partial result.
 //   T5. The dialog accept watchdog (BOOM_BROWSER_DIALOG_TIMEOUT_
 //       MS=1) fails a dialog resolve with OP_TIMEOUT.
+//   T6. The queue-wait deadline (Q4 F2): a call queued behind a
+//       wedged call is dropped at dequeue with QUEUE_TIMEOUT —
+//       never run — when it waited longer than
+//       BOOM_BROWSER_QUEUE_WAIT_TIMEOUT_MS (1000ms here).
 // Run with `npm test` in tools/browser-sidecar. Needs a Chromium in
 // the Playwright cache (or BOOM_CHROMIUM_PATH). If none can launch,
 // the test SKIPS loudly instead of passing vacuously.
@@ -42,7 +46,24 @@ function ok(msg) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --- fixture page ---------------------------------------------------------
+// /slow delays its response 3s (a wedged navigation for the queue
+// test); /marker counts hits so the test can prove a dropped call
+// never ran.
+let markerHits = 0;
 const pageServer = http.createServer((req, res) => {
+  if (req.url === "/slow") {
+    setTimeout(() => {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(`<!doctype html><title>slow</title><body>slow page</body>`);
+    }, 3000);
+    return;
+  }
+  if (req.url === "/marker") {
+    markerHits += 1;
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(`<!doctype html><title>marker</title><body>marker page</body>`);
+    return;
+  }
   res.writeHead(200, { "content-type": "text/html" });
   res.end(`<!doctype html><title>watchdog fixture</title><body>
 <button id="noop">Do nothing</button>
@@ -258,6 +279,40 @@ try {
   }
   ok("dialog accept watchdog fired with OP_TIMEOUT");
   await s2.stop();
+
+  // --- Instance 3: queue-wait deadline (T6) ---------------------------
+  // A 3s CALL_TIMEOUT wedges the queue; the call behind it waits
+  // ~3s, past the 1000ms queue-wait deadline, so it must be
+  // dropped at dequeue with QUEUE_TIMEOUT — and the marker page
+  // must show zero hits, proving it never ran.
+  const s3 = startSidecar({
+    BOOM_BROWSER_CALL_TIMEOUT_MS: "3000",
+    BOOM_BROWSER_QUEUE_WAIT_TIMEOUT_MS: "1000",
+  });
+  const warm3 = await s3.rpc("status", {});
+  if (warm3.error) fail(`warmup status (sidecar 3) should succeed, got: ${JSON.stringify(warm3.error)}`);
+  const slowP = s3.rpc("open", { bot_id: "wd3", url: `${base}/slow` });
+  const queuedP = s3.rpc("open", { bot_id: "wd3", url: `${base}/marker` });
+  const slowRes = await slowP;
+  if (!slowRes.error || slowRes.error.data?.code !== "CALL_TIMEOUT") {
+    fail(`slow open should fail with CALL_TIMEOUT, got: ${JSON.stringify(slowRes).slice(0, 300)}`);
+  }
+  ok("wedged open failed with CALL_TIMEOUT as expected");
+  const queuedRes = await queuedP;
+  if (!queuedRes.error || queuedRes.error.data?.code !== "QUEUE_TIMEOUT") {
+    fail(`queued call should fail with QUEUE_TIMEOUT, got: ${JSON.stringify(queuedRes).slice(0, 300)}`);
+  }
+  if (!/did not execute/.test(queuedRes.error.message || "")) {
+    fail(`QUEUE_TIMEOUT must say the action did not execute, got: ${queuedRes.error.message}`);
+  }
+  if (markerHits !== 0) {
+    fail(`dropped call must never run (marker hits should be 0, got ${markerHits})`);
+  }
+  ok("queued call dropped with QUEUE_TIMEOUT before running (marker hits 0)");
+  const status3 = await s3.rpc("status", {});
+  if (status3.error) fail(`status after queue drop should succeed, got: ${JSON.stringify(status3.error)}`);
+  ok("queue unblocked after the drop");
+  await s3.stop();
 
   pageServer.close();
   console.log("\naction-watchdog: all checks passed");

@@ -490,6 +490,15 @@ const TAB_CLOSE_TIMEOUT_MS = envInt("BOOM_BROWSER_TAB_CLOSE_TIMEOUT_MS", 10_000)
 const RESOLVE_TIMEOUT_MS = envInt("BOOM_BROWSER_RESOLVE_TIMEOUT_MS", 10_000);
 const LAUNCH_TIMEOUT_MS = envInt("BOOM_BROWSER_LAUNCH_TIMEOUT_MS", 60_000);
 const BATCH_TYPE_DEADLINE_MS = envInt("BOOM_BROWSER_BATCH_TYPE_TIMEOUT_MS", 60_000);
+// Q4 (A-GAP-2): how long a queued RPC may WAIT before it starts.
+// Core's RPC timeout is 90s from send; a call that has already
+// waited 60s has at most ~30s of run budget left — one action
+// watchdog at most — so starting it would usually end in a Rust
+// timeout anyway, with the side effect landing AFTER the model was
+// told it timed out. Such a call is dropped at dequeue time with
+// QUEUE_TIMEOUT (distinct from CALL_TIMEOUT: "never ran" vs "ran
+// but wedged") and never executes its handler.
+const QUEUE_WAIT_TIMEOUT_MS = envInt("BOOM_BROWSER_QUEUE_WAIT_TIMEOUT_MS", 60_000);
 // Deadline for the Page.startScreencast CDP send inside
 // attachScreencast (N2): same 3s scale as the SSRF guard's bounded
 // sends (SSRF_SEND_DEADLINE_MS). A send Chromium never answers
@@ -6200,6 +6209,10 @@ function handleLine(line) {
   const id = req.id;
   const method = req.method;
   const enqueuedAt = TIMING ? performance.now() : 0;
+  // F2: wall-clock enqueue stamp for the queue-wait deadline below
+  // (the TIMING stamp above is performance.now() and only exists
+  // when timing is on; this one always exists).
+  const enqueuedAtMs = Date.now();
   // Fast lane (view_start on a hot bot, status, control_set,
   // help_set): answered outside the queue when safe — see
   // tryFastLane. A decline falls through to the normal queued path
@@ -6212,14 +6225,14 @@ function handleLine(line) {
       method === "help_set")
   ) {
     void tryFastLane(req, send).then((handled) => {
-      if (!handled) enqueueQueuedRequest(req, enqueuedAt);
+      if (!handled) enqueueQueuedRequest(req, enqueuedAt, enqueuedAtMs);
     });
     return;
   }
-  enqueueQueuedRequest(req, enqueuedAt);
+  enqueueQueuedRequest(req, enqueuedAt, enqueuedAtMs);
 }
 
-function enqueueQueuedRequest(req, enqueuedAt) {
+function enqueueQueuedRequest(req, enqueuedAt, enqueuedAtMs) {
   const id = req.id;
   const method = req.method;
   // The step's bot (for the fast lane's queued-step vetoes). Methods
@@ -6239,6 +6252,28 @@ function enqueueQueuedRequest(req, enqueuedAt) {
       answered = true;
       if (id !== undefined) send(obj);
     };
+    // Q4 (A-GAP-2): queue-wait deadline, checked at dequeue. A call
+    // that waited too long is dropped BEFORE its handler runs: the
+    // model was (or is about to be) told it timed out, so executing
+    // it now would be a side effect behind the model's back. No
+    // cancel channel is needed — the check at dequeue is enough,
+    // because the queue is the only place a call can wait.
+    const waitedMs = Date.now() - enqueuedAtMs;
+    if (waitedMs > QUEUE_WAIT_TIMEOUT_MS) {
+      sendOnce({
+        jsonrpc: "2.0",
+        id,
+        error: {
+          code: -32000,
+          message:
+            `QUEUE_TIMEOUT: method "${method}" waited ${waitedMs}ms in the queue ` +
+            `(limit ${QUEUE_WAIT_TIMEOUT_MS}ms) and was dropped before running — ` +
+            "the action did not execute; retry it",
+          data: { code: "QUEUE_TIMEOUT" },
+        },
+      });
+      return;
+    }
     const handler = handlers[method];
     if (!handler) {
       sendOnce({
