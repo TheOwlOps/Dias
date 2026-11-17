@@ -1346,12 +1346,14 @@ async fn pump_redrive_defers_accept_mode_off_and_fires_when_mode_returns() {
     });
 
     pump_once(&state).await;
-    // Bounded settle windows, wider than the paused test's: the
-    // re-drive runs on a spawned task and this suite shares a
-    // small cell with thousands of tests — the window only waits
-    // for scheduling, the assertions below are unchanged.
+    // Bounded settle windows, much wider than the paused test's:
+    // the re-drive runs on a spawned task and parallel batches on
+    // a small shared cell starved a 5s window twice (the test
+    // passes isolated in ~0.1s and in the full suite) — the
+    // window only waits for scheduling, the assertions below are
+    // unchanged.
     let mut settled = None;
-    for _ in 0..100 {
+    for _ in 0..240 {
         let t = tickets.get(&ticket.id).expect("ticket stored");
         if t.state == TicketState::Failed
             && t.next_attempt_at.is_some_and(|at| at > 10_000)
@@ -1387,7 +1389,7 @@ async fn pump_redrive_defers_accept_mode_off_and_fires_when_mode_returns() {
     });
     pump_once(&state).await;
     let mut done = None;
-    for _ in 0..100 {
+    for _ in 0..240 {
         let t = tickets.get(&ticket.id).expect("ticket stored");
         if t.state == TicketState::Done {
             done = Some(t);
