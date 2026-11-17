@@ -330,6 +330,24 @@ pub async fn view_input(
                 .await
                 .map_err(upstream)?;
             viewer_set_held(&bot_id, false);
+            // A release WITH a help outcome is the owner handing
+            // the browser back after helping: the model-raised
+            // help question (browser_request_help) is answered, so
+            // its durable park record clears now instead of
+            // lingering until its 900s expiry. An ordinary release
+            // (no outcome) changes nothing — the record's TTL
+            // stays its timeout, as designed. (An automated
+            // challenge wait sharing this slot clears its own
+            // record by id when it resolves; clearing here is a
+            // no-op for it by then.)
+            if help_outcome.is_some() {
+                crate::server::park_questions::clear(
+                    crate::server::park_questions::KIND_CHALLENGE,
+                    &bot_id,
+                    "",
+                    "challenge_help",
+                );
+            }
         }
         other => {
             return Err(ApiError::bad_request(format!(
