@@ -25,7 +25,11 @@
 //! (server-local wall time; weekdays are 1 = Monday … 7 = Sunday).
 //! No cron-expression syntax, no per-job timezone.
 //!
-//! Guardrails (borrowed from the OpenBot study):
+//! Guardrails:
+//! * inside a bot turn, the cron tools are scoped to the turn's own
+//!   bot (identity from the turn context, never the `bot_id`
+//!   argument): a bot can only add, list, draft and remove its own
+//!   jobs — see [`enforce_own_bot_id`];
 //! * intervals below [`MIN_INTERVAL_MINUTES`] are rejected at add
 //!   time — a bot must not hammer its provider every minute;
 //! * at most [`MAX_ACTIVE_JOBS_PER_BOT`] enabled jobs per bot;
@@ -1313,6 +1317,35 @@ fn job_json(job: &CronJob) -> Value {
     job_view(job)
 }
 
+/// The bot this turn belongs to, when a cron tool runs inside a
+/// bot turn. Identity comes ONLY from the turn context (the same
+/// source `session_search` and `my_usage` read), never from a tool
+/// argument, so a model cannot widen it. `None` outside a bot turn
+/// — the owner's bot-less main chat and direct API tool dispatch,
+/// where no bot boundary is crossed and the argument-driven
+/// behaviour stands.
+fn turn_bot_id() -> Option<String> {
+    crate::tools::session_scope::context_bot_id()
+}
+
+/// Gate for the cron tools that take a `bot_id` argument
+/// (`cron_add`, `routine_draft`): inside a bot turn the argument
+/// must name the turn's own bot — a bot manages only its own jobs.
+/// Mirrors the browser tools' `bot_id mismatch` rule.
+fn enforce_own_bot_id(arg_bot_id: &str) -> Result<(), ToolError> {
+    if let Some(turn_bot) = turn_bot_id() {
+        if turn_bot != arg_bot_id {
+            return Err(ToolError::InvalidArgs(format!(
+                "bot_id mismatch: this turn belongs to bot '{turn_bot}', but the call \
+                 named bot '{arg_bot_id}' — a bot can only manage its own cron jobs. \
+                 Retry with bot_id '{turn_bot}', or ask the owner to set the job up \
+                 for the other bot."
+            )));
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Tools
 // ---------------------------------------------------------------------------
@@ -1419,6 +1452,7 @@ impl Tool for CronAdd {
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let bot_id = req_str(&args, "bot_id")?;
+        enforce_own_bot_id(&bot_id)?;
         let prompt = req_str(&args, "prompt")?;
         if prompt.trim().is_empty() {
             return Err(ToolError::InvalidArgs("prompt must not be empty".into()));
@@ -1520,8 +1554,27 @@ impl Tool for CronList {
         })
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
-        let bot_id = args.get("bot_id").and_then(Value::as_str);
-        let jobs = list_jobs_at(&boom_home_dir(), bot_id);
+        let arg_bot_id = args.get("bot_id").and_then(Value::as_str);
+        // Inside a bot turn the listing is clamped to the turn's
+        // own bot, whatever the argument says: another bot's jobs
+        // (prompts, run history) are that bot's private state.
+        let bot_filter: Option<String> = match turn_bot_id() {
+            Some(turn_bot) => {
+                if let Some(arg) = arg_bot_id {
+                    if arg != turn_bot {
+                        return Err(ToolError::InvalidArgs(format!(
+                            "bot_id mismatch: this turn belongs to bot '{turn_bot}', \
+                             but the call asked for bot '{arg}' — a bot can only list \
+                             its own cron jobs. Retry with bot_id '{turn_bot}' (or no \
+                             bot_id) to see your own jobs."
+                        )));
+                    }
+                }
+                Some(turn_bot)
+            }
+            None => arg_bot_id.map(str::to_string),
+        };
+        let jobs = list_jobs_at(&boom_home_dir(), bot_filter.as_deref());
         Ok(serde_json::json!({
             "ok": true,
             "count": jobs.len(),
@@ -1555,6 +1608,20 @@ impl Tool for CronRemove {
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let job_id = req_str(&args, "job_id")?;
+        // Inside a bot turn only the turn bot's own jobs can be
+        // removed. A job owned by another bot answers exactly like
+        // an unknown id — no existence oracle across the boundary.
+        if let Some(turn_bot) = turn_bot_id() {
+            let owner = list_jobs_at(&boom_home_dir(), None)
+                .into_iter()
+                .find(|j| j.id == job_id)
+                .map(|j| j.bot_id);
+            if owner.as_deref() != Some(turn_bot.as_str()) {
+                return Err(ToolError::NotFound(format!(
+                    "unknown cron job: '{job_id}'"
+                )));
+            }
+        }
         if remove_job_at(&boom_home_dir(), &job_id)? {
             // Same cleanup as the DELETE owner route: the job's
             // trigger rate-guard window dies with the job.
@@ -1656,6 +1723,7 @@ impl Tool for RoutineDraftTool {
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let bot_id = req_str(&args, "bot_id")?;
+        enforce_own_bot_id(&bot_id)?;
         let prompt = req_str(&args, "prompt")?;
         if prompt.trim().is_empty() {
             return Err(ToolError::InvalidArgs("prompt must not be empty".into()));

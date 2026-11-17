@@ -1552,3 +1552,217 @@ fn take_due_never_claims_schedules_creation_would_reject() {
     assert!(due.iter().all(|j| j.id == "job_ok"), "got: {due:?}");
     std::fs::remove_dir_all(&home).ok();
 }
+
+// -- per-bot scoping of the cron tools ---------------------------------------
+// Identity comes from the turn context (BOT_FACTORY_CONTEXT), never
+// from the bot_id argument — the session_search / my_usage rule.
+
+struct CronStubExecutor;
+
+#[async_trait::async_trait]
+impl crate::groups::bot_factory::BotFactoryExecutor for CronStubExecutor {
+    async fn create_bot(
+        &self,
+        _ctx: &crate::groups::bot_factory::BotFactoryContext,
+        _req: &crate::groups::bot_factory::CreateBotRequest,
+    ) -> Result<crate::groups::bot_factory::CreatedBot, String> {
+        Err("stub executor never creates bots".to_string())
+    }
+}
+
+fn cron_stub_ctx(requester: &str) -> crate::groups::bot_factory::BotFactoryContext {
+    crate::groups::bot_factory::BotFactoryContext {
+        executor: std::sync::Arc::new(CronStubExecutor),
+        group_id: None,
+        requester_bot_id: requester.to_string(),
+        requester_bot_name: "Ctx".to_string(),
+    }
+}
+
+/// RAII guard pointing `$BOOM_HOME` at a fresh temp dir, serialized
+/// through the process-global env lock (the tools read the home
+/// from the env, unlike the `*_at` store functions).
+struct CronTempHome {
+    _guard: tokio::sync::MutexGuard<'static, ()>,
+    dir: PathBuf,
+    prev: Option<String>,
+}
+
+impl CronTempHome {
+    async fn set(tag: &str) -> Self {
+        let guard = crate::connectors::TEST_ENV_LOCK.lock().await;
+        let dir = tmp_home(tag);
+        let prev = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", &dir);
+        Self {
+            _guard: guard,
+            dir,
+            prev,
+        }
+    }
+}
+
+impl Drop for CronTempHome {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[tokio::test]
+async fn cron_tools_inside_a_bot_turn_are_scoped_to_the_turn_bot() {
+    use crate::groups::bot_factory::BOT_FACTORY_CONTEXT;
+    use crate::tools::Tool as _;
+    let home = CronTempHome::set("scope").await;
+    seed_bot(&home.dir, "bot_a");
+    seed_bot(&home.dir, "bot_b");
+    let job_a = add_job_at(
+        &home.dir,
+        "bot_a",
+        "a job",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    let job_b = add_job_at(
+        &home.dir,
+        "bot_b",
+        "b job",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+
+    let ctx = cron_stub_ctx("bot_a");
+    // cron_add naming another bot is refused, naming itself works.
+    let err = BOT_FACTORY_CONTEXT
+        .scope(ctx.clone(), async {
+            CronAdd
+                .execute(serde_json::json!({
+                    "bot_id": "bot_b", "prompt": "intrusion",
+                    "schedule": { "kind": "every_minutes", "minutes": 30 }
+                }))
+                .await
+                .unwrap_err()
+                .to_string()
+        })
+        .await;
+    assert!(err.contains("bot_id mismatch"), "got: {err}");
+    let added = BOT_FACTORY_CONTEXT
+        .scope(ctx.clone(), async {
+            CronAdd
+                .execute(serde_json::json!({
+                    "bot_id": "bot_a", "prompt": "own job",
+                    "schedule": { "kind": "every_minutes", "minutes": 30 }
+                }))
+                .await
+                .unwrap()
+        })
+        .await;
+    assert_eq!(added["ok"], true);
+    // cron_list naming another bot is refused; with no argument it
+    // is clamped to the turn's own jobs (bot_a now has two).
+    let err = BOT_FACTORY_CONTEXT
+        .scope(ctx.clone(), async {
+            CronList
+                .execute(serde_json::json!({ "bot_id": "bot_b" }))
+                .await
+                .unwrap_err()
+                .to_string()
+        })
+        .await;
+    assert!(err.contains("bot_id mismatch"), "got: {err}");
+    let listed = BOT_FACTORY_CONTEXT
+        .scope(ctx.clone(), async {
+            CronList.execute(serde_json::json!({})).await.unwrap()
+        })
+        .await;
+    assert_eq!(listed["count"], 2, "only bot_a's jobs: {listed}");
+    assert!(
+        listed["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|j| j["bot_id"] == "bot_a"),
+        "no foreign job leaks into the listing: {listed}"
+    );
+    // cron_remove on another bot's job answers exactly like an
+    // unknown id, and the job survives.
+    let err = BOT_FACTORY_CONTEXT
+        .scope(ctx.clone(), async {
+            CronRemove
+                .execute(serde_json::json!({ "job_id": job_b.id }))
+                .await
+                .unwrap_err()
+                .to_string()
+        })
+        .await;
+    assert!(err.contains("unknown cron job"), "got: {err}");
+    assert_eq!(list_jobs_at(&home.dir, Some("bot_b")).len(), 1);
+    // Removing its own job works.
+    let removed = BOT_FACTORY_CONTEXT
+        .scope(ctx.clone(), async {
+            CronRemove
+                .execute(serde_json::json!({ "job_id": job_a.id }))
+                .await
+                .unwrap()
+        })
+        .await;
+    assert_eq!(removed["ok"], true);
+    // routine_draft naming another bot is refused the same way.
+    let err = BOT_FACTORY_CONTEXT
+        .scope(ctx, async {
+            RoutineDraftTool
+                .execute(serde_json::json!({
+                    "bot_id": "bot_b", "prompt": "draft intrusion",
+                    "schedule": { "kind": "every_minutes", "minutes": 30 }
+                }))
+                .await
+                .unwrap_err()
+                .to_string()
+        })
+        .await;
+    assert!(err.contains("bot_id mismatch"), "got: {err}");
+}
+
+#[tokio::test]
+async fn cron_tools_without_a_turn_context_keep_argument_behaviour() {
+    use crate::tools::Tool as _;
+    let home = CronTempHome::set("noctx").await;
+    seed_bot(&home.dir, "bot_a");
+    seed_bot(&home.dir, "bot_b");
+    // No BOT_FACTORY_CONTEXT (the owner's surfaces): any bot may be
+    // named, exactly as before the scoping existed.
+    let added = CronAdd
+        .execute(serde_json::json!({
+            "bot_id": "bot_b", "prompt": "owner-made job",
+            "schedule": { "kind": "every_minutes", "minutes": 30 }
+        }))
+        .await
+        .unwrap();
+    assert_eq!(added["ok"], true);
+    let listed = CronList
+        .execute(serde_json::json!({ "bot_id": "bot_b" }))
+        .await
+        .unwrap();
+    assert_eq!(listed["count"], 1);
+    let job_id = listed["jobs"][0]["id"].as_str().unwrap().to_string();
+    let removed = CronRemove
+        .execute(serde_json::json!({ "job_id": job_id }))
+        .await
+        .unwrap();
+    assert_eq!(removed["ok"], true);
+    // The unfiltered owner listing still spans bots.
+    assert_eq!(
+        CronList
+            .execute(serde_json::json!({}))
+            .await
+            .unwrap()["count"],
+        0
+    );
+}
