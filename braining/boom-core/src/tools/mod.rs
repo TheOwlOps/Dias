@@ -27,6 +27,7 @@ pub mod extract;
 pub mod fs;
 pub mod http;
 mod mcp_adapter;
+pub mod mcp_status;
 pub mod mcp_tasks;
 pub mod pages;
 pub mod shared;
@@ -376,9 +377,10 @@ impl ToolRegistry {
             .push(name);
     }
 
-    /// Attach an MCP manager. Its cached `mcp_*` tools become visible to
-    /// [`get`](Self::get), [`tool_names`](Self::tool_names) and
-    /// [`dispatch`](Self::dispatch) without a restart.
+    /// Attach an MCP manager. Its cached `mcp_*` tools — and the
+    /// read-only `list_mcp_servers` introspection tool — become
+    /// visible to [`get`](Self::get), [`tool_names`](Self::tool_names)
+    /// and [`dispatch`](Self::dispatch) without a restart.
     pub fn set_mcp_manager(&mut self, manager: Arc<boom_mcp::McpManager>) {
         self.mcp = Some(manager);
     }
@@ -387,6 +389,11 @@ impl ToolRegistry {
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         if let Some(tool) = self.tools.get(name) {
             return Some(tool.clone());
+        }
+        if name == "list_mcp_servers" {
+            if let Some(mgr) = &self.mcp {
+                return Some(Arc::new(mcp_status::McpServersTool::new(mgr.clone())));
+            }
         }
         if name.starts_with("mcp_") {
             if let Some(mgr) = &self.mcp {
@@ -402,6 +409,7 @@ impl ToolRegistry {
     pub fn tool_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.tools.keys().cloned().collect();
         if let Some(mgr) = &self.mcp {
+            names.push("list_mcp_servers".to_string());
             names.extend(mgr.cached_tools().into_iter().map(|d| d.boom_name));
         }
         names.sort();
