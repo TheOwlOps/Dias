@@ -1998,8 +1998,16 @@ mod tests {
             "expected at least the 30 built-in tools, got {}",
             tools.len()
         );
-        // Names are unique and sorted; every tool has a non-empty
-        // description and a resolved toolset group.
+        // Names are unique; every tool has a non-empty description.
+        // Every REGISTERED tool must resolve to its toolset group.
+        // The dynamically served family — `list_mcp_servers` and the
+        // `mcp_*` tools, resolved by `tools::ToolRegistry::get` only
+        // while an MCP manager is attached — is never registered
+        // under a toolset, so its ToolInfo group is empty by design
+        // (the `/api/tools` route renders an empty group as "other").
+        // Pinning that split keeps a registered tool that loses its
+        // group a failure, without demanding a group the design
+        // never assigned to dynamic tools.
         let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         names.sort_unstable();
         names.dedup();
@@ -2011,9 +2019,25 @@ mod tests {
         for t in &tools {
             assert!(!t.name.is_empty(), "tool name must not be empty");
             assert!(!t.description.is_empty(), "description empty for {}", t.name);
-            assert!(!t.group.is_empty(), "group unresolved for {}", t.name);
+            let dynamic = t.name == "list_mcp_servers" || t.name.starts_with("mcp_");
+            if dynamic {
+                assert!(
+                    t.group.is_empty(),
+                    "dynamically served tool {} must not claim a toolset group",
+                    t.name
+                );
+            } else {
+                assert!(!t.group.is_empty(), "group unresolved for {}", t.name);
+            }
         }
         let by_name: HashMap<_, _> = tools.iter().map(|t| (t.name.as_str(), t)).collect();
+        // with_defaults attaches an MCP manager, so the dynamic
+        // introspection tool must be listed (it is not a builtin —
+        // the registry census stays at 150 without a manager).
+        assert!(
+            by_name.contains_key("list_mcp_servers"),
+            "list_mcp_servers must be served under with_defaults"
+        );
         assert_eq!(by_name["file_read"].group, "file");
         assert_eq!(by_name["shell_run"].group, "terminal");
         assert_eq!(by_name["http_get"].group, "web");
@@ -2042,6 +2066,25 @@ mod tests {
             .expect("uuid_new must run");
         let parsed: Value = serde_json::from_str(&out).expect("result must be JSON");
         assert_eq!(parsed["uuid"].as_str().map(str::len), Some(36));
+    }
+
+    #[tokio::test]
+    async fn with_defaults_run_tool_list_mcp_servers_answers() {
+        // The dynamic counterpart of the census design: a bot on the
+        // defaults state can call `list_mcp_servers` and get the
+        // manager's truthful answer (a `servers` array — empty when
+        // no MCP server is installed), never "tool not found".
+        let state = AppState::with_defaults();
+        let out = state
+            .tools
+            .run_tool("list_mcp_servers", &Map::new())
+            .await
+            .expect("list_mcp_servers must run under with_defaults");
+        let parsed: Value = serde_json::from_str(&out).expect("result must be JSON");
+        assert!(
+            parsed["servers"].is_array(),
+            "list_mcp_servers must answer with a servers array, got: {out}"
+        );
     }
 
     // -- harness wiring (P0): client factory + is_configured follow the
