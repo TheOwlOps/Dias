@@ -8,7 +8,7 @@ Boom 的全部技术，按组件划分。没有装饰性条目——每一项都
 
 ---
 
-## 🦉 核心 —— `braining/boom-core`（Rust）
+## <img src="../../assets/logo/boomi-icon.png" alt="Boom" width="28" /> 核心 —— `braining/boom-core`（Rust）
 
 | Crate | 版本 | 用途 |
 |---|---|---|

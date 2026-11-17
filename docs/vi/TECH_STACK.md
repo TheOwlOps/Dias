@@ -8,7 +8,7 @@ Mọi công nghệ trong Boom, chia theo từng thành phần. Không có gì tr
 
 ---
 
-## 🦉 Core — `braining/boom-core` (Rust)
+## <img src="../../assets/logo/boomi-icon.png" alt="Boom" width="28" /> Core — `braining/boom-core` (Rust)
 
 | Crate | Phiên bản | Để làm gì |
 |---|---|---|

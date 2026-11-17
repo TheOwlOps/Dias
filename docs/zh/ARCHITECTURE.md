@@ -19,7 +19,7 @@ Boom/
 ├── boom-mobile/                   # 移动端：根目录 PWA + android/ Kotlin 应用
 │   └── android/                   # Kotlin + Jetpack Compose（原生安卓）
 ├── braining/
-│   ├── boom-core/                 # 🦉 核心——纯 Rust，进程内运行
+│   ├── boom-core/                 # 核心——纯 Rust，进程内运行
 │   │   └── src/
 │   │       ├── harness/           # ReAct 循环、子代理、循环防护
 │   │       ├── providers/         # LLM 客户端（OpenAI、Anthropic、Gemini…）

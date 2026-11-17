@@ -19,7 +19,7 @@ Boom/
 ├── boom-mobile/                   # PWA ở thư mục gốc + app Android
 │   └── android/                   # Kotlin + Jetpack Compose (Android native)
 ├── braining/
-│   ├── boom-core/                 # 🦉 BỘ NÃO — Rust, chạy in-process trong app desktop
+│   ├── boom-core/                 # BỘ NÃO — Rust, chạy in-process trong app desktop
 │   │   └── src/
 │   │       ├── harness/           # Vòng lặp agent, sub-agent, loop guard
 │   │       ├── providers/         # Client LLM (OpenAI, Anthropic, Gemini…)

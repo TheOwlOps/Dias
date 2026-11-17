@@ -8,7 +8,7 @@ Every technology in Boom, component by component — for contributors who want t
 
 ---
 
-## 🦉 Core — `braining/boom-core` (Rust)
+## <img src="../../assets/logo/boomi-icon.png" alt="Boom" width="28" /> Core — `braining/boom-core` (Rust)
 
 | Crate | Version | Purpose |
 |-------|---------|---------|
