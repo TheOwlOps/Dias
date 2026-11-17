@@ -201,6 +201,13 @@ fn parse_server_config(v: &Value) -> Result<McpServerConfig, ApiError> {
                 .collect()
         })
         .unwrap_or_default();
+    // Vendored binding (created from the catalog only): carried
+    // through so a fetch → edit → save round-trip cannot silently
+    // unbind a server from its vendored tree under `thirdparty/`.
+    let vendored = obj
+        .get("vendored")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     Ok(McpServerConfig {
         command,
         args,
@@ -210,6 +217,7 @@ fn parse_server_config(v: &Value) -> Result<McpServerConfig, ApiError> {
         url,
         headers,
         disabled_tools,
+        vendored,
     })
 }
 
@@ -763,6 +771,17 @@ mod tests {
         assert!(mcp_servers_map(wrong_key.as_object().unwrap()).is_err());
         let non_object = json!({"mcpServers": "nope"});
         assert!(mcp_servers_map(non_object.as_object().unwrap()).is_err());
+    }
+
+    #[test]
+    fn parse_server_config_vendored() {
+        let cfg = parse_server_config(
+            &json!({"command": "node", "args": ["dist/index.js"], "vendored": "infisical"}),
+        )
+        .unwrap();
+        assert_eq!(cfg.vendored.as_deref(), Some("infisical"));
+        let cfg = parse_server_config(&json!({"command": "npx"})).unwrap();
+        assert_eq!(cfg.vendored, None);
     }
 
     #[test]
