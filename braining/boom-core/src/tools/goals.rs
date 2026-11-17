@@ -737,7 +737,10 @@ impl Tool for GoalGet {
     }
     fn description(&self) -> &str {
         "Read your goal record: the currently active goal (full steps + all progress \
-         notes) plus your finished goals, newest first. Your active goal is also \
+         notes) plus your finished goals, newest first. Also returns your Goal Runner \
+         journal summary (whether the continuation engine is enabled for you, its \
+         most recent run, and any live pause) so you can report what the engine has \
+         been doing on your goal. Your active goal is also \
          injected automatically at the start of every conversation in compact form — \
          use this when you need the full notes or the history."
     }
@@ -756,10 +759,33 @@ impl Tool for GoalGet {
             .rev()
             .map(goal_json)
             .collect();
+        // The Goal Runner's journal for THIS bot (goal_runner.json):
+        // whether the continuation engine is on, its most recent
+        // run, and any live pause. The journal is the only record
+        // of the engine's own turns — without it in this view, the
+        // bot could report its goal's steps but never what the
+        // engine itself did between conversations.
+        let runner_store = crate::server::goal_runner::load_store();
+        let goal_runner = serde_json::json!({
+            "enabled": runner_store.config_for(&bot_id).enabled,
+            "last_run": runner_store.last_run(&bot_id).map(|r| serde_json::json!({
+                "goal_title": r.goal_title,
+                "status": r.status,
+                "started_at": r.started_at,
+                "ended_at": r.ended_at,
+                "outcome": r.outcome,
+            })),
+            "pause": runner_store.pauses.get(&bot_id).map(|p| serde_json::json!({
+                "reason": p.reason,
+                "since": p.since,
+                "goal_title": p.goal_title,
+            })),
+        });
         Ok(serde_json::json!({
             "active": active,
             "history": history,
             "history_count": history.len(),
+            "goal_runner": goal_runner,
         }))
     }
 }

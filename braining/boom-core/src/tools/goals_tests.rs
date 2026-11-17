@@ -266,6 +266,12 @@ async fn tools_refuse_outside_a_bot_turn_and_roundtrip_inside_one() {
             let out = GoalGet.execute(serde_json::json!({})).await.unwrap();
             assert_eq!(out["active"]["title"], "Tool-level goal");
             assert_eq!(out["history_count"], 0);
+            // The runner journal rides along: this test home has
+            // no goal_runner.json, so the engine reads as its
+            // defaults — off, no runs, no pause.
+            assert_eq!(out["goal_runner"]["enabled"], false);
+            assert!(out["goal_runner"]["last_run"].is_null());
+            assert!(out["goal_runner"]["pause"].is_null());
 
             let out = GoalProgress
                 .execute(serde_json::json!({"status": "done"}))
