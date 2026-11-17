@@ -1,7 +1,8 @@
 //! Durable pending questions for owner-waiting parks.
 //!
-//! Boom has two owner-waiting parks — a parked PAYMENT approval
-//! (the broker) and a human-check help wait (CAPTCHA) — plus the
+//! Boom has three owner-waiting parks — a parked PAYMENT approval
+//! (the broker), a human-check help wait (CAPTCHA), and the
+//! opt-in plan-approval gate — plus the
 //! owner questions a tool can raise mid-call. Each park mechanism
 //! owns its live waiter, but the QUESTION the owner is being asked
 //! had no durable life of its own: it lived only inside the
@@ -48,6 +49,7 @@ use super::state::{atomic_write_secret, boom_home_dir, now_epoch};
 pub const KIND_PAYMENT: &str = "payment";
 pub const KIND_CHALLENGE: &str = "challenge";
 pub const KIND_QUESTION: &str = "question";
+pub const KIND_PLAN: &str = "plan";
 
 /// One durable pending question.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

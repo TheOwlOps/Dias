@@ -15,7 +15,10 @@
 //! a 900s timeout that resolves to the safe side (Decline), and a
 //! merge into the approvals snapshot so the pending shows on the
 //! surfaces the owner already watches (chat approval cards, the
-//! bot Activity panel).
+//! bot Activity panel). The park also raises a durable record in
+//! the shared park registry (`park_questions`, kind `plan`),
+//! cleared on every resolution path, so the registry answers
+//! "what is this bot waiting on?" for this park too.
 //!
 //! Decisions:
 //! - Approve — the turn proceeds with the published plan.
@@ -155,6 +158,16 @@ pub fn create_pending(
     let n = PENDING_COUNTER.fetch_add(1, Ordering::Relaxed);
     let id = format!("plan_{now}_{}_{n}", std::process::id());
     let (tx, rx) = oneshot::channel();
+    // The durable owner-question record's text: the same summary
+    // the approvals snapshot renders for this park.
+    let text = match steps.first() {
+        Some(first) => format!(
+            "Plan approval — {} steps. First: {}",
+            steps.len(),
+            first.chars().take(120).collect::<String>()
+        ),
+        None => format!("Plan approval — {} steps.", steps.len()),
+    };
     let view = PlanPendingView {
         id: id.clone(),
         bot_id: bot_id.to_string(),
@@ -170,7 +183,31 @@ pub fn create_pending(
             tx: Some(tx),
         },
     );
+    // Join the durable park registry (park_questions), like the
+    // payment / challenge / question parks: "what is this bot
+    // waiting on?" keeps one durable answer across restarts. The
+    // waiter itself stays in-memory exactly as before — only the
+    // question record is durable.
+    super::park_questions::raise(
+        super::park_questions::KIND_PLAN,
+        bot_id,
+        session_id,
+        "update_plan",
+        &text,
+        PLAN_GATE_TIMEOUT_SECS,
+    );
     (id, rx)
+}
+
+/// Clear the durable park-registry record for one removed
+/// pending (its slot is the pending's own bot / session).
+fn clear_park_record(view: &PlanPendingView) {
+    super::park_questions::clear(
+        super::park_questions::KIND_PLAN,
+        &view.bot_id,
+        &view.session_id,
+        "update_plan",
+    );
 }
 
 /// Live pendings (an expired-but-unswept one is not live — same
@@ -200,6 +237,7 @@ pub fn decide(id: &str, decision: PlanDecision) -> bool {
     let pending = lock().remove(id);
     match pending {
         Some(mut pending) => {
+            clear_park_record(&pending.view);
             if pending.view.expires_at <= now_epoch() {
                 return false;
             }
@@ -273,12 +311,16 @@ pub async fn wait_decision(id: &str, rx: oneshot::Receiver<PlanDecision>) -> Pla
                 };
             }
             _ = tokio::time::sleep_until(deadline) => {
-                lock().remove(id);
+                if let Some(pending) = lock().remove(id) {
+                    clear_park_record(&pending.view);
+                }
                 return PlanDecision::Expired;
             }
             _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {
                 if crate::harness::cancel::is_cancelled() {
-                    lock().remove(id);
+                    if let Some(pending) = lock().remove(id) {
+                        clear_park_record(&pending.view);
+                    }
                     return PlanDecision::Cancelled;
                 }
             }

@@ -96,6 +96,35 @@ async fn turn_teardown_resolves_parked_plans_as_decline() {
 }
 
 #[tokio::test]
+async fn park_joins_and_leaves_the_durable_park_registry() {
+    // The plan park raises a durable park_questions record (kind
+    // `plan`) like every other owner-waiting park, and deciding
+    // the park clears it.
+    let (id, _rx) = create_pending("bot_pq", "sess_pq", steps(&["one", "two"]));
+    let standing = crate::server::park_questions::list();
+    let rec = standing
+        .iter()
+        .find(|r| {
+            r.kind == crate::server::park_questions::KIND_PLAN
+                && r.bot_id == "bot_pq"
+                && r.session_id == "sess_pq"
+        })
+        .expect("a plan park must raise a durable park record");
+    assert_eq!(rec.tool, "update_plan");
+    assert!(rec.text.contains("Plan approval"), "text: {}", rec.text);
+    assert!(decide(&id, PlanDecision::Approve));
+    let after = crate::server::park_questions::list();
+    assert!(
+        !after.iter().any(|r| {
+            r.kind == crate::server::park_questions::KIND_PLAN
+                && r.bot_id == "bot_pq"
+                && r.session_id == "sess_pq"
+        }),
+        "deciding the park must clear its durable record"
+    );
+}
+
+#[tokio::test]
 async fn stop_during_the_park_resolves_cancelled() {
     let (id, rx) = create_pending("bot_p4", "sess_p4", steps(&["a", "b"]));
     let key = "bot:bot_p4";
