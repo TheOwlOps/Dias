@@ -160,6 +160,15 @@ pub struct BotIndexEntry {
     pub package: String,
     pub sha256: String,
     pub featured: bool,
+    /// Discovery metadata (optional in the file): terms that
+    /// should find this listing in Marketplace search. Display /
+    /// search data only — never an install input.
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    /// Hosts that suggest this listing when a user pastes a link
+    /// into the Marketplace. Same trust level as `keywords`.
+    #[serde(default)]
+    pub domains: Vec<String>,
 }
 
 /// One entry of `blocklist.json`'s `bots` section (§10).
@@ -353,6 +362,31 @@ fn parse_index_entry(item: &Value) -> Result<BotIndexEntry, String> {
         return Err(format!("index entry '{key}': sha256 is not 64 lowercase hex chars"));
     }
     let featured = obj.get("featured").and_then(Value::as_bool).unwrap_or(false);
+    // Discovery metadata is parsed leniently — it steers search
+    // and suggestions, never installs — so a malformed value drops
+    // the value, not the listing. (The catalog gate validates the
+    // shape strictly; this is the receiving end's defence.)
+    let get_str_list = |k: &str, lowercase: bool| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(items) = obj.get(k).and_then(Value::as_array) {
+            for item in items {
+                if let Some(s) = item.as_str() {
+                    let s = s.trim();
+                    if s.is_empty() || s.len() > 128 {
+                        continue;
+                    }
+                    let s = if lowercase { s.to_lowercase() } else { s.to_string() };
+                    if !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+                if out.len() >= 16 {
+                    break;
+                }
+            }
+        }
+        out
+    };
     Ok(BotIndexEntry {
         key,
         name,
@@ -369,7 +403,130 @@ fn parse_index_entry(item: &Value) -> Result<BotIndexEntry, String> {
         package,
         sha256,
         featured,
+        keywords: get_str_list("keywords", false),
+        domains: get_str_list("domains", true),
     })
+}
+
+// ---------------------------------------------------------------------------
+// Component index parsing (pure, lenient)
+// ---------------------------------------------------------------------------
+
+/// One bundled skill as the generated component index describes
+/// it: name + the SKILL.md frontmatter description snippet.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ComponentSkill {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// What one listing contains, per the generated component index
+/// (`bot-index.json` in the catalog repo): the bundled skills, the
+/// routine names, and the connector/channel requirements — enough
+/// to render a card's includes line and to match component names
+/// in search without downloading the package.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BotComponents {
+    pub skills: Vec<ComponentSkill>,
+    pub routines: Vec<String>,
+    pub requires: Vec<String>,
+}
+
+/// One listing's component-index record: the components plus the
+/// `bots.json` pin they were generated from. A record is only
+/// ever applied to a listing whose current pin equals `sha256` —
+/// a stale index describes nothing (the generator records the pin
+/// for exactly this check).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComponentRecord {
+    pub sha256: String,
+    pub components: BotComponents,
+}
+
+/// Parse a raw `bot-index.json` payload into per-listing records.
+/// Lenient throughout — the index is descriptive data layered over
+/// the authoritative `bots.json` + packages, so a malformed record
+/// drops itself, never the catalog.
+pub fn parse_bot_component_index(raw: &str) -> HashMap<String, ComponentRecord> {
+    let mut out = HashMap::new();
+    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+        return out;
+    };
+    let Some(bots) = value.get("bots").and_then(Value::as_object) else {
+        return out;
+    };
+    for (key, record) in bots {
+        if split_listing_key(key).is_none() {
+            continue;
+        }
+        let Some(sha256) = record.get("sha256").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(comps) = record.get("components") else {
+            continue;
+        };
+        let skills = comps
+            .get("skills")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|s| {
+                        let name = s.get("name").and_then(Value::as_str)?.trim().to_string();
+                        if name.is_empty() {
+                            return None;
+                        }
+                        let description = s
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        Some(ComponentSkill { name, description })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let name_list = |k: &str| -> Vec<String> {
+            comps
+                .get(k)
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| {
+                            // Routines are {name} objects in the
+                            // index; requires are plain strings.
+                            let s = v
+                                .as_str()
+                                .map(str::to_string)
+                                .or_else(|| {
+                                    v.get("name").and_then(Value::as_str).map(str::to_string)
+                                })?;
+                            let s = s.trim().to_string();
+                            if s.is_empty() {
+                                None
+                            } else {
+                                Some(s)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        out.insert(
+            key.clone(),
+            ComponentRecord {
+                sha256: sha256.to_string(),
+                components: BotComponents {
+                    skills,
+                    routines: name_list("routines"),
+                    requires: name_list("requires"),
+                },
+            },
+        );
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -611,6 +768,10 @@ pub struct BotCatalogCache {
     pub bots_json: String,
     #[serde(default)]
     pub blocklist_json: String,
+    /// Raw `bot-index.json` payload (the generated component
+    /// index). Descriptive only — see `parse_bot_component_index`.
+    #[serde(default)]
+    pub bot_index_json: String,
     /// Raw package payloads by listing key (hash-verified at
     /// write time and again at read time).
     #[serde(default)]
@@ -684,6 +845,14 @@ pub fn cached_entry(key: &str) -> Option<BotIndexEntry> {
     cached_entries().0.into_iter().find(|e| e.key == key)
 }
 
+/// The component-index records as currently cached (empty when no
+/// index has ever been fetched — listings then render exactly as
+/// they did before the index existed).
+pub fn cached_components() -> HashMap<String, ComponentRecord> {
+    let cache = load_cache();
+    parse_bot_component_index(&cache.bot_index_json)
+}
+
 // ---------------------------------------------------------------------------
 // Fetch + refresh
 // ---------------------------------------------------------------------------
@@ -718,9 +887,10 @@ pub struct RefreshReport {
     pub errors: Vec<String>,
 }
 
-/// Fetch `bots.json` + `blocklist.json` from the catalog base and
-/// replace the last-good cache — per file: a payload that fails
-/// to fetch or parse never replaces the previous good one.
+/// Fetch `bots.json` + `blocklist.json` + `bot-index.json` from
+/// the catalog base and replace the last-good cache — per file:
+/// a payload that fails to fetch or parse never replaces the
+/// previous good one.
 /// Afterwards the withdrawal sweep runs (§10): a refresh is the
 /// moment the app "learns" a withdrawal.
 pub async fn refresh_bot_catalog() -> RefreshReport {
@@ -739,6 +909,7 @@ pub async fn refresh_bot_catalog_with_sweep(
     // stall every other catalog reader for the whole fetch).
     let bots_fetch = http_get_text(&format!("{base}/bots.json")).await;
     let blocklist_fetch = http_get_text(&format!("{base}/blocklist.json")).await;
+    let bot_index_fetch = http_get_text(&format!("{base}/bot-index.json")).await;
     let _guard = cache_lock();
     let mut cache = load_cache();
     match bots_fetch {
@@ -764,6 +935,18 @@ pub async fn refresh_bot_catalog_with_sweep(
             }
         }
         Err(e) => report.errors.push(format!("blocklist.json: {e}")),
+    }
+    // The component index is descriptive data layered over the
+    // index + packages: a catalog that predates it (or a failed
+    // fetch) is not an error — the last-good copy stays, and
+    // listings render without component data.
+    if let Ok(text) = bot_index_fetch {
+        let parses = serde_json::from_str::<Value>(&text)
+            .map(|v| v.get("bots").and_then(Value::as_object).is_some())
+            .unwrap_or(false);
+        if parses {
+            cache.bot_index_json = text;
+        }
     }
     cache.fetched_at = now_secs();
     if let Err(e) = save_cache(&cache) {
@@ -822,7 +1005,9 @@ pub fn spawn_initial_refresh(storage: std::sync::Arc<dyn crate::server::state::S
 /// the builtin/user views, plus the community-only fields of
 /// §8.2. The package (instructions, avatar, skills) is NOT in the
 /// index, so list-level content fields stay empty; the detail
-/// view fetches the package (see `package_detail`).
+/// view fetches the package (see `package_detail`). Component
+/// data from the generated index is layered on by
+/// [`community_views`] when the index's pin matches the listing's.
 pub fn community_view(entry: &BotIndexEntry, install_count: u64) -> Value {
     json!({
         "key": entry.key,
@@ -848,15 +1033,47 @@ pub fn community_view(entry: &BotIndexEntry, install_count: u64) -> Value {
         "version": entry.version,
         "license": entry.license,
         "price": { "amount": entry.price_amount, "currency": entry.price_currency },
+        "keywords": entry.keywords,
+        "domains": entry.domains,
     })
+}
+
+/// Layer one listing's component-index record onto its view —
+/// but only when the record was generated from the listing's
+/// current pin. The bundled skill names fill `skill_names` (so
+/// list cards can show their includes line) and the full record
+/// rides along as `components` for search + detail. A record
+/// generated from any other pin is stale and ignored whole.
+fn apply_components(view: &mut Value, entry: &BotIndexEntry, record: Option<&ComponentRecord>) {
+    let Some(record) = record else { return };
+    if record.sha256 != entry.sha256 {
+        return;
+    }
+    let comps = &record.components;
+    view["skill_names"] =
+        json!(comps.skills.iter().map(|s| s.name.clone()).collect::<Vec<_>>());
+    view["components"] = json!({
+        "skills": comps
+            .skills
+            .iter()
+            .map(|s| json!({ "name": s.name, "description": s.description }))
+            .collect::<Vec<_>>(),
+        "routines": comps.routines,
+        "requires": comps.requires,
+    });
 }
 
 /// Community views in index order, for the merged template list.
 pub fn community_views(counts: &HashMap<String, u64>) -> Vec<Value> {
     let (entries, _blocklist) = cached_entries();
+    let components = cached_components();
     entries
         .iter()
-        .map(|e| community_view(e, counts.get(&e.key).copied().unwrap_or(0)))
+        .map(|e| {
+            let mut view = community_view(e, counts.get(&e.key).copied().unwrap_or(0));
+            apply_components(&mut view, e, components.get(&e.key));
+            view
+        })
         .collect()
 }
 
@@ -1825,6 +2042,13 @@ pub fn export_bot_package(
         "package": package_path,
         "sha256": sha256,
         "featured": false,
+        // Discovery slots, empty for the seller to fill before
+        // submitting: terms that should find this listing in
+        // Marketplace search, and the hosts that suggest it when
+        // a user pastes a link. Optional — the gate caps and
+        // shape-checks them when present.
+        "keywords": [],
+        "domains": [],
     });
     let bots_json_entry_text = serde_json::to_string_pretty(&entry)
         .map_err(|e| format!("serialize index entry: {e}"))?;
@@ -2551,6 +2775,80 @@ mod tests {
         assert_eq!(e.author.handle, "ryanowlops");
         assert_eq!(e.license, "MIT");
         assert_eq!(e.price_amount, 0);
+    }
+
+    #[test]
+    fn index_parses_discovery_metadata_leniently() {
+        // Well-formed keywords/domains ride through (domains
+        // lowercased + de-duplicated by the parser).
+        let base = serde_json::from_str::<Value>(&scout_index(HEX64)).unwrap();
+        let mut entry = base["bots"][0].clone();
+        entry["keywords"] = json!(["price tracking", "competitor pricing"]);
+        entry["domains"] = json!(["Example.COM", "example.com", "app.example.com"]);
+        let raw = json!({ "version": 1, "bots": [entry] }).to_string();
+        let (entries, notes) = parse_bots_index(&raw, &[]);
+        assert_eq!(entries.len(), 1, "notes: {notes:?}");
+        assert_eq!(entries[0].keywords, vec!["price tracking", "competitor pricing"]);
+        assert_eq!(entries[0].domains, vec!["example.com", "app.example.com"]);
+
+        // Malformed discovery data drops the values, never the
+        // listing: it steers search, not installs.
+        let mut entry = base["bots"][0].clone();
+        entry["keywords"] = json!("price tracking");
+        entry["domains"] = json!([42, "", "ok.example"]);
+        let raw = json!({ "version": 1, "bots": [entry] }).to_string();
+        let (entries, _) = parse_bots_index(&raw, &[]);
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].keywords.is_empty());
+        assert_eq!(entries[0].domains, vec!["ok.example"]);
+
+        // And the view carries both fields to the desktop.
+        let view = community_view(&entries[0], 0);
+        assert_eq!(view["domains"], json!(["ok.example"]));
+        assert_eq!(view["keywords"], json!([]));
+    }
+
+    #[test]
+    fn component_index_applies_only_on_pin_match() {
+        let raw = json!({
+            "version": 1,
+            "bots": {
+                "gh-ryanowlops/scout": {
+                    "sha256": HEX64,
+                    "components": {
+                        "skills": [{ "name": "price-watch", "description": "Watches prices." }],
+                        "routines": [{ "name": "Morning brief" }],
+                        "requires": ["gmail"]
+                    }
+                },
+                "not-a-listing-key": { "sha256": HEX64, "components": { "skills": [] } }
+            }
+        })
+        .to_string();
+        let records = parse_bot_component_index(&raw);
+        assert_eq!(records.len(), 1, "bad keys drop out: {records:?}");
+        let record = &records["gh-ryanowlops/scout"];
+        assert_eq!(record.components.skills[0].name, "price-watch");
+        assert_eq!(record.components.routines, vec!["Morning brief"]);
+        assert_eq!(record.components.requires, vec!["gmail"]);
+
+        let (entries, _) = parse_bots_index(&scout_index(HEX64), &[]);
+        let entry = &entries[0];
+        // Pin match: components land, skill_names fills in.
+        let mut view = community_view(entry, 0);
+        apply_components(&mut view, entry, Some(record));
+        assert_eq!(view["skill_names"], json!(["price-watch"]));
+        assert_eq!(view["components"]["routines"], json!(["Morning brief"]));
+
+        // Pin mismatch (stale index): the view is untouched.
+        let stale = ComponentRecord {
+            sha256: "0".repeat(64),
+            components: record.components.clone(),
+        };
+        let mut view = community_view(entry, 0);
+        apply_components(&mut view, entry, Some(&stale));
+        assert_eq!(view["skill_names"], json!([]));
+        assert!(view.get("components").is_none());
     }
 
     #[test]
