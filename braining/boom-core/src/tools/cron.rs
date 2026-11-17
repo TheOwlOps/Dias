@@ -1025,6 +1025,30 @@ pub fn list_jobs_at(home: &Path, bot_id: Option<&str>) -> Vec<CronJob> {
     }
 }
 
+/// Delete every job belonging to one bot (the bot itself is being
+/// deleted — its jobs must not keep firing into a missing bot or
+/// linger in the file). Returns the removed job ids so the caller
+/// can drop each job's trigger state too.
+pub fn remove_jobs_for_bot_at(
+    home: &Path,
+    bot_id: &str,
+) -> Result<Vec<String>, ToolError> {
+    let _guard = FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let path = home.join("crons.json");
+    let mut jobs = load_jobs_at(&path);
+    let removed: Vec<String> = jobs
+        .iter()
+        .filter(|j| j.bot_id == bot_id)
+        .map(|j| j.id.clone())
+        .collect();
+    if removed.is_empty() {
+        return Ok(removed);
+    }
+    jobs.retain(|j| j.bot_id != bot_id);
+    save_jobs_at(&path, &jobs)?;
+    Ok(removed)
+}
+
 /// Delete a job by id. `Ok(false)` when no such job exists.
 pub fn remove_job_at(home: &Path, job_id: &str) -> Result<bool, ToolError> {
     let _guard = FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
@@ -1624,8 +1648,9 @@ impl Tool for CronRemove {
         }
         if remove_job_at(&boom_home_dir(), &job_id)? {
             // Same cleanup as the DELETE owner route: the job's
-            // trigger rate-guard window dies with the job.
-            crate::server::routine_triggers::forget_rate_state(&job_id);
+            // trigger state (rate window, email watermark, web
+            // watch) dies with the job.
+            crate::server::routine_triggers::forget_job_state(&job_id);
             Ok(serde_json::json!({ "ok": true, "removed": job_id }))
         } else {
             Err(ToolError::NotFound(format!("unknown cron job: '{job_id}'")))

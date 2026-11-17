@@ -248,6 +248,19 @@ impl TriggerStateStore {
         let _ = self.save(&file);
     }
 
+    /// Drop ALL persisted state for one job (rate window, email
+    /// watermark, web watch) — the job was deleted, so nothing of
+    /// it may linger in the file until the next boot reconcile.
+    fn forget_job(&self, job_id: &str) {
+        let mut file = self.lock();
+        let had = file.rate_windows.remove(job_id).is_some()
+            | file.email_watermarks.remove(job_id).is_some()
+            | file.web_watches.remove(job_id).is_some();
+        if had {
+            let _ = self.save(&file);
+        }
+    }
+
     fn email_watermark(&self, job_id: &str) -> Option<EmailWatermark> {
         self.lock().email_watermarks.get(job_id).cloned()
     }
@@ -361,10 +374,12 @@ impl RateGuard {
     }
 }
 
-/// Forget the global guard's state for a deleted job (called by
-/// the DELETE cron route).
-pub fn forget_rate_state(job_id: &str) {
+/// Forget ALL runtime state for a deleted job (called by the
+/// DELETE cron route and the cron_remove tool): the rate guard's
+/// window plus the persisted email watermark / web watch.
+pub fn forget_job_state(job_id: &str) {
     global_guard().forget(job_id);
+    trigger_state_store().forget_job(job_id);
 }
 
 fn global_guard() -> &'static RateGuard {

@@ -1578,3 +1578,46 @@ async fn rest_create_web_change_routine() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[test]
+fn trigger_state_forget_job_drops_watermark_and_watch() {
+    let home = tmp_home("forget-job");
+    let path = home.join("routine_trigger_state.json");
+    let t0 = 1_700_000_000;
+    let store = TriggerStateStore::load(path.clone(), t0);
+    store.set_email_watermark(
+        "job_a",
+        EmailWatermark {
+            last_internal_ms: 123,
+            seen_ids: vec!["m1".to_string()],
+        },
+    );
+    store.set_web_watch(
+        "job_a",
+        WebWatchState {
+            content_hash: Some("abc123".to_string()),
+            snapshot: Some("# News".to_string()),
+            snapshot_truncated: false,
+            last_checked_at: t0,
+            last_status: "baseline".to_string(),
+            last_error: None,
+            last_changed_at: None,
+        },
+    );
+    store.set_email_watermark(
+        "job_b",
+        EmailWatermark {
+            last_internal_ms: 456,
+            seen_ids: Vec::new(),
+        },
+    );
+    store.forget_job("job_a");
+    drop(store);
+    // "Restart": a fresh store over the same file has nothing left
+    // of job_a, while job_b's state is untouched.
+    let store2 = TriggerStateStore::load(path.clone(), t0);
+    assert!(store2.email_watermark("job_a").is_none());
+    assert!(store2.web_watch("job_a").is_none());
+    assert!(store2.email_watermark("job_b").is_some());
+    std::fs::remove_dir_all(&home).ok();
+}

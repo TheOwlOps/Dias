@@ -154,6 +154,25 @@ pub fn add_draft_at(
     Ok(draft)
 }
 
+/// Discard EVERY draft of one bot (the bot itself is being
+/// deleted — its staged drafts must not linger for a bot that no
+/// longer exists). Returns how many drafts were removed.
+pub fn remove_drafts_for_bot_at(
+    home: &Path,
+    bot_id: &str,
+) -> Result<usize, ToolError> {
+    let _guard = FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let path = home.join("routine-drafts.json");
+    let mut drafts = load_drafts_at(&path);
+    let before = drafts.len();
+    drafts.retain(|d| d.bot_id != bot_id);
+    let removed = before - drafts.len();
+    if removed > 0 {
+        save_drafts_at(&path, &drafts)?;
+    }
+    Ok(removed)
+}
+
 /// Discard one draft of one bot. `Ok(false)` when no such draft
 /// exists FOR THAT BOT (drafts are bot-scoped on every surface).
 pub fn remove_draft_at(

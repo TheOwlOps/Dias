@@ -557,7 +557,60 @@ pub async fn delete_bot(
             ),
         }
     }
+    // The bot's routines die with it: remove its cron jobs and
+    // staged routine drafts, and drop each removed job's trigger
+    // state. Without this the jobs would keep firing into a missing
+    // bot (each fire a wasted turn slot and a failure record) until
+    // the consecutive-failure guardrail disabled them, and the
+    // records would linger in crons.json forever. Best-effort like
+    // the purges above — the bot row is already gone.
+    let (removed_job_ids, drafts_removed) = purge_bot_routine_state(
+        &crate::server::state::boom_home_dir(),
+        &bot_id,
+    );
+    for job_id in &removed_job_ids {
+        crate::server::routine_triggers::forget_job_state(job_id);
+    }
+    if !removed_job_ids.is_empty() || drafts_removed > 0 {
+        eprintln!(
+            "[boom-core] deleted bot '{bot_id}': removed {} cron job(s) and \
+             {drafts_removed} routine draft(s)",
+            removed_job_ids.len()
+        );
+    }
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Remove a deleted bot's cron jobs and staged routine drafts
+/// from `home`. Returns the removed job ids (so the caller can
+/// drop each job's trigger state) and the number of drafts
+/// removed. File errors are logged and swallowed: bot deletion
+/// must not fail on routine cleanup.
+fn purge_bot_routine_state(
+    home: &std::path::Path,
+    bot_id: &str,
+) -> (Vec<String>, usize) {
+    let removed_job_ids =
+        match crate::tools::cron::remove_jobs_for_bot_at(home, bot_id) {
+            Ok(ids) => ids,
+            Err(e) => {
+                eprintln!(
+                    "[boom-core] cron cleanup for deleted bot '{bot_id}' failed: {e}"
+                );
+                Vec::new()
+            }
+        };
+    let drafts_removed =
+        match crate::server::routine_drafts::remove_drafts_for_bot_at(home, bot_id) {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!(
+                    "[boom-core] routine draft cleanup for deleted bot '{bot_id}' failed: {e}"
+                );
+                0
+            }
+        };
+    (removed_job_ids, drafts_removed)
 }
 
 /// `PUT`/`DELETE /api/bots/active` → 404: it is a POST-only action,
@@ -1659,6 +1712,82 @@ mod tests {
         assert_eq!(v["cancelled"], json!(false));
     }
 
+    /// Deleting a bot purges its routines: `purge_bot_routine_state`
+    /// (the exact helper `delete_bot` runs) removes the bot's cron
+    /// jobs and staged drafts and leaves every other bot's intact.
+    #[test]
+    fn purge_bot_routine_state_removes_only_the_deleted_bots_routines() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let storage = crate::storage::Storage::open(&home.join("boom.db")).unwrap();
+        for bot_id in ["bot_dead", "bot_alive"] {
+            storage
+                .bots()
+                .create(&crate::storage::NewBot {
+                    id: bot_id.to_string(),
+                    name: "Purge Test Bot".to_string(),
+                    system_prompt: String::new(),
+                    model: String::new(),
+                    provider: String::new(),
+                })
+                .unwrap();
+        }
+        let schedule = crate::tools::cron::CronSchedule::EveryMinutes { minutes: 30 };
+        let dead_job = crate::tools::cron::add_job_at(
+            home,
+            "bot_dead",
+            "dead job",
+            schedule.clone(),
+            None,
+            1_700_000_000,
+        )
+        .unwrap();
+        crate::tools::cron::add_job_at(
+            home,
+            "bot_alive",
+            "alive job",
+            schedule,
+            None,
+            1_700_000_000,
+        )
+        .unwrap();
+        crate::server::routine_drafts::add_draft_at(
+            home,
+            "bot_dead",
+            None,
+            "dead draft",
+            None,
+            None,
+            None,
+            1_700_000_000,
+        )
+        .unwrap();
+        crate::server::routine_drafts::add_draft_at(
+            home,
+            "bot_alive",
+            None,
+            "alive draft",
+            None,
+            None,
+            None,
+            1_700_000_000,
+        )
+        .unwrap();
+
+        let (removed_ids, drafts_removed) = purge_bot_routine_state(home, "bot_dead");
+        assert_eq!(removed_ids, vec![dead_job.id]);
+        assert_eq!(drafts_removed, 1);
+        assert!(crate::tools::cron::list_jobs_at(home, Some("bot_dead")).is_empty());
+        assert_eq!(crate::tools::cron::list_jobs_at(home, Some("bot_alive")).len(), 1);
+        assert!(
+            crate::server::routine_drafts::list_drafts_at(home, "bot_dead").is_empty()
+        );
+        assert_eq!(
+            crate::server::routine_drafts::list_drafts_at(home, "bot_alive").len(),
+            1
+        );
+    }
+
     /// Bug A1 (server semantics, unchanged by design): turn_status
     /// with ONLY a session_id reflects only that session's lock — a
     /// held bot:{id} lock (bot-message/cron turn elsewhere) does not
@@ -2272,7 +2401,7 @@ pub async fn delete_bot_cron(
             "unknown cron job: {job_id}"
         )));
     }
-    crate::server::routine_triggers::forget_rate_state(&job_id);
+    crate::server::routine_triggers::forget_job_state(&job_id);
     Ok(Json(json!({ "ok": true })))
 }
 

@@ -315,3 +315,19 @@ fn save_quarantines_unparseable_existing_drafts_file() {
     assert_eq!(asides.len(), 1, "expected exactly one quarantined file in {home:?}");
     assert_eq!(std::fs::read_to_string(asides[0].path()).unwrap(), torn);
 }
+
+#[test]
+fn remove_drafts_for_bot_at_purges_only_that_bot() {
+    let home = tmp_home("purge");
+    seed_bot(&home, "bot_x");
+    seed_bot(&home, "bot_y");
+    add_draft_at(&home, "bot_x", None, "x one", Some(daily()), None, None, 100).unwrap();
+    add_draft_at(&home, "bot_x", None, "x two", Some(daily()), None, None, 101).unwrap();
+    add_draft_at(&home, "bot_y", None, "y one", Some(daily()), None, None, 102).unwrap();
+    assert_eq!(remove_drafts_for_bot_at(&home, "bot_x").unwrap(), 2);
+    assert!(list_drafts_at(&home, "bot_x").is_empty());
+    assert_eq!(list_drafts_at(&home, "bot_y").len(), 1);
+    // Idempotent: a second purge removes nothing.
+    assert_eq!(remove_drafts_for_bot_at(&home, "bot_x").unwrap(), 0);
+    std::fs::remove_dir_all(&home).ok();
+}

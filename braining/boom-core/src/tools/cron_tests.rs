@@ -1766,3 +1766,49 @@ async fn cron_tools_without_a_turn_context_keep_argument_behaviour() {
         0
     );
 }
+
+#[test]
+fn remove_jobs_for_bot_at_removes_only_that_bots_jobs() {
+    let home = tmp_home("purge-bot");
+    seed_bot(&home, "bot_x");
+    seed_bot(&home, "bot_y");
+    let x1 = add_job_at(
+        &home,
+        "bot_x",
+        "x one",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    let x2 = add_job_at(
+        &home,
+        "bot_x",
+        "x two",
+        CronSchedule::DailyAt {
+            time: "09:00".to_string(),
+        },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    add_job_at(
+        &home,
+        "bot_y",
+        "y one",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    let mut removed = remove_jobs_for_bot_at(&home, "bot_x").unwrap();
+    removed.sort();
+    let mut expected = vec![x1.id.clone(), x2.id.clone()];
+    expected.sort();
+    assert_eq!(removed, expected);
+    assert!(list_jobs_at(&home, Some("bot_x")).is_empty());
+    assert_eq!(list_jobs_at(&home, Some("bot_y")).len(), 1);
+    // Idempotent: a second purge removes nothing.
+    assert!(remove_jobs_for_bot_at(&home, "bot_x").unwrap().is_empty());
+    std::fs::remove_dir_all(&home).ok();
+}
