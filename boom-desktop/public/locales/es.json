@@ -1338,7 +1338,13 @@
       "toolsToggle": "Herramientas",
       "noTools": "No se informó de ninguna herramienta.",
       "log": "Registro",
-      "noLog": "Aún no hay líneas de registro."
+      "noLog": "Aún no hay líneas de registro.",
+      "test": "Probar",
+      "testOk": "Conectado: {count} herramientas respondieron",
+      "testFailed": "La prueba de conexión falló",
+      "updateTo": "Actualizar a v{version}",
+      "community": "Comunidad",
+      "toolsChanged": "Herramientas modificadas"
     },
     "approval": {
       "approved": "Aprobado",

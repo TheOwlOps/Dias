@@ -1338,7 +1338,13 @@
       "toolsToggle": "工具",
       "noTools": "未报告任何工具。",
       "log": "日志",
-      "noLog": "暂无日志。"
+      "noLog": "暂无日志。",
+      "test": "测试",
+      "testOk": "已连接 — {count} 个工具已响应",
+      "testFailed": "连接测试失败",
+      "updateTo": "更新到 v{version}",
+      "community": "社区",
+      "toolsChanged": "工具已变更"
     },
     "approval": {
       "approved": "已批准",

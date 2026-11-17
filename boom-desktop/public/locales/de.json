@@ -1338,7 +1338,13 @@
       "toolsToggle": "Werkzeuge",
       "noTools": "Keine Tools gemeldet.",
       "log": "Protokoll",
-      "noLog": "Noch keine Protokollzeilen."
+      "noLog": "Noch keine Protokollzeilen.",
+      "test": "Testen",
+      "testOk": "Verbunden — {count} Tools haben geantwortet",
+      "testFailed": "Verbindungstest fehlgeschlagen",
+      "updateTo": "Auf v{version} aktualisieren",
+      "community": "Community",
+      "toolsChanged": "Tools geändert"
     },
     "approval": {
       "approved": "Genehmigt",

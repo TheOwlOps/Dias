@@ -1338,7 +1338,13 @@
       "toolsToggle": "Tools",
       "noTools": "No tools reported.",
       "log": "Log",
-      "noLog": "No log lines yet."
+      "noLog": "No log lines yet.",
+      "test": "Test",
+      "testOk": "Connected — {count} tools responded",
+      "testFailed": "Connection test failed",
+      "updateTo": "Update to v{version}",
+      "community": "Community",
+      "toolsChanged": "Tools changed"
     },
     "approval": {
       "approved": "Approved",

@@ -187,6 +187,15 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
     ]);
   };
 
+  /** Update chip on an installed row: resolve the catalog id to
+   *  its entry and route it through the SAME mandatory review as a
+   *  fresh install (the backend keeps the union of disabled_tools
+   *  on reinstall). Unknown ids are ignored quietly. */
+  const requestCatalogUpdate = (catalogId: string) => {
+    const entry = (catalog ?? []).find((e) => e.id === catalogId);
+    if (entry) reviewFromCatalog(entry);
+  };
+
   const keyBadgeLabel = (badge: McpCatalogEntry["key_badge"]): string =>
     t(`mcp.badge.${badge}`);
 
@@ -297,7 +306,11 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
         </button>
       </div>
       <div className="mt-3">
-        <McpServers refreshTick={installedTick} settleName={justInstalled} />
+        <McpServers
+          refreshTick={installedTick}
+          settleName={justInstalled}
+          onRequestUpdate={requestCatalogUpdate}
+        />
       </div>
 
       {variant === "full" && (

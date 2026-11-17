@@ -1338,7 +1338,13 @@
       "toolsToggle": "Outils",
       "noTools": "Aucun outil signalé.",
       "log": "Journal",
-      "noLog": "Aucune ligne de journal pour le moment."
+      "noLog": "Aucune ligne de journal pour le moment.",
+      "test": "Tester",
+      "testOk": "Connecté — {count} outils ont répondu",
+      "testFailed": "Le test de connexion a échoué",
+      "updateTo": "Mettre à jour vers v{version}",
+      "community": "Communauté",
+      "toolsChanged": "Outils modifiés"
     },
     "approval": {
       "approved": "Approuvé",

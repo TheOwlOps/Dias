@@ -1338,7 +1338,13 @@
       "toolsToggle": "Công cụ",
       "noTools": "Không có công cụ nào được báo cáo.",
       "log": "Nhật ký",
-      "noLog": "Chưa có dòng nhật ký nào."
+      "noLog": "Chưa có dòng nhật ký nào.",
+      "test": "Kiểm tra",
+      "testOk": "Đã kết nối — {count} công cụ phản hồi",
+      "testFailed": "Kiểm tra kết nối thất bại",
+      "updateTo": "Cập nhật lên v{version}",
+      "community": "Cộng đồng",
+      "toolsChanged": "Công cụ đã thay đổi"
     },
     "approval": {
       "approved": "Đã duyệt",

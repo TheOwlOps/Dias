@@ -29,7 +29,7 @@
  *     row on screen (see lib/mcpSettle for what "settled" means).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Eye } from "lucide-react";
+import { BadgeCheck, Check, ChevronDown, ChevronRight, Eye } from "lucide-react";
 import {
   API_BASE,
   approveMcpServer,
@@ -41,6 +41,8 @@ import {
   postMcpOAuthClient,
   refreshMcpServer,
   saveMcpServer,
+  testMcpServerInstalled,
+  type McpValidation,
 } from "../lib/api";
 import { McpServerForm } from "./McpServerForm";
 import type {
@@ -59,8 +61,16 @@ import { useLanguage } from "../lib/language";
 export function McpServers({
   refreshTick = 0,
   settleName = null,
+  onRequestUpdate,
 }: {
   refreshTick?: number;
+  /**
+   * Called with the catalog id when the user clicks a row's
+   * "Update to v…" chip. The host (McpSection) resolves the id to
+   * its catalog entry and routes it through the mandatory install
+   * review — this list never installs anything itself.
+   */
+  onRequestUpdate?: (catalogId: string) => void;
   /**
    * Name of the server that was JUST installed (set together with a
    * `refreshTick` bump by the install flow). The install call returns
@@ -81,6 +91,8 @@ export function McpServers({
   const [reviewing, setReviewing] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [rowError, setRowError] = useState<Record<string, string>>({});
+  /** Latest health-check result per server (Test button). */
+  const [healthByServer, setHealthByServer] = useState<Record<string, McpValidation>>({});
   /** Server whose edit form is open (Wave 1). */
   const [editing, setEditing] = useState<McpServerStatus | null>(null);
   /** Servers whose remove confirm strip is showing. */
@@ -285,7 +297,9 @@ export function McpServers({
     });
 
   /** Restart the server and drop the cached tool list so the
-   *  tools section re-reads what the restarted server serves. */
+   *  tools section re-reads what the restarted server serves. Any
+   *  earlier health-check result is stale after a restart, so it
+   *  is cleared too. */
   const restart = (server: McpServerStatus) =>
     rowAction(server, async () => {
       await refreshMcpServer(server.name);
@@ -294,7 +308,20 @@ export function McpServers({
         delete next[server.name];
         return next;
       });
+      setHealthByServer((prev) => {
+        const next = { ...prev };
+        delete next[server.name];
+        return next;
+      });
       await reload();
+    });
+
+  /** Health-check the installed server against its stored config
+   *  and keep the result on the row until the next restart/test. */
+  const testHealth = (server: McpServerStatus) =>
+    rowAction(server, async () => {
+      const result = await testMcpServerInstalled(server.name);
+      setHealthByServer((prev) => ({ ...prev, [server.name]: result }));
     });
 
   const remove = (server: McpServerStatus) =>
@@ -417,6 +444,7 @@ export function McpServers({
         const isOpen = expanded.has(server.name);
         const tools = toolsByServer[server.name];
         const approval = approvalByServer[server.name];
+        const health = healthByServer[server.name];
         const isReviewing = reviewing.has(server.name);
         const isBusy = busy.has(server.name);
         return (
@@ -456,6 +484,40 @@ export function McpServers({
                   {t("mcp.approval.approved")}
                 </span>
               )}
+              {server.installed_version ? (
+                <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
+                  v{server.installed_version}
+                </span>
+              ) : null}
+              {server.license ? (
+                <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
+                  {server.license}
+                </span>
+              ) : null}
+              {server.verified ? (
+                <span title={t("mcp.verified")} className="inline-flex flex-none">
+                  <BadgeCheck
+                    className="h-4 w-4 text-[var(--link)]"
+                    aria-label={t("mcp.verified")}
+                  />
+                </span>
+              ) : server.catalog_id ? (
+                <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
+                  {t("mcp.installed.community")}
+                </span>
+              ) : null}
+              {server.update_available && server.catalog_version ? (
+                <button
+                  type="button"
+                  disabled={!server.catalog_id || !onRequestUpdate}
+                  onClick={() => {
+                    if (server.catalog_id) onRequestUpdate?.(server.catalog_id);
+                  }}
+                  className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300 transition hover:bg-amber-500/25 disabled:opacity-50"
+                >
+                  {t("mcp.installed.updateTo", { version: server.catalog_version })}
+                </button>
+              ) : null}
               {server.auth?.state === "connected" && (
                 <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
                   {t("mcp.oauth.connected")}
@@ -539,6 +601,14 @@ export function McpServers({
                 </button>
                 <button
                   type="button"
+                  disabled={isBusy}
+                  onClick={() => void testHealth(server)}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--text)] transition hover:bg-[var(--surface-2)] disabled:opacity-50"
+                >
+                  {t("mcp.installed.test")}
+                </button>
+                <button
+                  type="button"
                   onClick={() => toggleLog(server.name)}
                   aria-expanded={logOpen.has(server.name)}
                   className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--text)] transition hover:bg-[var(--surface-2)]"
@@ -568,6 +638,11 @@ export function McpServers({
                   )}
                   {t("mcp.installed.toolsToggle")}
                 </button>
+                {server.tools_dirty && (
+                  <span className="text-[11px] font-medium text-amber-300">
+                    {t("mcp.installed.toolsChanged")}
+                  </span>
+                )}
               </span>
             </div>
 
@@ -625,6 +700,19 @@ export function McpServers({
             {rowError[server.name] && (
               <p className="mt-2 text-[13px] text-red-300">{rowError[server.name]}</p>
             )}
+            {health &&
+              (health.ok ? (
+                <p className="mt-2 text-[13px] text-emerald-400">
+                  {t("mcp.installed.testOk", { count: health.tool_count })}
+                </p>
+              ) : (
+                <p className="mt-2 text-[13px] text-red-300">
+                  {t("mcp.installed.testFailed")}
+                  {health.error
+                    ? `: ${health.error.length > 200 ? `${health.error.slice(0, 200)}…` : health.error}`
+                    : ""}
+                </p>
+              ))}
 
             {server.auth?.state === "needs_client" && clientFormOpen.has(server.name) && (
               <div className="mt-3 rounded-xl border border-[var(--border)] p-3.5">

@@ -1338,7 +1338,13 @@
       "toolsToggle": "도구",
       "noTools": "보고된 도구가 없습니다.",
       "log": "로그",
-      "noLog": "아직 로그가 없습니다."
+      "noLog": "아직 로그가 없습니다.",
+      "test": "테스트",
+      "testOk": "연결됨 — 도구 {count}개가 응답했습니다",
+      "testFailed": "연결 테스트에 실패했습니다",
+      "updateTo": "v{version}으로 업데이트",
+      "community": "커뮤니티",
+      "toolsChanged": "도구가 변경됨"
     },
     "approval": {
       "approved": "승인됨",

@@ -1338,7 +1338,13 @@
       "toolsToggle": "ツール",
       "noTools": "報告されたツールはありません。",
       "log": "ログ",
-      "noLog": "ログはまだありません。"
+      "noLog": "ログはまだありません。",
+      "test": "テスト",
+      "testOk": "接続しました — {count} 個のツールが応答しました",
+      "testFailed": "接続テストに失敗しました",
+      "updateTo": "v{version} に更新",
+      "community": "コミュニティ",
+      "toolsChanged": "ツールが変更されました"
     },
     "approval": {
       "approved": "承認済み",

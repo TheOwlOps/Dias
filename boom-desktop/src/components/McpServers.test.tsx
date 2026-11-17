@@ -26,10 +26,12 @@ vi.mock("../lib/api", async (importOriginal) => {
     getMcpApproval: vi.fn(),
     approveMcpServer: vi.fn(async () => {}),
     saveMcpServer: vi.fn(async () => {}),
+    testMcpServerInstalled: vi.fn(),
+    refreshMcpServer: vi.fn(async () => 0),
   };
 });
 
-import { listMcpServers } from "../lib/api";
+import { listMcpServers, testMcpServerInstalled } from "../lib/api";
 import type { McpServerStatus } from "../lib/types";
 import { McpServers } from "./McpServers";
 
@@ -81,6 +83,7 @@ let root: Root;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.mocked(listMcpServers).mockReset();
+  vi.mocked(testMcpServerInstalled).mockReset();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -94,7 +97,11 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-async function mount(props: { refreshTick?: number; settleName?: string | null }) {
+async function mount(props: {
+  refreshTick?: number;
+  settleName?: string | null;
+  onRequestUpdate?: (catalogId: string) => void;
+}) {
   await act(async () => {
     root.render(<McpServers {...props} />);
   });
@@ -165,5 +172,65 @@ describe("McpServers post-install settle polling", () => {
     await mount({ refreshTick: 0 });
     await poll(20_000);
     expect(fetchCount()).toBe(1);
+  });
+});
+
+/** A catalog-installed server with a pending catalog update. */
+const CATALOGUED: McpServerStatus = {
+  ...SETTLED,
+  catalog_id: "memory",
+  publisher: "Example Org",
+  license: "MIT",
+  verified: false,
+  installed_version: "1.0.0",
+  catalog_version: "1.1.0",
+  update_available: true,
+};
+
+function buttonWithText(label: string): HTMLButtonElement {
+  const btn = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    b.textContent?.includes(label),
+  );
+  if (!btn) throw new Error(`button not found: ${label}`);
+  return btn;
+}
+
+describe("McpServers MCP actions (health test, metadata, update)", () => {
+  it("Test button calls testMcpServerInstalled and shows the ok line", async () => {
+    vi.mocked(listMcpServers).mockResolvedValue([SETTLED]);
+    vi.mocked(testMcpServerInstalled).mockResolvedValue({
+      ok: true,
+      transport: "stdio",
+      tools: ["a", "b"],
+      tool_count: 2,
+      warnings: [],
+    });
+    await mount({ refreshTick: 0 });
+    await act(async () => {
+      buttonWithText("mcp.installed.test").click();
+    });
+    await act(async () => {});
+    expect(vi.mocked(testMcpServerInstalled).mock.calls).toEqual([["Memory"]]);
+    expect(text()).toContain("mcp.installed.testOk");
+  });
+
+  it("update chip renders and calls onRequestUpdate with the catalog id", async () => {
+    const onRequestUpdate = vi.fn();
+    vi.mocked(listMcpServers).mockResolvedValue([CATALOGUED]);
+    await mount({ refreshTick: 0, onRequestUpdate });
+    const chip = buttonWithText("mcp.installed.updateTo");
+    await act(async () => {
+      chip.click();
+    });
+    await act(async () => {});
+    expect(onRequestUpdate.mock.calls).toEqual([["memory"]]);
+  });
+
+  it("renders version, license and Community chips from the status metadata", async () => {
+    vi.mocked(listMcpServers).mockResolvedValue([CATALOGUED]);
+    await mount({ refreshTick: 0 });
+    expect(text()).toContain("v1.0.0");
+    expect(text()).toContain("MIT");
+    expect(text()).toContain("mcp.installed.community");
   });
 });
