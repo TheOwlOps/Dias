@@ -2321,12 +2321,19 @@ pub async fn set_cron_accept_mode(
 
 /// `PATCH /api/bots/{id}/crons/{job_id}` — owner edits to a routine
 /// (Wave 3). The body may contain any of `paused` (bool), `name`
-/// (string|null — null clears), `prompt` (string, non-empty) and
-/// `deliver_to` (string|null — null clears). Schedule / trigger /
-/// accept_mode are NOT accepted here (accept mode keeps its
-/// dedicated route). Applies atomically under the crons file lock
-/// and returns the updated `job_view`. Unknown job — or a job that
-/// belongs to another bot — is a 404; an invalid body is a 400.
+/// (string|null — null clears), `prompt` (string, non-empty),
+/// `deliver_to` (string|null — null clears) and `enabled` (bool).
+/// Schedule / trigger / accept_mode are NOT accepted here (accept
+/// mode keeps its dedicated route). Applies atomically under the
+/// crons file lock and returns the updated `job_view`. Unknown
+/// job — or a job that belongs to another bot — is a 404; an
+/// invalid body is a 400.
+///
+/// `enabled: true` on an auto-disabled job is the owner's way
+/// back: it clears the recorded `disabled_reason` and resets the
+/// failure streak, while history and webhook credentials are
+/// preserved (see `tools::cron::CronJobPatch`). Owner-only — no
+/// bot tool can re-enable a job.
 pub async fn patch_bot_cron(
     Path((bot_id, job_id)): Path<(String, String)>,
     JsonBody(body): JsonBody,
@@ -2343,6 +2350,12 @@ pub async fn patch_bot_cron(
         )));
     }
     let mut patch = crate::tools::cron::CronJobPatch::default();
+    if let Some(v) = body.get("enabled") {
+        patch.enabled = Some(
+            v.as_bool()
+                .ok_or_else(|| ApiError::bad_request("enabled must be a boolean"))?,
+        );
+    }
     if let Some(v) = body.get("paused") {
         patch.paused = Some(
             v.as_bool()

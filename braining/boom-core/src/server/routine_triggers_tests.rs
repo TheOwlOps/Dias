@@ -835,14 +835,16 @@ async fn patch_and_delete_cron_routes_round_trip() {
     assert!(v["cron"].get("deliver_to").is_none(), "deliver_to cleared: {v}");
 
     // Extra fields are ignored (tolerant reader): schedule / trigger /
-    // accept_mode / enabled sent alongside a legitimate field must NOT
-    // be altered — only the four patchable fields can ever change.
+    // accept_mode sent alongside a legitimate field must NOT be
+    // altered — only the patchable fields can ever change. (`enabled`
+    // joined the patchable set with the re-enable follow-up; it is
+    // exercised by its own test below, not as an "extra" here.)
     let (status, body) = call(
         test_router(),
         "PATCH",
         &uri,
         OWNER_AUTH,
-        r#"{"paused": false, "schedule": {"kind": "every_minutes", "minutes": 99}, "trigger": {"kind": "webhook"}, "accept_mode": "observe", "enabled": false}"#,
+        r#"{"paused": false, "schedule": {"kind": "every_minutes", "minutes": 99}, "trigger": {"kind": "webhook"}, "accept_mode": "observe"}"#,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
@@ -855,7 +857,7 @@ async fn patch_and_delete_cron_routes_round_trip() {
     assert!(v["cron"].get("accept_mode").is_none(), "accept_mode must ignore PATCH extras");
     let stored = cron_tools::list_jobs_at(&home, Some("bot_pd"));
     assert_eq!(stored[0].accept_mode, cron_tools::AcceptMode::Auto);
-    assert_eq!(v["cron"]["enabled"], true, "enabled must ignore PATCH extras");
+    assert_eq!(v["cron"]["enabled"], true, "unmentioned enabled stays as it was");
     assert!(v["cron"].get("paused").is_none(), "the one real field (paused=false) applied");
 
     // Invalid bodies → 400 (wrong type, empty prompt, bad target,
@@ -911,6 +913,135 @@ async fn patch_and_delete_cron_routes_round_trip() {
     // Second DELETE → 404.
     let (status, _) = call(test_router(), "DELETE", &uri, OWNER_AUTH, "").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn patch_enabled_reenables_auto_disabled_routine() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tmp_home("reenable");
+    seed_bot(&home, "bot_re");
+    let _home = set_home(&home);
+    let now = 1_700_000_000;
+    let path = home.join("crons.json");
+    let err = |at: i64| cron_tools::CronOutcome {
+        at,
+        status: cron_tools::CronOutcomeStatus::Error,
+        duration_ms: 1,
+        reply_excerpt: None,
+        error: Some("provider 500".to_string()),
+        delivery: None,
+        trigger_source: Some("schedule".to_string()),
+        ticket_id: None,
+    };
+    // A scheduled routine driven to auto-disable by real failures.
+    let job = cron_tools::add_job_named_at(
+        &home,
+        "bot_re",
+        Some("Fragile"),
+        "fragile prompt",
+        cron_tools::CronSchedule::DailyAt {
+            time: "07:30".to_string(),
+        },
+        None,
+        now,
+    )
+    .unwrap();
+    for i in 0..cron_tools::MAX_CONSECUTIVE_FAILURES {
+        cron_tools::record_outcome_at(&path, &job.id, err(now + i as i64)).unwrap();
+    }
+    let stored = cron_tools::list_jobs_at(&home, Some("bot_re"));
+    assert!(!stored[0].enabled);
+    assert!(stored[0].disabled_reason.is_some());
+    let uri = format!("/api/bots/bot_re/crons/{}", job.id);
+
+    // While disabled, the test-run route refuses with the reason.
+    let (status, _) = call(test_router(), "POST", &format!("{uri}/test"), OWNER_AUTH, "").await;
+    assert_eq!(status, StatusCode::CONFLICT, "disabled job must refuse test-runs");
+
+    // PATCH enabled=true is the way back.
+    let (status, body) = call(
+        test_router(),
+        "PATCH",
+        &uri,
+        OWNER_AUTH,
+        r#"{"enabled": true}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["cron"]["enabled"], true);
+    let stored = cron_tools::list_jobs_at(&home, Some("bot_re"));
+    assert!(stored[0].enabled);
+    assert_eq!(stored[0].disabled_reason, None, "disable reason cleared");
+    assert_eq!(stored[0].consecutive_failures, 0, "streak reset");
+    assert_eq!(
+        stored[0].history.len(),
+        cron_tools::MAX_CONSECUTIVE_FAILURES as usize,
+        "history preserved across the re-enable"
+    );
+    // The scheduler claims it again.
+    assert_eq!(
+        cron_tools::take_due_jobs_at(&path, now + 10_000_000).unwrap().len(),
+        1,
+        "re-enabled job is claimable again"
+    );
+
+    // A webhook routine keeps its token + secret hash across the
+    // same round trip — re-enabling must not strand the owner's
+    // configured sender.
+    let hook = cron_tools::add_triggered_job_at(
+        &home,
+        "bot_re",
+        None,
+        "hook prompt",
+        CronTrigger::Webhook {
+            token: "33333333333333333333333333333333".to_string(),
+            secret_hash: sha256_hex(WEBHOOK_SECRET.as_bytes()),
+        },
+        None,
+        now,
+    )
+    .unwrap();
+    for i in 0..cron_tools::MAX_CONSECUTIVE_FAILURES {
+        cron_tools::record_outcome_at(&path, &hook.id, err(now + i as i64)).unwrap();
+    }
+    assert!(!cron_tools::list_jobs_at(&home, Some("bot_re"))[1].enabled);
+    let (status, _) = call(
+        test_router(),
+        "PATCH",
+        &format!("/api/bots/bot_re/crons/{}", hook.id),
+        OWNER_AUTH,
+        r#"{"enabled": true}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let stored = cron_tools::list_jobs_at(&home, Some("bot_re"));
+    let hook_stored = stored.iter().find(|j| j.id == hook.id).unwrap();
+    assert!(hook_stored.enabled);
+    match &hook_stored.trigger {
+        Some(CronTrigger::Webhook { token, secret_hash }) => {
+            assert_eq!(token, "33333333333333333333333333333333", "token unchanged");
+            assert_eq!(
+                secret_hash,
+                &sha256_hex(WEBHOOK_SECRET.as_bytes()),
+                "secret hash unchanged"
+            );
+        }
+        other => panic!("webhook trigger must survive, got {other:?}"),
+    }
+
+    // enabled must be a boolean; a string is a 400 and changes nothing.
+    let (status, _) = call(
+        test_router(),
+        "PATCH",
+        &uri,
+        OWNER_AUTH,
+        r#"{"enabled": "yes"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     std::fs::remove_dir_all(&home).ok();
 }
 

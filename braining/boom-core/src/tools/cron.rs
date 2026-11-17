@@ -1074,12 +1074,21 @@ pub fn remove_job_at(home: &Path, job_id: &str) -> Result<bool, ToolError> {
 /// and accept mode are deliberately NOT patchable here — schedule /
 /// trigger changes mean delete + recreate, and accept mode keeps
 /// its dedicated route.
+///
+/// `enabled` IS patchable: it is the owner's way back for an
+/// auto-disabled job. Setting it `true` on a disabled job clears
+/// `disabled_reason` and resets the failure streak (the job starts
+/// with a clean health ledger), while history and any webhook
+/// credentials stay exactly as they were. No bot tool can build
+/// this patch — re-enabling is owner-only, like every other field
+/// here.
 #[derive(Debug, Default, Clone)]
 pub struct CronJobPatch {
     pub paused: Option<bool>,
     pub name: Option<Option<String>>,
     pub prompt: Option<String>,
     pub deliver_to: Option<Option<String>>,
+    pub enabled: Option<bool>,
 }
 
 /// Apply a [`CronJobPatch`] under the same file-lock discipline as
@@ -1104,9 +1113,40 @@ pub fn update_job_at(
     let _guard = FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let path = home.join("crons.json");
     let mut jobs = load_jobs_at(&path);
-    let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) else {
+    let Some(idx) = jobs.iter().position(|j| j.id == job_id) else {
         return Ok(None);
     };
+    if patch.enabled == Some(true) && !jobs[idx].enabled {
+        // Re-enable: the bot's active-job cap applies exactly as
+        // at creation — a disabled job held no slot, so switching
+        // it back on must not push the bot past the cap other
+        // jobs were created under. (Checked before the mutable
+        // borrow below; nothing is written when this refuses.)
+        let bot_id = jobs[idx].bot_id.clone();
+        let active = jobs
+            .iter()
+            .filter(|j| j.bot_id == bot_id && j.enabled)
+            .count();
+        if active >= MAX_ACTIVE_JOBS_PER_BOT {
+            return Err(ToolError::InvalidArgs(format!(
+                "bot '{bot_id}' already has {active} active cron jobs \
+                 (max {MAX_ACTIVE_JOBS_PER_BOT} per bot) — disable or remove one first"
+            )));
+        }
+    }
+    let job = &mut jobs[idx];
+    if let Some(enabled) = patch.enabled {
+        if enabled && !job.enabled {
+            // A re-enabled job starts with a clean health ledger:
+            // the recorded disable reason is spent and the failure
+            // streak that tripped it must not re-disable the job
+            // on its next single failure. History is NOT touched —
+            // it is the record of what actually ran.
+            job.disabled_reason = None;
+            job.consecutive_failures = 0;
+        }
+        job.enabled = enabled;
+    }
     if let Some(paused) = patch.paused {
         job.paused = paused;
     }

@@ -888,6 +888,114 @@ fn test_run_success_does_not_reset_a_real_failure_streak() {
 }
 
 #[test]
+fn update_job_reenable_clears_reason_resets_streak_keeps_history() {
+    // The owner's way back for an auto-disabled job: enabled=true
+    // clears the disable reason and resets the streak, but the
+    // history of what actually ran is preserved verbatim.
+    let home = tmp_home("reenable");
+    seed_bot(&home, "bot_reenable");
+    let now = 1_700_000_000;
+    let job = add_job_at(
+        &home,
+        "bot_reenable",
+        "Fragile check",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap();
+    let path = home.join("crons.json");
+    for i in 0..MAX_CONSECUTIVE_FAILURES {
+        record_outcome_at(&path, &job.id, err_outcome(now + i as i64, "provider 500")).unwrap();
+    }
+    let stored = list_jobs_at(&home, None);
+    assert!(!stored[0].enabled);
+    assert!(stored[0].disabled_reason.is_some());
+
+    let updated = update_job_at(
+        &home,
+        &job.id,
+        &CronJobPatch {
+            enabled: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(updated.enabled);
+    assert_eq!(updated.disabled_reason, None);
+    assert_eq!(updated.consecutive_failures, 0);
+    assert_eq!(
+        updated.history.len(),
+        MAX_CONSECUTIVE_FAILURES as usize,
+        "history must survive the re-enable"
+    );
+    // And the scheduler can claim it again.
+    assert_eq!(take_due_jobs_at(&path, now + 10_000_000).unwrap().len(), 1);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn update_job_reenable_respects_the_active_job_cap() {
+    // A disabled job holds no active slot; re-enabling it must
+    // not push the bot past the creation cap.
+    let home = tmp_home("reenablecap");
+    seed_bot(&home, "bot_cap");
+    let now = 1_700_000_000;
+    let path = home.join("crons.json");
+    let first = add_job_at(
+        &home,
+        "bot_cap",
+        "job 0",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap();
+    for i in 1..MAX_ACTIVE_JOBS_PER_BOT {
+        add_job_at(
+            &home,
+            "bot_cap",
+            &format!("job {i}"),
+            CronSchedule::EveryMinutes { minutes: 30 },
+            None,
+            now,
+        )
+        .unwrap();
+    }
+    // Auto-disable the first job (frees its slot), then fill the
+    // slot with a fresh job — the bot is back at the cap.
+    for i in 0..MAX_CONSECUTIVE_FAILURES {
+        record_outcome_at(&path, &first.id, err_outcome(now + i as i64, "x")).unwrap();
+    }
+    add_job_at(
+        &home,
+        "bot_cap",
+        "replacement",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap();
+    let err = update_job_at(
+        &home,
+        &first.id,
+        &CronJobPatch {
+            enabled: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "err: {err}");
+    // The refusal changed nothing: the job is still disabled.
+    let stored = list_jobs_at(&home, None);
+    let first_stored = stored.iter().find(|j| j.id == first.id).unwrap();
+    assert!(!first_stored.enabled);
+    assert!(first_stored.disabled_reason.is_some());
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
 fn cron_add_surface_makes_weekly_at_discoverable() {
     use crate::tools::Tool as _;
     // The weekly schedule kind must be visible on the tool surface
@@ -1316,6 +1424,7 @@ fn update_job_at_applies_owner_patch_and_validates() {
             name: Some(Some("  New name  ".to_string())),
             prompt: Some("new prompt".to_string()),
             deliver_to: Some(Some("telegram:12345".to_string())),
+            enabled: None,
         },
     )
     .unwrap()
@@ -1324,7 +1433,7 @@ fn update_job_at_applies_owner_patch_and_validates() {
     assert_eq!(updated.name.as_deref(), Some("New name"));
     assert_eq!(updated.prompt, "new prompt");
     assert_eq!(updated.deliver_to.as_deref(), Some("telegram:12345"));
-    // Untouched by the patch surface: schedule + enabled.
+    // Untouched by THIS patch (it names neither): schedule + enabled.
     assert_eq!(
         updated.schedule,
         Some(CronSchedule::DailyAt { time: "08:00".into() })
