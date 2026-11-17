@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft, RotateCw, ChevronRight, FileText, Users, Activity, KeyRound, ClipboardList, Newspaper } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
-import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, listPages, deletePage, getBotSubagentJobs, type BrowserBotStatus, type BotSubagentJob } from "../lib/api";
+import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, listPages, deletePage, getBotSubagentJobs, getSessionMessages, getBotDms, getApprovals, getBotTickets, type BrowserBotStatus, type BotSubagentJob, type SessionMessage, type BotDmView, type ParkQuestionView, type TicketSummary } from "../lib/api";
 import {
   clampPanelWidth,
   groupResults,
@@ -270,6 +270,90 @@ export function routineHistorySourceLabel(
   }
   if (src === "channel_message") return t("botPanel.routine.triggerChannel");
   return src;
+}
+
+/**
+ * The slice of a job's `cron_<job_id>` session that belongs to one
+ * recorded run (Q3 UI): the session is per-JOB, so a run's messages
+ * are the ones stamped inside its wall-clock window — the outcome's
+ * finish time minus its duration, with a small slack on both ends
+ * for clock rounding. Outcomes recorded before durations existed
+ * fall back to a 30-minute window ending at the finish time.
+ * Exported for tests.
+ */
+export function routineTranscriptWindow(entry: RoutineHistoryEntry): {
+  startMs: number;
+  endMs: number;
+} {
+  const endBase = routineEpochMs(entry.at);
+  const dur =
+    typeof entry.duration_ms === "number" && entry.duration_ms > 0
+      ? entry.duration_ms
+      : 30 * 60_000;
+  return { startMs: endBase - dur - 15_000, endMs: endBase + 15_000 };
+}
+
+/** Messages of one run, in stored order. Exported for tests. */
+export function filterRoutineTranscript(
+  messages: SessionMessage[],
+  entry: RoutineHistoryEntry,
+): SessionMessage[] {
+  const { startMs, endMs } = routineTranscriptWindow(entry);
+  return messages.filter((m) => {
+    const ms = routineEpochMs(m.created_at);
+    return ms >= startMs && ms <= endMs;
+  });
+}
+
+/**
+ * A failed ticket is a DEFERRED routine run when it carries a job
+ * and a scheduled next attempt: the pump put it back to sleep
+ * (accept-mode / inactive defer, or plain failure backoff) instead
+ * of dropping the work. Exported for tests.
+ */
+export function isDeferredRoutineTicket(ticket: TicketSummary): boolean {
+  return ticket.job_id !== null && ticket.next_attempt_at !== null;
+}
+
+/** Locale key for why a deferred ticket is waiting. Exported for tests. */
+export function deferredTicketReasonKey(ticket: TicketSummary): string {
+  if (ticket.last_note === "deferred_accept_mode_off") {
+    return "botPanel.routine.deferredReasonAcceptOff";
+  }
+  if (ticket.last_note === "deferred_routine_inactive") {
+    return "botPanel.routine.deferredReasonInactive";
+  }
+  return "botPanel.routine.deferredReasonRetry";
+}
+
+/** Locale key for a park kind label. Exported for tests. */
+export function parkKindKey(kind: string): string {
+  switch (kind) {
+    case "payment":
+      return "botPanel.parks.kindPayment";
+    case "challenge":
+      return "botPanel.parks.kindChallenge";
+    case "plan":
+      return "botPanel.parks.kindPlan";
+    default:
+      return "botPanel.parks.kindQuestion";
+  }
+}
+
+/** Locale key for a cold-DM status, or null for an unknown status. */
+export function dmStatusKey(status: string): string | null {
+  switch (status) {
+    case "pending":
+      return "botPanel.coldDms.statusPending";
+    case "replied":
+      return "botPanel.coldDms.statusReplied";
+    case "timeout":
+      return "botPanel.coldDms.statusTimeout";
+    case "failed":
+      return "botPanel.coldDms.statusFailed";
+    default:
+      return null;
+  }
 }
 
 /** Schedule shapes accepted by POST /api/bots/{id}/crons. */
@@ -1048,6 +1132,8 @@ export function BotRoutines({
   const [drillError, setDrillError] = useState<string | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
+  /** Q3 UI: the history entry whose run transcript is open, if any. */
+  const [transcriptEntry, setTranscriptEntry] = useState<RoutineHistoryEntry | null>(null);
   const [savedFlash, setSavedFlash] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   /* ---- Wave 3: chat drafts ---- */
@@ -1753,12 +1839,27 @@ export function BotRoutines({
                         {t("botPanel.routine.historyDelivery", { where: entry.delivery })}
                       </p>
                     )}
+                    <button
+                      type="button"
+                      className="botpanel-history-transcript-btn"
+                      onClick={() => setTranscriptEntry(entry)}
+                    >
+                      {t("botPanel.routine.transcript")}
+                    </button>
                   </div>
                 );
               })}
             </div>
           )}
         </div>
+        {transcriptEntry && (
+          <BotPanelDialog
+            label={t("botPanel.routine.transcriptTitle")}
+            onClose={() => setTranscriptEntry(null)}
+          >
+            <RoutineTranscript jobId={job.id} entry={transcriptEntry} />
+          </BotPanelDialog>
+        )}
       </div>
     );
   }
@@ -1883,6 +1984,8 @@ export function BotRoutines({
       )}
       </div>
       <p className="botpanel-note botpanel-routines-hint">{t("bot.routines.askInChatHint")}</p>
+
+      <BotDeferredTickets botId={botId} jobs={jobs} />
 
       {formOpen ? (
         <form
@@ -2379,6 +2482,295 @@ export function BotRoutines({
  * All three result kinds have a DELETE endpoint in core, so every
  * row carries a two-step delete.
  */
+/**
+ * Q3 UI — one routine run's transcript: the slice of the job's
+ * durable `cron_<job_id>` session that the run's outcome window
+ * covers (see routineTranscriptWindow). Read-only; runs that never
+ * reached a turn (busy / skipped) honestly show the empty note.
+ */
+export function RoutineTranscript({
+  jobId,
+  entry,
+}: {
+  jobId: string;
+  entry: RoutineHistoryEntry;
+}) {
+  const { t } = useLanguage();
+  const [messages, setMessages] = useState<SessionMessage[] | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    getSessionMessages(`cron_${jobId}`)
+      .then((all) => {
+        if (live) setMessages(filterRoutineTranscript(all, entry));
+      })
+      .catch(() => {
+        if (live) setFailed(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [jobId, entry]);
+
+  if (failed) {
+    return <p className="botpanel-note">{t("botPanel.routine.transcriptFailed")}</p>;
+  }
+  if (messages === null) {
+    return <p className="botpanel-note">{t("common.loading")}</p>;
+  }
+  if (messages.length === 0) {
+    return <p className="botpanel-note">{t("botPanel.routine.transcriptEmpty")}</p>;
+  }
+  return (
+    <div className="botpanel-transcript">
+      {messages.map((m) => {
+        const whenMs = routineEpochMs(m.created_at);
+        return (
+          <div
+            key={m.id}
+            className={`botpanel-transcript-msg is-${m.role === "user" ? "user" : "bot"}`}
+          >
+            <div className="botpanel-transcript-head">
+              <span className="botpanel-transcript-role">
+                {m.role === "user"
+                  ? t("botPanel.routine.transcriptPrompt")
+                  : t("botPanel.routine.transcriptReply")}
+              </span>
+              <span className="botpanel-history-time" title={formatFullTime(whenMs)}>
+                {formatSmartTime(whenMs) || formatFullTime(whenMs)}
+              </span>
+            </div>
+            <p className="botpanel-transcript-text">{m.content}</p>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Q3 UI — routine tickets the pump deferred: admitted work that did
+ * not fire because the routine was paused/disabled or its accept
+ * mode was switched Off, plus runs sleeping off a failure backoff.
+ * Quiet surface: renders nothing until at least one such ticket
+ * exists for this bot. Read-only — the pump retries on its own when
+ * the next attempt comes due.
+ */
+export function BotDeferredTickets({
+  botId,
+  jobs,
+}: {
+  botId: string;
+  jobs: CronJobView[] | null;
+}) {
+  const { t } = useLanguage();
+  const [tickets, setTickets] = useState<TicketSummary[] | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    getBotTickets(botId, "failed")
+      .then((all) => {
+        if (live) setTickets(all.filter(isDeferredRoutineTicket));
+      })
+      .catch(() => {
+        if (live) setTickets([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [botId]);
+
+  if (tickets === null || tickets.length === 0) return null;
+  const jobLabel = (jobId: string | null): string => {
+    const job = jobs?.find((j) => j.id === jobId);
+    return job?.name?.trim() ? job.name : (job?.prompt ?? jobId ?? "");
+  };
+  return (
+    <div className="botpanel-deferred">
+      <span className="botpanel-field-label">{t("botPanel.routine.deferredTitle")}</span>
+      <div className="botpanel-deferred-rows">
+        {tickets.map((tk) => (
+          <div key={tk.id} className="botpanel-deferred-row">
+            <span className="botpanel-deferred-job">{jobLabel(tk.job_id)}</span>
+            <span className="botpanel-deferred-reason">
+              {t(deferredTicketReasonKey(tk))}
+              {tk.last_note_error ? `: ${tk.last_note_error}` : ""}
+            </span>
+            {tk.next_attempt_at !== null && (
+              <span className="botpanel-deferred-next">
+                {t("botPanel.routine.deferredNext", {
+                  when: formatFullTime(routineEpochMs(tk.next_attempt_at)),
+                })}
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Q3 UI — what this bot is currently waiting on the owner for: the
+ * durable park registry (payment / challenge / question / plan)
+ * from the approvals snapshot. Read-only by design — answering or
+ * deciding still happens on the park's own surface (the transcript
+ * approval card); this section only makes the wait visible across
+ * restarts and sessions.
+ */
+export function BotWaitingParks({ botId }: { botId: string }) {
+  const { t } = useLanguage();
+  const [parks, setParks] = useState<ParkQuestionView[] | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    getApprovals()
+      .then((snap) => {
+        if (live) setParks(snap.park_questions.filter((p) => p.bot_id === botId));
+      })
+      .catch(() => {
+        if (live) setParks([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [botId]);
+
+  if (parks === null) return null;
+  return (
+    <div className="botpanel-section">
+      <h3 className="botpanel-section-title">{t("botPanel.parks.title")}</h3>
+      {parks.length === 0 ? (
+        <p className="botpanel-note">{t("botPanel.parks.empty")}</p>
+      ) : (
+        <div className="botpanel-parks">
+          {parks.map((p) => {
+            const whenMs = routineEpochMs(p.created_at);
+            return (
+              <div key={p.id} className="botpanel-park-row">
+                <div className="botpanel-park-head">
+                  <span className="botpanel-park-kind">{t(parkKindKey(p.kind))}</span>
+                  <span className="botpanel-history-time" title={formatFullTime(whenMs)}>
+                    {formatSmartTime(whenMs) || formatFullTime(whenMs)}
+                  </span>
+                </div>
+                <p className="botpanel-park-text">{p.text}</p>
+                {p.tool && (
+                  <p className="botpanel-park-meta">
+                    {t("botPanel.parks.tool", { tool: p.tool })}
+                  </p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Q3 UI — the cold-DM inbox for one bot: bot-to-bot direct messages
+ * this bot sent or received outside any group, from the durable
+ * `bot_dms` ledger. Read-only — the owner observes; bots talk to
+ * each other on their own rails (caps + secret shield in core).
+ * Sends the shield blocked never persisted, so they cannot appear.
+ */
+export function BotColdDms({ botId }: { botId: string }) {
+  const { t } = useLanguage();
+  const [dms, setDms] = useState<BotDmView[] | null>(null);
+  const [open, setOpen] = useState<BotDmView | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    getBotDms()
+      .then((all) => {
+        if (live) {
+          setDms(all.filter((d) => d.from_bot_id === botId || d.to_bot_id === botId));
+        }
+      })
+      .catch(() => {
+        if (live) setDms([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [botId]);
+
+  if (dms === null) return null;
+  return (
+    <div className="botpanel-section">
+      <h3 className="botpanel-section-title">{t("botPanel.coldDms.title")}</h3>
+      <p className="botpanel-note">{t("botPanel.coldDms.explainer")}</p>
+      {dms.length === 0 ? (
+        <p className="botpanel-note">{t("botPanel.coldDms.empty")}</p>
+      ) : (
+        <div className="botpanel-dms">
+          {dms.map((d) => {
+            const sent = d.from_bot_id === botId;
+            const statusKey = dmStatusKey(d.status);
+            const whenMs = routineEpochMs(d.created_at);
+            return (
+              <button
+                key={d.id}
+                type="button"
+                className="botpanel-dm-row"
+                onClick={() => setOpen(d)}
+              >
+                <span className={`botpanel-dm-dir is-${sent ? "sent" : "received"}`}>
+                  {t(sent ? "botPanel.coldDms.sent" : "botPanel.coldDms.received")}
+                </span>
+                <span className="botpanel-dm-other">
+                  {sent ? d.to_bot_name : d.from_bot_name}
+                </span>
+                <span className="botpanel-dm-task">{d.task}</span>
+                <span className="botpanel-dm-status">
+                  {statusKey ? t(statusKey) : d.status}
+                </span>
+                <span className="botpanel-history-time" title={formatFullTime(whenMs)}>
+                  {formatSmartTime(whenMs) || formatFullTime(whenMs)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {open && (
+        <BotPanelDialog label={t("botPanel.coldDms.title")} onClose={() => setOpen(null)}>
+          <div className="botpanel-dm-detail">
+            <p className="botpanel-dm-pair">
+              {open.from_bot_name} → {open.to_bot_name}
+            </p>
+            <div className="botpanel-field">
+              <span className="botpanel-field-label">{t("botPanel.coldDms.task")}</span>
+              <p className="botpanel-dm-body">{open.task}</p>
+            </div>
+            {open.context && (
+              <div className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.coldDms.context")}</span>
+                <p className="botpanel-dm-body">{open.context}</p>
+              </div>
+            )}
+            {open.reply && (
+              <div className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.coldDms.reply")}</span>
+                <p className="botpanel-dm-body">{open.reply}</p>
+              </div>
+            )}
+            {open.ack_text && (
+              <div className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.coldDms.ack")}</span>
+                <p className="botpanel-dm-body">{open.ack_text}</p>
+              </div>
+            )}
+          </div>
+        </BotPanelDialog>
+      )}
+    </div>
+  );
+}
+
 export function BotLibrary({ bot }: { bot: Bot }) {
   const { t } = useLanguage();
   const skills = bot.skill_names ?? [];
@@ -3175,6 +3567,15 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
             {/* Marketplace Đường A W5: provenance / withdrawal /
                 update card — renders only for catalog installs. */}
             <BotMarketplaceCard botId={bot.id} />
+
+            {/* Q3 UI: what this bot is waiting on the owner for
+                (durable park registry) — read-only visibility; the
+                decision itself stays on the transcript card. */}
+            <BotWaitingParks botId={bot.id} />
+
+            {/* Q3 UI: this bot's cold bot-to-bot DMs — read-only
+                inbox over the durable bot_dms ledger. */}
+            <BotColdDms botId={bot.id} />
 
             {editing && (
               <>

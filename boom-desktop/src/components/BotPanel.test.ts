@@ -12,7 +12,12 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { parseBot, type BrowserBotStatus } from "../lib/api";
+import {
+  parseBot,
+  type BrowserBotStatus,
+  type SessionMessage,
+  type TicketSummary,
+} from "../lib/api";
 import {
   clampPanelWidth,
   groupResults,
@@ -26,7 +31,18 @@ import {
   type LibraryResult,
 } from "../lib/botLibrary";
 import type { Bot } from "../lib/types";
-import { botScreenState, buildBotEditDraft, type BotEditFields } from "./BotPanel";
+import {
+  botScreenState,
+  buildBotEditDraft,
+  deferredTicketReasonKey,
+  dmStatusKey,
+  filterRoutineTranscript,
+  isDeferredRoutineTicket,
+  parkKindKey,
+  routineTranscriptWindow,
+  type BotEditFields,
+  type RoutineHistoryEntry,
+} from "./BotPanel";
 
 /** A GET /api/bots entry for a bot with provider + model pinned. */
 const BACKEND_BOT_PINNED = {
@@ -300,5 +316,100 @@ describe("panel width helpers", () => {
     };
     expect(loadPanelWidth(throwing)).toBe(PANEL_WIDTH_DEFAULT);
     expect(() => savePanelWidth(300, throwing)).not.toThrow();
+  });
+});
+
+describe("Q3 UI helpers — routine transcript window", () => {
+  const entry: RoutineHistoryEntry = {
+    at: 1_800_000_000, // epoch seconds (core convention)
+    status: "ok",
+    duration_ms: 120_000,
+  };
+
+  it("window = finish − duration − slack … finish + slack", () => {
+    const w = routineTranscriptWindow(entry);
+    expect(w.endMs).toBe(1_800_000_000_000 + 15_000);
+    expect(w.startMs).toBe(1_800_000_000_000 - 120_000 - 15_000);
+  });
+
+  it("missing duration falls back to a 30-minute window", () => {
+    const w = routineTranscriptWindow({ at: 1_800_000_000, status: "ok" });
+    expect(w.endMs - w.startMs).toBe(30 * 60_000 + 30_000);
+  });
+
+  it("filter keeps only the run's own messages from the shared job session", () => {
+    const msg = (id: number, created_at: number, content: string): SessionMessage => ({
+      id,
+      role: id % 2 === 0 ? "assistant" : "user",
+      content,
+      created_at,
+    });
+    const all = [
+      msg(1, 1_799_999_000, "previous run prompt"), // 1000s before finish: outside
+      msg(2, 1_799_999_900, "this run prompt"), // inside the 120s window
+      msg(3, 1_799_999_990, "this run reply"), // inside
+      msg(4, 1_800_000_100, "next run prompt"), // after finish + slack: outside
+    ];
+    expect(filterRoutineTranscript(all, entry).map((m) => m.content)).toEqual([
+      "this run prompt",
+      "this run reply",
+    ]);
+  });
+});
+
+describe("Q3 UI helpers — deferred routine tickets", () => {
+  const ticket = (over: Partial<TicketSummary>): TicketSummary => ({
+    id: "tkt_1",
+    kind: "routine_webhook",
+    state: "failed",
+    bot_id: "bot-1",
+    reason: null,
+    last_error: null,
+    channel: null,
+    attempts: 1,
+    created_at: 1_800_000_000,
+    updated_at: 1_800_000_000,
+    job_id: "job-1",
+    next_attempt_at: 1_800_000_300,
+    last_note: null,
+    last_note_error: null,
+    ...over,
+  });
+
+  it("isDeferredRoutineTicket needs both a job and a next attempt", () => {
+    expect(isDeferredRoutineTicket(ticket({}))).toBe(true);
+    expect(isDeferredRoutineTicket(ticket({ job_id: null }))).toBe(false);
+    expect(isDeferredRoutineTicket(ticket({ next_attempt_at: null }))).toBe(false);
+  });
+
+  it("reason keys map the pump's defer notes; anything else is a retry", () => {
+    expect(deferredTicketReasonKey(ticket({ last_note: "deferred_accept_mode_off" }))).toBe(
+      "botPanel.routine.deferredReasonAcceptOff",
+    );
+    expect(deferredTicketReasonKey(ticket({ last_note: "deferred_routine_inactive" }))).toBe(
+      "botPanel.routine.deferredReasonInactive",
+    );
+    expect(deferredTicketReasonKey(ticket({ last_note: "attempt_failed" }))).toBe(
+      "botPanel.routine.deferredReasonRetry",
+    );
+    expect(deferredTicketReasonKey(ticket({}))).toBe("botPanel.routine.deferredReasonRetry");
+  });
+});
+
+describe("Q3 UI helpers — park kinds and DM statuses", () => {
+  it("parkKindKey covers the four core kinds; unknown degrades to question", () => {
+    expect(parkKindKey("payment")).toBe("botPanel.parks.kindPayment");
+    expect(parkKindKey("challenge")).toBe("botPanel.parks.kindChallenge");
+    expect(parkKindKey("plan")).toBe("botPanel.parks.kindPlan");
+    expect(parkKindKey("question")).toBe("botPanel.parks.kindQuestion");
+    expect(parkKindKey("something_new")).toBe("botPanel.parks.kindQuestion");
+  });
+
+  it("dmStatusKey covers the DmStatus set; unknown returns null", () => {
+    expect(dmStatusKey("pending")).toBe("botPanel.coldDms.statusPending");
+    expect(dmStatusKey("replied")).toBe("botPanel.coldDms.statusReplied");
+    expect(dmStatusKey("timeout")).toBe("botPanel.coldDms.statusTimeout");
+    expect(dmStatusKey("failed")).toBe("botPanel.coldDms.statusFailed");
+    expect(dmStatusKey("archived")).toBeNull();
   });
 });

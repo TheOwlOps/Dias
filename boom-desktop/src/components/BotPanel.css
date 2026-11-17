@@ -1232,6 +1232,115 @@
 }
 .botpanel-history-text.is-error { color: var(--danger); }
 .botpanel-history-delivery { margin: 4px 0 0; font-size: var(--text-micro-size); color: var(--text-3); }
+.botpanel-history-transcript-btn {
+  margin-top: 6px;
+  padding: 0;
+  background: none;
+  border: none;
+  font: inherit;
+  font-size: var(--text-micro-size);
+  font-weight: 600;
+  color: var(--text-2);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.botpanel-history-transcript-btn:hover { color: var(--text); }
+
+/* Run transcript (dialog body): the run's own slice of the job
+   session — prompt and reply as flat hairline rows. */
+.botpanel-transcript { display: flex; flex-direction: column; }
+.botpanel-transcript-msg { padding: 10px 2px; }
+.botpanel-transcript-msg + .botpanel-transcript-msg { border-top: 1px solid var(--border-soft); }
+.botpanel-transcript-head { display: flex; align-items: center; gap: 8px; }
+.botpanel-transcript-role { font-size: var(--text-caption-size); font-weight: 700; color: var(--text); }
+.botpanel-transcript-msg.is-bot .botpanel-transcript-role { color: var(--text-2); }
+.botpanel-transcript-text {
+  margin: 4px 0 0;
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Deferred routine tickets (inside the Routines section): work
+   the pump put back to sleep, with the reason and the next try. */
+.botpanel-deferred { margin-top: 14px; }
+.botpanel-deferred-rows { display: flex; flex-direction: column; margin-top: 6px; }
+.botpanel-deferred-row { padding: 8px 2px; display: flex; flex-direction: column; gap: 2px; }
+.botpanel-deferred-row + .botpanel-deferred-row { border-top: 1px solid var(--border-soft); }
+.botpanel-deferred-job { font-size: var(--text-caption-size); font-weight: 600; color: var(--text); }
+.botpanel-deferred-reason { font-size: var(--text-caption-size); color: var(--warning); }
+.botpanel-deferred-next { font-size: var(--text-micro-size); color: var(--text-3); }
+
+/* Waiting parks: one flat row per durable park record. */
+.botpanel-parks { display: flex; flex-direction: column; }
+.botpanel-park-row { padding: 10px 2px; }
+.botpanel-park-row + .botpanel-park-row { border-top: 1px solid var(--border-soft); }
+.botpanel-park-head { display: flex; align-items: center; gap: 8px; }
+.botpanel-park-kind {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-size: var(--text-micro-size);
+  font-weight: 600;
+  color: var(--text);
+}
+.botpanel-park-text {
+  margin: 4px 0 0;
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.botpanel-park-meta { margin: 4px 0 0; font-size: var(--text-micro-size); color: var(--text-3); }
+
+/* Cold-DM inbox: full-width quiet rows; the detail opens in the
+   panel dialog. */
+.botpanel-dms { display: flex; flex-direction: column; }
+.botpanel-dm-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 2px;
+  background: none;
+  border: none;
+  border-top: 1px solid var(--border-soft);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+}
+.botpanel-dm-row:first-child { border-top: none; }
+.botpanel-dm-row:hover { background: var(--surface-2); }
+.botpanel-dm-dir {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-size: var(--text-micro-size);
+  font-weight: 600;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.botpanel-dm-other { font-size: var(--text-caption-size); font-weight: 600; white-space: nowrap; }
+.botpanel-dm-task {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.botpanel-dm-status { font-size: var(--text-micro-size); color: var(--text-3); white-space: nowrap; }
+.botpanel-dm-pair { margin: 0 0 6px; font-size: var(--text-caption-size); font-weight: 600; color: var(--text); }
+.botpanel-dm-body {
+  margin: 4px 0 0;
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 .botpanel-lib-text.is-expanded {
   display: block;
