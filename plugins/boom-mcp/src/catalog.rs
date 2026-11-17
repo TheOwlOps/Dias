@@ -103,6 +103,13 @@ pub struct CatalogEntry {
     pub tool_count_estimate: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_url: Option<String>,
+    /// Hosts that suggest this entry when a link is pasted into
+    /// catalog search. May be declared in the catalog file; when
+    /// empty, [`served_catalog`] derives it from the entry's own
+    /// remote endpoint (see [`CatalogEntry::derived_domains`]) —
+    /// the file itself stays free of derivable data.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<String>,
 }
 
 impl CatalogEntry {
@@ -172,18 +179,83 @@ impl CatalogEntry {
         }
         self.derived_config().unwrap_or_default()
     }
+
+    /// Domains derived from this entry's own remote endpoint: the
+    /// registrable domain followed by the full host, so an endpoint
+    /// at `https://mcp.sentry.dev/mcp` yields `["sentry.dev",
+    /// "mcp.sentry.dev"]`. Empty for stdio entries and for
+    /// endpoints whose host has no registrable domain (IP
+    /// literals, `localhost`).
+    pub fn derived_domains(&self) -> Vec<String> {
+        let url = self.effective_template().url;
+        let Some(host) = url_host(&url) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if let Some(reg) = registrable_domain(&host) {
+            if reg != host {
+                out.push(reg);
+            }
+        }
+        out.push(host);
+        out
+    }
+}
+
+/// Host of an absolute URL, lowercased, without userinfo or port.
+/// `None` for relative strings, empty hosts, IP literals, and
+/// single-label hosts (`localhost`) — none of those name a site a
+/// pasted link would suggest a catalog entry for.
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.split("://").nth(1)?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit('@').next()?;
+    let host = host_port.split(':').next()?.trim().to_lowercase();
+    if host.is_empty()
+        || !host.contains('.')
+        || host.split('.').any(|label| label.is_empty())
+        || host.split('.').all(|label| label.chars().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some(host)
+}
+
+/// The registrable domain of a host: its last two labels, or the
+/// last three when the last two form a second-level suffix
+/// (`co.uk`, `com.au`, …) under which registrations sit one level
+/// deeper. `None` when the host has fewer than two labels.
+fn registrable_domain(host: &str) -> Option<String> {
+    const SECOND_LEVEL: &[&str] = &[
+        "co.uk", "org.uk", "com.au", "net.au", "co.jp", "com.br", "co.kr", "com.cn", "co.in",
+        "com.tw", "co.nz", "com.sg", "com.hk", "co.za", "com.mx", "com.ar",
+    ];
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 {
+        return None;
+    }
+    let last_two = labels[labels.len() - 2..].join(".");
+    if labels.len() >= 3 && SECOND_LEVEL.contains(&last_two.as_str()) {
+        return Some(labels[labels.len() - 3..].join("."));
+    }
+    Some(last_two)
 }
 
 /// Clone of `cat` where every entry's `config_template` is replaced
 /// by its effective template (file template if non-empty, else the
-/// config derived from its install hint, else empty). This is what
-/// `GET /api/mcp/catalog` should serve so Community entries with a
-/// valid hint become installable through the existing single
-/// install path, while hint-less entries stay metadata-only.
+/// config derived from its install hint, else empty), and every
+/// entry without declared `domains` gets them derived from its
+/// remote endpoint. This is what `GET /api/mcp/catalog` should
+/// serve so Community entries with a valid hint become installable
+/// through the existing single install path, while hint-less
+/// entries stay metadata-only.
 pub fn served_catalog(cat: &Catalog) -> Catalog {
     let mut out = cat.clone();
     for e in &mut out.entries {
         e.config_template = e.effective_template();
+        if e.domains.is_empty() {
+            e.domains = e.derived_domains();
+        }
     }
     out
 }
@@ -613,6 +685,62 @@ mod tests {
         let mem = served.entries.iter().find(|e| e.id == "memory").expect("memory");
         assert_eq!(mem.config_template.command, "npx");
         assert!(mem.config_template.args.iter().any(|a| a.contains('@') && a.starts_with("@modelcontextprotocol/server-memory@")));
+    }
+
+    #[test]
+    fn served_catalog_derives_domains_from_remote_endpoints() {
+        let served = served_catalog(catalog());
+        // Remote-hint entry: domains come from the hint's URL.
+        let sentry = served.entries.iter().find(|e| e.id == "sentry").expect("sentry");
+        assert_eq!(sentry.domains, vec!["sentry.dev", "mcp.sentry.dev"]);
+        // File-templated remote entry: domains come from the template URL.
+        let ctx = served.entries.iter().find(|e| e.id == "context7").expect("context7");
+        assert_eq!(ctx.domains, vec!["context7.com", "mcp.context7.com"]);
+        // Stdio entries have no endpoint and derive nothing.
+        let mem = served.entries.iter().find(|e| e.id == "memory").expect("memory");
+        assert!(mem.domains.is_empty());
+    }
+
+    #[test]
+    fn derived_domains_edge_cases() {
+        let base = catalog().entries.iter().find(|e| e.id == "memory").expect("memory").clone();
+        let remote = |url: &str| {
+            let mut e = base.clone();
+            e.config_template = McpServerConfig {
+                transport: Some("http".into()),
+                url: url.into(),
+                ..Default::default()
+            };
+            e.install = None;
+            e.derived_domains()
+        };
+        // Bare host: registrable domain == host, so it appears once.
+        assert_eq!(remote("https://example.com/mcp"), vec!["example.com"]);
+        // Second-level suffix: the registrable domain is three labels.
+        assert_eq!(
+            remote("https://api.example.co.uk/mcp"),
+            vec!["example.co.uk", "api.example.co.uk"]
+        );
+        // Userinfo + port are stripped.
+        assert_eq!(
+            remote("https://user:secret@mcp.example.com:8443/mcp"),
+            vec!["example.com", "mcp.example.com"]
+        );
+        // IPs and localhost derive nothing.
+        assert!(remote("https://127.0.0.1:9000/mcp").is_empty());
+        assert!(remote("http://localhost:9000/mcp").is_empty());
+        // Declared domains win: served_catalog never overwrites them.
+        let mut declared = base.clone();
+        declared.domains = vec!["declared.example".to_string()];
+        declared.config_template = McpServerConfig {
+            transport: Some("http".into()),
+            url: "https://mcp.sentry.dev/mcp".into(),
+            ..Default::default()
+        };
+        let mut cat = catalog().clone();
+        cat.entries = vec![declared];
+        let served = served_catalog(&cat);
+        assert_eq!(served.entries[0].domains, vec!["declared.example"]);
     }
 
     #[test]
