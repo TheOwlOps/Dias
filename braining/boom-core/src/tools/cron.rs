@@ -35,6 +35,10 @@
 //! * at most [`MAX_ACTIVE_JOBS_PER_BOT`] enabled jobs per bot;
 //! * after [`MAX_CONSECUTIVE_FAILURES`] failed runs in a row a job
 //!   auto-disables itself, with the reason recorded on the job.
+//!   Owner test-runs do not count as runs for this guardrail:
+//!   their outcomes land in `history` (marked
+//!   `trigger_source = "test"`) but never move the failure
+//!   counter in either direction.
 //!
 //! Every fired run records a [`CronOutcome`] (status, duration,
 //! reply excerpt / error, delivery result) in the job's bounded
@@ -1221,7 +1225,10 @@ pub fn take_due_jobs_at(path: &Path, now: i64) -> Result<Vec<CronJob>, ToolError
 /// Record the outcome of one fired run on its job: append to the
 /// bounded history, update the consecutive-failure counter, and
 /// auto-disable the job when the counter reaches
-/// [`MAX_CONSECUTIVE_FAILURES`]. Returns the updated job, or `None`
+/// [`MAX_CONSECUTIVE_FAILURES`]. Outcomes of owner test-runs
+/// (`trigger_source = "test"`) are appended to history but skip
+/// the counter entirely — see the note in `record_outcome_inner`.
+/// Returns the updated job, or `None`
 /// when the job no longer exists (removed mid-run — the outcome is
 /// dropped, which is fine: there is nothing left to report on).
 pub fn record_outcome_at(
@@ -1269,22 +1276,32 @@ fn record_outcome_inner(
             }
         }
     }
-    match outcome.status {
-        CronOutcomeStatus::Ok => job.consecutive_failures = 0,
-        CronOutcomeStatus::Error => {
-            job.consecutive_failures = job.consecutive_failures.saturating_add(1);
-            if job.enabled && job.consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
-                job.enabled = false;
-                job.disabled_reason = Some(format!(
-                    "auto-disabled after {} consecutive failed runs (last error: {})",
-                    job.consecutive_failures,
-                    outcome.error.as_deref().unwrap_or("unknown error"),
-                ));
+    // Owner test-runs (`trigger_source = "test"`) are the owner
+    // poking the routine by hand: the outcome lands in history
+    // below so the test stays visible, but it is NOT a production
+    // run — it must neither feed the failure streak (five failed
+    // test clicks would auto-disable a healthy routine) nor reset
+    // it (one passing test would launder a genuinely failing
+    // routine back to health). The streak tracks real fires only.
+    let is_test_run = outcome.trigger_source.as_deref() == Some("test");
+    if !is_test_run {
+        match outcome.status {
+            CronOutcomeStatus::Ok => job.consecutive_failures = 0,
+            CronOutcomeStatus::Error => {
+                job.consecutive_failures = job.consecutive_failures.saturating_add(1);
+                if job.enabled && job.consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
+                    job.enabled = false;
+                    job.disabled_reason = Some(format!(
+                        "auto-disabled after {} consecutive failed runs (last error: {})",
+                        job.consecutive_failures,
+                        outcome.error.as_deref().unwrap_or("unknown error"),
+                    ));
+                }
             }
+            // Neutral outcomes: the job did nothing wrong and nothing
+            // succeeded — the streak stands as it was.
+            CronOutcomeStatus::Busy | CronOutcomeStatus::Skipped => {}
         }
-        // Neutral outcomes: the job did nothing wrong and nothing
-        // succeeded — the streak stands as it was.
-        CronOutcomeStatus::Busy | CronOutcomeStatus::Skipped => {}
     }
     job.history.push(outcome);
     if job.history.len() > MAX_OUTCOME_HISTORY {

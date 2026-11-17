@@ -794,6 +794,99 @@ fn busy_and_skipped_outcomes_are_neutral_for_the_streak() {
     std::fs::remove_dir_all(&home).ok();
 }
 
+fn test_outcome(at: i64, status: CronOutcomeStatus, msg: &str) -> CronOutcome {
+    CronOutcome {
+        trigger_source: Some("test".to_string()),
+        status,
+        error: Some(msg.to_string()),
+        ..err_outcome(at, "")
+    }
+}
+
+#[test]
+fn test_run_failures_never_feed_the_streak_or_disable() {
+    // The owner poking Test on a routine whose provider is down
+    // must not kill the production job: test outcomes land in
+    // history (marked "test") but the failure counter never moves.
+    let home = tmp_home("teststreak");
+    seed_bot(&home, "bot_teststreak");
+    let now = 1_700_000_000;
+    let job = add_job_at(
+        &home,
+        "bot_teststreak",
+        "Check",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap();
+    let path = home.join("crons.json");
+    let mut updated = None;
+    for i in 0..MAX_CONSECUTIVE_FAILURES {
+        updated = record_outcome_at(
+            &path,
+            &job.id,
+            test_outcome(now + i as i64, CronOutcomeStatus::Error, "provider 500"),
+        )
+        .unwrap();
+    }
+    let updated = updated.unwrap();
+    assert!(updated.enabled, "test failures must not auto-disable the job");
+    assert_eq!(updated.consecutive_failures, 0);
+    assert_eq!(updated.disabled_reason, None);
+    // …but every test IS in history, marked as a test run.
+    assert_eq!(updated.history.len(), MAX_CONSECUTIVE_FAILURES as usize);
+    assert!(updated
+        .history
+        .iter()
+        .all(|o| o.trigger_source.as_deref() == Some("test")));
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn test_run_success_does_not_reset_a_real_failure_streak() {
+    // The other direction: a routine genuinely failing in
+    // production must not be laundered back to health by one
+    // passing test click — the real streak stands, and the next
+    // real failures complete it.
+    let home = tmp_home("testlaunder");
+    seed_bot(&home, "bot_testlaunder");
+    let now = 1_700_000_000;
+    let job = add_job_at(
+        &home,
+        "bot_testlaunder",
+        "Check",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap();
+    let path = home.join("crons.json");
+    for i in 0..(MAX_CONSECUTIVE_FAILURES - 1) {
+        record_outcome_at(&path, &job.id, err_outcome(now + i as i64, "x")).unwrap();
+    }
+    let updated = record_outcome_at(
+        &path,
+        &job.id,
+        test_outcome(now + 50, CronOutcomeStatus::Ok, ""),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        updated.consecutive_failures,
+        MAX_CONSECUTIVE_FAILURES - 1,
+        "a passing test must not reset the production streak"
+    );
+    assert!(updated.enabled);
+    // One more REAL failure completes the streak and disables.
+    let updated = record_outcome_at(&path, &job.id, err_outcome(now + 99, "x"))
+        .unwrap()
+        .unwrap();
+    assert!(!updated.enabled);
+    assert!(updated.disabled_reason.is_some());
+    std::fs::remove_dir_all(&home).ok();
+}
+
 #[test]
 fn cron_add_surface_makes_weekly_at_discoverable() {
     use crate::tools::Tool as _;

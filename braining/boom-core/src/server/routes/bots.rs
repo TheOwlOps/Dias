@@ -2418,9 +2418,13 @@ pub async fn delete_bot_cron(
 /// `POST /api/bots/{id}/crons/{job_id}/test` — owner test-run
 /// (Wave 3): fire the routine once, right now, through the SAME
 /// ticketed path as a real fire (`fire_event` → `fire_with` →
-/// `execute_ticket`), so the outcome records exactly like a real
-/// run — history + consecutive-failure bookkeeping — with
-/// `trigger_source = "test"`. One code path on purpose.
+/// `execute_ticket`), so the outcome records in history with
+/// `trigger_source = "test"`. One code path on purpose — with ONE
+/// deliberate bookkeeping difference: a test-run outcome never
+/// touches the job's consecutive-failure counter, so failed
+/// tests cannot auto-disable the production routine and a
+/// passing test cannot reset a real failure streak (see
+/// `tools::cron::record_outcome_at`).
 ///
 /// * An auto-disabled job (`enabled == false`) refuses with 409
 ///   and its recorded `disabled_reason`.

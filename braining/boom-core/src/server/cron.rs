@@ -120,7 +120,8 @@ async fn fire(state: &AppState, job: &CronJob) {
 /// `RoutineTest` ticket keyed per click): a test-run is
 /// just a fire whose ticket says so; nothing in this path writes
 /// `last_run_at` / `next_run_at`, so a test-run claims no schedule
-/// slot.
+/// slot — and its recorded outcome is exempt from the failure
+/// streak (see `cron_tools::record_outcome_at`).
 pub(crate) async fn fire_event(
     state: &AppState,
     job: &CronJob,
