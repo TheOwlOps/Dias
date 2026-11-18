@@ -2354,7 +2354,10 @@ impl Tool for BrowserScroll {
          rethink instead of repeating the same scroll). `direction` is \"down\" (default), \
          \"up\", \"top\" or \"bottom\"; `amount` is an optional scroll distance in pixels \
          for down/up (ignored for top/bottom). Use this for long pages, feeds and results \
-         that render below the fold instead of re-snapshotting the same viewport."
+         that render below the fold instead of re-snapshotting the same viewport. \
+         Cover ground in few calls: jump with \"bottom\" or pass a large `amount` rather \
+         than many small scrolls, and never issue the exact same scroll call twice in a \
+         row — identical consecutive calls are treated as a stuck loop and end the turn."
     }
     fn schema(&self) -> Value {
         let mut s = schema_of(
