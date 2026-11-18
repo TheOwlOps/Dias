@@ -1976,10 +1976,16 @@
       "statusReplied": "Beantwortet",
       "statusTimeout": "Zeit überschritten",
       "statusFailed": "Fehlgeschlagen",
+      "statusBlocked": "Blockiert",
       "task": "Aufgabe",
       "context": "Kontext",
       "reply": "Antwort",
-      "ack": "Bestätigung"
+      "ack": "Bestätigung",
+      "blockedNote": "Vor dem Senden vom Geheimnisschutz blockiert — die Nachricht enthielt ein bekanntes Geheimnis. Ihr Inhalt wurde nicht gespeichert; nur dieser Eintrag wird aufbewahrt.",
+      "blockedClass": "Erkannter Geheimnistyp",
+      "blockedOrigin": "Ausgegangen von",
+      "blockedOriginDirect": "Direkter Chat-Turn",
+      "blockedOriginRoutine": "Routine-Turn"
     },
     "library": {
       "resultsTitle": "Ergebnisse",

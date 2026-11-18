@@ -1976,10 +1976,16 @@
       "statusReplied": "Đã trả lời",
       "statusTimeout": "Hết giờ",
       "statusFailed": "Thất bại",
+      "statusBlocked": "Bị chặn",
       "task": "Việc",
       "context": "Ngữ cảnh",
       "reply": "Trả lời",
-      "ack": "Xác nhận đã nhận"
+      "ack": "Xác nhận đã nhận",
+      "blockedNote": "Bị khiên bí mật chặn trước khi gửi — tin nhắn chứa một bí mật đã biết. Nội dung không được lưu; chỉ bản ghi này được giữ lại.",
+      "blockedClass": "Loại bí mật phát hiện",
+      "blockedOrigin": "Khởi phát từ",
+      "blockedOriginDirect": "Lượt chat trực tiếp",
+      "blockedOriginRoutine": "Lượt routine"
     },
     "library": {
       "resultsTitle": "Kết quả",

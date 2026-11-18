@@ -159,7 +159,12 @@ describe("whisper locale guard", () => {
     // +1 in the Q4 follow-up wave (chat.browserActionsTitle — the
     // last-turn browser-actions drill-in in ChatView).
     // Count re-anchored by measurement at 1923.
-    expect(sets[0].length).toBe(1923);
+    // +6 in the DM-refusal wave (botPanel.coldDms.statusBlocked /
+    // blockedNote / blockedClass / blockedOrigin /
+    // blockedOriginDirect / blockedOriginRoutine — the cold-DM
+    // inbox's shield-blocked refusal records).
+    // Count re-anchored by measurement at 1929.
+    expect(sets[0].length).toBe(1929);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

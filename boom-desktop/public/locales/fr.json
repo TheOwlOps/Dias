@@ -1976,10 +1976,16 @@
       "statusReplied": "Répondu",
       "statusTimeout": "Délai dépassé",
       "statusFailed": "Échec",
+      "statusBlocked": "Bloqué",
       "task": "Tâche",
       "context": "Contexte",
       "reply": "Réponse",
-      "ack": "Accusé de réception"
+      "ack": "Accusé de réception",
+      "blockedNote": "Bloqué par le bouclier des secrets avant l'envoi — le message contenait un secret connu. Son contenu n'a pas été enregistré ; seul cet enregistrement est conservé.",
+      "blockedClass": "Type de secret détecté",
+      "blockedOrigin": "Déclenché depuis",
+      "blockedOriginDirect": "Tour de discussion direct",
+      "blockedOriginRoutine": "Tour de routine"
     },
     "library": {
       "resultsTitle": "Résultats",

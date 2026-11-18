@@ -410,6 +410,7 @@ describe("Q3 UI helpers — park kinds and DM statuses", () => {
     expect(dmStatusKey("replied")).toBe("botPanel.coldDms.statusReplied");
     expect(dmStatusKey("timeout")).toBe("botPanel.coldDms.statusTimeout");
     expect(dmStatusKey("failed")).toBe("botPanel.coldDms.statusFailed");
+    expect(dmStatusKey("blocked")).toBe("botPanel.coldDms.statusBlocked");
     expect(dmStatusKey("archived")).toBeNull();
   });
 });

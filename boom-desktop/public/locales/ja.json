@@ -1976,10 +1976,16 @@
       "statusReplied": "返信済み",
       "statusTimeout": "タイムアウト",
       "statusFailed": "失敗",
+      "statusBlocked": "ブロック済み",
       "task": "タスク",
       "context": "コンテキスト",
       "reply": "返信",
-      "ack": "受領確認"
+      "ack": "受領確認",
+      "blockedNote": "送信前にシークレットシールドによってブロックされました — メッセージには既知のシークレットが含まれていました。その内容は保存されず、この記録のみが保持されます。",
+      "blockedClass": "検出されたシークレットの種類",
+      "blockedOrigin": "開始元",
+      "blockedOriginDirect": "直接のチャットターン",
+      "blockedOriginRoutine": "ルーチンのターン"
     },
     "library": {
       "resultsTitle": "結果",

@@ -3181,10 +3181,15 @@ export function deleteBrowserLogin(host: string): Promise<void> {
 
 /**
  * One bot-to-bot DM from `GET /api/bot-dms` (the global inbox: DMs
- * between bots that share no group). A persisted row is a DM that was
- * actually sent — sends the secret shield blocks never persist, so
- * they never appear here. Read-only: the owner observes bot-to-bot
- * traffic; there is no reply/intervene verb on this surface.
+ * between bots that share no group). Most persisted rows are DMs
+ * that were actually sent; a send the secret shield blocks now also
+ * persists — as a metadata-only refusal record with status
+ * "blocked", empty task/context and a null reply — so the owner can
+ * see it here. The blocked message's content is never stored; only
+ * the secret's class (`block_class`) and where the send started
+ * (`block_origin`) are kept. Read-only: the owner observes
+ * bot-to-bot traffic; there is no reply/intervene verb on this
+ * surface.
  */
 export interface BotDmView {
   id: string;
@@ -3195,10 +3200,14 @@ export interface BotDmView {
   task: string;
   context: string;
   reply: string | null;
-  /** "pending" | "replied" | "timeout" | "failed" (core DmStatus). */
+  /** "pending" | "replied" | "timeout" | "failed" | "blocked" (core DmStatus). */
   status: string;
   created_at: number;
   ack_text: string | null;
+  /** Secret class the shield detected on a blocked send, else null. */
+  block_class: string | null;
+  /** Where a blocked send started ("direct" | "routine"), else null. */
+  block_origin: string | null;
 }
 
 export function parseBotDms(v: unknown): BotDmView[] {
@@ -3217,6 +3226,8 @@ export function parseBotDms(v: unknown): BotDmView[] {
       status: typeof d.status === "string" ? d.status : "",
       created_at: typeof d.created_at === "number" ? d.created_at : 0,
       ack_text: typeof d.ack_text === "string" && d.ack_text !== "" ? d.ack_text : null,
+      block_class: typeof d.block_class === "string" ? d.block_class : null,
+      block_origin: typeof d.block_origin === "string" ? d.block_origin : null,
     }))
     .filter((d) => d.id !== "");
 }

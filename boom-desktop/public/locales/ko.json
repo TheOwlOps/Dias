@@ -1976,10 +1976,16 @@
       "statusReplied": "답변함",
       "statusTimeout": "시간 초과",
       "statusFailed": "실패",
+      "statusBlocked": "차단됨",
       "task": "작업",
       "context": "맥락",
       "reply": "답변",
-      "ack": "수신 확인"
+      "ack": "수신 확인",
+      "blockedNote": "전송되기 전에 비밀 보호막에 의해 차단되었습니다 — 메시지에 알려진 비밀이 포함되어 있었습니다. 내용은 저장되지 않았으며, 이 기록만 보관됩니다.",
+      "blockedClass": "감지된 비밀 유형",
+      "blockedOrigin": "시작 출처",
+      "blockedOriginDirect": "직접 채팅 턴",
+      "blockedOriginRoutine": "루틴 턴"
     },
     "library": {
       "resultsTitle": "결과",

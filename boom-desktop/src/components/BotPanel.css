@@ -1333,6 +1333,7 @@
   white-space: nowrap;
 }
 .botpanel-dm-status { font-size: var(--text-micro-size); color: var(--text-3); white-space: nowrap; }
+.botpanel-dm-status.is-blocked { color: var(--danger); }
 .botpanel-dm-pair { margin: 0 0 6px; font-size: var(--text-caption-size); font-weight: 600; color: var(--text); }
 .botpanel-dm-body {
   margin: 4px 0 0;

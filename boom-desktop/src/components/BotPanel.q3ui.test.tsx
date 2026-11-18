@@ -187,6 +187,43 @@ describe("BotColdDms (Q3 UI)", () => {
     expect(text).toContain("On it");
   });
 
+  it("renders a blocked refusal record: Blocked chip, note in the row, class + translated origin in the dialog", async () => {
+    dms = [
+      {
+        ...dm,
+        id: "dm_blocked",
+        task: "",
+        context: "",
+        reply: null,
+        status: "blocked",
+        ack_text: null,
+        block_class: "provider_key",
+        block_origin: "routine",
+      },
+    ];
+    await act(async () => {
+      root.render(<BotColdDms botId="bot-1" />);
+    });
+    const row = container.querySelector(".botpanel-dm-row") as HTMLButtonElement;
+    expect(row).not.toBeNull();
+    const rowText = row.textContent ?? "";
+    expect(rowText).toContain("botPanel.coldDms.statusBlocked");
+    expect(rowText).toContain("botPanel.coldDms.blockedNote");
+    const status = container.querySelector(".botpanel-dm-status");
+    expect(status?.classList.contains("is-blocked")).toBe(true);
+    await act(async () => {
+      row.click();
+    });
+    const text = container.textContent ?? "";
+    expect(text).toContain("botPanel.coldDms.blockedNote");
+    expect(text).toContain("botPanel.coldDms.blockedClass");
+    expect(text).toContain("provider_key");
+    expect(text).toContain("botPanel.coldDms.blockedOrigin");
+    expect(text).toContain("botPanel.coldDms.blockedOriginRoutine");
+    // No empty Task field for a blocked record.
+    expect(text).not.toContain("botPanel.coldDms.task");
+  });
+
   it("shows the empty note when the bot has no cold DMs", async () => {
     dms = [];
     await act(async () => {

@@ -1976,10 +1976,16 @@
       "statusReplied": "已回复",
       "statusTimeout": "已超时",
       "statusFailed": "失败",
+      "statusBlocked": "已拦截",
       "task": "任务",
       "context": "上下文",
       "reply": "回复",
-      "ack": "接收确认"
+      "ack": "接收确认",
+      "blockedNote": "在发送前被秘密防护盾拦截 — 该消息包含已知秘密。其内容未被保存；仅保留此记录。",
+      "blockedClass": "检测到的秘密类型",
+      "blockedOrigin": "发起于",
+      "blockedOriginDirect": "直接聊天轮次",
+      "blockedOriginRoutine": "例行程序轮次"
     },
     "library": {
       "resultsTitle": "结果",

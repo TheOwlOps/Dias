@@ -1976,10 +1976,16 @@
       "statusReplied": "Replied",
       "statusTimeout": "Timed out",
       "statusFailed": "Failed",
+      "statusBlocked": "Blocked",
       "task": "Task",
       "context": "Context",
       "reply": "Reply",
-      "ack": "Acknowledgement"
+      "ack": "Acknowledgement",
+      "blockedNote": "Blocked by the secret shield before it was sent — the message contained a known secret. Its content was not saved; only this record is kept.",
+      "blockedClass": "Secret type detected",
+      "blockedOrigin": "Started from",
+      "blockedOriginDirect": "Direct chat turn",
+      "blockedOriginRoutine": "Routine turn"
     },
     "library": {
       "resultsTitle": "Results",

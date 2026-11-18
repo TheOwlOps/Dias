@@ -352,6 +352,8 @@ export function dmStatusKey(status: string): string | null {
       return "botPanel.coldDms.statusTimeout";
     case "failed":
       return "botPanel.coldDms.statusFailed";
+    case "blocked":
+      return "botPanel.coldDms.statusBlocked";
     default:
       return null;
   }
@@ -2676,7 +2678,8 @@ export function BotWaitingParks({ botId }: { botId: string }) {
  * this bot sent or received outside any group, from the durable
  * `bot_dms` ledger. Read-only — the owner observes; bots talk to
  * each other on their own rails (caps + secret shield in core).
- * Sends the shield blocked never persisted, so they cannot appear.
+ * Sends the shield blocks persist as metadata-only refusal records
+ * (status "blocked", no message content), so they appear here too.
  */
 export function BotColdDms({ botId }: { botId: string }) {
   const { t } = useLanguage();
@@ -2725,8 +2728,12 @@ export function BotColdDms({ botId }: { botId: string }) {
                 <span className="botpanel-dm-other">
                   {sent ? d.to_bot_name : d.from_bot_name}
                 </span>
-                <span className="botpanel-dm-task">{d.task}</span>
-                <span className="botpanel-dm-status">
+                <span className="botpanel-dm-task">
+                  {d.status === "blocked" ? t("botPanel.coldDms.blockedNote") : d.task}
+                </span>
+                <span
+                  className={`botpanel-dm-status${d.status === "blocked" ? " is-blocked" : ""}`}
+                >
                   {statusKey ? t(statusKey) : d.status}
                 </span>
                 <span className="botpanel-history-time" title={formatFullTime(whenMs)}>
@@ -2743,10 +2750,38 @@ export function BotColdDms({ botId }: { botId: string }) {
             <p className="botpanel-dm-pair">
               {open.from_bot_name} → {open.to_bot_name}
             </p>
-            <div className="botpanel-field">
-              <span className="botpanel-field-label">{t("botPanel.coldDms.task")}</span>
-              <p className="botpanel-dm-body">{open.task}</p>
-            </div>
+            {open.status === "blocked" ? (
+              <>
+                <p className="botpanel-dm-body">{t("botPanel.coldDms.blockedNote")}</p>
+                {open.block_class && (
+                  <div className="botpanel-field">
+                    <span className="botpanel-field-label">
+                      {t("botPanel.coldDms.blockedClass")}
+                    </span>
+                    <p className="botpanel-dm-body">{open.block_class}</p>
+                  </div>
+                )}
+                {open.block_origin && (
+                  <div className="botpanel-field">
+                    <span className="botpanel-field-label">
+                      {t("botPanel.coldDms.blockedOrigin")}
+                    </span>
+                    <p className="botpanel-dm-body">
+                      {open.block_origin === "direct"
+                        ? t("botPanel.coldDms.blockedOriginDirect")
+                        : open.block_origin === "routine"
+                          ? t("botPanel.coldDms.blockedOriginRoutine")
+                          : open.block_origin}
+                    </p>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.coldDms.task")}</span>
+                <p className="botpanel-dm-body">{open.task}</p>
+              </div>
+            )}
             {open.context && (
               <div className="botpanel-field">
                 <span className="botpanel-field-label">{t("botPanel.coldDms.context")}</span>

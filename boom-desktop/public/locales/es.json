@@ -1976,10 +1976,16 @@
       "statusReplied": "Respondido",
       "statusTimeout": "Tiempo agotado",
       "statusFailed": "Falló",
+      "statusBlocked": "Bloqueado",
       "task": "Tarea",
       "context": "Contexto",
       "reply": "Respuesta",
-      "ack": "Confirmación"
+      "ack": "Confirmación",
+      "blockedNote": "Bloqueado por el escudo de secretos antes de enviarse — el mensaje contenía un secreto conocido. Su contenido no se guardó; solo se conserva este registro.",
+      "blockedClass": "Tipo de secreto detectado",
+      "blockedOrigin": "Iniciado desde",
+      "blockedOriginDirect": "Turno de chat directo",
+      "blockedOriginRoutine": "Turno de rutina"
     },
     "library": {
       "resultsTitle": "Resultados",

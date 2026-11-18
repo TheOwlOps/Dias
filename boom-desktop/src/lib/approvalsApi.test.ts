@@ -416,8 +416,59 @@ describe("bot-dms client (Q3 UI cold-DM inbox)", () => {
         status: "replied",
         created_at: NOW,
         ack_text: "On it",
+        block_class: null,
+        block_origin: null,
       },
     ]);
+  });
+
+  it("parseBotDms maps a blocked refusal record (metadata-only) and coerces non-string block fields to null", async () => {
+    const { parseBotDms } = await import("./api");
+    const out = parseBotDms({
+      ok: true,
+      dms: [
+        {
+          id: "dm_blocked",
+          from_bot_id: "bot-1",
+          from_bot_name: "Alpha",
+          to_bot_id: "bot-2",
+          to_bot_name: "Beta",
+          task: "",
+          context: "",
+          reply: null,
+          status: "blocked",
+          created_at: NOW,
+          ack_text: null,
+          block_class: "provider_key",
+          block_origin: "routine",
+        },
+        {
+          id: "dm_blocked_bad",
+          from_bot_id: "bot-1",
+          from_bot_name: "Alpha",
+          to_bot_id: "bot-2",
+          to_bot_name: "Beta",
+          task: "",
+          context: "",
+          reply: null,
+          status: "blocked",
+          created_at: NOW,
+          ack_text: null,
+          block_class: 42,
+          block_origin: { odd: true },
+        },
+      ],
+    });
+    expect(out[0]).toMatchObject({
+      id: "dm_blocked",
+      status: "blocked",
+      task: "",
+      reply: null,
+      block_class: "provider_key",
+      block_origin: "routine",
+    });
+    expect(out[1].block_class).toBeNull();
+    expect(out[1].block_origin).toBeNull();
   });
 
   it("getBotDms queries /api/bot-dms", async () => {
