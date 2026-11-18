@@ -4230,6 +4230,11 @@ struct CapturedContexts {
     dm: Option<crate::groups::dm::DmContext>,
     primary_note: Option<crate::groups::primary_map::PrimaryNoteContext>,
     retrieval: Option<Arc<crate::tools::retrieval::RetrievalCollector>>,
+    /// The active work contract of a contracted DM recipient turn:
+    /// without ferrying it, `work_submit` inside a spawned tool
+    /// task would see no contract and refuse — the recipient could
+    /// never submit, however well it followed the procedure.
+    work: Option<crate::server::work_contract::ActiveWork>,
 }
 
 impl CapturedContexts {
@@ -4253,6 +4258,9 @@ impl CapturedContexts {
                 .try_with(|c| c.clone())
                 .ok(),
             retrieval: crate::tools::retrieval::RETRIEVAL_CONTEXT
+                .try_with(|c| c.clone())
+                .ok(),
+            work: crate::server::work_contract::ACTIVE_WORK
                 .try_with(|c| c.clone())
                 .ok(),
         }
@@ -4317,6 +4325,11 @@ impl CapturedContexts {
         if let Some(collector) = self.retrieval {
             boxed = Box::pin(
                 crate::tools::retrieval::RETRIEVAL_CONTEXT.scope(collector, boxed),
+            );
+        }
+        if let Some(work) = self.work {
+            boxed = Box::pin(
+                crate::server::work_contract::ACTIVE_WORK.scope(work, boxed),
             );
         }
         boxed.await

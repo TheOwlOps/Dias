@@ -5746,3 +5746,48 @@ async fn tool_index_falls_back_to_append_without_a_valid_offset() {
     assert!(sent2.contains("TOOL LOADING"), "{sent2}");
     assert!(sent2.find("TOOL LOADING").unwrap() > "PLAIN-SYSTEM".len(), "{sent2}");
 }
+
+/// Regression (work contracts, 2026-11-18): parallel tool execution
+/// crosses a `tokio::spawn` boundary, and task-locals do not
+/// propagate into spawned tasks. A contracted DM recipient whose
+/// `work_submit` call ran in a spawned task saw NO active contract
+/// and was refused — the recipient could never submit, however
+/// well it followed the procedure (caught by the live two-model
+/// drill: both models did the file work, neither submission ever
+/// landed). The active work context must ride `CapturedContexts`
+/// like every other identity-sensitive context.
+#[tokio::test]
+async fn captured_contexts_ferry_the_active_work_contract() {
+    use crate::server::work_contract::{ActiveWork, ACTIVE_WORK};
+    use crate::tools::Tool as _;
+
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    let active = ActiveWork {
+        contract_id: "wc_ferry".to_string(),
+        slot: slot.clone(),
+    };
+    // Snapshot inside the scope, as a contracted recipient turn
+    // would at tool-dispatch time.
+    let caps = ACTIVE_WORK
+        .scope(active, async { CapturedContexts::capture() })
+        .await;
+    assert!(caps.work.is_some(), "the work context must be captured");
+    // Cross the spawn boundary, as parallel tool execution does,
+    // and submit from inside the spawned task.
+    let out = tokio::spawn(async move {
+        caps.scope_around(async {
+            crate::tools::work_submit::WorkSubmit
+                .execute(json!({"status": "done", "result": {"summary": "ferried"}}))
+                .await
+        })
+        .await
+    })
+    .await
+    .unwrap();
+    assert!(
+        out.is_ok(),
+        "work_submit must accept inside the ferried scope: {out:?}"
+    );
+    let stored = slot.lock().unwrap().clone().expect("submission recorded");
+    assert_eq!(stored.result["summary"], json!("ferried"));
+}
