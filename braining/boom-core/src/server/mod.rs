@@ -57,6 +57,7 @@ pub mod routine_drafts;
 pub mod routine_triggers;
 pub mod super_agent;
 pub mod tickets;
+pub mod work_contract;
 pub mod routes;
 pub mod state;
 pub mod usage;
