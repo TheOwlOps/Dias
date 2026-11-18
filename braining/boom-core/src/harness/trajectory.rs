@@ -394,6 +394,10 @@ fn browser_action_target(
             .and_then(|a| a.get("ref").and_then(Value::as_str))
             .and_then(|r| snapshot_element_target(observation, fallback_elements, r))
             .or(page_url),
+        // Scroll has no ref/text argument to fingerprint: its
+        // target is the page it scrolled (the snapshot URL, or
+        // the turn's most recent page URL on an error string).
+        "browser_scroll" => page_url,
         "browser_wait" => {
             if let Some(text) = args.and_then(|a| a.get("text").and_then(Value::as_str)) {
                 let capped: String = text.chars().take(MAX_TARGET_CHARS).collect();
@@ -991,6 +995,103 @@ mod tests {
         assert_eq!(
             refused.correlation_id.as_deref(),
             Some("browser-rpc-17")
+        );
+    }
+
+    #[test]
+    fn digest_records_browser_scroll_actions() {
+        // Q4 follow-up: a `browser_scroll` step must become a
+        // digest entry like every other browser action — method
+        // `scroll` (tool minus `browser_`), target = the page URL
+        // (scroll carries no ref or typed text), outcome,
+        // duration and correlation id. Recognition flows through
+        // `BROWSER_TOOL_NAMES`, which now lists `browser_scroll`.
+        let mut t = Trajectory::new("sess-scroll");
+        let snap = |extra: Value| {
+            let mut base = json!({
+                "url": "https://example.com/long",
+                "title": "long page",
+                "text": "long page body",
+                "elements": [{"ref": "e1", "tag": "a", "label": "Next"}],
+                "correlation_id": "browser-rpc-21",
+            });
+            if let (Some(obj), Some(extra_obj)) =
+                (base.as_object_mut(), extra.as_object())
+            {
+                for (k, v) in extra_obj {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+            base.to_string()
+        };
+        t.record_step_with_duration(
+            "open the long page",
+            Some("browser_open".into()),
+            Some(json!({"url": "https://example.com/long"})),
+            Some(snap(json!({}))),
+            Some(100),
+        );
+        t.record_step_with_duration(
+            "scroll down to read more",
+            Some("browser_scroll".into()),
+            Some(json!({"direction": "down", "amount": 600})),
+            Some(snap(json!({
+                "scroll": {"direction": "down", "amount": 600},
+                "change": {},
+            }))),
+            Some(33),
+        );
+        t.record_step(
+            "scroll to the bottom, refused by the repeat ladder",
+            Some("browser_scroll".into()),
+            Some(json!({"direction": "bottom"})),
+            Some(
+                "Error: browser: REPEATED_NO_CHANGE: this exact action has already \
+                 produced no visible change 2 times in a row — stop repeating it \
+                 (correlation_id=browser-rpc-22)"
+                    .into(),
+            ),
+        );
+        t.record_step(
+            "scroll, but the sidecar never answered",
+            Some("browser_scroll".into()),
+            Some(json!({"direction": "down"})),
+            Some(
+                "Error: browser_scroll timed out after 90 seconds \
+                 (correlation_id=browser-rpc-23) — the sidecar did not answer in time"
+                    .into(),
+            ),
+        );
+
+        let d = t.digest(None, true, "ok");
+        assert_eq!(d.browser_actions.len(), 4);
+
+        let scroll = &d.browser_actions[1];
+        assert_eq!(scroll.tool, "browser_scroll");
+        assert_eq!(scroll.method, "scroll");
+        assert_eq!(scroll.target.as_deref(), Some("https://example.com/long"));
+        assert_eq!(scroll.outcome, "ok");
+        assert_eq!(scroll.duration_ms, Some(33));
+        assert_eq!(scroll.correlation_id.as_deref(), Some("browser-rpc-21"));
+
+        // Error-string observation: target falls back to the
+        // turn's most recent page URL, outcome keeps its code word.
+        let refused = &d.browser_actions[2];
+        assert_eq!(refused.tool, "browser_scroll");
+        assert_eq!(refused.method, "scroll");
+        assert_eq!(refused.target.as_deref(), Some("https://example.com/long"));
+        assert_eq!(refused.outcome, "REPEATED_NO_CHANGE");
+        assert_eq!(
+            refused.correlation_id.as_deref(),
+            Some("browser-rpc-22")
+        );
+
+        let timeout = &d.browser_actions[3];
+        assert_eq!(timeout.method, "scroll");
+        assert_eq!(timeout.outcome, "TIMEOUT");
+        assert_eq!(
+            timeout.correlation_id.as_deref(),
+            Some("browser-rpc-23")
         );
     }
 

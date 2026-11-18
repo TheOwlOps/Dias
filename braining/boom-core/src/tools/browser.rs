@@ -24,6 +24,8 @@
 //! * `browser_snapshot {bot_id?}` — `{title, url, text, elements[]}`; elements
 //!   are the visible interactive elements with refs `e1…eN`
 //! * `browser_click {ref, bot_id?}` — click a snapshot ref, return a fresh snapshot
+//! * `browser_scroll {direction?, amount?, bot_id?}` — scroll the current page
+//!   (down/up/top/bottom, optional pixel amount), return a fresh snapshot
 //! * `browser_type {ref, text, submit?, bot_id?}` — fill a field (real
 //!   `fill`, so React forms see the input events), optionally press Enter;
 //!   or `{fields: [{ref, text}…], submit?, bot_id?}` — batch-fill up to
@@ -1142,6 +1144,7 @@ pub const BROWSER_TOOL_NAMES: &[&str] = &[
     "browser_dialog",
     "browser_upload",
     "browser_wait",
+    "browser_scroll",
     "browser_close_tab",
     "browser_close",
     "browser_status",
@@ -1228,7 +1231,7 @@ fn computer_prompt_block_at(profile_dir: &Path) -> String {
         "## Your virtual computer\n\
          You have your own virtual computer with a Chromium browser (browser_open, \
          browser_snapshot, browser_click, browser_type, browser_dialog, browser_upload, \
-         browser_wait, browser_close_tab, browser_close, browser_status, \
+         browser_wait, browser_scroll, browser_close_tab, browser_close, browser_status, \
          browser_request_help, browser_fill_saved_login). It is isolated: no other bot \
          can use it. It starts automatically the first time you use a browser tool.\n\
          What persists across turns: your saved sign-ins/cookies and site \
@@ -2338,6 +2341,71 @@ impl Tool for BrowserWait {
     }
 }
 
+pub struct BrowserScroll;
+#[async_trait]
+impl Tool for BrowserScroll {
+    fn name(&self) -> &str {
+        "browser_scroll"
+    }
+    fn description(&self) -> &str {
+        "Scroll the bot's current browser page to read content outside the visible viewport, \
+         and return a fresh snapshot (with new refs) plus `scroll` metadata and a `change` \
+         summary (`nothing_changed` when the page did not move — e.g. already at the bottom; \
+         rethink instead of repeating the same scroll). `direction` is \"down\" (default), \
+         \"up\", \"top\" or \"bottom\"; `amount` is an optional scroll distance in pixels \
+         for down/up (ignored for top/bottom). Use this for long pages, feeds and results \
+         that render below the fold instead of re-snapshotting the same viewport."
+    }
+    fn schema(&self) -> Value {
+        let mut s = schema_of(
+            &[
+                (
+                    "direction",
+                    "string",
+                    "Scroll direction: \"down\" (default), \"up\", \"top\" or \"bottom\"",
+                ),
+                (
+                    "amount",
+                    "integer",
+                    "Scroll distance in pixels for down/up (optional; the sidecar default applies when omitted)",
+                ),
+                BOT_ID_PROP,
+            ],
+            &[],
+        );
+        // `schema_of` cannot express an enum, so declare it directly
+        // (same pattern as BrowserType's `fields`).
+        s["properties"]["direction"]["enum"] = json!(["down", "up", "top", "bottom"]);
+        s["properties"]["direction"]["default"] = json!("down");
+        s
+    }
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let direction = opt_str(&args, "direction", "down").trim().to_ascii_lowercase();
+        if !matches!(direction.as_str(), "down" | "up" | "top" | "bottom") {
+            return Err(ToolError::InvalidArgs(format!(
+                "browser_scroll `direction` must be one of \"down\", \"up\", \"top\", \"bottom\", got {direction:?}"
+            )));
+        }
+        // `amount` is optional; when present it must be an integer
+        // pixel count. Forward it only when present so the sidecar
+        // applies its own default otherwise (contract: amount?).
+        let amount = match args.get("amount") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_u64().ok_or_else(|| {
+                ToolError::InvalidArgs(
+                    "browser_scroll `amount` must be a non-negative integer (pixels)".to_string(),
+                )
+            })?),
+        };
+        let bot_id = resolve_bot_id(&args)?;
+        let mut params = json!({ "direction": direction, "bot_id": bot_id });
+        if let Some(amount) = amount {
+            params["amount"] = json!(amount);
+        }
+        manager().call("scroll", params).await
+    }
+}
+
 pub struct BrowserCloseTab;
 #[async_trait]
 impl Tool for BrowserCloseTab {
@@ -2622,6 +2690,15 @@ rl.on("line", (line) => {
       bots: [{ bot_id: "fake-bot", tier: "hot", has_page: true, last_url: "fake://page" }],
       cold_bots: ["old-bot"], shards: 1, caps: { hot: 2, warm: 6 },
       counts: { hot: 1, warm: 0, cold: 1, live: 1 } } });
+  } else if (method === "scroll") {
+    send({ jsonrpc: "2.0", id, result: {
+      title: "Fake Page", url: "fake://page", text: "hello fake after scroll",
+      bot_id: (params && params.bot_id) || "default",
+      elements: [{ ref: "e1", tag: "button", label: "OK" }], element_count: 1,
+      scroll: { direction: (params && params.direction) || "down", amount: (params && params.amount) ?? null },
+      change: {},
+      correlation_id: "browser-rpc-" + id,
+      echoed_method: method, echoed_params: params || {} } });
   } else if (method === "slow") {
     // Answers after 3s: used to prove other calls are NOT queued
     // behind an in-flight one at the manager level.
@@ -3777,6 +3854,106 @@ rl.on("line", (line) => {
             msg.contains("fresh browser_snapshot"),
             "next step must be named, got: {msg}"
         );
+    }
+
+    #[test]
+    fn rpc_timeout_message_for_scroll_names_browser_scroll() {
+        // Q4 follow-up: the scroll method follows the same F3
+        // timeout format — `rpc_timeout_message("scroll", id)`
+        // must name `browser_scroll`, not a bare "scroll".
+        let msg = rpc_timeout_message("scroll", 7);
+        assert!(msg.contains("browser_scroll"), "method must be named, got: {msg}");
+        assert!(
+            msg.contains("correlation_id=browser-rpc-7"),
+            "correlation id must be carried, got: {msg}"
+        );
+        assert!(
+            msg.contains("fresh browser_snapshot"),
+            "next step must be named, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn browser_scroll_schema_declares_direction_enum_and_optional_amount() {
+        let tool = BrowserScroll;
+        assert_eq!(tool.name(), "browser_scroll");
+        assert!(
+            tool.description().contains("outside the visible viewport"),
+            "description must tell the model why to scroll, got: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains("fresh snapshot"),
+            "description must promise the fresh snapshot, got: {}",
+            tool.description()
+        );
+        let schema = tool.schema();
+        let direction = &schema["properties"]["direction"];
+        assert_eq!(direction["type"], "string");
+        assert_eq!(
+            direction["enum"],
+            json!(["down", "up", "top", "bottom"]),
+            "direction enum must match the sidecar contract"
+        );
+        assert_eq!(direction["default"], "down");
+        assert_eq!(schema["properties"]["amount"]["type"], "integer");
+        assert!(schema["properties"].get("bot_id").is_some());
+        // Neither direction (has a default) nor amount is required.
+        assert_eq!(schema["required"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn browser_scroll_rejects_invalid_args_before_touching_the_sidecar() {
+        // Invalid direction / amount are InvalidArgs and must be
+        // refused before any sidecar call (no spawn in this test).
+        let err = BrowserScroll
+            .execute(json!({ "direction": "sideways" }))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("direction"), "got: {err}");
+        assert!(err.contains("down"), "error must name the valid set, got: {err}");
+        let err = BrowserScroll
+            .execute(json!({ "direction": "down", "amount": "lots" }))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("amount"), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn fake_sidecar_scroll_roundtrip_forwards_direction_and_amount() {
+        // The sidecar contract (Q4 follow-up): method `scroll`,
+        // params {direction, amount?, bot_id}; the result carries
+        // a fresh snapshot + `scroll` metadata + `change` +
+        // correlation_id like every other action.
+        let (_dir, mgr) = fake_manager();
+        let out = mgr
+            .call(
+                "scroll",
+                json!({ "direction": "down", "amount": 600, "bot_id": "bot-xyz" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["echoed_method"], "scroll");
+        assert_eq!(out["echoed_params"]["direction"], "down");
+        assert_eq!(out["echoed_params"]["amount"], 600);
+        assert_eq!(out["echoed_params"]["bot_id"], "bot-xyz");
+        assert_eq!(out["scroll"]["direction"], "down");
+        assert_eq!(out["scroll"]["amount"], 600);
+        assert!(out.get("change").is_some(), "scroll result carries change: {out}");
+        assert!(
+            out["correlation_id"].as_str().unwrap_or("").starts_with("browser-rpc-"),
+            "scroll result carries a correlation id: {out}"
+        );
+        assert_eq!(out["url"], "fake://page");
+        // Without amount, the param is simply absent (sidecar default).
+        let out = mgr
+            .call("scroll", json!({ "direction": "bottom", "bot_id": "bot-xyz" }))
+            .await
+            .unwrap();
+        assert_eq!(out["scroll"]["direction"], "bottom");
+        assert!(out["scroll"]["amount"].is_null());
     }
 
     #[tokio::test]

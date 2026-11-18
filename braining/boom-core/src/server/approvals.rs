@@ -2843,9 +2843,10 @@ impl Broker {
             || tool == "browser_dialog"
             || tool == "browser_upload"
             || tool == "browser_wait"
+            || tool == "browser_scroll"
             || tool == "browser_close_tab"
         {
-            // Browser actions (incl. the dialog/upload/wait/tab
+            // Browser actions (incl. the dialog/upload/wait/scroll/tab
             // tools): classified + audited, auto-allowed under the
             // payments-only policy. A payment click still parks in
             // `classify_call`'s probe path BEFORE dispatch, so a

@@ -66,6 +66,11 @@
 //            to 12 fields in one call (per-field results ride on the
 //            returned snapshot's `fields`); selects resolve by label,
 //            then value, then numeric index (selectOption)
+//   scroll   {bot_id?, direction?, amount?} scroll the page viewport
+//            (direction down|up|top|bottom, default down; amount px
+//            for down/up, default one viewport, clamped 100..5000),
+//            then snapshot; the result carries `scroll` metrics and
+//            the usual `change` summary (Q4 follow-up, A-GAP-11)
 //   close    {bot_id?}                    cool the bot fully (profile kept)
 //   purge    {bot_id?}                    PERMANENTLY delete the bot's
 //                                         computer: live context closed
@@ -481,6 +486,10 @@ const OP_TIMEOUT_MS = envInt("BOOM_BROWSER_OP_TIMEOUT_MS", 15_000);
 //     (<=12 fields); on expiry the fields already filled are
 //     returned as a partial result instead of being lost to the 75s
 //     outer deadline.
+//   * SCROLL_TIMEOUT_MS 10s — one scroll step (metrics read or the
+//     scroll itself): scrolling is a viewport move, normally
+//     sub-second; like resolveRef it is a cheap phase that must not
+//     wait out the outer deadline on a wedged renderer.
 const ACTION_TIMEOUT_MS = envInt("BOOM_BROWSER_ACTION_TIMEOUT_MS", 30_000);
 const SNAPSHOT_TIMEOUT_MS = envInt("BOOM_BROWSER_SNAPSHOT_TIMEOUT_MS", 30_000);
 const SCREENSHOT_TIMEOUT_MS = envInt("BOOM_BROWSER_SCREENSHOT_TIMEOUT_MS", 30_000);
@@ -490,6 +499,7 @@ const TAB_CLOSE_TIMEOUT_MS = envInt("BOOM_BROWSER_TAB_CLOSE_TIMEOUT_MS", 10_000)
 const RESOLVE_TIMEOUT_MS = envInt("BOOM_BROWSER_RESOLVE_TIMEOUT_MS", 10_000);
 const LAUNCH_TIMEOUT_MS = envInt("BOOM_BROWSER_LAUNCH_TIMEOUT_MS", 60_000);
 const BATCH_TYPE_DEADLINE_MS = envInt("BOOM_BROWSER_BATCH_TYPE_TIMEOUT_MS", 60_000);
+const SCROLL_TIMEOUT_MS = envInt("BOOM_BROWSER_SCROLL_TIMEOUT_MS", 10_000);
 // Q4 (A-GAP-2): how long a queued RPC may WAIT before it starts.
 // Core's RPC timeout is 90s from send; a call that has already
 // waited 60s has at most ~30s of run budget left — one action
@@ -5883,6 +5893,122 @@ const handlers = {
     return snap;
   },
 
+  // Scroll the page viewport (Q4 follow-up, A-GAP-11): the bot had
+  // no way to move through a long page — content below the fold was
+  // only reachable by clicking something that scrolled for it. The
+  // scroll is REAL: an in-page scrollBy/scrollTo on the live page
+  // (fires scroll events and IntersectionObserver, so lazy-loaded
+  // below-fold content actually loads), never a faked snapshot.
+  // `behavior: "instant"` overrides a page's CSS smooth-scroll so
+  // the landing position is deterministic when it is read back.
+  // The result is a fresh snapshot like click's, plus `scroll`
+  // metrics {before_y, after_y, viewport_h, page_h}.
+  async scroll(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    assertNoPendingDialog(botId);
+    const direction =
+      params && params.direction !== undefined && params.direction !== null
+        ? params.direction
+        : "down";
+    if (!["down", "up", "top", "bottom"].includes(direction)) {
+      throw invalidParams(
+        `scroll needs direction "down"|"up"|"top"|"bottom", got ${JSON.stringify(direction)}`
+      );
+    }
+    let amount = null;
+    if (params && params.amount !== undefined && params.amount !== null) {
+      amount = Number(params.amount);
+      if (!Number.isFinite(amount)) {
+        throw invalidParams(`scroll amount must be a finite number of px, got ${JSON.stringify(params.amount)}`);
+      }
+      amount = Math.min(5000, Math.max(100, Math.round(amount)));
+    }
+    const b = await botPageForRead(botId);
+    const before = snapBaseline.get(botId) || null;
+    // Q4 ladder: keyed by method + page URL + direction — NEVER by
+    // a ref (scroll has none) and not by amount, so inching down in
+    // smaller steps does not evade the streak. Checked BEFORE the
+    // scroll runs, like every other repeatable action.
+    const scrollKey = `scroll|${safeUrl(b.page) || ""}|${direction}`;
+    repeatCheck(botId, scrollKey);
+    const metrics = () =>
+      withDeadline(
+        b.page.evaluate(() => ({
+          y: Math.round(window.scrollY || document.documentElement.scrollTop || 0),
+          viewport_h: window.innerHeight || 0,
+          page_h: document.documentElement ? document.documentElement.scrollHeight : 0,
+        })),
+        SCROLL_TIMEOUT_MS,
+        "scroll metrics",
+        "OP_TIMEOUT"
+      );
+    const mBefore = await metrics();
+    // top/bottom ignore `amount` (they are absolute); down/up move
+    // by `amount`, defaulting to one viewport height.
+    const step = amount !== null ? amount : mBefore.viewport_h || 900;
+    await withDeadline(
+      b.page.evaluate(
+        ({ mode, delta }) => {
+          const opts = { behavior: "instant" };
+          if (mode === "top") window.scrollTo({ ...opts, top: 0 });
+          else if (mode === "bottom") {
+            window.scrollTo({
+              ...opts,
+              top: document.documentElement
+                ? document.documentElement.scrollHeight
+                : document.body
+                  ? document.body.scrollHeight
+                  : 0,
+            });
+          } else window.scrollBy({ ...opts, top: delta });
+        },
+        {
+          mode: direction,
+          delta: direction === "up" ? -step : step,
+        }
+      ),
+      SCROLL_TIMEOUT_MS,
+      "scroll",
+      "ACTION_TIMEOUT"
+    );
+    await settle(botId, b.page);
+    const mAfter = await metrics();
+    b.usedAt = Date.now();
+    const snap = await takeSnapshot(botId, b.page);
+    snap.scroll = {
+      before_y: mBefore.y,
+      after_y: mAfter.y,
+      viewport_h: mAfter.viewport_h,
+      page_h: mAfter.page_h,
+    };
+    // `change` for a scroll is judged by the SCROLL's own outcome,
+    // not only by the snapshot diff: on a static long page the DOM
+    // is identical before and after a real scroll, so computeChange
+    // alone would call a productive scroll "nothing_changed" and
+    // feed the ladder a lie. Movement is a changed outcome (reset
+    // the streak); no movement (already at the bottom/top) is the
+    // no-change outcome the ladder counts, with the standard
+    // escalation from applyChangeLadder.
+    const moved = mAfter.y !== mBefore.y;
+    let change = computeChange(before, snap);
+    if (moved) {
+      if (!change || change.nothing_changed) change = {};
+      delete change.note;
+      change.scrolled = { from_y: mBefore.y, to_y: mAfter.y };
+    } else {
+      if (!change) change = {};
+      change.nothing_changed = true;
+      change.note =
+        direction === "down" || direction === "bottom"
+          ? "scrolling produced no movement — the page is already at the bottom; if the content you want is not visible, try a different page or approach instead of scrolling again"
+          : "scrolling produced no movement — the page is already at the top; if the content you want is not visible, try a different page or approach instead of scrolling again";
+    }
+    snap.change = applyChangeLadder(botId, scrollKey, change);
+    scheduleSave(botId);
+    return snap;
+  },
+
   // PERMANENT removal of one bot's computer (bot deletion in core):
   // unlike `close`, nothing is saved and nothing is kept — the live
   // context is closed without a state save, every in-memory record
@@ -6393,7 +6519,7 @@ function queuedViewVeto(botId) {
 // purge, warmup's context creation, sweep/save/teardown) blocks
 // the fast lane: the call simply takes the normal queued path.
 const FAST_LANE_SAFE_LABELS = new Set([
-  "open", "snapshot", "click", "type", "fill_login", "input",
+  "open", "snapshot", "click", "type", "scroll", "fill_login", "input",
   "view_start", "view_stop", "status", "control_set", "help_set",
   // "save" only snapshots storage state (no page/context teardown);
   // "sweep" never cools a bot that is being viewed (see runSweep),
