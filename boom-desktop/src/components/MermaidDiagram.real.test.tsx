@@ -77,4 +77,53 @@ describe("sanitizeSvgTree", () => {
     // navigable parts are removed.
     expect(doc.querySelector("g")?.textContent).toContain("x");
   });
+
+  it("converts a sized label foreignObject to plain svg text", () => {
+    // The shape the library actually emits for a node label: an
+    // XHTML div inside a sized foreignObject. Only the text may
+    // cross into the adopted tree, as an SVG <text>.
+    const doc = parse(
+      '<svg xmlns="http://www.w3.org/2000/svg"><g class="label" transform="translate(-60, -10)"><rect></rect><foreignObject width="120" height="21"><div xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel"><p>Research the options</p></span></div></foreignObject></g></svg>',
+    );
+    sanitizeSvgTree(doc);
+    expect(doc.querySelector("foreignObject")).toBeNull();
+    expect(doc.querySelector("div")).toBeNull();
+    const text = doc.querySelector("text");
+    expect(text?.textContent).toBe("Research the options");
+    expect(text?.getAttribute("text-anchor")).toBe("middle");
+    expect(text?.getAttribute("x")).toBe("60");
+  });
+
+  it("keeps multi-line labels as tspans when converting", () => {
+    const doc = parse(
+      '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="100" height="40"><div xmlns="http://www.w3.org/1999/xhtml"><p>First line</p><p>Second line</p></div></foreignObject></svg>',
+    );
+    sanitizeSvgTree(doc);
+    const text = doc.querySelector("text");
+    expect(text?.querySelectorAll("tspan")).toHaveLength(2);
+    expect(text?.textContent).toContain("First line");
+    expect(text?.textContent).toContain("Second line");
+  });
+
+  it("label conversion carries text only — hostile label markup leaves no elements", () => {
+    const doc = parse(
+      '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="120" height="21"><div xmlns="http://www.w3.org/1999/xhtml"><p onclick="evil()">Hi</p><img src="x" onerror="evil()"/></div></foreignObject></svg>',
+    );
+    sanitizeSvgTree(doc);
+    expect(doc.querySelector("foreignObject")).toBeNull();
+    expect(doc.querySelector("img")).toBeNull();
+    expect(doc.querySelector("[onclick]")).toBeNull();
+    expect(doc.querySelector("[onerror]")).toBeNull();
+    expect(doc.querySelector("text")?.textContent).toContain("Hi");
+  });
+
+  it("drops a foreignObject that is not a sized text label, content included", () => {
+    const doc = parse(
+      '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div>html</div></foreignObject></svg>',
+    );
+    sanitizeSvgTree(doc);
+    expect(doc.querySelector("foreignObject")).toBeNull();
+    expect(doc.querySelector("text")).toBeNull();
+    expect(doc.documentElement.textContent).not.toContain("html");
+  });
 });

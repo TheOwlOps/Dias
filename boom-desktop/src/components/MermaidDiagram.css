@@ -1,15 +1,73 @@
 /* MermaidDiagram — chat process diagrams (Q2).
  * Card chrome mirrors CodeBlock's outer card (same surface token and
  * radius) so a diagram sits in a message like any other rich block.
+ * The header strip mirrors CodeBlock's too: language label on the
+ * left, quiet icon actions (download / copy as PNG) on the right.
  * Entrance is transform/opacity only; reduced motion disables it. */
 
-.mermaid-diagram {
+.mermaid-diagram-card {
   background: var(--im-code-bg, var(--surface-2));
   border-radius: 14px;
   padding: 14px;
   margin: 10px 0;
-  overflow-x: auto;
   animation: mermaid-diagram-in 0.28s ease-out;
+}
+
+.mermaid-diagram-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 30px;
+  margin-bottom: 6px;
+  padding: 0 2px;
+  position: relative;
+}
+
+.mermaid-diagram-label {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.mermaid-diagram-actions {
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.mermaid-diagram-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+  color: var(--muted);
+  cursor: pointer;
+  font-family: 'Work Sans', sans-serif;
+}
+
+.mermaid-diagram-action:hover {
+  background: var(--fill-hover);
+  color: var(--text);
+}
+
+.mermaid-diagram-action[data-copied] {
+  width: auto;
+  padding: 0 8px 0 6px;
+  gap: 4px;
+  color: var(--success);
+  font-size: 12px;
+}
+
+.mermaid-diagram {
+  overflow-x: auto;
 }
 
 .mermaid-diagram svg {
@@ -31,7 +89,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mermaid-diagram {
+  .mermaid-diagram-card {
     animation: none;
   }
 }
