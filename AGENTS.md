@@ -97,7 +97,7 @@ Practical notes:
   switch. A designated **Primary Bot** coordinates the roster through
   these same rails — it gets no exceptions and no extra access.
 - **Tool registry.** Bots act through the registry in
-  `braining/boom-core/src/tools/` (154 tools). ToolDeck selects the
+  `braining/boom-core/src/tools/` (155 tools). ToolDeck selects the
   subset a turn actually needs; register new tools there rather than
   wiring ad-hoc calls.
 - **Locales are nested JSON.** UI strings live in
