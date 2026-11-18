@@ -46,6 +46,7 @@ pub mod hidden_instructions;
 pub mod image;
 pub mod json_schema;
 pub mod knowledge;
+pub mod link_inspect;
 pub mod meeting;
 pub mod teach;
 pub mod lessons;
@@ -190,6 +191,7 @@ impl ToolRegistry {
         reg.register("web", youtube::YoutubePlaylist);
         reg.register("web", youtube::YoutubeComments);
         reg.register("web", github::GithubTrending);
+        reg.register("web", link_inspect::LinkInspect::new());
         reg.register("web", scrape::WebScrape);
         // Deal Watcher: durable per-bot price watches with a
         // background checker (tools/price_watch.rs).
@@ -717,7 +719,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 152); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration)
+        assert_eq!(reg.tool_names().len(), 153); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18)
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -809,14 +811,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 152); // +2 learning-loop tools, +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration)
+        assert_eq!(defs.len(), 153); // +2 learning-loop tools, +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18)
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 152); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration)
+        assert_eq!(reg.tool_names().len(), 153); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18)
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");

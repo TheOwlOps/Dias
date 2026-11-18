@@ -2035,7 +2035,7 @@ mod tests {
         let by_name: HashMap<_, _> = tools.iter().map(|t| (t.name.as_str(), t)).collect();
         // with_defaults attaches an MCP manager, so the dynamic
         // introspection tool must be listed (it is not a builtin —
-        // the registry census stays at 152 without a manager).
+        // the registry census stays at 153 without a manager).
         assert!(
             by_name.contains_key("list_mcp_servers"),
             "list_mcp_servers must be served under with_defaults"
