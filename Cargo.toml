@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "braining/boom-core",
+    "braining/boom-agents",
     "plugins/boom-mcp",
     "braining/cli",
     "boom-desktop/src-tauri"

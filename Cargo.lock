@@ -660,6 +660,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "boom-agents"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "boom-core"
 version = "0.1.0"
 dependencies = [
@@ -669,6 +681,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "boom-agents",
  "boom-mcp",
  "bytes",
  "chrono",
