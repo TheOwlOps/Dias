@@ -106,6 +106,7 @@ Beyond the core surface, the same router serves these families (paths verified a
 | Approvals and tickets | `/api/approvals`, `/api/approvals/decide`, `/api/approvals/auto-review`, `/api/tickets`, `/api/tickets/{id}/requeue`, `/api/tasks`, `/api/admission/decisions` |
 | Browser and speech | `/api/browser/view`, `/api/browser/control`, `/api/browser/status`, `/api/browser/logins`, `/api/speech/status`, `/api/speech/transcribe`, `/api/speech/speak` |
 | SSH | `/api/ssh/hosts`, `/api/ssh/hosts/{id}/test`, `/api/ssh/hosts/{id}/trust-key`, `/api/ssh/import-config` |
+| External agents | `/api/agents`, `/api/agents/presets`, `/api/agents/{id}` |
 | Settings and misc | `/api/settings/attention`, `/api/settings/initiative`, `/api/settings/messaging-between-bots`, `/api/sidebar/order`, `/api/updates/check`, `/api/proxy/stats`, `/api/proxy/logs` |
 
 ---
@@ -140,14 +141,14 @@ curl http://127.0.0.1:18080/api/health
   "configured": true,
   "model": "…",
   "uptime_sec": 3600,
-  "tools_count": 150,
+  "tools_count": 152,
   "skills_count": 61,
   "instance_id": "…"
 }
 ```
 
 > [!NOTE]
-> The counts above are illustrative: `tools_count` reflects the live `ToolRegistry` (150 built-in tools at the time of writing — see [TOOLS.md](TOOLS.md)) and `skills_count` counts directories, so both move as the install changes.
+> The counts above are illustrative: `tools_count` reflects the live `ToolRegistry` (152 built-in tools at the time of writing — see [TOOLS.md](TOOLS.md)) and `skills_count` counts directories, so both move as the install changes.
 
 ---
 

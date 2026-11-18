@@ -5,7 +5,7 @@ Every tool a Boom bot can call, as registered in the Rust core. The source of tr
 <img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 > [!NOTE]
-> **Total: 151 built-in tools.** The count is locked by tests in `braining/boom-core/src/tools/mod.rs` (`tool_names().len() == 151`). Tools served by connected MCP servers are additional and dynamic — they are not built-ins and are not counted here.
+> **Total: 152 built-in tools.** The count is locked by tests in `braining/boom-core/src/tools/mod.rs` (`tool_names().len() == 152`). Tools served by connected MCP servers are additional and dynamic — they are not built-ins and are not counted here.
 
 ---
 
@@ -33,7 +33,7 @@ Counts below are the `reg.register(...)` calls in `braining/boom-core/src/tools/
 | `data` | 9 | `data.rs` |
 | `terminal` | 8 | `shell.rs`, `ssh.rs` |
 | `system` | 6 | `system.rs`, `usage.rs` |
-| `subagent` | 6 | `braining/boom-core/src/harness/subagent.rs`, `braining/boom-core/src/harness/council.rs` |
+| `subagent` | 7 | `braining/boom-core/src/harness/subagent.rs`, `braining/boom-core/src/harness/council.rs`, `braining/boom-core/src/tools/agent_run.rs` |
 | `planning` | 4 | `plan.rs`, `goals.rs` |
 | `cron` | 4 | `cron.rs` |
 | `knowledge` | 4 | `knowledge.rs` |
@@ -45,7 +45,7 @@ Counts below are the `reg.register(...)` calls in `braining/boom-core/src/tools/
 | `bots` | 1 | `bot_admin.rs` |
 | `artifacts` | 1 | `pages.rs` |
 | `discovery` | 1 | `discovery.rs` |
-| **Total** | **151** | |
+| **Total** | **152** | |
 
 ---
 
@@ -91,9 +91,9 @@ Counts below are the `reg.register(...)` calls in `braining/boom-core/src/tools/
 
 `speech.rs`: `speech_speak`, `speech_voices`, `speech_transcribe`. `image.rs` / `vision.rs`: `generate_image`, `analyze_image`. `system.rs`: `env_get`, `env_list`, `date_now`, `uuid_new`, `machine_info`. `usage.rs`: `my_usage`.
 
-### `subagent`, `dm`, `bots`, `shared`, `artifacts`, `discovery` (13)
+### `subagent`, `dm`, `bots`, `shared`, `artifacts`, `discovery` (14)
 
-Subagent delegation: `spawn_subagent`, `run_council`, `subagent_status`, `subagent_result`, `subagent_list`, `subagent_cancel`. Bot-to-bot messaging: `dm_bot` (`dm.rs`), `primary_note` (`primary_note.rs`). Bot administration: `create_bot` (`bot_admin.rs`). Shared scratch space: `shared_write`, `shared_read`. Report pages: `create_page` (`pages.rs`). Discovery: `search_tools` (`discovery.rs`) — keyword search over the full built-in catalog, returning matching tools with their schemas; it is registered last because it searches a snapshot of everything registered before it.
+Subagent delegation: `spawn_subagent`, `run_council`, `subagent_status`, `subagent_result`, `subagent_list`, `subagent_cancel`. External agent delegation: `agent_run` (`agent_run.rs`) — hand a task to an external CLI agent from the owner's agent book (registry, presets and the spawn engine live in the `boom-agents` crate, `braining/boom-agents/`); only agents the owner enabled for the calling bot work, the working directory stays inside the bot's workspace jail, and each run is tracked as a job in the Tasks view. Bot-to-bot messaging: `dm_bot` (`dm.rs`), `primary_note` (`primary_note.rs`). Bot administration: `create_bot` (`bot_admin.rs`). Shared scratch space: `shared_write`, `shared_read`. Report pages: `create_page` (`pages.rs`). Discovery: `search_tools` (`discovery.rs`) — keyword search over the full built-in catalog, returning matching tools with their schemas; it is registered last because it searches a snapshot of everything registered before it.
 
 ---
 
