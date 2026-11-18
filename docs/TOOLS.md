@@ -5,7 +5,7 @@ Every tool a Boom bot can call, as registered in the Rust core. The source of tr
 <img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 > [!NOTE]
-> **Total: 152 built-in tools.** The count is locked by tests in `braining/boom-core/src/tools/mod.rs` (`tool_names().len() == 152`). Tools served by connected MCP servers are additional and dynamic — they are not built-ins and are not counted here.
+> **Total: 153 built-in tools.** The count is locked by tests in `braining/boom-core/src/tools/mod.rs` (`tool_names().len() == 153`). Tools served by connected MCP servers are additional and dynamic — they are not built-ins and are not counted here.
 
 ---
 
@@ -24,7 +24,7 @@ Counts below are the `reg.register(...)` calls in `braining/boom-core/src/tools/
 
 | Toolset | Tools | Module(s) in `braining/boom-core/src/tools/` |
 |---|---:|---|
-| `web` | 20 | `web.rs`, `research.rs`, `youtube.rs`, `github.rs`, `scrape.rs`, `crawl.rs`, `http.rs`, `price_watch.rs` |
+| `web` | 21 | `web.rs`, `research.rs`, `youtube.rs`, `github.rs`, `scrape.rs`, `crawl.rs`, `http.rs`, `price_watch.rs`, `link_inspect.rs` |
 | `channels` | 25 | `channels.rs` |
 | `browser` | 15 | `browser.rs`, `meeting.rs` |
 | `file` | 14 | `fs.rs`, `archive.rs` |
@@ -45,7 +45,7 @@ Counts below are the `reg.register(...)` calls in `braining/boom-core/src/tools/
 | `bots` | 1 | `bot_admin.rs` |
 | `artifacts` | 1 | `pages.rs` |
 | `discovery` | 1 | `discovery.rs` |
-| **Total** | **152** | |
+| **Total** | **153** | |
 
 ---
 
@@ -59,9 +59,9 @@ Counts below are the `reg.register(...)` calls in `braining/boom-core/src/tools/
 
 `shell.rs`: `shell_run`, `shell_bg`, `process_list`, `process_output`, `process_kill`. `ssh.rs`: `ssh_exec`, `ssh_upload`, `ssh_download` — SSH runs only against hosts from Boom's host book that are enabled for the calling bot.
 
-### `web` — search, fetch, scrape, crawl (20)
+### `web` — search, fetch, scrape, crawl (21)
 
-`http.rs`: `http_get`, `http_post`, `download_file`. `web.rs`: `web_search`, `web_fetch`. `research.rs`: `deep_research` (see [DEEPSEARCH.md](DEEPSEARCH.md)). `scrape.rs`: `web_scrape`. `crawl.rs`: `web_map`, `web_crawl`, `web_crawl_status`, `web_crawl_result`, `web_crawl_cancel`. `youtube.rs`: `youtube_video`, `youtube_transcript`, `youtube_search`, `youtube_channel`, `youtube_playlist`, `youtube_comments`. `github.rs`: `github_trending`. `price_watch.rs`: `price_watch` — Deal Watcher: durable per-bot price watches on a product URL; Boom re-checks the page in the background, keeps the price history, and records an owner-visible alert when the price drops below the watch's target (or drops at all with no target). It only observes and reports — it never buys or orders.
+`http.rs`: `http_get`, `http_post`, `download_file`. `web.rs`: `web_search`, `web_fetch`. `research.rs`: `deep_research` (see [DEEPSEARCH.md](DEEPSEARCH.md)). `scrape.rs`: `web_scrape`. `crawl.rs`: `web_map`, `web_crawl`, `web_crawl_status`, `web_crawl_result`, `web_crawl_cancel`. `youtube.rs`: `youtube_video`, `youtube_transcript`, `youtube_search`, `youtube_channel`, `youtube_playlist`, `youtube_comments`. `github.rs`: `github_trending`. `price_watch.rs`: `price_watch` — Deal Watcher: durable per-bot price watches on a product URL; Boom re-checks the page in the background, keeps the price history, and records an owner-visible alert when the price drops below the watch's target (or drops at all with no target). It only observes and reports — it never buys or orders. `link_inspect.rs`: `link_inspect` — one-call evidence pack for any URL a bot is handed: it classifies the link (GitHub repo, GitHub file, YouTube video, web page) and returns capped, structured facts (repo metadata, license, top-level tree and README excerpt; video metadata; page title/description/main content). It only collects evidence — missing fields are named, never invented — and leaves the analysis to the model.
 
 ### `browser` — the bot's own browser (15)
 

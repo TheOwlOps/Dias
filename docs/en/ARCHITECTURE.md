@@ -70,7 +70,7 @@ flowchart TB
         R --- SA --- CO
     end
     subgraph L4["LAYER 4 — TOOLS & CONNECTORS"]
-        T[151 tools<br/>shell · web · files · browser…]
+        T[153 tools<br/>shell · web · files · browser…]
         C[18 connectors<br/>Gmail · GitHub · Stripe…]
     end
     L1 --> L2 --> L3 --> L4
@@ -113,7 +113,7 @@ Supporting pieces in the same module: a loop guard that detects stalled progress
 
 ### Layer 4 — Tools & Connectors
 
-- **151 tools** (`tools/`, registered in `tools/mod.rs`): shell, filesystem, browser automation, web search/scrape/crawl, memory, planning, sub-agents, speech, image and document work. Tools are selected per turn, so the model only sees what the turn needs.
+- **153 tools** (`tools/`, registered in `tools/mod.rs`): shell, filesystem, browser automation, web search/scrape/crawl, memory, planning, sub-agents, speech, image and document work. Tools are selected per turn, so the model only sees what the turn needs.
 - **18 connectors** (`connectors/`): each exposes tools (e.g. `gmail_send`, `github_create_issue`) once authenticated. Tokens are held in the secret store and never shown to the model.
 
 ---
