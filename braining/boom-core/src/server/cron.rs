@@ -97,6 +97,13 @@ async fn tick(state: &AppState) {
     tokio::spawn(async move {
         super::goal_runner::poll_goal_runner(&runner_state).await;
     });
+    // Deal Watcher: due price watches are re-checked on the same
+    // tick (spawned; the poll refuses to overlap itself, and each
+    // watch's own check interval — not the tick — sets its pace).
+    let price_state = state.clone();
+    tokio::spawn(async move {
+        super::price_watcher::poll_price_watches(&price_state).await;
+    });
 }
 
 /// Run one claimed (scheduled) job: the shared fire path with the

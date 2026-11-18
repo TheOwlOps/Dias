@@ -578,6 +578,22 @@ pub async fn delete_bot(
             removed_job_ids.len()
         );
     }
+    // The bot's Deal Watcher watches die with it too (same purge
+    // discipline as its routines): without this they would keep
+    // being fetched for a bot that no longer exists and their
+    // alerts would linger in the store forever. Best-effort.
+    match crate::tools::price_watch::remove_watches_for_bot_at(
+        &crate::server::state::boom_home_dir(),
+        &bot_id,
+    ) {
+        Ok(n) if n > 0 => {
+            eprintln!("[boom-core] deleted bot '{bot_id}': removed {n} price watch(es)")
+        }
+        Ok(_) => {}
+        Err(e) => {
+            eprintln!("[boom-core] price watch cleanup for deleted bot '{bot_id}' failed: {e}")
+        }
+    }
     Ok(Json(json!({ "ok": true })))
 }
 

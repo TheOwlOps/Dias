@@ -49,6 +49,7 @@ pub mod initiative;
 pub mod long_runs;
 pub mod plan_gate;
 pub mod park_questions;
+pub mod price_watcher;
 pub mod landing_page;
 pub mod language;
 pub mod oauth_state;
@@ -532,6 +533,16 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route(
             "/api/bots/{id}/initiative/{sid}/dismiss",
             post(routes::initiative::dismiss_bot_initiative),
+        )
+        // Deal Watcher: the bot's price watches + owner-visible
+        // price-drop alerts (see routes::price_watches).
+        .route(
+            "/api/bots/{id}/price-watches",
+            get(routes::price_watches::get_bot_price_watches),
+        )
+        .route(
+            "/api/bots/{id}/price-watches/alerts/{alert_id}/seen",
+            post(routes::price_watches::mark_price_alert_seen),
         )
         // Goal Runner (P1): per-bot continuation-engine config +
         // today's accounting; run cancellation rides the existing
