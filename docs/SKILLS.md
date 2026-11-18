@@ -5,7 +5,7 @@ Boom's agent skills live in `skills/` — each skill is a directory containing a
 <img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 > [!NOTE]
-> **Source of truth:** the `skills/` tree itself. **Total: 61 skills** — one `SKILL.md` file = one skill — counted from `skills/**/SKILL.md` in this tree. Descriptions below are taken from each `SKILL.md`'s frontmatter `description:` field.
+> **Source of truth:** the `skills/` tree itself. **Total: 62 skills** — one `SKILL.md` file = one skill — counted from `skills/**/SKILL.md` in this tree. Descriptions below are taken from each `SKILL.md`'s frontmatter `description:` field.
 
 ---
 
@@ -16,12 +16,12 @@ Boom's agent skills live in `skills/` — each skill is a directory containing a
 | `productivity/` | 16 |
 | `software-development/` | 12 |
 | Security packs (`sec-*`, 12 single-skill folders) | 12 |
-| `research/` | 4 |
+| `research/` | 5 |
 | `media/` | 3 |
 | `email/` | 2 |
 | Motion and video (`motion-design`, `motion-template-*` ×3, `video-creator`) | 5 |
 | Standalone singles (`code-review`, `git-workflow`, `local-search`, `security-audit`, `test-writer`, `web-ordering`, `web/blocked-page-recovery`) | 7 |
-| **Total** | **61** |
+| **Total** | **62** |
 
 ---
 
@@ -97,7 +97,7 @@ Twelve focused `sec-*` packs plus the general audit skill:
 
 ---
 
-## 4. Research (4)
+## 4. Research (5)
 
 | Skill | Description |
 |---|---|
@@ -105,6 +105,7 @@ Twelve focused `sec-*` packs plus the general audit skill:
 | `research/competitor-news-monitor` | Watch named companies for material news; cited digests. |
 | `research/grounded-citations` | Ground answers and documents in cited, verifiable sources. |
 | `research/llm-wiki` | Karpathy's LLM Wiki: build/query interlinked markdown KB. |
+| `research/link-analysis` | Use when the user shares a link to evaluate. |
 
 ---
 
