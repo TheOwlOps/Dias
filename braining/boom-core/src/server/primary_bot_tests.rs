@@ -996,6 +996,18 @@ async fn primary_gets_no_initiative_exception() {
     // touches no BOOM_HOME state.)
     let (state, storage, _seen) = test_state();
     let (alpha, beta) = make_bots(&state);
+    // This test's premise is "no per-bot override" — but bots are
+    // now born Super, and creation stamps the Initiative override
+    // ON (see `server::super_agent`). Clear it on both bots so the
+    // premise holds exactly as stated above; the assertions below
+    // are unchanged.
+    for bot in [&alpha, &beta] {
+        let patch = match json!({ "initiative_enabled": null }) {
+            Value::Object(map) => map,
+            _ => unreachable!(),
+        };
+        storage.update_bot(&bot.id, &patch).unwrap();
+    }
     let router = router_for(&state);
     storage.set_primary_bot_id(Some(&alpha.id)).unwrap();
     // A terminal delegated DM: the tier-A fact source, present.

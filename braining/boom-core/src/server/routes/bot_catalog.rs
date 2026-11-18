@@ -1555,6 +1555,29 @@ pub async fn install_community_package(
             upsert_install_record(record.clone());
             let install_count = super::bot_template_store::bump_install(key);
             let _ = install_count;
+            // Born Super, like every creation path: apply the
+            // package best-effort (this fn holds only the storage
+            // handle, so it goes through the explicit-home core of
+            // the Super Agent module) — a failure is logged, never
+            // fails the install.
+            let home = boom_home_dir();
+            let agent_ids = crate::server::super_agent::registered_agent_ids_at(&home);
+            let bot = match crate::server::super_agent::apply_super_agent_at(
+                storage,
+                &home,
+                &bot.id,
+                true,
+                &agent_ids,
+            ) {
+                Ok((bot, _view)) => bot,
+                Err(e) => {
+                    eprintln!(
+                        "[boom-core] super-agent apply for new bot '{}' failed: {e:?}",
+                        bot.id
+                    );
+                    bot
+                }
+            };
             Ok(InstallOutcome { bot, record })
         }
         Err(e) => {
@@ -2962,7 +2985,7 @@ mod tests {
         // format: deny_unknown_fields must refuse the whole file.
         let raw = serde_json::to_string(&scout_package()).unwrap();
         let mut v: Value = serde_json::from_str(&raw).unwrap();
-        for forbidden in ["channel_bindings", "provider_id", "model", "ssh_host_ids", "external_agent_ids"] {
+        for forbidden in ["channel_bindings", "provider_id", "model", "ssh_host_ids", "external_agent_ids", "super_agent"] {
             let mut bad = v.clone();
             bad[forbidden] = json!([]);
             let err = parse_bot_package(&serde_json::to_string(&bad).unwrap())

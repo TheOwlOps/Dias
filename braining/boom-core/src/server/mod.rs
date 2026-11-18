@@ -55,6 +55,7 @@ pub mod language;
 pub mod oauth_state;
 pub mod routine_drafts;
 pub mod routine_triggers;
+pub mod super_agent;
 pub mod tickets;
 pub mod routes;
 pub mod state;
@@ -509,6 +510,13 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/bots/{id}/primary",
             axum::routing::put(bots::set_bot_primary)
                 .delete(bots::unset_bot_primary),
+        )
+        // Super Agent profile: owner-only PUT applies or removes
+        // the whole package (Goal Runner, Initiative override,
+        // external-agent dispatch grants) in one call.
+        .route(
+            "/api/bots/{id}/super-agent",
+            axum::routing::put(bots::set_bot_super_agent),
         )
         .route(
             "/api/bots/{id}/machine-grants",
@@ -1035,6 +1043,10 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     // Goal Runner boot reconciliation (P1): continuation runs the
     // previous process left `running` become `interrupted`.
     crate::server::goal_runner::reconcile_goal_runner();
+    // Super Agent boot migration: legacy bots (no profile flag)
+    // are upgraded to Super exactly once; an owner's OFF is never
+    // overridden.
+    crate::server::super_agent::migrate_super_agents_at_boot(&state);
     // Work-until-done boot reconciliation (P2): same verdict for
     // long runs the previous process left `running`.
     crate::server::long_runs::reconcile_long_runs();
@@ -1170,6 +1182,8 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
     crate::server::cron::start_scheduler(state.clone());
     crate::harness::subagent::warm_global_store();
     crate::server::goal_runner::reconcile_goal_runner();
+    // Super Agent boot migration — same gating as serve_on_port.
+    crate::server::super_agent::migrate_super_agents_at_boot(&state);
     crate::server::long_runs::reconcile_long_runs();
     // Bot-to-bot DM boot reconciliation — same gating as serve_on_port.
     routes::bot_groups::reconcile_stale_dms_at_boot(&state);

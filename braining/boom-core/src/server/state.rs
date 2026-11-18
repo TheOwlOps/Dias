@@ -392,6 +392,18 @@ pub struct Bot {
     /// unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initiative_enabled: Option<bool>,
+    /// Super Agent profile (see `server::super_agent`): `Some(true)`
+    /// = the whole Super package is applied to this bot (Goal Runner
+    /// on with its configured budgets, Initiative override on,
+    /// dispatch granted to every registered external agent);
+    /// `Some(false)` = the owner turned it off; `None` = a legacy
+    /// bot that predates the profile — the boot migration upgrades
+    /// it to `Some(true)`. Owner-set via the desktop API only.
+    /// Omitted from the serialized form when unset, like
+    /// `initiative_enabled`, so legacy bots load and re-serialize
+    /// unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub super_agent: Option<bool>,
     pub created_at: String,
     pub updated_at: String,
     pub is_active: bool,

@@ -94,6 +94,11 @@ struct BotMeta {
     /// `None` = follow the global default.
     #[serde(default)]
     initiative_enabled: Option<bool>,
+    /// Super Agent profile flag (see `server::super_agent`).
+    /// Additive exactly like `initiative_enabled`: old blobs load
+    /// as `None` = legacy bot, upgraded by the boot migration.
+    #[serde(default)]
+    super_agent: Option<bool>,
     #[serde(default)]
     created_at: String,
     #[serde(default)]
@@ -201,6 +206,7 @@ impl SqliteStorage {
             sender_allowlist: meta.sender_allowlist,
             template_key: meta.template_key,
             initiative_enabled: meta.initiative_enabled,
+            super_agent: meta.super_agent,
             created_at: meta.created_at,
             updated_at: meta.updated_at,
             is_active: row.active,
@@ -465,7 +471,12 @@ impl ApiStorage for SqliteStorage {
             model: input.model,
             sender_allowlist: Vec::new(),
             template_key: input.template_key,
-            initiative_enabled: None,
+            // A new bot is born Super (see `server::super_agent`):
+            // the flag and the Initiative override land with the
+            // record; the creation paths then apply the rest of
+            // the package (Goal Runner + agent dispatch grants).
+            initiative_enabled: Some(true),
+            super_agent: Some(true),
             created_at: now.clone(),
             updated_at: now,
         };
@@ -621,6 +632,23 @@ impl ApiStorage for SqliteStorage {
                                 Some(value.as_bool().ok_or_else(|| {
                                     ApiError::Invalid(
                                         "initiative_enabled must be a boolean".to_string(),
+                                    )
+                                })?);
+                        }
+                        touched = true;
+                    }
+                    "super_agent" => {
+                        // Super Agent profile flag: JSON null clears
+                        // back to "legacy / undecided" (the boot
+                        // migration will upgrade it); same rule as
+                        // `initiative_enabled` / MemoryStorage.
+                        if value.is_null() {
+                            meta.super_agent = None;
+                        } else {
+                            meta.super_agent =
+                                Some(value.as_bool().ok_or_else(|| {
+                                    ApiError::Invalid(
+                                        "super_agent must be a boolean".to_string(),
                                     )
                                 })?);
                         }

@@ -126,10 +126,28 @@ pub async fn create_bot(
         template_key: None,
     };
     match state.storage.create_bot(input) {
-        Ok(bot) => Ok((
-            axum::http::StatusCode::CREATED,
-            Json(json!({ "ok": true, "bot": bot })),
-        )),
+        Ok(bot) => {
+            // New bots are born Super: the record already carries
+            // the flag and the Initiative override (storage sets
+            // them); apply the rest of the package (Goal Runner +
+            // agent dispatch grants). Best-effort — a package
+            // failure must not fail the creation; the owner can
+            // re-apply the whole package from the panel toggle.
+            let bot = match super::super::super_agent::set_super_agent(&state, &bot.id, true) {
+                Ok((bot, _view)) => bot,
+                Err(e) => {
+                    eprintln!(
+                        "[boom-core] super-agent apply for new bot '{}' failed: {e:?}",
+                        bot.id
+                    );
+                    bot
+                }
+            };
+            Ok((
+                axum::http::StatusCode::CREATED,
+                Json(json!({ "ok": true, "bot": bot })),
+            ))
+        }
         Err(e) => Err(storage_error(e, "failed to create bot")),
     }
 }
@@ -209,6 +227,36 @@ pub async fn unset_bot_primary(
     Ok(Json(json!({
         "ok": true,
         "bot": bot_response_json(&bot, None),
+    })))
+}
+
+/// `PUT /api/bots/{id}/super-agent` → 200 `{ok: true, bot, super_agent}`.
+///
+/// Apply (`{"enabled": true}`) or remove (`{"enabled": false}`) the
+/// bot's Super Agent package in one call: Goal Runner on/off
+/// (budgets and quiet hours kept), the Initiative override, and
+/// external-agent dispatch grants (every registered agent when
+/// turning on, none when turning off). Owner-only: no bot tool can
+/// reach this. Missing/non-bool `enabled` → 400; unknown bot → 404.
+pub async fn set_bot_super_agent(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    if bot_id.is_empty() || bot_id == "active" {
+        return Err(ApiError::not_found("not found"));
+    }
+    let enabled = body
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| ApiError::bad_request("enabled (bool) is required"))?;
+    let (bot, view) = super::super::super_agent::set_super_agent(&state, &bot_id, enabled)
+        .map_err(|e| storage_error(e, "failed to set super agent"))?;
+    let primary_id = state.storage.primary_bot_id();
+    Ok(Json(json!({
+        "ok": true,
+        "bot": bot_response_json(&bot, primary_id.as_deref()),
+        "super_agent": view,
     })))
 }
 
@@ -501,11 +549,33 @@ pub async fn delete_bot_memory_fact(
 pub async fn update_bot(
     State(state): State<AppState>,
     Path(bot_id): Path<String>,
-    JsonBody(body): JsonBody,
+    JsonBody(mut body): JsonBody,
 ) -> Result<Json<Value>, ApiError> {
     if bot_id.is_empty() || bot_id == "active" {
         // "/api/bots/active" is POST-only — never a bot id.
         return Err(ApiError::not_found("not found"));
+    }
+    // A bool `super_agent` in a generic PATCH means "apply/remove
+    // the whole Super package", not just the flag: split it out,
+    // let the rest of the patch go through storage as usual, then
+    // apply the package and answer with its bot. A null
+    // `super_agent` keeps plain storage semantics (back to
+    // legacy/undecided) and is NOT intercepted.
+    let super_flag = match body.get("super_agent") {
+        Some(Value::Bool(b)) => Some(*b),
+        _ => None,
+    };
+    if let Some(enabled) = super_flag {
+        body.remove("super_agent");
+        if !body.is_empty() {
+            state
+                .storage
+                .update_bot(&bot_id, &body)
+                .map_err(|e| storage_error(e, "failed to update bot"))?;
+        }
+        let (bot, _view) = super::super::super_agent::set_super_agent(&state, &bot_id, enabled)
+            .map_err(|e| storage_error(e, "failed to update bot"))?;
+        return Ok(Json(json!({ "ok": true, "bot": bot })));
     }
     match state.storage.update_bot(&bot_id, &body) {
         Ok(bot) => Ok(Json(json!({ "ok": true, "bot": bot }))),
@@ -1232,6 +1302,19 @@ impl BotFactoryExecutor for StorageBotFactory {
                 template_key: None,
             })
             .map_err(|e| format!("could not create the bot: {e:?}"))?;
+        // Born Super, like every creation path (see the HTTP
+        // create route): apply the package best-effort — a failure
+        // is logged, never allowed to fail the creation.
+        let bot = match super::super::super_agent::set_super_agent(&self.state, &bot.id, true) {
+            Ok((bot, _view)) => bot,
+            Err(e) => {
+                eprintln!(
+                    "[boom-core] super-agent apply for new bot '{}' failed: {e:?}",
+                    bot.id
+                );
+                bot
+            }
+        };
         let mut added_to_group = false;
         if req.add_to_group {
             if let Some(gid) = &ctx.group_id {

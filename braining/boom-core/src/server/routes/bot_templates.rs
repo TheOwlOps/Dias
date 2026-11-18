@@ -649,7 +649,10 @@ fn opt_trimmed(
 /// `skill_names`, plus the
 /// caller-supplied `author` / `category` / `key` / `created_at`.
 /// Stripped by construction (never copied): `channel_bindings`,
-/// `provider_id`, `model`, `avatar_emoji` — and this
+/// `provider_id`, `model`, `avatar_emoji`, `super_agent` (a
+/// published bot never carries the publisher machine's Super
+/// profile — a bot installed from a template gets Super applied
+/// fresh on the installing machine) — and this
 /// function never reads memory facts, chat history or token files.
 pub fn snapshot_template(
     bot: &Bot,
@@ -808,6 +811,18 @@ pub async fn use_bot_template(
             template_key: Some(key.clone()),
         })
         .map_err(template_storage_error)?;
+    // Born Super, like every creation path: apply the package
+    // best-effort — a failure is logged, never fails the creation.
+    let bot = match crate::server::super_agent::set_super_agent(&state, &bot.id, true) {
+        Ok((bot, _view)) => bot,
+        Err(e) => {
+            eprintln!(
+                "[boom-core] super-agent apply for new bot '{}' failed: {e:?}",
+                bot.id
+            );
+            bot
+        }
+    };
     let install_count = super::bot_template_store::bump_install(&key);
     Ok((
         StatusCode::CREATED,
@@ -1685,6 +1700,7 @@ mod publish_use_tests {
             sender_allowlist: vec![],
             template_key: None,
             initiative_enabled: None,
+            super_agent: None,
             created_at: "t".to_string(),
             updated_at: "t".to_string(),
             is_active: true,

@@ -338,7 +338,10 @@ impl Storage for MemoryStorage {
             model: input.model,
             sender_allowlist: Vec::new(),
             template_key: input.template_key,
-            initiative_enabled: None,
+            // A new bot is born Super (see `server::super_agent`) —
+            // same rule as SqliteStorage.
+            initiative_enabled: Some(true),
+            super_agent: Some(true),
             created_at: now.clone(),
             updated_at: now,
             is_active: true,
@@ -452,6 +455,22 @@ impl Storage for MemoryStorage {
                         bot.initiative_enabled = Some(value.as_bool().ok_or_else(|| {
                             StorageError::Invalid(
                                 "initiative_enabled must be a boolean".to_string(),
+                            )
+                        })?);
+                    }
+                    touched = true;
+                }
+                "super_agent" => {
+                    // Super Agent profile flag: JSON null clears
+                    // back to "legacy / undecided" (the boot
+                    // migration will upgrade it); same rule as
+                    // `initiative_enabled`.
+                    if value.is_null() {
+                        bot.super_agent = None;
+                    } else {
+                        bot.super_agent = Some(value.as_bool().ok_or_else(|| {
+                            StorageError::Invalid(
+                                "super_agent must be a boolean".to_string(),
                             )
                         })?);
                     }
