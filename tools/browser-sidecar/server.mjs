@@ -6671,6 +6671,78 @@ function handleLine(line) {
   enqueueQueuedRequest(req, enqueuedAt, enqueuedAtMs);
 }
 
+// ---------------------------------------------------------------------------
+// Q4 follow-up (A-GAP-5): disciplined retry for timeouts. The Q4
+// watchdogs made a hung action FAIL FAST, but the model still had
+// to spend a whole extra step re-issuing a read that a transient
+// renderer stall had eaten. This wrapper retries the handler
+// execution itself, inside the queued path, under strict rules:
+//
+//   * AT MOST ONE retry (RETRY_TIMEOUT_MAX), and only when the
+//     failure is a timeout: dataCode ACTION_TIMEOUT / OP_TIMEOUT /
+//     CALL_TIMEOUT. Any other error is final on the first attempt.
+//   * WHITELIST ONLY: `snapshot` and `status` — pure reads that
+//     change no page or pool state, so re-running them cannot
+//     duplicate an effect. State-changing actions (click, type,
+//     input, dialog, upload, fill_login, open, scroll, close,
+//     purge, ...) are NEVER retried: after a timeout their state
+//     is UNKNOWABLE — the action may already have landed before
+//     the renderer wedged — and a blind repeat could double the
+//     effect (a second click, a second submit). `open` is excluded
+//     for a second reason too: its 75s navigation budget leaves no
+//     room for 75s x 2 inside core's 90s RPC deadline.
+//   * LADDER BOUNDARY (hard): a system retry is ONE logical call.
+//     The repeat ladder must see only the final outcome, once. The
+//     wrapper does no ladder accounting itself, and the whitelist
+//     is exactly the set of handlers that perform no repeat-streak
+//     counting (status: none at all; snapshot: only clearing an
+//     error streak, and only on success) — so an internal attempt
+//     can neither increment nor escalate a streak, and the final
+//     attempt's outcome is accounted exactly once, by the handler,
+//     as if no retry had happened.
+//   * TRACEABILITY: every attempt runs under the SAME correlation
+//     id (the queued caller's id is part of the deadline label and
+//     of the result/error echo, unchanged). A success after a
+//     timed-out attempt carries `retry_note` naming the first
+//     attempt's timeout code; if the retry also times out, that
+//     final error propagates exactly as an unretried one would.
+//
+// The FAST LANE is deliberately NOT covered: fast-lane status is
+// the user's wait path and its only deadline is the full
+// CALL_TIMEOUT — a retry there would double a 75s wait past core's
+// own RPC budget. Retry applies to the queued path, where
+// snapshot's own 30s watchdog bounds each attempt well below
+// CALL_TIMEOUT.
+// ---------------------------------------------------------------------------
+const RETRY_TIMEOUT_MAX = envInt("BOOM_BROWSER_RETRY_TIMEOUT_MAX", 1);
+const RETRYABLE_TIMEOUT_METHODS = new Set(["snapshot", "status"]);
+const RETRYABLE_TIMEOUT_CODES = new Set(["ACTION_TIMEOUT", "OP_TIMEOUT", "CALL_TIMEOUT"]);
+function isRetryableTimeout(e) {
+  return e instanceof RpcError && RETRYABLE_TIMEOUT_CODES.has(e.dataCode);
+}
+async function executeHandlerWithTimeoutRetry(method, handler, params, correlationId) {
+  const label = `method "${method}"${correlationId ? ` (correlation_id=${correlationId})` : ""}`;
+  let firstTimeout = null;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const result = await withDeadline(handler(params), CALL_TIMEOUT_MS, label, "CALL_TIMEOUT");
+      if (firstTimeout && result && typeof result === "object" && !Array.isArray(result)) {
+        return {
+          ...result,
+          retry_note: `first attempt timed out (${firstTimeout.dataCode}); retried ${attempt === 1 ? "once" : `${attempt} times`} and succeeded`,
+        };
+      }
+      return result;
+    } catch (e) {
+      if (attempt < RETRY_TIMEOUT_MAX && RETRYABLE_TIMEOUT_METHODS.has(method) && isRetryableTimeout(e)) {
+        if (!firstTimeout) firstTimeout = e;
+        continue;
+      }
+      throw e;
+    }
+  }
+}
+
 function enqueueQueuedRequest(req, enqueuedAt, enqueuedAtMs) {
   const id = req.id;
   const method = req.method;
@@ -6730,11 +6802,17 @@ function enqueueQueuedRequest(req, enqueuedAt, enqueuedAtMs) {
       return;
     }
     try {
-      const result = await withDeadline(
-        handler(req.params || {}),
-        CALL_TIMEOUT_MS,
-        `method "${method}"${correlationId ? ` (correlation_id=${correlationId})` : ""}`,
-        "CALL_TIMEOUT"
+      // Q4 follow-up (A-GAP-5): handler execution goes through
+      // the timeout-retry wrapper (see its block comment): pure
+      // reads (snapshot/status) get at most one retry on a timeout
+      // under this same correlation id; every other method runs
+      // exactly once, bounded by the same per-attempt CALL_TIMEOUT
+      // this call site used to apply directly.
+      const result = await executeHandlerWithTimeoutRetry(
+        method,
+        handler,
+        req.params || {},
+        correlationId
       );
       // Q4 (C-G5): echo the correlation id on object results so
       // the digest can join an OK action to its trace. Non-object
