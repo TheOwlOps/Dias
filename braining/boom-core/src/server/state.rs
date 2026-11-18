@@ -355,6 +355,9 @@ pub struct Bot {
     /// `channel_bindings`.
     #[serde(default)]
     pub ssh_host_ids: Vec<String>,
+    /// External agent ids this bot may delegate to (agent book lives in crate boom_agents). Empty = no external-agent access.
+    #[serde(default)]
+    pub external_agent_ids: Vec<String>,
     /// Skill names assigned to this bot. The bot's own skills get their
     /// full guides injected into its system prompt (progressive
     /// disclosure); other installed skills stay catalog-only.

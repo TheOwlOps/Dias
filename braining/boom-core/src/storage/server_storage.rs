@@ -70,6 +70,8 @@ struct BotMeta {
     #[serde(default)]
     ssh_host_ids: Vec<String>,
     #[serde(default)]
+    external_agent_ids: Vec<String>,
+    #[serde(default)]
     skill_names: Vec<String>,
     /// Provider this bot calls (None = use global active provider).
     #[serde(default)]
@@ -192,6 +194,7 @@ impl SqliteStorage {
             denied_tools: meta.denied_tools,
             channel_bindings: meta.channel_bindings,
             ssh_host_ids: meta.ssh_host_ids,
+            external_agent_ids: meta.external_agent_ids,
             skill_names: meta.skill_names,
             provider_id: meta.provider_id,
             model: meta.model,
@@ -456,6 +459,7 @@ impl ApiStorage for SqliteStorage {
             denied_tools: input.denied_tools.unwrap_or_default(),
             channel_bindings: input.channel_bindings.unwrap_or_default(),
             ssh_host_ids: Vec::new(),
+            external_agent_ids: Vec::new(),
             skill_names: input.skill_names,
             provider_id: input.provider_id,
             model: input.model,
@@ -587,13 +591,14 @@ impl ApiStorage for SqliteStorage {
                         touched = true;
                     }
                     "allowed_tools" | "denied_tools" | "channel_bindings" | "skill_names"
-                    | "ssh_host_ids" => {
+                    | "ssh_host_ids" | "external_agent_ids" => {
                         let list = normalize_str_list(value, key).map_err(ApiError::Invalid)?;
                         match key.as_str() {
                             "allowed_tools" => meta.allowed_tools = list,
                             "denied_tools" => meta.denied_tools = list,
                             "skill_names" => meta.skill_names = list,
                             "ssh_host_ids" => meta.ssh_host_ids = list,
+                            "external_agent_ids" => meta.external_agent_ids = list,
                             _ => meta.channel_bindings = list,
                         }
                         touched = true;

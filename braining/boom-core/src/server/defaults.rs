@@ -332,6 +332,7 @@ impl Storage for MemoryStorage {
             denied_tools: input.denied_tools.unwrap_or_default(),
             channel_bindings: input.channel_bindings.unwrap_or_default(),
             ssh_host_ids: Vec::new(),
+            external_agent_ids: Vec::new(),
             skill_names: input.skill_names,
             provider_id: input.provider_id,
             model: input.model,
@@ -420,7 +421,7 @@ impl Storage for MemoryStorage {
                     touched = true;
                 }
                 "allowed_tools" | "denied_tools" | "channel_bindings" | "skill_names"
-                | "ssh_host_ids" => {
+                | "ssh_host_ids" | "external_agent_ids" => {
                     let list = normalize_str_list(value, key)
                         .map_err(StorageError::Invalid)?;
                     match key.as_str() {
@@ -428,6 +429,7 @@ impl Storage for MemoryStorage {
                         "denied_tools" => bot.denied_tools = list,
                         "skill_names" => bot.skill_names = list,
                         "ssh_host_ids" => bot.ssh_host_ids = list,
+                        "external_agent_ids" => bot.external_agent_ids = list,
                         _ => bot.channel_bindings = list,
                     }
                     touched = true;
@@ -2033,7 +2035,7 @@ mod tests {
         let by_name: HashMap<_, _> = tools.iter().map(|t| (t.name.as_str(), t)).collect();
         // with_defaults attaches an MCP manager, so the dynamic
         // introspection tool must be listed (it is not a builtin —
-        // the registry census stays at 151 without a manager).
+        // the registry census stays at 152 without a manager).
         assert!(
             by_name.contains_key("list_mcp_servers"),
             "list_mcp_servers must be served under with_defaults"

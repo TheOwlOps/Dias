@@ -1071,6 +1071,11 @@ const SHELL_TOOLS: &[&str] = &[
     "ssh_exec",
     "ssh_upload",
     "ssh_download",
+    // External-agent delegation runs commands on the owner's machine
+    // through the agent's own CLI: same class as Shell — shield scan
+    // + audit like shell; under the payments-only policy this class
+    // auto-runs with an audit record.
+    "agent_run",
 ];
 
 const SKILL_INSTALL_TOOLS: &[&str] = &[

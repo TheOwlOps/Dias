@@ -1726,6 +1726,7 @@ pub struct ExportReport {
     pub channel_bindings_stripped: usize,
     pub provider_model_stripped: bool,
     pub ssh_hosts_stripped: usize,
+    pub external_agents_stripped: usize,
     /// Webhook routines cannot travel (§5.6); they are left
     /// behind and named here.
     pub webhook_routines_skipped: Vec<String>,
@@ -1845,6 +1846,7 @@ pub fn export_bot_package(
         channel_bindings_stripped: 0,
         provider_model_stripped: false,
         ssh_hosts_stripped: 0,
+        external_agents_stripped: 0,
         webhook_routines_skipped: vec![],
         email_routines_skipped: vec![],
         web_change_routines_skipped: vec![],
@@ -1858,6 +1860,7 @@ pub fn export_bot_package(
         report.channel_bindings_stripped = bot.channel_bindings.len();
         report.provider_model_stripped = bot.provider_id.is_some() || bot.model.is_some();
         report.ssh_hosts_stripped = bot.ssh_host_ids.len();
+        report.external_agents_stripped = bot.external_agent_ids.len();
         for binding in &bot.channel_bindings {
             let channel = binding.split(':').next().unwrap_or("").trim().to_string();
             if !channel.is_empty() && !requires.contains(&channel) {
@@ -2959,7 +2962,7 @@ mod tests {
         // format: deny_unknown_fields must refuse the whole file.
         let raw = serde_json::to_string(&scout_package()).unwrap();
         let mut v: Value = serde_json::from_str(&raw).unwrap();
-        for forbidden in ["channel_bindings", "provider_id", "model", "ssh_host_ids"] {
+        for forbidden in ["channel_bindings", "provider_id", "model", "ssh_host_ids", "external_agent_ids"] {
             let mut bad = v.clone();
             bad[forbidden] = json!([]);
             let err = parse_bot_package(&serde_json::to_string(&bad).unwrap())

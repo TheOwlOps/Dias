@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 boom-mcp = { path = "../../plugins/boom-mcp" }
+boom-agents = { path = "../boom-agents" }
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 # Serialization

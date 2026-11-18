@@ -1678,6 +1678,7 @@ mod publish_use_tests {
             denied_tools: vec!["shell_run".to_string()],
             channel_bindings: vec!["chan-1".to_string()],
             ssh_host_ids: vec![],
+            external_agent_ids: vec![],
             skill_names: vec![],
             provider_id: Some("p".to_string()),
             model: Some("m".to_string()),

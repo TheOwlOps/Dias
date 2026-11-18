@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 pub mod adaptive;
+pub mod agent_run;
 pub mod archive;
 pub mod browser;
 pub mod challenge_help;
@@ -287,6 +288,8 @@ impl ToolRegistry {
         reg.register("subagent", SubagentResult);
         reg.register("subagent", SubagentList);
         reg.register("subagent", SubagentCancel);
+        // External-agent delegation: run one task on an owner-enabled CLI agent (crate boom_agents).
+        reg.register("subagent", agent_run::AgentRun);
         // Skills: install/list/view/approve/reject + open registry
         // (search/publish/rate). Staged skills always need user approval.
         reg.register("skills", skills::ListSkills);
@@ -714,7 +717,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 151); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18)
+        assert_eq!(reg.tool_names().len(), 152); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration)
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -806,14 +809,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 151); // +2 learning-loop tools, +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18)
+        assert_eq!(defs.len(), 152); // +2 learning-loop tools, +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration)
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 151); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18)
+        assert_eq!(reg.tool_names().len(), 152); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration)
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");

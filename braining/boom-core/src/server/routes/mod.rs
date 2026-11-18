@@ -37,3 +37,4 @@ pub mod tools;
 pub mod tickets;
 pub mod tasks;
 pub mod ssh;
+pub mod agents;

@@ -39,6 +39,8 @@ fn truncate(s: &str, max: usize) -> String {
 pub fn task_from_subagent(job: &SubagentJob) -> Value {
     let kind = if job.task_digest.starts_with("MCP task") {
         "mcp_task"
+    } else if job.task_digest.starts_with("External agent") {
+        "external_agent"
     } else {
         "subagent"
     };

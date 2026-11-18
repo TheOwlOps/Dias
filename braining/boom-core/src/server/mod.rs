@@ -950,6 +950,12 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route("/api/ssh/hosts/{id}/test", post(ssh::test_host_route))
         .route("/api/ssh/hosts/{id}/trust-key", post(ssh::trust_key_route))
         .route("/api/ssh/import-config", post(ssh::import_config_route))
+        // external agent book (crate boom_agents)
+        .route("/api/agents", get(agents::list_agents))
+        .route("/api/agents", post(agents::create_agent_route))
+        .route("/api/agents/presets", get(agents::list_presets))
+        .route("/api/agents/{id}", put(agents::update_agent_route))
+        .route("/api/agents/{id}", delete(agents::delete_agent_route))
         .fallback(not_found)
         // The default 2 MiB body limit is disabled: JsonBody enforces the
         // Python-compatible 1 MiB cap with the exact {"error"} shape.
