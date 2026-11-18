@@ -45,6 +45,22 @@
 //       and queue-timeout errors carry it in data + message
 //       (asserted in T6), and status recycles names the wedged
 //       call's id + bot (asserted after T6).
+//   T14. Scroll (Q4 follow-up, A-GAP-11): a long page scrolls for
+//       real — the default step moves one viewport, an explicit
+//       amount moves further and lazy below-fold content loads,
+//       bottom/top land at the extremes, up moves back by the
+//       requested amount; the result carries scroll metrics.
+//   T15. The scroll no-change ladder: at the bottom, a scroll that
+//       cannot move reports nothing_changed, a 2nd escalates, a
+//       3rd is refused REPEATED_NO_CHANGE — an interleaved snapshot
+//       does NOT clear the streak.
+//   T16. Timeout retry (Q4 follow-up, A-GAP-5): a snapshot whose
+//       renderer freezes for a bounded time (longer than one
+//       attempt's deadline, shorter than two) succeeds on the
+//       retry with retry_note and the SAME correlation id; a
+//       permanently frozen snapshot fails with the timeout after
+//       exactly 2 attempts (~2x the deadline); a frozen CLICK is
+//       never retried (single dispatch, ~1x the deadline).
 // Run with `npm test` in tools/browser-sidecar. Needs a Chromium in
 // the Playwright cache (or BOOM_CHROMIUM_PATH). If none can launch,
 // the test SKIPS loudly instead of passing vacuously.
@@ -74,7 +90,67 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // test); /marker counts hits so the test can prove a dropped call
 // never ran.
 let markerHits = 0;
+let clickHits = 0;
 const pageServer = http.createServer((req, res) => {
+  if (req.url.startsWith("/click-hit")) {
+    clickHits += 1;
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+  if (req.url === "/long") {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(`<!doctype html><title>long page</title><body>
+<p>TOP-MARKER</p>
+<div style="height:4200px"></div>
+<div id="lazy"><p>placeholder</p></div>
+<div style="height:200px"></div>
+<script>
+const io = new IntersectionObserver((es) => {
+  for (const e of es) {
+    if (e.isIntersecting) {
+      document.getElementById("lazy").innerHTML =
+        "<p>BELOW-FOLD-MARKER lazy content</p><button id='belowbtn'>Below fold action</button>";
+      io.disconnect();
+    }
+  }
+});
+io.observe(document.getElementById("lazy"));
+</script>
+</body>`);
+    return;
+  }
+  if (req.url === "/freeze-once") {
+    // Arms a ONE-SHOT bounded renderer freeze: clicking the button
+    // sets __freezeAt 4s ahead; the body.innerText getter (which
+    // the snapshot collector reads) busy-loops 2200ms the first
+    // time it is read after that moment, then disarms. The click's
+    // own trailing snapshot reads innerText BEFORE __freezeAt, so
+    // only the snapshot under test (sent after a sleep) freezes.
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(`<!doctype html><title>freeze once</title><body>
+<button id="arm" onclick="window.__freezeAt=Date.now()+4000; window.__freezeDur=2200; window.__freezeArmed=true">Arm freeze once</button>
+<p>freeze-once fixture body text</p>
+<script>
+(function () {
+  const desc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "innerText");
+  Object.defineProperty(document.body, "innerText", {
+    configurable: true,
+    get() {
+      if (window.__freezeArmed && Date.now() >= window.__freezeAt) {
+        window.__freezeArmed = false;
+        const end = Date.now() + (window.__freezeDur || 2000);
+        while (Date.now() < end) {}
+      }
+      return desc.get.call(this);
+    },
+    set(v) { desc.set.call(this, v); },
+  });
+})();
+</script>
+</body>`);
+    return;
+  }
   if (req.url === "/slow") {
     setTimeout(() => {
       res.writeHead(200, { "content-type": "text/html" });
@@ -92,6 +168,7 @@ const pageServer = http.createServer((req, res) => {
   res.end(`<!doctype html><title>watchdog fixture</title><body>
 <button id="noop">Do nothing</button>
 <button id="freeze" onclick="while(true){}">Freeze page</button>
+<button id="freezecount" onclick="try{const x=new XMLHttpRequest();x.open('GET','/click-hit',false);x.send();}catch(e){} while(true){}">Freeze counted</button>
 <button id="alertbtn" onclick="alert('hello dialog')">Show dialog</button>
 <label for="field">Name</label><input id="field" type="text" name="username" aria-label="Name">
 <label for="field2">City</label><input id="field2" type="text" name="city" aria-label="City">
@@ -610,6 +687,205 @@ try {
     ok("checkbox click reports change.state_changed (not an empty {})");
   }
   await s4.stop();
+
+  // --- Instance 5: scroll (Q4 follow-up, A-GAP-11) -----------------
+  const s5 = startSidecar({});
+  const warm5 = await s5.rpc("status", {});
+  if (warm5.error) fail(`warmup status (sidecar 5) should succeed, got: ${JSON.stringify(warm5.error)}`);
+
+  // T14: real scrolling on a long page with lazy below-fold content.
+  {
+    const botId = "wd5a";
+    const openRes = await s5.rpc("open", { bot_id: botId, url: `${base}/long` });
+    if (openRes.error) fail(`open /long should succeed, got: ${JSON.stringify(openRes.error)}`);
+    if (/BELOW-FOLD-MARKER/.test(openRes.result.text || "")) {
+      fail("lazy below-fold content must NOT be loaded before any scrolling");
+    }
+    // Default amount: one viewport.
+    const sc1 = await s5.rpc("scroll", { bot_id: botId, direction: "down" });
+    if (sc1.error) fail(`scroll down (default) should succeed, got: ${JSON.stringify(sc1.error)}`);
+    if (!sc1.result.scroll || sc1.result.scroll.before_y !== 0 || sc1.result.scroll.after_y < 800) {
+      fail(`default scroll should move ~one viewport from 0, got: ${JSON.stringify(sc1.result.scroll)}`);
+    }
+    if (sc1.result.change?.nothing_changed) {
+      fail(`a scroll that moved must not report nothing_changed, got: ${JSON.stringify(sc1.result.change)}`);
+    }
+    if (/BELOW-FOLD-MARKER/.test(sc1.result.text || "")) {
+      fail("lazy content 4200px down must still be unloaded after one viewport of scrolling");
+    }
+    ok(`scroll down (default) moved the viewport: ${JSON.stringify(sc1.result.scroll)}`);
+    // Explicit amount: far enough to reach the lazy block, which
+    // must now actually load (IntersectionObserver fired).
+    const sc2 = await s5.rpc("scroll", { bot_id: botId, direction: "down", amount: 4000 });
+    if (sc2.error) fail(`scroll down (amount) should succeed, got: ${JSON.stringify(sc2.error)}`);
+    if (!(sc2.result.scroll.after_y > sc2.result.scroll.before_y)) {
+      fail(`amount scroll should move further down, got: ${JSON.stringify(sc2.result.scroll)}`);
+    }
+    if (!/BELOW-FOLD-MARKER/.test(sc2.result.text || "")) {
+      fail(`snapshot after scrolling to the lazy block should contain BELOW-FOLD-MARKER, got text: ${String(sc2.result.text || "").slice(0, 200)}`);
+    }
+    if (!findRef(sc2.result, "Below fold action")) {
+      fail("below-fold button should appear in the post-scroll snapshot elements");
+    }
+    ok("scroll down (amount=4000) loaded the lazy below-fold content into the snapshot");
+    // Bottom: lands at the maximal scroll position.
+    const sc3 = await s5.rpc("scroll", { bot_id: botId, direction: "bottom" });
+    if (sc3.error) fail(`scroll bottom should succeed, got: ${JSON.stringify(sc3.error)}`);
+    const m3 = sc3.result.scroll;
+    if (!(m3.after_y + m3.viewport_h >= m3.page_h - 2)) {
+      fail(`scroll bottom should land at the page end, got: ${JSON.stringify(m3)}`);
+    }
+    ok(`scroll bottom landed at the end: ${JSON.stringify(m3)}`);
+    // Up by an explicit amount, then top back to 0.
+    const sc4 = await s5.rpc("scroll", { bot_id: botId, direction: "up", amount: 500 });
+    if (sc4.error) fail(`scroll up should succeed, got: ${JSON.stringify(sc4.error)}`);
+    if (Math.abs(sc4.result.scroll.before_y - sc4.result.scroll.after_y - 500) > 1) {
+      fail(`scroll up 500 should move up exactly 500px, got: ${JSON.stringify(sc4.result.scroll)}`);
+    }
+    const sc5 = await s5.rpc("scroll", { bot_id: botId, direction: "top" });
+    if (sc5.error) fail(`scroll top should succeed, got: ${JSON.stringify(sc5.error)}`);
+    if (sc5.result.scroll.after_y !== 0) {
+      fail(`scroll top should land at y=0, got: ${JSON.stringify(sc5.result.scroll)}`);
+    }
+    ok("scroll up (amount=500) and scroll top behave");
+  }
+
+  // T15: the scroll no-change ladder at the bottom of the page.
+  {
+    const botId = "wd5b";
+    const openRes = await s5.rpc("open", { bot_id: botId, url: `${base}/long` });
+    if (openRes.error) fail(`open /long (T15) should succeed, got: ${JSON.stringify(openRes.error)}`);
+    // Stabilize at the true bottom first: reaching the lazy block
+    // loads it and GROWS the page (~21px), so the first scroll to
+    // the end can be followed by one more small move. Keep
+    // scrolling DOWN (the ladder key includes direction, so the
+    // stabilization must use the same direction as the counted
+    // scrolls) until a scroll reports no movement — every moved
+    // scroll resets the streak, so that final no-move scroll is
+    // count 1 of the ladder whatever happened before it.
+    let n1 = null;
+    for (let i = 0; i < 5 && !n1; i++) {
+      const r = await s5.rpc("scroll", { bot_id: botId, direction: "down", amount: 5000 });
+      if (r.error) fail(`scroll down to bottom (T15) should succeed, got: ${JSON.stringify(r.error)}`);
+      if (r.result.change?.nothing_changed === true && r.result.scroll.after_y === r.result.scroll.before_y) n1 = r;
+    }
+    if (!n1) fail("page never stabilized at the bottom after 5 down scrolls (T15)");
+    // An interleaved snapshot must NOT clear the no-change streak.
+    const snapMid = await s5.rpc("snapshot", { bot_id: botId });
+    if (snapMid.error) fail(`interleaved snapshot (T15) should succeed, got: ${JSON.stringify(snapMid.error)}`);
+    const n2 = await s5.rpc("scroll", { bot_id: botId, direction: "down" });
+    if (n2.error) fail(`2nd no-move scroll should succeed, got: ${JSON.stringify(n2.error)}`);
+    if (!/2 times in a row/.test(n2.result.change?.note || "")) {
+      fail(`2nd no-move scroll should escalate the note, got: ${JSON.stringify(n2.result.change)}`);
+    }
+    const n3 = await s5.rpc("scroll", { bot_id: botId, direction: "down" });
+    if (!n3.error || n3.error.data?.code !== "REPEATED_NO_CHANGE") {
+      fail(`3rd no-move scroll should be refused with REPEATED_NO_CHANGE, got: ${JSON.stringify(n3).slice(0, 300)}`);
+    }
+    ok("scroll no-change ladder: nothing_changed, escalated note, REPEATED_NO_CHANGE (snapshot interleave did not clear it)");
+  }
+  await s5.stop();
+
+  // --- Instance 6: timeout retry succeeds (A-GAP-5) ----------------
+  // Snapshot deadline 1500ms; the fixture freezes the renderer for
+  // 2200ms exactly once, starting 4s after the arm click. Attempt 1
+  // times out at 1500ms; the retry's collect runs once the freeze
+  // ends (~2200ms) and succeeds inside its own 1500ms budget.
+  // RPC ids are deterministic here: status=1, open=2, click=3,
+  // snapshot=4 — the retried result must keep correlation browser-rpc-4.
+  const s6 = startSidecar({ BOOM_BROWSER_SNAPSHOT_TIMEOUT_MS: "1500" });
+  const warm6 = await s6.rpc("status", {});
+  if (warm6.error) fail(`warmup status (sidecar 6) should succeed, got: ${JSON.stringify(warm6.error)}`);
+  const open6 = await s6.rpc("open", { bot_id: "wd6", url: `${base}/freeze-once` });
+  if (open6.error) fail(`open /freeze-once should succeed, got: ${JSON.stringify(open6.error)}`);
+  const armRef = findRef(open6.result, "Arm freeze once");
+  if (!armRef) fail(`arm button ref not found: ${JSON.stringify(open6.result).slice(0, 300)}`);
+  const armRes = await s6.rpc("click", { bot_id: "wd6", ref: armRef });
+  if (armRes.error) fail(`arm click should succeed (its snapshot precedes the freeze), got: ${JSON.stringify(armRes.error)}`);
+  // Wait until the armed freeze window has begun (freeze starts
+  // 4s after the arm click; the click returned ~1s after arming).
+  await sleep(3600);
+  const retryStarted = Date.now();
+  const retryRes = await s6.rpc("snapshot", { bot_id: "wd6" });
+  const retryElapsed = Date.now() - retryStarted;
+  if (retryRes.error) fail(`snapshot over a bounded freeze should succeed via retry, got: ${JSON.stringify(retryRes.error)}`);
+  if (!retryRes.result.retry_note || !/first attempt timed out \(ACTION_TIMEOUT\); retried once and succeeded/.test(retryRes.result.retry_note)) {
+    fail(`retried snapshot should carry retry_note naming ACTION_TIMEOUT, got: ${JSON.stringify(retryRes.result).slice(0, 300)}`);
+  }
+  if (retryRes.result.correlation_id !== "browser-rpc-4") {
+    fail(`retried snapshot must keep the original correlation id browser-rpc-4, got: ${retryRes.result.correlation_id}`);
+  }
+  if (!/freeze-once fixture body text/.test(retryRes.result.text || "")) {
+    fail(`retried snapshot should carry the page text, got: ${String(retryRes.result.text || "").slice(0, 200)}`);
+  }
+  if (retryElapsed < 1400 || retryElapsed > 9000) {
+    fail(`retried snapshot should take ~2.2s (one 1.5s timeout + a successful retry), took ${retryElapsed}ms`);
+  }
+  ok(`snapshot retried once after ACTION_TIMEOUT and succeeded with retry_note in ${retryElapsed}ms (correlation kept)`);
+  await s6.stop();
+
+  // --- Instance 7: retry exhausts; click is never retried ----------
+  // RPC ids deterministic: status=1, open=2, snapshot=3, click=4
+  // (bot wd7a), open=5, snapshot=6, click=7, snapshot=8 (bot wd7b).
+  const s7 = startSidecar({
+    BOOM_BROWSER_SNAPSHOT_TIMEOUT_MS: "1500",
+    BOOM_BROWSER_ACTION_TIMEOUT_MS: "1500",
+    BOOM_BROWSER_RESOLVE_TIMEOUT_MS: "1500",
+  });
+  const warm7 = await s7.rpc("status", {});
+  if (warm7.error) fail(`warmup status (sidecar 7) should succeed, got: ${JSON.stringify(warm7.error)}`);
+
+  // Click on a permanently freezing button: NOT whitelisted, so
+  // exactly one dispatch (~1x the 1500ms action watchdog) and the
+  // in-page hit marker fires exactly once.
+  const open7a = await s7.rpc("open", { bot_id: "wd7a", url: `${base}/` });
+  if (open7a.error) fail(`open fixture (wd7a) should succeed, got: ${JSON.stringify(open7a.error)}`);
+  const snap7a = await s7.rpc("snapshot", { bot_id: "wd7a" });
+  if (snap7a.error) fail(`snapshot (wd7a) should succeed, got: ${JSON.stringify(snap7a.error)}`);
+  const countedRef = findRef(snap7a.result, "Freeze counted");
+  if (!countedRef) fail("Freeze counted ref not found (instance 7)");
+  const clickStarted = Date.now();
+  const clickRes = await s7.rpc("click", { bot_id: "wd7a", ref: countedRef });
+  const clickElapsed = Date.now() - clickStarted;
+  if (!clickRes.error || clickRes.error.data?.code !== "ACTION_TIMEOUT") {
+    fail(`frozen click should fail with ACTION_TIMEOUT, got: ${JSON.stringify(clickRes).slice(0, 300)}`);
+  }
+  if (clickElapsed < 1000 || clickElapsed > 2600) {
+    fail(`frozen click must run exactly ONE attempt (~1500ms; a retry would take ~3000ms+), took ${clickElapsed}ms`);
+  }
+  const hitDeadline = Date.now() + 2500;
+  while (clickHits < 1 && Date.now() < hitDeadline) await sleep(100);
+  if (clickHits !== 1) {
+    fail(`frozen click must dispatch exactly once (click-hit marker should be 1, got ${clickHits})`);
+  }
+  ok(`frozen click was NOT retried: one dispatch, ACTION_TIMEOUT in ${clickElapsed}ms, marker hits 1`);
+
+  // Snapshot on a permanently frozen page: retried exactly once,
+  // then the final timeout propagates (~2x the 1500ms deadline).
+  const open7b = await s7.rpc("open", { bot_id: "wd7b", url: `${base}/` });
+  if (open7b.error) fail(`open fixture (wd7b) should succeed, got: ${JSON.stringify(open7b.error)}`);
+  const snap7b = await s7.rpc("snapshot", { bot_id: "wd7b" });
+  if (snap7b.error) fail(`snapshot (wd7b) should succeed, got: ${JSON.stringify(snap7b.error)}`);
+  const freezeRef7 = findRef(snap7b.result, "Freeze page");
+  if (!freezeRef7) fail("Freeze page ref not found (instance 7)");
+  const freezeClick7 = await s7.rpc("click", { bot_id: "wd7b", ref: freezeRef7 });
+  if (freezeClick7.error) {
+    console.log(`note - freeze click (wd7b) errored (acceptable): ${JSON.stringify(freezeClick7.error).slice(0, 160)}`);
+  }
+  const permStarted = Date.now();
+  const permRes = await s7.rpc("snapshot", { bot_id: "wd7b" });
+  const permElapsed = Date.now() - permStarted;
+  if (!permRes.error || permRes.error.data?.code !== "ACTION_TIMEOUT") {
+    fail(`permanently frozen snapshot should fail with ACTION_TIMEOUT after retries, got: ${JSON.stringify(permRes).slice(0, 300)}`);
+  }
+  if (permRes.error.data?.correlation_id !== "browser-rpc-8") {
+    fail(`final timeout error should carry the original correlation_id browser-rpc-8, got: ${JSON.stringify(permRes.error.data)}`);
+  }
+  if (permElapsed < 2600 || permElapsed > 4200) {
+    fail(`permanently frozen snapshot should take ~2 attempts (~3000ms; 1 attempt ~1500ms, 3 attempts ~4500ms), took ${permElapsed}ms`);
+  }
+  ok(`permanently frozen snapshot failed with ACTION_TIMEOUT after exactly 2 attempts in ${permElapsed}ms`);
+  await s7.stop();
 
   pageServer.close();
   console.log("\naction-watchdog: all checks passed");
