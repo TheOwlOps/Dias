@@ -89,6 +89,10 @@ const PLUMBING_CORE: &[&str] = &[
     // Bot-to-bot DM: group turns coordinate through it; hiding it
     // behind search would tax every group exchange.
     "dm_bot",
+    // Work-contract submission: a contracted recipient turn must
+    // always be able to submit — the gate at the end of its turn
+    // depends on this call existing.
+    "work_submit",
 ];
 
 /// Always-loaded hot set: Anthropic's guidance is to keep the 3–5

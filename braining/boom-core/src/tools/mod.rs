@@ -23,6 +23,7 @@ pub mod documents;
 pub mod bot_admin;
 pub mod brief;
 pub mod dm;
+pub mod work_submit;
 pub mod primary_note;
 pub mod extract;
 pub mod fs;
@@ -270,6 +271,9 @@ impl ToolRegistry {
         reg.register("shared", shared::SharedRead);
         // Bot-to-bot DM (multi-agent groups)
         reg.register("dm", dm::DmBot);
+        // Work-contract submission: the structured result channel
+        // of a contracted DM assignment (refuses outside one).
+        reg.register("dm", work_submit::WorkSubmit);
         // Primary Bot role map: the designated primary's note writer
         // (executor refuses every non-primary caller server-side).
         reg.register("dm", primary_note::PrimaryNote);
@@ -720,7 +724,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 154); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18)
+        assert_eq!(reg.tool_names().len(), 155); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18), +1 work_submit (work contracts, 2026-11-18)
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -812,14 +816,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 154); // +2 learning-loop tools, +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18)
+        assert_eq!(defs.len(), 155); // +2 learning-loop tools, +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18), +1 work_submit (work contracts, 2026-11-18)
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 154); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18)
+        assert_eq!(reg.tool_names().len(), 155); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18), +1 work_submit (work contracts, 2026-11-18)
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");
