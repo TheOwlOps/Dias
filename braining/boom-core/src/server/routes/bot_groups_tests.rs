@@ -4505,6 +4505,8 @@ fn sample_dm(
         created_at,
         ack_text: None,
         ack_at: None,
+        block_class: None,
+        block_origin: None,
     }
 }
 
@@ -5278,7 +5280,7 @@ async fn cold_dm_daily_caps_stop_a_volley() {
 }
 
 #[tokio::test]
-async fn cold_dm_with_planted_secret_is_refused_and_never_persisted() {
+async fn cold_dm_with_planted_secret_is_refused_and_recorded_metadata_only() {
     use crate::groups::dm::DmOrigin;
     use crate::security::secret_shield::SHIELD_ENV_LOCK;
     use crate::tools::dm::DmBot;
@@ -5317,8 +5319,40 @@ async fn cold_dm_with_planted_secret_is_refused_and_never_persisted() {
     let err = out["error"].as_str().unwrap_or_default().to_string();
     assert!(err.contains("NOT sent"), "refusal reason: {out}");
     assert!(!err.contains(SECRET), "error must not echo the secret");
-    // Nothing persisted, nothing delivered.
-    assert!(state.storage.list_global_dms().is_empty());
+    // Nothing delivered — but the refusal itself is on the ledger
+    // as a metadata-only blocked record: who tried, to whom, when,
+    // and the shield's class label. The blocked text is nowhere on
+    // the record (task/context empty by design).
+    let dms = state.storage.list_global_dms();
+    assert_eq!(dms.len(), 1, "exactly one refusal record: {dms:?}");
+    let rec = &dms[0];
+    assert_eq!(rec.status, crate::groups::dm::DmStatus::Blocked);
+    assert_eq!(rec.from_bot_id, b1);
+    assert_eq!(rec.to_bot_id, _b2);
+    assert_eq!(rec.from_bot_name, "One");
+    assert_eq!(rec.to_bot_name, "Two");
+    assert_eq!(rec.block_class.as_deref(), Some("provider_key"));
+    assert_eq!(rec.block_origin.as_deref(), Some("direct"));
+    assert!(rec.task.is_empty(), "blocked text must not persist: {rec:?}");
+    assert!(rec.context.is_empty(), "blocked context must not persist");
+    assert!(rec.reply.is_none());
+    let rec_json = serde_json::to_string(rec).unwrap();
+    assert!(
+        !rec_json.contains(SECRET),
+        "refusal record leaked the secret: {rec_json}"
+    );
+    // The blocked attempt still spends cold-DM budget (bot + pair).
+    let day_start = crate::server::state::now_epoch() / 86_400 * 86_400;
+    assert_eq!(
+        state.storage.count_cold_dm_initiations(&b1, None, day_start),
+        1
+    );
+    assert_eq!(
+        state
+            .storage
+            .count_cold_dm_initiations(&b1, Some(&_b2), day_start),
+        1
+    );
     // The interception is audited label-only on the dm_send surface.
     let audit = std::fs::read_to_string(home.path().join("approval-decisions.jsonl"))
         .unwrap_or_default();
@@ -5326,6 +5360,170 @@ async fn cold_dm_with_planted_secret_is_refused_and_never_persisted() {
     assert!(audit.contains("\"dm_send\""), "audit: {audit}");
     assert!(!audit.contains(SECRET), "audit leaked: {audit}");
 
+    match prev_home {
+        Some(h) => unsafe { std::env::set_var("BOOM_HOME", h) },
+        None => unsafe { std::env::remove_var("BOOM_HOME") },
+    }
+    crate::security::refresh_shield();
+}
+
+#[tokio::test]
+async fn cold_dm_blocked_attempt_spends_the_pair_budget() {
+    use crate::groups::dm::{DmOrigin, COLD_DM_DAILY_LIMIT_PER_PAIR};
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+    let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+
+    const SECRET: &str = "sk-FAKEpairbudget00000000000000000000000000001";
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("providers.json"),
+        format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+    )
+    .unwrap();
+    let prev_home = std::env::var("BOOM_HOME").ok();
+    unsafe { std::env::set_var("BOOM_HOME", home.path()) };
+    crate::security::refresh_shield();
+    assert_eq!(
+        crate::security::shield().first_hit(SECRET),
+        Some(crate::security::StoreClass::ProviderKey),
+        "fixture shield must track the planted provider key"
+    );
+
+    let (state, b1, b2) = state_two_bots_no_group(Arc::new(EchoHarness));
+    // Seed the pair budget to one below the cap with clean DMs.
+    for _ in 0..COLD_DM_DAILY_LIMIT_PER_PAIR - 1 {
+        state
+            .storage
+            .create_bot_dm(None, &b1, "One", &b2, "Two", "Earlier cold task from today", "", 1, None)
+            .unwrap();
+    }
+    // A shield-blocked attempt: refused, recorded — and it spends
+    // the last pair slot.
+    let out = with_cold_dm_scope(&state, &b1, "One", DmOrigin::Direct, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": format!("Use this API key {SECRET} to call the metrics endpoint and report the totals"),
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(false), "shield refuses: {out}");
+    assert_eq!(
+        state.storage.list_global_dms().len() as i64,
+        COLD_DM_DAILY_LIMIT_PER_PAIR,
+        "seeded (cap-1) + exactly one refusal record"
+    );
+    // The next CLEAN DM now hits the pair cap — the refusal record
+    // counted, so recording it opened no way around the caps. And
+    // the cap refusal itself persists nothing further.
+    let out = with_cold_dm_scope(&state, &b1, "One", DmOrigin::Direct, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "A perfectly clean follow-up task for the pair",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(false), "pair cap refuses: {out}");
+    assert!(
+        out["error"].as_str().unwrap_or_default().contains("per pair"),
+        "pair-cap reason: {out}"
+    );
+    assert_eq!(
+        state.storage.list_global_dms().len() as i64,
+        COLD_DM_DAILY_LIMIT_PER_PAIR
+    );
+
+    match prev_home {
+        Some(h) => unsafe { std::env::set_var("BOOM_HOME", h) },
+        None => unsafe { std::env::remove_var("BOOM_HOME") },
+    }
+    crate::security::refresh_shield();
+}
+
+#[tokio::test]
+async fn cold_dm_blocked_secret_never_reaches_the_store_files() {
+    use crate::groups::dm::DmOrigin;
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+    let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+
+    const SECRET: &str = "sk-FAKEfilescan0000000000000000000000000000002";
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("providers.json"),
+        format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+    )
+    .unwrap();
+    let prev_home = std::env::var("BOOM_HOME").ok();
+    unsafe { std::env::set_var("BOOM_HOME", home.path()) };
+    crate::security::refresh_shield();
+    assert_eq!(
+        crate::security::shield().first_hit(SECRET),
+        Some(crate::security::StoreClass::ProviderKey),
+        "fixture shield must track the planted provider key"
+    );
+
+    // File-backed storage (boom.db + WAL sidecars) in the same home.
+    let db = crate::storage::Storage::open(&home.path().join("boom.db")).unwrap();
+    let mut state = test_state(Arc::new(EchoHarness));
+    state.storage = Arc::new(crate::storage::SqliteStorage::new(db));
+    let b1 = state.storage.create_bot(new_bot("One")).unwrap();
+    let b2 = state.storage.create_bot(new_bot("Two")).unwrap();
+
+    let out = with_cold_dm_scope(&state, &b1.id, "One", DmOrigin::Direct, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": format!("Use this API key {SECRET} to call the metrics endpoint and report the totals"),
+                "context": format!("Background: the key is {SECRET}"),
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(false), "shield refuses the send: {out}");
+    let dms = state.storage.list_global_dms();
+    assert_eq!(dms.len(), 1, "one refusal record: {dms:?}");
+    assert_eq!(dms[0].status, crate::groups::dm::DmStatus::Blocked);
+    assert_eq!(dms[0].to_bot_id, b2.id);
+
+    // The hard negative: scan EVERY file in the home except the
+    // planted providers.json — the secret bytes must appear
+    // nowhere: not in boom.db, not in its WAL/SHM sidecars, not in
+    // the shield's audit log.
+    let needle = SECRET.as_bytes();
+    let mut scanned = 0usize;
+    for entry in std::fs::read_dir(home.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.is_file() || path.file_name().unwrap() == "providers.json" {
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        scanned += 1;
+        assert!(
+            !bytes.windows(needle.len()).any(|w| w == needle),
+            "secret leaked into store file {}",
+            path.display()
+        );
+    }
+    assert!(
+        scanned >= 2,
+        "expected at least the db and the audit log to scan, got {scanned}"
+    );
+    // Sanity: the planted file DOES contain the secret, so the
+    // byte scan above is capable of finding it.
+    let planted = std::fs::read(home.path().join("providers.json")).unwrap();
+    assert!(planted.windows(needle.len()).any(|w| w == needle));
+
+    drop(state);
     match prev_home {
         Some(h) => unsafe { std::env::set_var("BOOM_HOME", h) },
         None => unsafe { std::env::remove_var("BOOM_HOME") },

@@ -1074,6 +1074,30 @@ impl ApiStorage for SqliteStorage {
             .map_err(api_error)
     }
 
+    fn create_blocked_bot_dm(
+        &self,
+        from_bot_id: &str,
+        from_bot_name: &str,
+        to_bot_id: &str,
+        to_bot_name: &str,
+        depth: u8,
+        block_class: &str,
+        block_origin: &str,
+    ) -> Result<crate::groups::dm::BotDM, ApiError> {
+        self.db
+            .bot_groups()
+            .create_blocked_dm(
+                from_bot_id,
+                from_bot_name,
+                to_bot_id,
+                to_bot_name,
+                depth,
+                block_class,
+                block_origin,
+            )
+            .map_err(api_error)
+    }
+
     fn resolve_bot_dm(
         &self,
         dm_id: &str,

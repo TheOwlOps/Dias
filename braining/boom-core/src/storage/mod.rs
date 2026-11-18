@@ -190,8 +190,9 @@ impl Storage {
         // empty GroupMessageMeta. Idempotent; runs on every open.
         migrate_bot_group_message_columns(&conn);
 
-        // Assignment-ack columns on bot_dms: same additive pattern.
-        // Old rows read back with NULL ack columns (never acked).
+        // Later bot_dms columns (assignment ack, refusal record):
+        // same additive pattern. Old rows read back with NULL
+        // columns (never acked, never blocked).
         migrate_bot_dm_columns(&conn);
 
         #[cfg(unix)]
@@ -310,12 +311,19 @@ fn migrate_bot_group_message_columns(conn: &Connection) {
     }
 }
 
-/// Additive migration for the `bot_dms` assignment-ack columns.
+/// Additive migration for the `bot_dms` columns added after the
+/// table shipped: the assignment-ack pair and the refusal-record
+/// pair (`block_class` / `block_origin` on shield-blocked rows).
 /// Same discipline as [`migrate_bot_group_message_columns`]: probe
 /// once, ALTER in each missing column, ignore failures so opening a
 /// database can never be blocked by it.
 fn migrate_bot_dm_columns(conn: &Connection) {
-    const ACK_COLUMNS: [(&str, &str); 2] = [("ack_text", "TEXT"), ("ack_at", "INTEGER")];
+    const ACK_COLUMNS: [(&str, &str); 4] = [
+        ("ack_text", "TEXT"),
+        ("ack_at", "INTEGER"),
+        ("block_class", "TEXT"),
+        ("block_origin", "TEXT"),
+    ];
     let existing: Vec<String> = conn
         .prepare("PRAGMA table_info(bot_dms)")
         .and_then(|mut stmt| {

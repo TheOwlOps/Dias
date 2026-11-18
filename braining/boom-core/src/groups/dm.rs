@@ -42,7 +42,11 @@
 //! the five above — a send-side secret-shield scan, per-bot and
 //! per-pair daily caps, and (for routine-origin initiations) an
 //! admission-audit record — because it wakes a bot with no owner
-//! watching the exchange live.
+//! watching the exchange live. A send the shield blocks leaves a
+//! metadata-only refusal record in this same ledger
+//! ([`DmStatus::Blocked`]): the blocked text itself is never
+//! persisted, but the attempt stays visible to the owner and still
+//! counts against the daily caps.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -87,7 +91,9 @@ pub const COLD_DM_DAILY_LIMIT_PER_BOT: i64 = 20;
 /// even under the per-bot budget.
 pub const COLD_DM_DAILY_LIMIT_PER_PAIR: i64 = 5;
 
-/// Lifecycle of one DM.
+/// Lifecycle of one DM. `Blocked` is not a delivery outcome: it is
+/// the refusal record of a cold DM the send-side secret shield
+/// stopped before anything was delivered (see [`BotDM::block_class`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DmStatus {
@@ -95,6 +101,7 @@ pub enum DmStatus {
     Replied,
     Timeout,
     Failed,
+    Blocked,
 }
 
 impl DmStatus {
@@ -104,6 +111,7 @@ impl DmStatus {
             DmStatus::Replied => "replied",
             DmStatus::Timeout => "timeout",
             DmStatus::Failed => "failed",
+            DmStatus::Blocked => "blocked",
         }
     }
 
@@ -112,6 +120,7 @@ impl DmStatus {
             "replied" => DmStatus::Replied,
             "timeout" => DmStatus::Timeout,
             "failed" => DmStatus::Failed,
+            "blocked" => DmStatus::Blocked,
             _ => DmStatus::Pending,
         }
     }
@@ -151,6 +160,22 @@ pub struct BotDM {
     /// [`Self::ack_text`].
     #[serde(default)]
     pub ack_at: Option<i64>,
+    /// Refusal classification for a `blocked` row: the secret
+    /// shield's store-class label for the secret the send carried
+    /// (e.g. `provider_key` — a category name from
+    /// `StoreClass::label`, never a value and never derived from
+    /// one). `None` on every delivered DM. A blocked row's `task`
+    /// and `context` are EMPTY by design: the blocked text is never
+    /// persisted anywhere, so the refusal record is metadata only —
+    /// who tried to send, to whom, when, and what class of secret
+    /// stopped it.
+    #[serde(default)]
+    pub block_class: Option<String>,
+    /// Refusal context for a `blocked` row: the cold-initiation
+    /// origin that attempted the send (`direct` | `routine`).
+    /// `None` on every delivered DM.
+    #[serde(default)]
+    pub block_origin: Option<String>,
 }
 
 /// Where the turn that may initiate a DM is running. Only consulted
@@ -877,8 +902,10 @@ mod tests {
         assert_eq!(DmStatus::from_str("replied"), DmStatus::Replied);
         assert_eq!(DmStatus::from_str("timeout"), DmStatus::Timeout);
         assert_eq!(DmStatus::from_str("failed"), DmStatus::Failed);
+        assert_eq!(DmStatus::from_str("blocked"), DmStatus::Blocked);
         assert_eq!(DmStatus::from_str("bogus"), DmStatus::Pending);
         assert_eq!(DmStatus::Replied.as_str(), "replied");
+        assert_eq!(DmStatus::Blocked.as_str(), "blocked");
     }
 
     #[test]
@@ -942,10 +969,55 @@ mod tests {
             created_at: 123,
             ack_text: None,
             ack_at: None,
+            block_class: None,
+            block_origin: None,
         };
         let v = serde_json::to_value(&dm).expect("serialize");
         assert_eq!(v["status"], serde_json::json!("pending"));
         assert_eq!(v["depth"], serde_json::json!(1));
+    }
+
+    #[test]
+    fn blocked_dm_serializes_metadata_only() {
+        // A refusal record: status + classification + origin, with
+        // the content fields empty — the blocked text exists nowhere
+        // on the row.
+        let dm = BotDM {
+            id: "dm-blocked".to_string(),
+            group_id: None,
+            from_bot_id: "a".to_string(),
+            from_bot_name: "A".to_string(),
+            to_bot_id: "b".to_string(),
+            to_bot_name: "B".to_string(),
+            task: String::new(),
+            context: String::new(),
+            reply: None,
+            status: DmStatus::Blocked,
+            depth: 1,
+            reply_to_msg_id: None,
+            created_at: 456,
+            ack_text: None,
+            ack_at: None,
+            block_class: Some("provider_key".to_string()),
+            block_origin: Some("direct".to_string()),
+        };
+        let v = serde_json::to_value(&dm).expect("serialize");
+        assert_eq!(v["status"], serde_json::json!("blocked"));
+        assert_eq!(v["block_class"], serde_json::json!("provider_key"));
+        assert_eq!(v["block_origin"], serde_json::json!("direct"));
+        assert_eq!(v["task"], serde_json::json!(""));
+        // Rows written before the refusal fields existed (no
+        // block_* keys at all) still deserialize, with None metadata.
+        let legacy = serde_json::json!({
+            "id": "dm-old", "group_id": null, "from_bot_id": "a",
+            "from_bot_name": "A", "to_bot_id": "b", "to_bot_name": "B",
+            "task": "Do X", "context": "", "reply": null,
+            "status": "replied", "depth": 1, "reply_to_msg_id": null,
+            "created_at": 1
+        });
+        let dm: BotDM = serde_json::from_value(legacy).expect("legacy row parses");
+        assert_eq!(dm.block_class, None);
+        assert_eq!(dm.block_origin, None);
     }
 
     #[test]

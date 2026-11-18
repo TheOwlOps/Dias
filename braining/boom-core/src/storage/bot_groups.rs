@@ -780,8 +780,16 @@ impl<'a> BotGroupStore<'a> {
             created_at: row.get(12)?,
             ack_text: row.get(13)?,
             ack_at: row.get(14)?,
+            block_class: row.get(15)?,
+            block_origin: row.get(16)?,
         })
     }
+
+    /// Column list shared by every `bot_dms` SELECT — must stay in
+    /// the exact order [`Self::dm_from_row`] reads.
+    const DM_COLUMNS: &str = "id, group_id, from_bot_id, from_bot_name, to_bot_id, to_bot_name, \
+        task, context, status, reply, depth, reply_to_msg_id, created_at, ack_text, ack_at, \
+        block_class, block_origin";
 
     /// Persist a new DM (status starts as `pending`). The id is generated;
     /// a primary-key collision is retried with a fresh id.
@@ -838,6 +846,82 @@ impl<'a> BotGroupStore<'a> {
                         created_at,
                         ack_text: None,
                         ack_at: None,
+                        block_class: None,
+                        block_origin: None,
+                    })
+                }
+                Err(e) if is_constraint_violation(&e) => last_err = Some(e),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(last_err
+            .map(StorageError::from)
+            .unwrap_or_else(|| StorageError::Sqlite(rusqlite::Error::InvalidQuery)))
+    }
+
+    /// Persist the refusal record of a cold DM the send-side secret
+    /// shield blocked. The row is metadata ONLY: `task` / `context`
+    /// are stored EMPTY (the blocked text is never written anywhere),
+    /// and the only reason kept is `block_class` — the shield's
+    /// store-class label, a category name that is never a secret
+    /// value and never derived from one — plus `block_origin`, the
+    /// cold-initiation origin (`direct` | `routine`).
+    ///
+    /// The row is a global DM (`group_id` NULL) at the depth the DM
+    /// would have had, so it lands in the same ledger the owner
+    /// reads (the DM inbox) AND counts toward the cold-DM daily
+    /// caps exactly like a delivered initiation — recording the
+    /// refusal must never become a way around the caps.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_blocked_dm(
+        &self,
+        from_bot_id: &str,
+        from_bot_name: &str,
+        to_bot_id: &str,
+        to_bot_name: &str,
+        depth: u8,
+        block_class: &str,
+        block_origin: &str,
+    ) -> Result<BotDM> {
+        let created_at = now_unix();
+        let mut last_err: Option<rusqlite::Error> = None;
+        for _ in 0..5 {
+            let id = dm_id();
+            let conn = self.lock();
+            match conn.execute(
+                "INSERT INTO bot_dms (id, group_id, from_bot_id, from_bot_name, to_bot_id, to_bot_name, task, context, reply, status, depth, reply_to_msg_id, created_at, block_class, block_origin)
+                 VALUES (?1, NULL, ?2, ?3, ?4, ?5, '', '', NULL, 'blocked', ?6, NULL, ?7, ?8, ?9)",
+                params![
+                    id,
+                    from_bot_id,
+                    from_bot_name,
+                    to_bot_id,
+                    to_bot_name,
+                    depth as i64,
+                    created_at,
+                    block_class,
+                    block_origin
+                ],
+            ) {
+                Ok(_) => {
+                    return Ok(BotDM {
+                        id,
+                        group_id: None,
+                        from_bot_id: from_bot_id.to_string(),
+                        from_bot_name: from_bot_name.to_string(),
+                        to_bot_id: to_bot_id.to_string(),
+                        to_bot_name: to_bot_name.to_string(),
+                        task: String::new(),
+                        context: String::new(),
+                        reply: None,
+                        status: DmStatus::Blocked,
+                        depth,
+                        reply_to_msg_id: None,
+                        created_at,
+                        ack_text: None,
+                        ack_at: None,
+                        block_class: Some(block_class.to_string()),
+                        block_origin: Some(block_origin.to_string()),
                     })
                 }
                 Err(e) if is_constraint_violation(&e) => last_err = Some(e),
@@ -930,10 +1014,10 @@ impl<'a> BotGroupStore<'a> {
     /// Fetch one DM by id, or `None`.
     pub fn get_dm(&self, dm_id: &str) -> Result<Option<BotDM>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT id, group_id, from_bot_id, from_bot_name, to_bot_id, to_bot_name, task, context, status, reply, depth, reply_to_msg_id, created_at, ack_text, ack_at
-             FROM bot_dms WHERE id = ?1",
-        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {} FROM bot_dms WHERE id = ?1",
+            Self::DM_COLUMNS
+        ))?;
         let mut rows = stmt.query(params![dm_id])?;
         match rows.next()? {
             Some(row) => Ok(Some(Self::dm_from_row(row)?)),
@@ -944,11 +1028,11 @@ impl<'a> BotGroupStore<'a> {
     /// All DMs in a group, oldest first.
     pub fn list_dms(&self, group_id: &str) -> Result<Vec<BotDM>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT id, group_id, from_bot_id, from_bot_name, to_bot_id, to_bot_name, task, context, status, reply, depth, reply_to_msg_id, created_at, ack_text, ack_at
-             FROM bot_dms WHERE group_id = ?1
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {} FROM bot_dms WHERE group_id = ?1
              ORDER BY created_at ASC, id ASC",
-        )?;
+            Self::DM_COLUMNS
+        ))?;
         let dms = stmt
             .query_map(params![group_id], Self::dm_from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -958,11 +1042,11 @@ impl<'a> BotGroupStore<'a> {
     /// All global DMs (`group_id IS NULL`), oldest first — the DM inbox.
     pub fn list_global_dms(&self) -> Result<Vec<BotDM>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT id, group_id, from_bot_id, from_bot_name, to_bot_id, to_bot_name, task, context, status, reply, depth, reply_to_msg_id, created_at, ack_text, ack_at
-             FROM bot_dms WHERE group_id IS NULL
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {} FROM bot_dms WHERE group_id IS NULL
              ORDER BY created_at ASC, id ASC",
-        )?;
+            Self::DM_COLUMNS
+        ))?;
         let dms = stmt
             .query_map([], Self::dm_from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -974,6 +1058,53 @@ impl<'a> BotGroupStore<'a> {
 mod tests {
     use super::super::open_test_db;
     use super::BotGroupStore;
+    use crate::groups::dm::DmStatus;
+
+    #[test]
+    fn blocked_dm_round_trips_as_metadata_only() {
+        let db = open_test_db();
+        let store = db.bot_groups();
+
+        let rec = store
+            .create_blocked_dm("b1", "One", "b2", "Two", 1, "provider_key", "routine")
+            .expect("create blocked");
+        assert_eq!(rec.status, DmStatus::Blocked);
+        assert!(rec.task.is_empty(), "blocked text is never stored");
+        assert!(rec.context.is_empty());
+        assert_eq!(rec.block_class.as_deref(), Some("provider_key"));
+        assert_eq!(rec.block_origin.as_deref(), Some("routine"));
+        assert!(rec.group_id.is_none());
+        assert!(rec.reply.is_none());
+
+        // Lands in the global inbox (and in no group listing).
+        let inbox = store.list_global_dms().expect("inbox");
+        assert_eq!(inbox.len(), 1);
+        assert_eq!(inbox[0].id, rec.id);
+        assert_eq!(inbox[0].status, DmStatus::Blocked);
+        assert_eq!(inbox[0].block_class.as_deref(), Some("provider_key"));
+        assert!(store.list_dms("g-any").expect("group list").is_empty());
+        let fetched = store.get_dm(&rec.id).expect("get").expect("exists");
+        assert_eq!(fetched.status, DmStatus::Blocked);
+        assert_eq!(fetched.block_origin.as_deref(), Some("routine"));
+
+        // The stale-pending sweep never resolves a refusal record.
+        let swept = store.resolve_stale_pending_dms(i64::MAX).expect("sweep");
+        assert_eq!(swept, 0);
+        assert_eq!(
+            store.get_dm(&rec.id).expect("get").expect("exists").status,
+            DmStatus::Blocked
+        );
+
+        // A delivered DM carries no block metadata.
+        let dm = store
+            .create_dm(None, "b1", "One", "b2", "Two", "Clean task", "", 1, None)
+            .expect("create");
+        assert_eq!(dm.block_class, None);
+        assert_eq!(dm.block_origin, None);
+        let fetched = store.get_dm(&dm.id).expect("get").expect("exists");
+        assert_eq!(fetched.block_class, None);
+        assert_eq!(fetched.status, DmStatus::Pending);
+    }
 
     #[test]
     fn group_crud_round_trip() {

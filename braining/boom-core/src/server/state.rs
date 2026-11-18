@@ -904,6 +904,25 @@ pub trait Storage: Send + Sync {
         depth: u8,
         reply_to_msg_id: Option<&str>,
     ) -> Result<crate::groups::dm::BotDM, StorageError>;
+    /// Persist the refusal record of a cold DM the send-side secret
+    /// shield blocked: a global DM row with status `blocked`, EMPTY
+    /// task/context (the blocked text is never stored), the shield's
+    /// store-class label (`block_class`) and the cold-initiation
+    /// origin (`block_origin`: `direct` | `routine`) as its only
+    /// reason metadata. The row counts toward the cold-DM daily caps
+    /// like any other initiation (see
+    /// [`Self::count_cold_dm_initiations`]).
+    #[allow(clippy::too_many_arguments)]
+    fn create_blocked_bot_dm(
+        &self,
+        from_bot_id: &str,
+        from_bot_name: &str,
+        to_bot_id: &str,
+        to_bot_name: &str,
+        depth: u8,
+        block_class: &str,
+        block_origin: &str,
+    ) -> Result<crate::groups::dm::BotDM, StorageError>;
     /// Mark a DM resolved (`replied` | `timeout` | `failed`).
     fn resolve_bot_dm(
         &self,
@@ -948,8 +967,11 @@ pub trait Storage: Send + Sync {
     /// those addressed to `to_bot_id`. An initiation is a global DM
     /// row at depth 1 — both cold DMs proper and DMs a group turn
     /// opened toward an out-of-group bot count; group-internal DMs
-    /// never do (they carry a `group_id`). Default counts from
-    /// [`Self::list_global_dms`]; backends may override with a query.
+    /// never do (they carry a `group_id`). `blocked` refusal rows
+    /// count too: a shield-blocked attempt still spends budget, so
+    /// recording the refusal opens no way around the caps. Default
+    /// counts from [`Self::list_global_dms`]; backends may override
+    /// with a query.
     fn count_cold_dm_initiations(
         &self,
         from_bot_id: &str,

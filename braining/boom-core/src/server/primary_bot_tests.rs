@@ -750,6 +750,8 @@ fn role_map_overlay_rides_only_the_owning_primarys_block() {
         created_at: now_epoch(),
         ack_text: None,
         ack_at: None,
+        block_class: None,
+        block_origin: None,
     }];
     tally_dms_at(&path, &alpha.id, &rows, now_epoch()).unwrap();
     set_note_at(&path, &alpha.id, &beta.id, "slow on big refactors").unwrap();

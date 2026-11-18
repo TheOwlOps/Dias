@@ -1061,7 +1061,10 @@ fn dm_results_block_with_header(dms: &[BotDM], bot_id: &str, now: i64, header: &
     let mut mine: Vec<&BotDM> = dms
         .iter()
         .filter(|d| d.from_bot_id == bot_id)
-        .filter(|d| !matches!(d.status, DmStatus::Pending))
+        // Blocked rows are refusal records, not results: the sender
+        // already got the shield's refusal inside its own turn, and
+        // the recipient never saw the DM — nothing to report back.
+        .filter(|d| !matches!(d.status, DmStatus::Pending | DmStatus::Blocked))
         .filter(|d| now.saturating_sub(d.created_at) <= DM_RESULTS_WINDOW_SECS)
         .collect();
     if mine.len() > DM_RESULTS_IN_CONTEXT {
@@ -1094,7 +1097,7 @@ fn dm_results_block_with_header(dms: &[BotDM], bot_id: &str, now: i64, header: &
                 "- {} gave you no result (failed).\n",
                 d.to_bot_name
             )),
-            DmStatus::Pending => {}
+            DmStatus::Pending | DmStatus::Blocked => {}
         }
     }
     out.push_str("\n---\n\n");
@@ -1471,6 +1474,9 @@ fn dm_coordination_segment(
         // A pending DM has not completed: no segment. Callers only
         // record terminal outcomes; this arm keeps the builder total.
         DmStatus::Pending => String::new(),
+        // A blocked DM never ran — it is a cold-DM refusal record,
+        // and cold DMs have no group marker to enrich. No segment.
+        DmStatus::Blocked => String::new(),
     }
 }
 
@@ -1681,11 +1687,14 @@ impl GroupDmExecutor {
         //      turn wakes a bot with no owner watching, so before
         //      anything is persisted: (a) the outgoing task+context
         //      pass the send-side secret shield — a hit refuses the
-        //      DM outright; (b) the per-bot and per-pair daily caps
-        //      brake bot↔bot volleys; (c) a routine-origin initiation
-        //      is bot-originated proactive work and is recorded
-        //      through the shared admission audit, admitted or
-        //      blocked, exactly like a routine event trigger.
+        //      DM outright and leaves a metadata-only refusal record
+        //      in the DM ledger (the blocked text itself is never
+        //      persisted); (b) the per-bot and per-pair daily caps
+        //      brake bot↔bot volleys — refusal records count toward
+        //      them like any other initiation; (c) a routine-origin
+        //      initiation is bot-originated proactive work and is
+        //      recorded through the shared admission audit, admitted
+        //      or blocked, exactly like a routine event trigger.
         let cold = ctx.is_cold_initiation();
         let day_start = crate::server::state::now_epoch() / 86_400 * 86_400;
         if cold {
@@ -1694,15 +1703,36 @@ impl GroupDmExecutor {
                 ctx.from_bot_id, to_bot_id, day_start
             );
             let send_text = format!("{task}\n{context_capped}");
-            if let Err(reason) = crate::server::channel_runner::shield_dm_send(
+            if let Err(block) = crate::server::channel_runner::shield_dm_send_classified(
                 &send_text,
                 &ctx.from_bot_id,
                 &format!("botmsg_dm_{to_bot_id}"),
             ) {
-                if ctx.origin == DmOrigin::Routine {
-                    record_cold_dm_admission(ctx, false, &reason, blocked_ticket);
+                // Refusal record: who tried, to whom, when, and the
+                // shield's class label — never the blocked text. A
+                // storage failure is logged server-side but must
+                // never soften the refusal itself: the DM stays
+                // unsent either way.
+                let origin_label = match ctx.origin {
+                    DmOrigin::Routine => "routine",
+                    DmOrigin::Direct => "direct",
+                    DmOrigin::Group => "group",
+                };
+                if let Err(e) = self.state.storage.create_blocked_bot_dm(
+                    &ctx.from_bot_id,
+                    &ctx.from_bot_name,
+                    &to_bot_id,
+                    &to_bot_name_real,
+                    ctx.depth + 1,
+                    block.store_class.label(),
+                    origin_label,
+                ) {
+                    eprintln!("[boom-core] DM refusal record failed: {e:?}");
                 }
-                return Err(reason);
+                if ctx.origin == DmOrigin::Routine {
+                    record_cold_dm_admission(ctx, false, &block.reason, blocked_ticket);
+                }
+                return Err(block.reason);
             }
             let sent_today = self.state.storage.count_cold_dm_initiations(
                 &ctx.from_bot_id,

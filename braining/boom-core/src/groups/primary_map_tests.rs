@@ -36,6 +36,8 @@ fn dm(id: &str, from: &str, to: &str, status: DmStatus, created_at: i64) -> BotD
         created_at,
         ack_text: None,
         ack_at: None,
+        block_class: None,
+        block_origin: None,
     }
 }
 

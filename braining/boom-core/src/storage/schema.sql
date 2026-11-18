@@ -153,6 +153,8 @@ CREATE TABLE IF NOT EXISTS bot_dms (
     created_at    INTEGER NOT NULL,
     ack_text      TEXT,
     ack_at        INTEGER,
+    block_class   TEXT,
+    block_origin  TEXT,
     FOREIGN KEY (group_id) REFERENCES bot_groups(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_bot_dms_group

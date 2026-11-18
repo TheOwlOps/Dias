@@ -267,6 +267,12 @@ pub fn tally_dms_at(
         if now.saturating_sub(dm.created_at) > WATERMARK_WINDOW_SECS {
             continue;
         }
+        // A blocked row is a refusal record, not an exchange: the
+        // secret shield stopped the send before the recipient ever
+        // saw it, so it tallies as neither sent nor an outcome.
+        if dm.status == DmStatus::Blocked {
+            continue;
+        }
         let stats = overlay
             .teammates
             .entry(dm.to_bot_id.clone())
@@ -285,7 +291,9 @@ pub fn tally_dms_at(
                 DmStatus::Replied => stats.replied += 1,
                 DmStatus::Timeout => stats.timeout += 1,
                 DmStatus::Failed => stats.failed += 1,
-                DmStatus::Pending => {}
+                // Pending has no outcome yet; Blocked is filtered
+                // above and never reaches the tally.
+                DmStatus::Pending | DmStatus::Blocked => {}
             }
             // `last_*` follows the NEWEST tallied row (lists arrive
             // oldest-first per list, but the global list and the

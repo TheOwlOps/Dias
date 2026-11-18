@@ -921,12 +921,62 @@ impl Storage for MemoryStorage {
             created_at: now_epoch(),
             ack_text: None,
             ack_at: None,
+            block_class: None,
+            block_origin: None,
         };
         // Global DMs go under the "" key in the memory store.
         let key = group_id.unwrap_or("").to_string();
         inner
             .bot_dms
             .entry(key)
+            .or_default()
+            .push(dm.clone());
+        Ok(dm)
+    }
+
+    fn create_blocked_bot_dm(
+        &self,
+        from_bot_id: &str,
+        from_bot_name: &str,
+        to_bot_id: &str,
+        to_bot_name: &str,
+        depth: u8,
+        block_class: &str,
+        block_origin: &str,
+    ) -> Result<crate::groups::dm::BotDM, StorageError> {
+        use crate::groups::dm::{BotDM, DmStatus};
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
+        inner.next_bot_dm += 1;
+        // Metadata only, exactly like the SQLite store: the blocked
+        // text is never written — task/context stay empty and the
+        // only reason kept is the shield's class label + origin.
+        let dm = BotDM {
+            id: format!("bdm_test_{}", inner.next_bot_dm),
+            group_id: None,
+            from_bot_id: from_bot_id.to_string(),
+            from_bot_name: from_bot_name.to_string(),
+            to_bot_id: to_bot_id.to_string(),
+            to_bot_name: to_bot_name.to_string(),
+            task: String::new(),
+            context: String::new(),
+            reply: None,
+            status: DmStatus::Blocked,
+            depth,
+            reply_to_msg_id: None,
+            created_at: now_epoch(),
+            ack_text: None,
+            ack_at: None,
+            block_class: Some(block_class.to_string()),
+            block_origin: Some(block_origin.to_string()),
+        };
+        // Refusal records are global rows (the "" key), so the
+        // cold-DM caps count them like any other initiation.
+        inner
+            .bot_dms
+            .entry(String::new())
             .or_default()
             .push(dm.clone());
         Ok(dm)

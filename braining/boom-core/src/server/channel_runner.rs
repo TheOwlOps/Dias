@@ -1634,9 +1634,11 @@ pub(crate) fn shield_dm_send(text: &str, bot_id: &str, session_id: &str) -> Resu
 /// Shield one outgoing cold-DM body (task + context). Unlike a reply
 /// — where a notice is substituted so the exchange still completes —
 /// a SEND is the sender bot's own composition: on a known-secret hit
-/// the DM is refused outright (nothing persisted, nothing delivered,
-/// interception audited label-only with surface `dm_send`) and the
-/// sender is told to redo it without the secret. Before this scan a
+/// the DM is refused outright (nothing delivered, interception
+/// audited label-only with surface `dm_send`) and the sender is told
+/// to redo it without the secret. The executor records the refusal
+/// as a metadata-only `blocked` row in the DM ledger — the blocked
+/// text itself is never persisted anywhere. Before this scan a
 /// cold DM's task was persisted and handed to the recipient raw; the
 /// reply-side shield could not protect it, because the recipient
 /// might legitimately quote the task back in a clean-looking reply.
@@ -1647,6 +1649,46 @@ pub(crate) fn shield_dm_send_with(
     session_id: &str,
     audit_path: &std::path::Path,
 ) -> Result<(), String> {
+    shield_dm_send_classified_with(text, shield, bot_id, session_id, audit_path)
+        .map_err(|block| block.reason)
+}
+
+/// Why a cold-DM send was refused: the sender-facing reason plus the
+/// shield's classification of the secret that stopped it. The class
+/// is a category label (`StoreClass::label`) — never the value, and
+/// never derived from it — so it is safe to persist on the refusal
+/// record in the DM ledger.
+pub(crate) struct DmSendBlock {
+    pub store_class: crate::security::StoreClass,
+    pub reason: String,
+}
+
+/// Production entry for the classified send shield: same scan and
+/// audit as [`shield_dm_send`], but the caller also learns WHICH
+/// class of secret stopped the send, for the refusal record.
+pub(crate) fn shield_dm_send_classified(
+    text: &str,
+    bot_id: &str,
+    session_id: &str,
+) -> Result<(), DmSendBlock> {
+    shield_dm_send_classified_with(
+        text,
+        &crate::security::shield(),
+        bot_id,
+        session_id,
+        &crate::server::state::boom_home_dir().join("approval-decisions.jsonl"),
+    )
+}
+
+/// Classified variant of [`shield_dm_send_with`] (custom shield +
+/// audit path, for tests).
+pub(crate) fn shield_dm_send_classified_with(
+    text: &str,
+    shield: &crate::security::SecretShield,
+    bot_id: &str,
+    session_id: &str,
+    audit_path: &std::path::Path,
+) -> Result<(), DmSendBlock> {
     match shield.first_hit(text) {
         Some(store) => {
             crate::security::secret_shield::audit_secret_egress_at(
@@ -1656,12 +1698,13 @@ pub(crate) fn shield_dm_send_with(
                 session_id,
                 store,
             );
-            Err(
-                "Your DM was NOT sent: it contains a known secret (a stored credential). \
+            Err(DmSendBlock {
+                store_class: store,
+                reason: "Your DM was NOT sent: it contains a known secret (a stored credential). \
                  Secrets never travel bot-to-bot. Redo the task without the secret value — \
                  refer to the credential by name if the teammate needs it."
                     .to_string(),
-            )
+            })
         }
         None => Ok(()),
     }
