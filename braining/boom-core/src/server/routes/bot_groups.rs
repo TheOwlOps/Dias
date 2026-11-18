@@ -34,6 +34,9 @@ use crate::groups::dm::{
     is_acknowledgeable_assignment, register_dm_wait, validate_dm_request, BotDM, DmContext,
     DmExecutor, DmOrigin, DmStatus, DmStrength, DM_CONTEXT, DM_RECIPIENT_LEASH_SECS,
 };
+use crate::server::work_contract::{
+    self, ActiveWork, Verdict, WorkContract, ACTIVE_WORK,
+};
 use crate::server::TurnError;
 use std::sync::Arc;
 
@@ -1630,6 +1633,11 @@ struct PreparedDm {
     session_id: String,
     nested_ctx: DmContext,
     dm_group_id: Option<String>,
+    /// The work contract bound to this DM, when the sender
+    /// attached one: the recipient works under the contract's
+    /// fixed procedure frame and its result is machine-verified
+    /// before the DM resolves (see `run_contracted_dm`).
+    contract: Option<WorkContract>,
 }
 
 impl GroupDmExecutor {
@@ -1642,6 +1650,12 @@ impl GroupDmExecutor {
         task: &str,
         context: &str,
     ) -> Result<PreparedDm, String> {
+        // Work-contract draft, when the dm_bot call carried one
+        // (scoped by the tool around this call; absent on every
+        // other DM path). It binds only after every guard below
+        // has passed — the contract wraps the assignment the
+        // guards admit, it never replaces or weakens a guard.
+        let contract_draft = work_contract::scoped_contract_arg();
         // 0. Admin kill switch: "Messaging Between Bots" (default ON).
         if !self.state.storage.messaging_between_bots() {
             return Err(
@@ -1702,7 +1716,17 @@ impl GroupDmExecutor {
                 "cold_dm:{}:{}:{}",
                 ctx.from_bot_id, to_bot_id, day_start
             );
-            let send_text = format!("{task}\n{context_capped}");
+            // The contract's text rides this same DM, so it joins
+            // the shield scan: a secret smuggled in a goal, an
+            // input, or a check command blocks the DM exactly like
+            // one in the task text.
+            let send_text = match &contract_draft {
+                Some(draft) => format!(
+                    "{task}\n{context_capped}\n{}",
+                    draft.shield_scan_text()
+                ),
+                None => format!("{task}\n{context_capped}"),
+            };
             if let Err(block) = crate::server::channel_runner::shield_dm_send_classified(
                 &send_text,
                 &ctx.from_bot_id,
@@ -1803,6 +1827,38 @@ impl GroupDmExecutor {
             );
         }
 
+        // 4.6. Work contract: bind the sender's draft to this DM
+        //      as a durable record. Every guard has passed by now.
+        //      A contract that cannot be persisted fails the DM
+        //      honestly — running the assignment UNVERIFIED while
+        //      the sender believes it is gated would be a lie.
+        let contract: Option<WorkContract> = match &contract_draft {
+            Some(draft) => match work_contract::create_contract(
+                &dm.id,
+                &ctx.from_bot_id,
+                &ctx.from_bot_name,
+                &to_bot_id,
+                &to_bot_name_real,
+                draft,
+            ) {
+                Ok(contract) => Some(contract),
+                Err(e) => {
+                    eprintln!("[boom-core] work contract persist failed: {e}");
+                    let _ = self.state.storage.resolve_bot_dm(
+                        &dm.id,
+                        Some("the work contract could not be saved, so the assignment was not run"),
+                        DmStatus::Failed,
+                    );
+                    return Err(
+                        "the work contract could not be saved, so the DM was not run. \
+                         Retry the DM, or send it without a contract."
+                            .to_string(),
+                    );
+                }
+            },
+            None => None,
+        };
+
         // 5. Visible handoff: the handoff shows in the conversation.
         //    Group DMs get a collapsed marker in the transcript; global DMs don't.
         if let Some(gid) = &dm_group_id {
@@ -1885,7 +1941,7 @@ impl GroupDmExecutor {
                 .get_bot_group(gid)
                 .map(|g| g.name)
         });
-        let prompt = format!(
+        let mut prompt = format!(
             "{}\n\n{}",
             dm_recipient_prompt(
                 &ctx.from_bot_name,
@@ -1897,6 +1953,16 @@ impl GroupDmExecutor {
             ),
             lang_rule,
         );
+        // Contracted assignment: the fixed procedure frame rides
+        // the recipient prompt — the same canonical block for
+        // every model, so the procedure cannot drift with the
+        // recipient's phrasing habits.
+        if let Some(contract) = &contract {
+            prompt = format!(
+                "{prompt}\n\n{}",
+                work_contract::contract_prompt_block(contract)
+            );
+        }
 
         // 7. Build the nested context for the recipient's turn.
         //    Session: per-group for group DMs, per-bot DM session for global.
@@ -1942,6 +2008,7 @@ impl GroupDmExecutor {
             session_id,
             nested_ctx,
             dm_group_id,
+            contract,
         })
     }
 
@@ -1952,6 +2019,12 @@ impl GroupDmExecutor {
         // alike), so the assignment ack fires here — exactly once,
         // durably claimed on the DM row (see `record_dm_ack`).
         record_dm_ack(&self.state, &prepared);
+        // Contracted assignment: the exchange runs the contract
+        // loop (turn → machine verification → repair/escalation)
+        // instead of the plain reply path.
+        if let Some(contract) = prepared.contract.clone() {
+            return self.run_contracted_dm(prepared, contract).await;
+        }
         let to_bot_name_real = prepared.to_bot_name.clone();
         let turn_result = DM_CONTEXT
             .scope(
@@ -2041,6 +2114,157 @@ impl GroupDmExecutor {
         }
     }
 
+    /// The contracted exchange: recipient turn → machine
+    /// verification → repair turn with the exact gaps → …
+    /// escalation. Runs instead of the plain reply path when the
+    /// DM carries a work contract.
+    ///
+    /// Every turn is leashed like any DM turn
+    /// ([`DM_RECIPIENT_LEASH_SECS`]); a turn that fails or times
+    /// out still goes through the gate — its partial work is
+    /// measured like any other attempt, so a bot cannot dodge
+    /// verification by erroring. The DM resolves Replied ONLY with
+    /// the core-rendered verified result; an escalation resolves
+    /// it Failed with the true status + gap list (the owner's DM
+    /// inbox is the escalation surface, and the sender is told
+    /// plainly the work does not count as done).
+    async fn run_contracted_dm(
+        &self,
+        prepared: PreparedDm,
+        contract: WorkContract,
+    ) -> Result<String, String> {
+        let to_bot_name_real = prepared.to_bot_name.clone();
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let ident = work_contract::VerifyIdentity {
+            bot_id: prepared.to_bot.id.clone(),
+            session_id: prepared.session_id.clone(),
+        };
+        let mut round: u8 = 0;
+        let mut prompt = prepared.prompt.clone();
+        loop {
+            let active = ActiveWork {
+                contract_id: contract.id.clone(),
+                slot: slot.clone(),
+            };
+            let turn = DM_CONTEXT.scope(
+                prepared.nested_ctx.clone(),
+                ACTIVE_WORK.scope(
+                    active,
+                    run_dm_bot_turn(
+                        &self.state,
+                        &prepared.session_id,
+                        &prepared.to_bot,
+                        prompt.clone(),
+                        Some(prepared.dm_system.clone()),
+                        prepared.tool_index_at,
+                    ),
+                ),
+            );
+            let turn_outcome = tokio::time::timeout(
+                std::time::Duration::from_secs(DM_RECIPIENT_LEASH_SECS),
+                turn,
+            )
+            .await;
+            // This turn's submission (the next turn overwrites the
+            // slot; a turn with no work_submit call submits None).
+            let submission = slot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            let turn_gap = match &turn_outcome {
+                Ok(Ok(_)) => None,
+                Ok(Err(e)) => Some(format!(
+                    "the recipient's turn did not complete ({})",
+                    e.message()
+                )),
+                Err(_) => Some("the recipient's turn timed out".to_string()),
+            };
+            let mut attempt = work_contract::verify_attempt(
+                &contract,
+                submission.as_ref(),
+                round,
+                &ident,
+            )
+            .await;
+            if let Some(gap) = turn_gap {
+                attempt.gaps.insert(0, gap);
+            }
+            let verdict = work_contract::decide(&attempt, submission.as_ref());
+            work_contract::record_attempt(&contract.id, attempt.clone());
+            match verdict {
+                Verdict::Verified => {
+                    let (result, evidence) = submission
+                        .map(|s| (s.result, s.evidence))
+                        .unwrap_or_default();
+                    work_contract::close_verified(&contract.id, result, evidence);
+                    let fresh =
+                        work_contract::get_contract(&contract.id).unwrap_or(contract.clone());
+                    let rendered = work_contract::render_verified_result(&fresh, &attempt);
+                    // Same egress shield as every DM reply: the
+                    // rendered result carries recipient-authored
+                    // field values, and a known secret in one is
+                    // withheld before it can reach the sender.
+                    let visible = crate::server::channel_runner::shield_dm_reply(
+                        &rendered,
+                        &prepared.to_bot.id,
+                        &prepared.session_id,
+                    );
+                    let _ = self.state.storage.resolve_bot_dm(
+                        &prepared.dm_id,
+                        Some(&visible),
+                        DmStatus::Replied,
+                    );
+                    record_dm_coordination(
+                        &self.state,
+                        prepared.dm_group_id.as_deref(),
+                        &prepared.dm_id,
+                        &prepared.from_bot_name,
+                        &prepared.to_bot_name,
+                        &DmStatus::Replied,
+                        Some(&visible),
+                    );
+                    return Ok(visible);
+                }
+                Verdict::Repair(_) => {
+                    round += 1;
+                    prompt = work_contract::repair_prompt_block(&contract, &attempt);
+                }
+                Verdict::Escalate(reason) => {
+                    work_contract::close_escalated(&contract.id, &reason);
+                    let text = work_contract::render_escalation(&contract, &attempt, &reason);
+                    let visible = crate::server::channel_runner::shield_dm_reply(
+                        &text,
+                        &prepared.to_bot.id,
+                        &prepared.session_id,
+                    );
+                    let _ = self.state.storage.resolve_bot_dm(
+                        &prepared.dm_id,
+                        Some(&visible),
+                        DmStatus::Failed,
+                    );
+                    record_dm_coordination(
+                        &self.state,
+                        prepared.dm_group_id.as_deref(),
+                        &prepared.dm_id,
+                        &prepared.from_bot_name,
+                        &prepared.to_bot_name,
+                        &DmStatus::Failed,
+                        None,
+                    );
+                    self.state.api_log(format!(
+                        "work contract {} escalated to owner: {reason}",
+                        contract.id
+                    ));
+                    return Err(format!(
+                        "@{to_bot_name_real}'s contracted work was NOT verified complete — \
+                         the contract stays open and the owner has the true status and the \
+                         gap list. Do not present this work as done. Reason: {reason}"
+                    ));
+                }
+            }
+        }
+    }
+
     /// Spawn a prepared DM's recipient turn as a DETACHED task and
     /// hand back a receiver for its outcome.
     ///
@@ -2071,6 +2295,10 @@ impl GroupDmExecutor {
         let coord_group_id = prepared.dm_group_id.clone();
         let coord_from = prepared.from_bot_name.clone();
         let coord_to = prepared.to_bot_name.clone();
+        // A contracted exchange killed by the outer leash must not
+        // leave its contract record silently open: close it as
+        // escalated with the true reason.
+        let coord_contract_id = prepared.contract.as_ref().map(|c| c.id.clone());
         tokio::spawn(async move {
             // A spawned task does not inherit task-locals: re-scope
             // the bot-factory context for the recipient's turn — the
@@ -2089,6 +2317,12 @@ impl GroupDmExecutor {
             let outcome = match outcome {
                 Ok(result) => result,
                 Err(_) => {
+                    if let Some(contract_id) = &coord_contract_id {
+                        work_contract::close_escalated(
+                            contract_id,
+                            "the DM exchange timed out before verification completed",
+                        );
+                    }
                     let _ = state.storage.resolve_bot_dm(
                         &dm_id,
                         Some("No reply — the bot did not answer in time."),
@@ -2145,10 +2379,8 @@ impl DmExecutor for GroupDmExecutor {
         // never reads as a stall. The guard unregisters on drop —
         // reply, error, caller timeout or turn cancel alike.
         let _dm_wait = register_dm_wait(&ctx.from_bot_id);
-        let rx = self.spawn_prepared_dm(
-            prepared,
-            std::time::Duration::from_secs(DM_RECIPIENT_LEASH_SECS),
-        );
+        let leash = exchange_leash(&prepared);
+        let rx = self.spawn_prepared_dm(prepared, leash);
         rx.await.unwrap_or_else(|_| {
             Err(format!(
                 "@{to_bot_name} did not reply — the DM ended unexpectedly before an \
@@ -2169,11 +2401,22 @@ impl DmExecutor for GroupDmExecutor {
         // request, and can reply later — visible in the DM thread.
         let prepared = self.prepare_dm(ctx, to_bot_name, task, context).await?;
         let dm_id = prepared.dm_id.clone();
-        let _rx = self.spawn_prepared_dm(
-            prepared,
-            std::time::Duration::from_secs(DM_RECIPIENT_LEASH_SECS),
-        );
+        let leash = exchange_leash(&prepared);
+        let _rx = self.spawn_prepared_dm(prepared, leash);
         Ok(dm_id)
+    }
+}
+
+/// Total leash for one DM exchange: the plain recipient leash,
+/// or — for a contracted DM — the contract budget (every repair
+/// round is a full turn, plus the verification allowance), so the
+/// detached worker is never killed mid-verification by a leash
+/// sized for a single turn.
+fn exchange_leash(prepared: &PreparedDm) -> std::time::Duration {
+    if prepared.contract.is_some() {
+        std::time::Duration::from_secs(work_contract::CONTRACT_EXCHANGE_LEASH_SECS)
+    } else {
+        std::time::Duration::from_secs(DM_RECIPIENT_LEASH_SECS)
     }
 }
 

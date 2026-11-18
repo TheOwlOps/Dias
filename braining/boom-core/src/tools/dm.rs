@@ -26,6 +26,9 @@ use serde_json::Value;
 
 use super::{req_str, schema_of, Tool, ToolError};
 use crate::groups::dm::{DM_CONTEXT, DM_TIMEOUT_SECS};
+use crate::server::work_contract::{
+    parse_contract_arg, ContractDraft, CONTRACT_ARG, CONTRACT_DM_TIMEOUT_SECS,
+};
 
 pub struct DmBot;
 
@@ -48,7 +51,17 @@ impl Tool for DmBot {
          Task MUST be concrete: what to do, with what input, what output format (min 10 chars; \
          \"help me\" style vagueness is rejected). \
          Rules: never DM yourself; a DM chain is max 3 deep; you cannot DM a bot already in this chain; \
-         cold DMs are rate-limited per day (per bot and per pair) and must never carry secrets."
+         cold DMs are rate-limited per day (per bot and per pair) and must never carry secrets. \
+         WORK CONTRACT (optional `contract` arg): attach one when the result must be RIGHT, not just \
+         plausible — the recipient then works under a fixed procedure and the core verifies the result \
+         BY MACHINE before it counts as done. Declare only conditions a machine can check: \
+         done_when entries are {\"type\":\"artifact_exists\",\"path\":\"...\"} (file exists, non-empty, \
+         in the recipient's workspace), {\"type\":\"command_exit_zero\",\"command\":\"...\"} (re-run by \
+         the core in the recipient's workspace; must exit 0), or {\"type\":\"result_field\",\"field\":\"...\"}; \
+         plus result_fields, the names the recipient must submit in its result. Undeclared dimensions \
+         are NOT checked — say in the task what the contract cannot measure. A failed verification \
+         goes back to the recipient with the exact gaps (max 2 repair rounds), then escalates to the \
+         owner unfinished — a contracted result you receive back has passed every declared check."
     }
 
     fn schema(&self) -> Value {
@@ -74,6 +87,11 @@ impl Tool for DmBot {
                     "boolean",
                     "true = fire-and-forget: the teammate wakes in the background and their reply lands in the DM thread later (in a group it is also put in front of you on your next turn there); you do NOT get the reply in this call. Default false = wait for the reply in this call.",
                 ),
+                (
+                    "contract",
+                    "object",
+                    "Optional work contract: {goal (defaults to the task), inputs: [strings], done_when: [check objects — artifact_exists{path} | command_exit_zero{command} | result_field{field}], result_fields: [names]}. The core machine-verifies the result against it before the assignment counts as done.",
+                ),
             ],
             &["to_bot_name", "task"],
         )
@@ -87,6 +105,23 @@ impl Tool for DmBot {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+
+        // Work contract: parse + validate BEFORE anything is sent.
+        // A malformed contract is refused here with the reason — it
+        // is never silently dropped (the sender would believe the
+        // result is gated when it is not) and never weakened.
+        let contract: Option<ContractDraft> = match args.get("contract") {
+            None | Some(Value::Null) => None,
+            Some(raw) => match parse_contract_arg(raw, &task) {
+                Ok(draft) => Some(draft),
+                Err(reason) => {
+                    return Ok(serde_json::json!({
+                        "ok": false,
+                        "error": format!("invalid work contract — the DM was not sent: {reason}"),
+                    }))
+                }
+            },
+        };
 
         let fire_and_forget = args
             .get("async")
@@ -115,7 +150,7 @@ impl Tool for DmBot {
                         "dm_bot is only available inside a bot turn.".to_string(),
                     )
                 })?;
-            return match fut.await {
+            return match with_contract_scope(&contract, fut).await {
                 Ok(dm_id) => Ok(serde_json::json!({
                     "ok": true,
                     "async": true,
@@ -159,9 +194,17 @@ impl Tool for DmBot {
         // a structured result the sender can act on (no result will
         // arrive later; never invent the teammate's answer), not a
         // bare timeout error.
+        // A contracted DM gets the contract budget instead of the
+        // plain one: every repair round is a full recipient turn,
+        // plus the machine verification between them.
+        let wait_secs = if contract.is_some() {
+            CONTRACT_DM_TIMEOUT_SECS
+        } else {
+            DM_TIMEOUT_SECS
+        };
         let result = match tokio::time::timeout(
-            std::time::Duration::from_secs(DM_TIMEOUT_SECS),
-            fut,
+            std::time::Duration::from_secs(wait_secs),
+            with_contract_scope(&contract, fut),
         )
         .await
         {
@@ -179,6 +222,20 @@ impl Tool for DmBot {
                 "error": reason,
             })),
         }
+    }
+}
+
+/// Run `fut` with the call's contract draft scoped for the
+/// executor (see `CONTRACT_ARG`): the executor reads the draft at
+/// prepare time and binds it to the DM it persists. No contract →
+/// the future runs unscoped, byte-identical to a plain DM.
+async fn with_contract_scope<T>(
+    contract: &Option<ContractDraft>,
+    fut: impl std::future::Future<Output = T>,
+) -> T {
+    match contract {
+        Some(draft) => CONTRACT_ARG.scope(draft.clone(), fut).await,
+        None => fut.await,
     }
 }
 
