@@ -53,6 +53,7 @@
     "placeholder": "Boom にメッセージ…",
     "replying": "Boom が返信中…",
     "whisperWorking": "対応しています…",
+    "browserActionsTitle": "ブラウザ操作 — 直近のターン（{count}件）",
     "agentBusy": "ボットはまだ前のメッセージを処理しています。",
     "retry": "再試行",
     "send": "送信",

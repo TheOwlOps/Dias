@@ -59,6 +59,7 @@ import { NoProviderBanner, NoProviderCard } from "./NoProviderGate";
 import { Thoughts } from "./Thoughts";
 import { deriveWhisper, type Whisper } from "./statusWhisper";
 import { StatusWhisperLine } from "./StatusWhisper";
+import { LastTurnBrowserActions } from "./LastTurnBrowserActions";
 import { MessageFeedbackButtons } from "./MessageFeedbackButtons";
 import { isPersistedDmMessageId } from "../lib/feedback";
 import { notifyTaskComplete } from "../lib/notifications";
@@ -2237,6 +2238,16 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         {/* The approvals area (payments-only policy): only the
             decision-failure note; renders nothing at rest. */}
         <ApprovalsEndArea notice={approvals.notice} />
+
+        {/* Q4 follow-up (C-G2): the last turn's browser-action
+            ledger from its digest — a quiet collapsed drill-in;
+            renders nothing when the turn made no browser actions.
+            The refresh key tracks the transcript tail + busy state
+            so it refetches when a turn settles, never on a timer. */}
+        <LastTurnBrowserActions
+          sessionId={sessionIdForBot || sessionId}
+          refreshKey={`${messages.length}|${messages[messages.length - 1]?.id ?? ""}|${busy ? "busy" : "idle"}`}
+        />
 
         {/* Bottom sentinel: the scroll machine's pinned signal
             (IntersectionObserver, 120px rootMargin — see useChatScroll). */}

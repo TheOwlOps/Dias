@@ -53,6 +53,7 @@
     "placeholder": "Écrivez à Boom…",
     "replying": "Boom répond…",
     "whisperWorking": "Je m'en occupe…",
+    "browserActionsTitle": "Actions du navigateur — dernier tour ({count})",
     "agentBusy": "Le bot travaille encore sur le message précédent.",
     "retry": "Réessayer",
     "send": "Envoyer",

@@ -53,6 +53,7 @@
     "placeholder": "Nhắn cho Boom…",
     "replying": "Boom đang trả lời…",
     "whisperWorking": "Đang xử lý…",
+    "browserActionsTitle": "Thao tác trình duyệt — lượt gần nhất ({count})",
     "agentBusy": "Bot vẫn đang xử lý tin nhắn trước.",
     "retry": "Thử lại",
     "send": "Gửi",

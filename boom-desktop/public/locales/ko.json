@@ -53,6 +53,7 @@
     "placeholder": "Boom에게 메시지…",
     "replying": "Boom이 답장 중…",
     "whisperWorking": "처리하고 있어요…",
+    "browserActionsTitle": "브라우저 동작 — 최근 턴 ({count}개)",
     "agentBusy": "봇이 아직 이전 메시지를 처리하고 있습니다.",
     "retry": "다시 시도",
     "send": "보내기",

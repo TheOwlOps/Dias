@@ -53,6 +53,7 @@
     "placeholder": "Message Boom…",
     "replying": "Boom is replying…",
     "whisperWorking": "Working on it…",
+    "browserActionsTitle": "Browser actions — last turn ({count})",
     "agentBusy": "The bot is still working on the previous message.",
     "retry": "Retry",
     "send": "Send",

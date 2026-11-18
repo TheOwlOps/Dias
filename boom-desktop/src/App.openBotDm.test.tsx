@@ -56,6 +56,7 @@ vi.mock("./lib/api", () => ({
   listBotTemplates: vi.fn(async () => []),
   getSessionMessages: vi.fn(async () => []),
   getSessionPlan: vi.fn(async () => null),
+  getLastTurnDigest: vi.fn(async () => null),
   getTurnStatus: vi.fn(mocks.never),
   getBrowserStatus: vi.fn(mocks.never),
   postChat: vi.fn(mocks.never),

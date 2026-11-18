@@ -1,0 +1,111 @@
+/* LastTurnBrowserActions — quiet drill-in at the transcript end.
+   Same disclosure voice as .thoughts in grokchat.css: bare line on
+   the canvas, theme tokens only (dark Grok palette via theme.css),
+   motion limited to transform/opacity. */
+
+.ltba {
+  margin-bottom: 10px;
+  max-width: 100%;
+  font-size: var(--text-caption-size);
+  padding: 0 2px;
+}
+
+.ltba-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 5px 10px;
+  margin-left: -10px;
+  color: var(--text-2);
+  font-size: var(--text-caption-size);
+  font-family: var(--font-body);
+  cursor: pointer;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.ltba-toggle:hover {
+  background: var(--fill-hover);
+  color: var(--text);
+  border-color: var(--border);
+}
+
+.ltba-title { font-weight: 500; }
+
+.ltba-chevron { transition: transform var(--motion-enter-sm); }
+.ltba-chevron.is-open { transform: rotate(180deg); }
+
+@keyframes ltba-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.ltba-list {
+  list-style: none;
+  margin: 2px 0 4px 2px;
+  padding: 0;
+  animation: ltba-in var(--motion-reveal);
+}
+
+.ltba-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 0;
+  min-width: 0;
+}
+
+.ltba-action {
+  flex: none;
+  font-family: var(--font-mono, monospace);
+  color: var(--text);
+}
+
+.ltba-target {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+
+/* Outcome chip: neutral for ok; failures/timeouts stand out. */
+.ltba-outcome {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-2);
+  background: var(--fill-hover);
+}
+
+.ltba-outcome.is-failed {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  font-weight: 600;
+}
+
+.ltba-duration {
+  flex: none;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.ltba-correlation {
+  flex: none;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ltba-list { animation: none; }
+  .ltba-chevron { transition: none; }
+  .ltba-toggle { transition: none; }
+}
