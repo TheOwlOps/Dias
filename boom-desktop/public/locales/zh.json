@@ -1824,6 +1824,17 @@
       "overrideNote": "此 Bot 使用了与默认设置不同的单独设置。",
       "resetDefault": "使用默认设置"
     },
+    "superAgent": {
+      "title": "Super Agent",
+      "note": "Super Agent 会开启此机器人的完整自主套餐：Goal Runner 会（在其每日预算内）自主持续推进自己的目标，主动建议已开启，并且机器人可以将工作分派给你已注册的外部 agent。关闭后将移除整个套餐。",
+      "thisBot": "为此机器人启用 Super Agent",
+      "goalRunner": "Goal Runner",
+      "initiative": "主动建议",
+      "agents": "外部 agent：{count}",
+      "on": "开",
+      "off": "关",
+      "error": "无法更新 Super Agent。请重试。"
+    },
     "primary": {
       "title": "主 Bot",
       "note": "主 Bot 是整个团队的对接窗口：你与它对话，它会通过私信把合适的工作交给专长 Bot，并带回一份汇总答复。",

@@ -38,7 +38,7 @@ describe("whisper locale guard", () => {
     }
   });
 
-  it("flattened key sets are identical across all 8 locale files (1913 keys)", () => {
+  it("flattened key sets are identical across all 8 locale files (1922 keys)", () => {
     const sets = LOCALES.map((loc) => flatten(load(loc)));
     // 1488 at the Wave 1 mark; +28 in the 2026-11-05 regression pass (3 app.*
     // aria labels, 15 approvals.ticket*, 10 botPanel.admission.reason.*);
@@ -152,7 +152,11 @@ describe("whisper locale guard", () => {
     // downloadDiagramPng / copiedDiagramPng — the diagram card's
     // copy/download-as-PNG actions).
     // Count re-anchored by measurement at 1913.
-    expect(sets[0].length).toBe(1913);
+    // +9 in the Super Agent wave (botPanel.superAgent.* — the
+    // BotPanel master-switch section: title, note, thisBot, the
+    // three layer status labels, on/off, error).
+    // Count re-anchored by measurement at 1922.
+    expect(sets[0].length).toBe(1922);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

@@ -41,6 +41,7 @@ import { formatReadableUrl, tierLocaleKey } from "../lib/browserDisplay";
 import BotMarketplaceCard from "./BotMarketplaceCard";
 import { BotInitiative } from "./BotInitiative";
 import BotPrimary from "./BotPrimary";
+import BotSuperAgent from "./BotSuperAgent";
 import { BotGoalPanel } from "./BotGoalPanel";
 import { BotUsageSection } from "./BotUsageSection";
 import ShareTemplateDialog from "./ShareTemplateDialog";
@@ -3549,6 +3550,11 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
 
             {/* Subagent design W3: delegated background work, next to Routines. */}
             <BotSubagents botId={bot.id} />
+
+            {/* Super Agent: the master switch for this bot's whole
+                autonomy package — it sits ABOVE the per-layer
+                sections (Initiative, Goal) it bundles. */}
+            <BotSuperAgent bot={bot} onBotUpdated={onBotUpdated} />
 
             {/* Initiative-lite: proactive suggestion switches (global
                 default + this bot's override), next to the job record

@@ -1824,6 +1824,17 @@
       "overrideNote": "Bot này đang dùng cài đặt riêng, khác với mặc định.",
       "resetDefault": "Dùng mặc định"
     },
+    "superAgent": {
+      "title": "Super Agent",
+      "note": "Super Agent bật trọn gói tự chủ của bot này: Goal Runner tự tiếp tục làm các mục tiêu của nó (trong ngân sách hằng ngày), gợi ý chủ động được bật, và bot có thể giao việc cho các agent ngoài mà bạn đã đăng ký. Tắt đi sẽ gỡ toàn bộ gói.",
+      "thisBot": "Super Agent cho bot này",
+      "goalRunner": "Goal Runner",
+      "initiative": "Gợi ý chủ động",
+      "agents": "Agent ngoài: {count}",
+      "on": "Bật",
+      "off": "Tắt",
+      "error": "Không cập nhật được Super Agent. Vui lòng thử lại."
+    },
     "primary": {
       "title": "Bot chính",
       "note": "Bot chính là đầu mối của cả đội: bạn nói chuyện với bot này, nó sẽ giao việc cho đúng bot chuyên trách qua tin nhắn riêng và mang về một câu trả lời tổng hợp.",

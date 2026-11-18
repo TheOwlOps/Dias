@@ -1824,6 +1824,17 @@
       "overrideNote": "このボットは既定と異なる独自の設定を使っています。",
       "resetDefault": "既定に戻す"
     },
+    "superAgent": {
+      "title": "Super Agent",
+      "note": "Super Agent はこのボットの自律パッケージ全体を有効にします：Goal Runner が（1日の予算の範囲内で）自分の目標に向けて自律的に作業を続け、プロアクティブな提案がオンになり、ボットは登録済みの外部エージェントに作業を委任できます。オフにするとパッケージ全体が解除されます。",
+      "thisBot": "このボットの Super Agent",
+      "goalRunner": "Goal Runner",
+      "initiative": "プロアクティブな提案",
+      "agents": "外部エージェント：{count}",
+      "on": "オン",
+      "off": "オフ",
+      "error": "Super Agent を更新できませんでした。もう一度お試しください。"
+    },
     "primary": {
       "title": "プライマリBot",
       "note": "プライマリBotはチームの窓口です。このBotに話しかけると、適切な専門BotへDMで仕事を割り振り、1つの回答にまとめて返します。",

@@ -1824,6 +1824,17 @@
       "overrideNote": "This bot uses its own setting, different from the default.",
       "resetDefault": "Use default"
     },
+    "superAgent": {
+      "title": "Super Agent",
+      "note": "Super Agent turns on this bot's full autonomy package: the Goal Runner keeps working its goals on its own (within its daily budgets), proactive suggestions are on, and the bot may dispatch work to the external agents you have registered. Turning it off removes the whole package.",
+      "thisBot": "Super Agent for this bot",
+      "goalRunner": "Goal Runner",
+      "initiative": "Proactive suggestions",
+      "agents": "External agents: {count}",
+      "on": "On",
+      "off": "Off",
+      "error": "Could not update Super Agent. Please try again."
+    },
     "primary": {
       "title": "Primary Bot",
       "note": "The primary bot is the team's main point of contact: you talk to this bot, it hands work to the right specialist over direct message and brings back one synthesized answer.",

@@ -797,6 +797,7 @@ export function parseBot(v: unknown): Bot {
     model: typeof v.model === 'string' ? v.model : null,
     sender_allowlist: parseAllowedSenders(v.sender_allowlist),
     initiative_enabled: typeof v.initiative_enabled === 'boolean' ? v.initiative_enabled : null,
+    super_agent: typeof v.super_agent === 'boolean' ? v.super_agent : null,
     is_primary: v.is_primary === true,
     is_active: v.is_active === true,
   };
@@ -2155,6 +2156,55 @@ export function clearBotPrimary(botId: string): Promise<Bot> {
     `/api/bots/${encodeURIComponent(botId)}/primary`,
     (v) => parseBotBody(v, 'DELETE /api/bots/:id/primary'),
     undefined,
+    { auth: true },
+  );
+}
+
+/**
+ * The Super Agent package as the server reports it after a toggle:
+ * the profile flag plus the live state of each layer it bundles
+ * (Goal Runner, initiative, external-agent dispatch grants).
+ */
+export interface SuperAgentView {
+  enabled: boolean;
+  goal_runner_enabled: boolean;
+  initiative_enabled: boolean;
+  external_agent_ids: string[];
+}
+
+function parseSuperAgentView(v: unknown): SuperAgentView {
+  if (!isRecord(v)) throw new Error('malformed response: super_agent view');
+  return {
+    enabled: v.enabled === true,
+    goal_runner_enabled: v.goal_runner_enabled === true,
+    initiative_enabled: v.initiative_enabled === true,
+    external_agent_ids: isStringArray(v.external_agent_ids) ? v.external_agent_ids : [],
+  };
+}
+
+/**
+ * PUT /api/bots/{id}/super-agent — flip the bot's whole Super Agent
+ * package in one owner action: enabling turns the Goal Runner on,
+ * sets the initiative override, and grants dispatch to every
+ * registered external agent; disabling removes the whole package
+ * (Goal Runner off with budgets kept, initiative override false,
+ * dispatch grants cleared). Owner action only; no bot tool can do
+ * this.
+ */
+export function setBotSuperAgent(
+  botId: string,
+  enabled: boolean,
+): Promise<{ bot: Bot; superAgent: SuperAgentView }> {
+  return sendJson(
+    'PUT',
+    `/api/bots/${encodeURIComponent(botId)}/super-agent`,
+    (v) => {
+      if (!isRecord(v) || !isRecord(v.bot) || !isRecord(v.super_agent)) {
+        throw new Error('malformed response: PUT /api/bots/:id/super-agent');
+      }
+      return { bot: parseBot(v.bot), superAgent: parseSuperAgentView(v.super_agent) };
+    },
+    { enabled },
     { auth: true },
   );
 }

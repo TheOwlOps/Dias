@@ -55,6 +55,11 @@ export interface Bot {
   /** Initiative-lite per-bot override: true/false = explicit opt-in/out;
    * null/absent = follow the global default (itself default off). */
   initiative_enabled?: boolean | null;
+  /** Super Agent package flag: true/false = the full autonomy package
+   * (Goal Runner + initiative + external-agent dispatch) is on/off for
+   * this bot; null = legacy bot not yet migrated (the server upgrades
+   * it at boot, so real responses always carry true/false). */
+  super_agent?: boolean | null;
   /** Roster Primary Bot designation (server-joined `is_primary` on bot
    * responses): this bot is the team's main point of contact. */
   is_primary?: boolean;

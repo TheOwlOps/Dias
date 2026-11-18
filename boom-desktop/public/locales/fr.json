@@ -1824,6 +1824,17 @@
       "overrideNote": "Ce bot utilise un réglage propre, différent du réglage par défaut.",
       "resetDefault": "Utiliser le défaut"
     },
+    "superAgent": {
+      "title": "Super Agent",
+      "note": "Super Agent active le pack d'autonomie complet de ce bot : le Goal Runner continue de travailler sur ses objectifs de manière autonome (dans la limite de ses budgets quotidiens), les suggestions proactives sont activées, et le bot peut déléguer du travail aux agents externes que vous avez enregistrés. Le désactiver supprime l'ensemble du pack.",
+      "thisBot": "Super Agent pour ce bot",
+      "goalRunner": "Goal Runner",
+      "initiative": "Suggestions proactives",
+      "agents": "Agents externes : {count}",
+      "on": "Activé",
+      "off": "Désactivé",
+      "error": "Impossible de mettre à jour Super Agent. Veuillez réessayer."
+    },
     "primary": {
       "title": "Bot principal",
       "note": "Le bot principal est le point de contact de l'équipe : vous parlez à ce bot, il confie le travail adapté au bot spécialiste par message direct et rapporte une seule réponse de synthèse.",

@@ -1824,6 +1824,17 @@
       "overrideNote": "이 봇은 기본값과 다른 자체 설정을 사용 중입니다.",
       "resetDefault": "기본값 사용"
     },
+    "superAgent": {
+      "title": "Super Agent",
+      "note": "Super Agent는 이 봇의 전체 자율 패키지를 켭니다: Goal Runner가 (일일 예산 범위 내에서) 목표를 스스로 계속 진행하고, 능동적 제안이 켜지며, 봇이 등록한 외부 에이전트에게 작업을 맡길 수 있습니다. 끄면 패키지 전체가 해제됩니다.",
+      "thisBot": "이 봇의 Super Agent",
+      "goalRunner": "Goal Runner",
+      "initiative": "능동적 제안",
+      "agents": "외부 에이전트: {count}",
+      "on": "켬",
+      "off": "끔",
+      "error": "Super Agent를 업데이트할 수 없습니다. 다시 시도해 주세요."
+    },
     "primary": {
       "title": "주요 봇",
       "note": "주요 봇은 팀의 창구입니다. 이 봇에게 말하면 적절한 전문 봇에게 DM으로 작업을 맡기고 하나의 답변으로 정리해 돌려줍니다.",
