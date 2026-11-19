@@ -692,6 +692,7 @@ fn running_goal_run(id: &str, bot_id: &str, goal_id: &str) -> RunnerRun {
         ended_at: None,
         outcome: None,
         steps_done_start: Some(0),
+        steps_done_at_start: None,
     }
 }
 

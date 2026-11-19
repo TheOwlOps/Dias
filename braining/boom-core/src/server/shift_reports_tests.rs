@@ -45,6 +45,7 @@ fn goal_run(
         started_at,
         ended_at: Some(ended_at),
         outcome: Some("run outcome".to_string()),
+        steps_done_start: None,
         steps_done_at_start: snapshot,
     }
 }

@@ -3414,6 +3414,7 @@ async fn decide_deny_records_sticky_denial_for_running_goal() {
         ended_at: None,
         outcome: None,
         steps_done_start: Some(0),
+        steps_done_at_start: None,
     });
     crate::server::goal_runner::save_store_at(home.path(), &store).unwrap();
     // …and the goal it serves is the bot's active goal (the record

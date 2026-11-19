@@ -1090,6 +1090,7 @@ pub async fn poll_goal_runner(state: &AppState) {
                             .collect(),
                     ),
                     steps_done_start: None,
+                    steps_done_at_start: None,
                 });
                 mutate_store_at(&home, |store| {
                     store
