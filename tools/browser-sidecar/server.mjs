@@ -4619,9 +4619,26 @@ function structureSignatureInPage() {
 const SETTLE_QUIET_MS = 500;
 const SETTLE_CAP_MS = 4_000;
 const SETTLE_POLL_MS = 150;
+// Phase-2 adaptive settle: a page that is ALREADY fully loaded
+// (readyState "complete") and whose structure stays identical
+// across confirmation samples spanning SETTLE_FAST_WINDOW_MS has
+// demonstrably finished rendering — charging it the full 500ms
+// quiet window on top was a ~650ms floor on every action
+// (phase-1 §4.1: ~67% of the standard task). The window is sized
+// to catch the common async-render-after-action delay (the
+// actions suite's fixture renders 400ms after a click): any
+// movement inside the window drops the page back to the classic
+// quiet rule below, unchanged.
+const SETTLE_FAST_WINDOW_MS = 450;
 
 // Wait until the page's STRUCTURE is quiet (no element-count /
 // navigation change for SETTLE_QUIET_MS), capped at SETTLE_CAP_MS.
+// Adaptive fast path (phase 2): a page already at
+// readyState=complete whose signature is unchanged at the first
+// confirmation poll settles immediately — the condition being
+// waited on (structure stable on a finished document) is already
+// proven, so the full quiet window would be a fixed tax, not a
+// check.
 // Replaces the old fixed 250ms pause: content that renders after
 // load (SPA fetches, async results) is now IN the snapshot the
 // action returns, instead of costing the model extra poll
@@ -4647,6 +4664,38 @@ async function waitForDomQuiet(page) {
     return; // mid-navigation or closed: nothing meaningful to await
   }
   let stableSince = Date.now();
+  // Fast path: confirmation samples across the fast window. The
+  // signature carries readyState as its second field; only a
+  // "complete" page whose structure is identical at EVERY sample
+  // in the window settles here. Any movement (or a still-loading
+  // page) falls through to the classic loop below, whose samples
+  // continue seamlessly from these.
+  let fastElapsed = 0;
+  let fastStable = true;
+  while (fastElapsed < SETTLE_FAST_WINDOW_MS) {
+    await sleepMs(SETTLE_POLL_MS);
+    fastElapsed += SETTLE_POLL_MS;
+    let sig = null;
+    try {
+      sig = await withDeadline(
+        page.evaluate(structureSignatureInPage),
+        SETTLE_EVAL_TIMEOUT_MS,
+        "settle signature evaluate",
+        "OP_TIMEOUT"
+      );
+    } catch {
+      return;
+    }
+    if (sig !== last) {
+      last = sig;
+      stableSince = Date.now();
+      fastStable = false;
+      break;
+    }
+  }
+  if (fastStable && last.split("|")[1] === "complete") {
+    return;
+  }
   while (Date.now() < deadline) {
     await sleepMs(SETTLE_POLL_MS);
     let sig = null;
