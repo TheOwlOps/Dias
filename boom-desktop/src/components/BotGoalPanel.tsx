@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Flag, Hourglass, ListChecks, Play, Target } from "lucide-react";
+import { FileText, Flag, Hourglass, ListChecks, Play, Target } from "lucide-react";
 import {
   cancelGoalRun,
   dropBotGoal,
@@ -7,6 +7,7 @@ import {
   getBotGoalRunner,
   getBotLongRuns,
   getBotPlanGate,
+  getBotShiftReports,
   putBotGoalRunner,
   setBotGoalNotes,
   setBotGoalPaused,
@@ -16,7 +17,10 @@ import {
   type BotGoal,
   type GoalRunnerView,
   type LongRun,
+  type ShiftReport,
+  type ShiftReportParkKind,
 } from "../lib/api";
+import { formatFullTime } from "../lib/formatTime";
 import { useLanguage } from "../lib/language";
 
 /**
@@ -35,6 +39,10 @@ import { useLanguage } from "../lib/language";
  * - work-until-done (P2): assign one task with a 60–120 minute
  *   budget; runs show their end-of-run report here and in the
  *   Tasks feed.
+ * - shift reports: the durable end-of-run report of every
+ *   autonomous shift (Goal Runner or work-until-done) — steps
+ *   closed/open with evidence, items parked waiting on the
+ *   owner, denials, and the token accounting.
  *
  * The section owns its state like BotInitiative; every action
  * keeps the previous state when its call fails.
@@ -46,6 +54,8 @@ export function BotGoalPanel({ botId }: { botId: string }) {
   const [runner, setRunner] = useState<GoalRunnerView | null>(null);
   const [gateOn, setGateOn] = useState<boolean | null>(null);
   const [runs, setRuns] = useState<LongRun[]>([]);
+  const [shiftReports, setShiftReports] = useState<ShiftReport[] | null>(null);
+  const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmDrop, setConfirmDrop] = useState(false);
   const [notesDraft, setNotesDraft] = useState<string | null>(null);
@@ -58,11 +68,12 @@ export function BotGoalPanel({ botId }: { botId: string }) {
   const [taskError, setTaskError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    const [g, r, gate, lr] = await Promise.allSettled([
+    const [g, r, gate, lr, sr] = await Promise.allSettled([
       getBotGoal(botId),
       getBotGoalRunner(botId),
       getBotPlanGate(botId),
       getBotLongRuns(botId),
+      getBotShiftReports(botId),
     ]);
     if (g.status === "fulfilled") {
       setGoal(g.value);
@@ -77,6 +88,7 @@ export function BotGoalPanel({ botId }: { botId: string }) {
     }
     if (gate.status === "fulfilled") setGateOn(gate.value.enabled);
     if (lr.status === "fulfilled") setRuns(lr.value);
+    if (sr.status === "fulfilled") setShiftReports(sr.value);
   }, [botId]);
 
   // Re-seed everything when the panel switches bots.
@@ -86,6 +98,8 @@ export function BotGoalPanel({ botId }: { botId: string }) {
     setRunner(null);
     setGateOn(null);
     setRuns([]);
+    setShiftReports(null);
+    setExpandedReportId(null);
     setNotesDraft(null);
     setConfirmDrop(false);
     setTaskError(null);
@@ -120,6 +134,15 @@ export function BotGoalPanel({ botId }: { botId: string }) {
       : goal.status === "paused"
         ? t("botPanel.goal.statusPaused")
         : t("botPanel.goal.statusActive");
+
+  const parkKindLabel = (kind: ShiftReportParkKind): string =>
+    kind === "payment"
+      ? t("botPanel.parks.kindPayment")
+      : kind === "challenge"
+        ? t("botPanel.parks.kindChallenge")
+        : kind === "question"
+          ? t("botPanel.parks.kindQuestion")
+          : t("botPanel.parks.kindPlan");
 
   return (
     <>
@@ -388,6 +411,185 @@ export function BotGoalPanel({ botId }: { botId: string }) {
                 </div>
               )}
             </>
+          )}
+        </div>
+      </div>
+
+      <div className="botpanel-section" data-testid="bot-shift-reports">
+        <h3 className="botpanel-section-title">
+          <FileText size={14} aria-hidden="true" />
+          {t("botPanel.shiftReports.title")}
+        </h3>
+        <div className="botpanel-card botpanel-card-padded">
+          {shiftReports === null ? (
+            <p className="botpanel-note">{t("botPanel.goal.loading")}</p>
+          ) : shiftReports.length === 0 ? (
+            <p className="botpanel-note">{t("botPanel.shiftReports.none")}</p>
+          ) : (
+            <ul className="botpanel-subagent-list">
+              {shiftReports.slice(0, 5).map((report) => {
+                const expanded = expandedReportId === report.id;
+                return (
+                  <li key={report.id}>
+                    <div className="botpanel-row">
+                      {report.goal_title !== "" && (
+                        <strong>{report.goal_title}</strong>
+                      )}
+                      <span className="botpanel-note">
+                        {formatFullTime(report.started_at * 1000)} –{" "}
+                        {formatFullTime(report.ended_at * 1000)}
+                      </span>
+                      <span className="botpanel-pill">{report.status}</span>
+                      <span className="botpanel-note">
+                        {t("botPanel.shiftReports.tokens", {
+                          tokens: report.total_tokens.toLocaleString("en-US"),
+                        })}
+                      </span>
+                      <span className="botpanel-note">
+                        {t("botPanel.shiftReports.steps", {
+                          closed: report.steps_closed.length,
+                          open: report.steps_open.length,
+                        })}
+                      </span>
+                      {report.zero_progress && (
+                        <span className="botpanel-pill">
+                          {t("botPanel.shiftReports.zeroProgress")}
+                        </span>
+                      )}
+                      {report.parks_waiting.length > 0 && (
+                        <span className="botpanel-pill">
+                          {t("botPanel.shiftReports.waiting", {
+                            count: report.parks_waiting.length,
+                          })}
+                        </span>
+                      )}
+                      {report.denies.length > 0 && (
+                        <span className="botpanel-pill">
+                          {t("botPanel.shiftReports.denied", {
+                            count: report.denies.length,
+                          })}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        className="botpanel-pill-btn"
+                        aria-expanded={expanded}
+                        onClick={() =>
+                          setExpandedReportId(expanded ? null : report.id)
+                        }
+                      >
+                        {t("botPanel.shiftReports.details")}
+                      </button>
+                    </div>
+                    {expanded && (
+                      <div data-testid="bot-shift-report-detail">
+                        {report.outcome !== null && (
+                          <p className="botpanel-note">
+                            {t("botPanel.shiftReports.outcome")}: {report.outcome}
+                          </p>
+                        )}
+                        {report.goal_progress !== null && (
+                          <p className="botpanel-note">
+                            {t("botPanel.goal.progress", {
+                              done: report.goal_progress.done,
+                              total: report.goal_progress.total,
+                            })}
+                          </p>
+                        )}
+                        {report.steps_closed.length > 0 && (
+                          <>
+                            <p className="botpanel-note">
+                              <strong>
+                                {t("botPanel.shiftReports.stepsClosed")}
+                              </strong>
+                            </p>
+                            <ol className="botpanel-goal-steps">
+                              {report.steps_closed.map((s) => (
+                                <li key={s.n}>
+                                  <span aria-hidden="true">✓</span>{" "}
+                                  <span>{s.text}</span>
+                                  {s.evidence !== null && (
+                                    <span className="botpanel-note">
+                                      {" "}
+                                      — {t("botPanel.goal.evidence")}:{" "}
+                                      {s.evidence}
+                                    </span>
+                                  )}
+                                </li>
+                              ))}
+                            </ol>
+                          </>
+                        )}
+                        {report.steps_open.length > 0 && (
+                          <>
+                            <p className="botpanel-note">
+                              <strong>
+                                {t("botPanel.shiftReports.stepsOpen")}
+                              </strong>
+                            </p>
+                            <ol className="botpanel-goal-steps">
+                              {report.steps_open.map((s) => (
+                                <li key={s.n}>
+                                  <span aria-hidden="true">○</span>{" "}
+                                  <span>{s.text}</span>
+                                  {s.note !== null && (
+                                    <span className="botpanel-note">
+                                      {" "}
+                                      — {s.note}
+                                    </span>
+                                  )}
+                                </li>
+                              ))}
+                            </ol>
+                          </>
+                        )}
+                        {report.parks_waiting.length > 0 && (
+                          <>
+                            <p className="botpanel-note">
+                              <strong>{t("botPanel.parks.title")}</strong>
+                            </p>
+                            <ul className="botpanel-subagent-list">
+                              {report.parks_waiting.map((park) => (
+                                <li key={park.id}>
+                                  <span className="botpanel-pill">
+                                    {parkKindLabel(park.kind)}
+                                  </span>{" "}
+                                  <span>{park.text}</span>{" "}
+                                  <span className="botpanel-note">
+                                    {t("botPanel.parks.tool", {
+                                      tool: park.tool,
+                                    })}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </>
+                        )}
+                        {report.denies.length > 0 && (
+                          <>
+                            <p className="botpanel-note">
+                              <strong>
+                                {t("botPanel.shiftReports.deniesTitle")}
+                              </strong>
+                            </p>
+                            <ul className="botpanel-subagent-list">
+                              {report.denies.map((deny) => (
+                                <li key={deny.request_id}>
+                                  <span className="botpanel-pill">
+                                    {deny.tool}
+                                  </span>{" "}
+                                  <span>{deny.summary}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
           )}
         </div>
       </div>

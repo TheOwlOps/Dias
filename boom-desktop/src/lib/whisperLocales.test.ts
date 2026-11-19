@@ -164,7 +164,11 @@ describe("whisper locale guard", () => {
     // blockedOriginDirect / blockedOriginRoutine — the cold-DM
     // inbox's shield-blocked refusal records).
     // Count re-anchored by measurement at 1929.
-    expect(sets[0].length).toBe(1929);
+    // +12 in the shift-reports wave (botPanel.shiftReports.* — the
+    // Goal panel's per-shift report section: title, empty state,
+    // summary parts, detail headings).
+    // Count re-anchored by measurement at 1941.
+    expect(sets[0].length).toBe(1941);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

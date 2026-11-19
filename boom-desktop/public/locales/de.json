@@ -2146,6 +2146,20 @@
       "stop": "Stoppen",
       "report": "Abschlussbericht"
     },
+    "shiftReports": {
+      "title": "Schichtberichte",
+      "none": "Noch keine Schichtberichte.",
+      "tokens": "{tokens} Tokens",
+      "steps": "{closed} abgeschlossen · {open} offen",
+      "zeroProgress": "Kein Fortschritt",
+      "waiting": "{count} warten auf Sie",
+      "denied": "{count} abgelehnt",
+      "details": "Details",
+      "outcome": "Ergebnis",
+      "stepsClosed": "Abgeschlossene Schritte",
+      "stepsOpen": "Offene Schritte",
+      "deniesTitle": "Abgelehnte Anfragen"
+    },
     "usage": {
       "title": "Nutzung",
       "windowToday": "Heute",

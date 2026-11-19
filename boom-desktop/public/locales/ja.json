@@ -2146,6 +2146,20 @@
       "stop": "停止",
       "report": "終了レポート"
     },
+    "shiftReports": {
+      "title": "シフトレポート",
+      "none": "シフトレポートはまだありません。",
+      "tokens": "{tokens} トークン",
+      "steps": "完了 {closed} · 未完了 {open}",
+      "zeroProgress": "進捗なし",
+      "waiting": "{count} 件があなたを待っています",
+      "denied": "{count} 件拒否",
+      "details": "詳細",
+      "outcome": "結果",
+      "stepsClosed": "完了したステップ",
+      "stepsOpen": "未完了のステップ",
+      "deniesTitle": "拒否されたリクエスト"
+    },
     "usage": {
       "title": "使用量",
       "windowToday": "今日",

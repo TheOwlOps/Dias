@@ -6,8 +6,9 @@
  * /api/bots/{id}/goal — steps carry their P4 evidence pointers),
  * the Goal Runner view (GET/PUT /api/bots/{id}/goal-runner —
  * the toggle defaults OFF), the plan-gate switch (GET/PUT
- * /api/bots/{id}/plan-gate) and the work-until-done runs
- * (GET/POST /api/bots/{id}/long-runs). Pause rides POST
+ * /api/bots/{id}/plan-gate), the work-until-done runs
+ * (GET/POST /api/bots/{id}/long-runs) and the shift reports
+ * (GET /api/bots/{id}/shift-reports). Pause rides POST
  * /api/bots/{id}/goal/pause. Rendered without a LanguageProvider,
  * so labels assert as i18n keys.
  */
@@ -23,7 +24,55 @@ import { BotGoalPanel } from "./BotGoalPanel";
 let goalStatus = "active";
 let runnerEnabled = false;
 let gateEnabled = false;
+let shiftReportsFixture: unknown[] = [];
 let calls: { url: string; method: string; body: unknown }[] = [];
+
+function shiftReportJson() {
+  return {
+    id: "sr_1",
+    bot_id: "bot-1",
+    run_id: "run_1",
+    run_kind: "goal_runner",
+    goal_id: "goal_1",
+    goal_title: "Ship the report",
+    session_id: "botmsg_bot-1",
+    status: "stopped",
+    started_at: 1700000000,
+    ended_at: 1700003600,
+    turns: 4,
+    input_tokens: 1000,
+    output_tokens: 500,
+    total_tokens: 1500,
+    steps_closed: [
+      { n: 1, text: "Archive the raw exports", evidence: "exports.zip" },
+    ],
+    steps_open: [
+      { n: 2, text: "Send the digest", note: "Waiting on owner review" },
+    ],
+    goal_progress: { done: 1, total: 2, status: "active" },
+    parks_waiting: [
+      {
+        id: "park_1",
+        kind: "payment",
+        tool: "pay_invoice",
+        text: "Pay invoice 42",
+        created_at: 1700001000,
+        expires_at: 1700001900,
+      },
+    ],
+    denies: [
+      {
+        request_id: "req_1",
+        tool: "pay_invoice",
+        summary: "Owner denied the charge",
+        at: 1700001200,
+      },
+    ],
+    zero_progress: true,
+    outcome: "Parked on a payment",
+    generated_at: 1700003600,
+  };
+}
 
 function goalJson() {
   return {
@@ -105,6 +154,9 @@ function installFetch() {
           });
         }
         return reply({ ok: true, runs: [], count: 0 });
+      }
+      if (u.includes("/api/bots/bot-1/shift-reports")) {
+        return reply({ ok: true, reports: shiftReportsFixture });
       }
       if (u.includes("/api/bots/bot-1/goal/pause")) {
         goalStatus = body?.paused === true ? "paused" : "active";
@@ -223,6 +275,59 @@ describe("BotGoalPanel", () => {
     );
     expect(post?.body).toEqual({ paused: true });
     expect(container.textContent).toContain("botPanel.goal.statusPaused");
+  });
+
+  it("renders the shift-reports empty state when the bot has none", async () => {
+    shiftReportsFixture = [];
+    installFetch();
+    await renderPanel();
+    const section = container.querySelector('[data-testid="bot-shift-reports"]');
+    expect(section).toBeTruthy();
+    expect(section?.textContent).toContain("botPanel.shiftReports.title");
+    expect(section?.textContent).toContain("botPanel.shiftReports.none");
+  });
+
+  it("renders a shift report summary with zero-progress, park and deny flags", async () => {
+    shiftReportsFixture = [shiftReportJson()];
+    installFetch();
+    await renderPanel();
+    const section = container.querySelector('[data-testid="bot-shift-reports"]');
+    const text = section?.textContent ?? "";
+    expect(text).toContain("Ship the report");
+    expect(text).toContain("stopped");
+    expect(text).toContain("botPanel.shiftReports.tokens");
+    expect(text).toContain("botPanel.shiftReports.steps");
+    expect(text).toContain("botPanel.shiftReports.zeroProgress");
+    expect(text).toContain("botPanel.shiftReports.waiting");
+    expect(text).toContain("botPanel.shiftReports.denied");
+    // Detail stays collapsed until the owner opens it.
+    expect(text).not.toContain("Archive the raw exports");
+    expect(
+      calls.some((c) => c.url.includes("/api/bots/bot-1/shift-reports")),
+    ).toBe(true);
+  });
+
+  it("expanding a shift report shows closed/open steps, parks and denies", async () => {
+    shiftReportsFixture = [shiftReportJson()];
+    installFetch();
+    await renderPanel();
+    await click(buttonByKey("botPanel.shiftReports.details"));
+    const detail = container.querySelector(
+      '[data-testid="bot-shift-report-detail"]',
+    );
+    expect(detail).toBeTruthy();
+    const text = detail?.textContent ?? "";
+    expect(text).toContain("botPanel.shiftReports.stepsClosed");
+    expect(text).toContain("Archive the raw exports");
+    expect(text).toContain("exports.zip");
+    expect(text).toContain("botPanel.shiftReports.stepsOpen");
+    expect(text).toContain("Send the digest");
+    expect(text).toContain("Waiting on owner review");
+    expect(text).toContain("botPanel.parks.kindPayment");
+    expect(text).toContain("Pay invoice 42");
+    expect(text).toContain("botPanel.shiftReports.deniesTitle");
+    expect(text).toContain("Owner denied the charge");
+    expect(text).toContain("Parked on a payment");
   });
 
   it("starting a work-until-done run posts the task with the chosen budget", async () => {

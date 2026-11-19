@@ -2146,6 +2146,20 @@
       "stop": "Stop",
       "report": "End-of-run report"
     },
+    "shiftReports": {
+      "title": "Shift reports",
+      "none": "No shift reports yet.",
+      "tokens": "{tokens} tokens",
+      "steps": "{closed} closed · {open} open",
+      "zeroProgress": "No progress",
+      "waiting": "{count} waiting for you",
+      "denied": "{count} denied",
+      "details": "Details",
+      "outcome": "Outcome",
+      "stepsClosed": "Completed steps",
+      "stepsOpen": "Open steps",
+      "deniesTitle": "Denied requests"
+    },
     "usage": {
       "title": "Usage",
       "windowToday": "Today",

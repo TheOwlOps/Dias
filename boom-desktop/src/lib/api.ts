@@ -4132,6 +4132,209 @@ export function stopLongRun(runId: string): Promise<void> {
   );
 }
 
+/* ---------------- Shift reports (per-run owner reports) ---------------- */
+
+/** One step a shift closed, with the evidence pointer backing it when the run recorded one. */
+export interface ShiftReportStepClosed {
+  n: number;
+  text: string;
+  evidence: string | null;
+}
+
+/** One step a shift left open; `note` carries the run's own remark when it left one. */
+export interface ShiftReportStepOpen {
+  n: number;
+  text: string;
+  note: string | null;
+}
+
+export interface ShiftReportGoalProgress {
+  done: number;
+  total: number;
+  status: string;
+}
+
+export type ShiftReportParkKind = "payment" | "challenge" | "question" | "plan";
+
+/** One item the shift left parked, waiting on the owner. */
+export interface ShiftReportPark {
+  id: string;
+  kind: ShiftReportParkKind;
+  tool: string;
+  text: string;
+  created_at: number;
+  expires_at: number;
+}
+
+/** One owner denial recorded during the shift. */
+export interface ShiftReportDeny {
+  request_id: string;
+  tool: string;
+  summary: string;
+  at: number;
+}
+
+export type ShiftReportRunKind = "goal_runner" | "long_run";
+
+/**
+ * The durable end-of-run report for one autonomous shift (a Goal
+ * Runner run or a work-until-done long run), as served by
+ * GET /api/bots/{id}/shift-reports. Times are epoch seconds.
+ * `status` is the run's final status, verbatim ("done" | "stopped"
+ * | "failed" | "skipped" | "interrupted" | "budget_exhausted").
+ */
+export interface ShiftReport {
+  id: string;
+  bot_id: string;
+  run_id: string;
+  run_kind: ShiftReportRunKind;
+  goal_id: string | null;
+  goal_title: string;
+  session_id: string;
+  status: string;
+  started_at: number;
+  ended_at: number;
+  turns: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  steps_closed: ShiftReportStepClosed[];
+  steps_open: ShiftReportStepOpen[];
+  goal_progress: ShiftReportGoalProgress | null;
+  parks_waiting: ShiftReportPark[];
+  denies: ShiftReportDeny[];
+  zero_progress: boolean;
+  outcome: string | null;
+  generated_at: number;
+}
+
+function reqNumber(v: unknown, field: string): number {
+  if (!isFiniteNumber(v)) throw new Error(`malformed response: ${field} must be a number`);
+  return v;
+}
+
+function reqBoolean(v: unknown, field: string): boolean {
+  if (typeof v !== "boolean") throw new Error(`malformed response: ${field} must be a boolean`);
+  return v;
+}
+
+function reqArray(v: unknown, field: string): unknown[] {
+  if (!Array.isArray(v)) throw new Error(`malformed response: ${field} must be an array`);
+  return v;
+}
+
+function parseShiftReportStepClosed(v: unknown): ShiftReportStepClosed {
+  if (!isRecord(v)) throw new Error("malformed response: shift report closed step");
+  return {
+    n: reqNumber(v.n, "shiftReport.steps_closed.n"),
+    text: reqString(v.text, "shiftReport.steps_closed.text"),
+    evidence: nullableString(v.evidence, "shiftReport.steps_closed.evidence"),
+  };
+}
+
+function parseShiftReportStepOpen(v: unknown): ShiftReportStepOpen {
+  if (!isRecord(v)) throw new Error("malformed response: shift report open step");
+  return {
+    n: reqNumber(v.n, "shiftReport.steps_open.n"),
+    text: reqString(v.text, "shiftReport.steps_open.text"),
+    note: nullableString(v.note, "shiftReport.steps_open.note"),
+  };
+}
+
+function parseShiftReportPark(v: unknown): ShiftReportPark {
+  if (!isRecord(v)) throw new Error("malformed response: shift report park");
+  if (
+    v.kind !== "payment" &&
+    v.kind !== "challenge" &&
+    v.kind !== "question" &&
+    v.kind !== "plan"
+  ) {
+    throw new Error("malformed response: shiftReport.parks_waiting.kind");
+  }
+  return {
+    id: reqString(v.id, "shiftReport.parks_waiting.id"),
+    kind: v.kind,
+    tool: reqString(v.tool, "shiftReport.parks_waiting.tool"),
+    text: reqString(v.text, "shiftReport.parks_waiting.text"),
+    created_at: reqNumber(v.created_at, "shiftReport.parks_waiting.created_at"),
+    expires_at: reqNumber(v.expires_at, "shiftReport.parks_waiting.expires_at"),
+  };
+}
+
+function parseShiftReportDeny(v: unknown): ShiftReportDeny {
+  if (!isRecord(v)) throw new Error("malformed response: shift report deny");
+  return {
+    request_id: reqString(v.request_id, "shiftReport.denies.request_id"),
+    tool: reqString(v.tool, "shiftReport.denies.tool"),
+    summary: reqString(v.summary, "shiftReport.denies.summary"),
+    at: reqNumber(v.at, "shiftReport.denies.at"),
+  };
+}
+
+export function parseShiftReport(v: unknown): ShiftReport {
+  if (!isRecord(v)) throw new Error("malformed response: shift report entry");
+  if (v.run_kind !== "goal_runner" && v.run_kind !== "long_run") {
+    throw new Error("malformed response: shiftReport.run_kind");
+  }
+  const progress = v.goal_progress;
+  return {
+    id: reqString(v.id, "shiftReport.id"),
+    bot_id: reqString(v.bot_id, "shiftReport.bot_id"),
+    run_id: reqString(v.run_id, "shiftReport.run_id"),
+    run_kind: v.run_kind,
+    goal_id: nullableString(v.goal_id, "shiftReport.goal_id"),
+    goal_title: reqString(v.goal_title, "shiftReport.goal_title"),
+    session_id: reqString(v.session_id, "shiftReport.session_id"),
+    status: reqString(v.status, "shiftReport.status"),
+    started_at: reqNumber(v.started_at, "shiftReport.started_at"),
+    ended_at: reqNumber(v.ended_at, "shiftReport.ended_at"),
+    turns: reqNumber(v.turns, "shiftReport.turns"),
+    input_tokens: reqNumber(v.input_tokens, "shiftReport.input_tokens"),
+    output_tokens: reqNumber(v.output_tokens, "shiftReport.output_tokens"),
+    total_tokens: reqNumber(v.total_tokens, "shiftReport.total_tokens"),
+    steps_closed: reqArray(v.steps_closed, "shiftReport.steps_closed").map(
+      parseShiftReportStepClosed,
+    ),
+    steps_open: reqArray(v.steps_open, "shiftReport.steps_open").map(
+      parseShiftReportStepOpen,
+    ),
+    goal_progress:
+      progress === null
+        ? null
+        : isRecord(progress)
+          ? {
+              done: reqNumber(progress.done, "shiftReport.goal_progress.done"),
+              total: reqNumber(progress.total, "shiftReport.goal_progress.total"),
+              status: reqString(progress.status, "shiftReport.goal_progress.status"),
+            }
+          : (() => {
+              throw new Error("malformed response: shiftReport.goal_progress");
+            })(),
+    parks_waiting: reqArray(v.parks_waiting, "shiftReport.parks_waiting").map(
+      parseShiftReportPark,
+    ),
+    denies: reqArray(v.denies, "shiftReport.denies").map(parseShiftReportDeny),
+    zero_progress: reqBoolean(v.zero_progress, "shiftReport.zero_progress"),
+    outcome: nullableString(v.outcome, "shiftReport.outcome"),
+    generated_at: reqNumber(v.generated_at, "shiftReport.generated_at"),
+  };
+}
+
+export function parseBotShiftReports(v: unknown): ShiftReport[] {
+  if (!isRecord(v) || !Array.isArray(v.reports)) {
+    throw new Error("malformed response: /shift-reports");
+  }
+  return v.reports.map(parseShiftReport);
+}
+
+/** GET /api/bots/{id}/shift-reports — the bot's shift reports, newest first (max 50). */
+export function getBotShiftReports(botId: string): Promise<ShiftReport[]> {
+  return getJson(
+    `/api/bots/${encodeURIComponent(botId)}/shift-reports`,
+    parseBotShiftReports,
+  );
+}
+
 /** GET /api/bots/{id}/plan-gate — the bot's plan-approval gate switch (P3, default off). */
 export function getBotPlanGate(botId: string): Promise<{ enabled: boolean }> {
   return getJson(`/api/bots/${encodeURIComponent(botId)}/plan-gate`, (v) => {

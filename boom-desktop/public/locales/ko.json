@@ -2146,6 +2146,20 @@
       "stop": "중지",
       "report": "종료 보고서"
     },
+    "shiftReports": {
+      "title": "교대 보고서",
+      "none": "아직 교대 보고서가 없습니다.",
+      "tokens": "{tokens} 토큰",
+      "steps": "완료 {closed} · 열림 {open}",
+      "zeroProgress": "진전 없음",
+      "waiting": "{count}개 대기 중",
+      "denied": "{count}개 거부됨",
+      "details": "세부 정보",
+      "outcome": "결과",
+      "stepsClosed": "완료된 단계",
+      "stepsOpen": "열린 단계",
+      "deniesTitle": "거부된 요청"
+    },
     "usage": {
       "title": "사용량",
       "windowToday": "오늘",

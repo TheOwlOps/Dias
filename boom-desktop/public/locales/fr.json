@@ -2146,6 +2146,20 @@
       "stop": "Arrêter",
       "report": "Rapport de fin"
     },
+    "shiftReports": {
+      "title": "Rapports de quart",
+      "none": "Aucun rapport de quart pour le moment.",
+      "tokens": "{tokens} jetons",
+      "steps": "{closed} fermées · {open} ouvertes",
+      "zeroProgress": "Aucun progrès",
+      "waiting": "{count} en attente de vous",
+      "denied": "{count} refusés",
+      "details": "Détails",
+      "outcome": "Résultat",
+      "stepsClosed": "Étapes terminées",
+      "stepsOpen": "Étapes ouvertes",
+      "deniesTitle": "Demandes refusées"
+    },
     "usage": {
       "title": "Utilisation",
       "windowToday": "Aujourd'hui",

@@ -23,8 +23,11 @@ import {
   AgentBusyError,
   ApiHttpError,
   BackendUnreachableError,
+  getBotShiftReports,
   getSessionMessages,
   getTurnStatus,
+  parseBotShiftReports,
+  parseShiftReport,
   isAgentBusyError,
   isApiHttpError,
   isBackendUnreachableError,
@@ -414,5 +417,83 @@ describe("parseBrowserStatus — cold merge + retained live fields", () => {
     expect(s2.bots).toEqual([
       { bot_id: "b-ok", tier: "cold", has_page: false, help: null },
     ]);
+  });
+});
+
+describe("shift reports", () => {
+  const report = {
+    id: "sr_1",
+    bot_id: "bot-1",
+    run_id: "run_1",
+    run_kind: "long_run",
+    goal_id: null,
+    goal_title: "",
+    session_id: "botmsg_bot-1",
+    status: "done",
+    started_at: 1700000000,
+    ended_at: 1700003600,
+    turns: 6,
+    input_tokens: 2000,
+    output_tokens: 800,
+    total_tokens: 2800,
+    steps_closed: [{ n: 1, text: "Do the thing", evidence: null }],
+    steps_open: [],
+    goal_progress: null,
+    parks_waiting: [],
+    denies: [],
+    zero_progress: false,
+    outcome: "Finished",
+    generated_at: 1700003600,
+  };
+
+  it("parses a full shift report, keeping nullables null", () => {
+    const parsed = parseShiftReport(report);
+    expect(parsed).toEqual(report);
+    expect(parseBotShiftReports({ ok: true, reports: [report] })).toEqual([
+      report,
+    ]);
+  });
+
+  it("rejects malformed shift reports", () => {
+    expect(() => parseBotShiftReports({ ok: true })).toThrow(/malformed/);
+    expect(() => parseBotShiftReports({ reports: "nope" })).toThrow(
+      /malformed/,
+    );
+    expect(() =>
+      parseShiftReport({ ...report, total_tokens: "2800" }),
+    ).toThrow(/malformed/);
+    expect(() => parseShiftReport({ ...report, run_kind: "cron" })).toThrow(
+      /malformed/,
+    );
+    expect(() =>
+      parseShiftReport({
+        ...report,
+        parks_waiting: [
+          {
+            id: "p1",
+            kind: "other",
+            tool: "x",
+            text: "y",
+            created_at: 1,
+            expires_at: 2,
+          },
+        ],
+      }),
+    ).toThrow(/malformed/);
+    expect(() =>
+      parseShiftReport({ ...report, zero_progress: "no" }),
+    ).toThrow(/malformed/);
+  });
+
+  it("getBotShiftReports reads the list route", async () => {
+    const fetchMock = vi.fn(async (input: unknown) => {
+      void input;
+      return jsonResponse(200, { ok: true, reports: [report] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const reports = await getBotShiftReports("bot-1");
+    expect(reports).toEqual([report]);
+    const url = String(fetchMock.mock.calls[0]?.[0] ?? "");
+    expect(url).toContain("/api/bots/bot-1/shift-reports");
   });
 });

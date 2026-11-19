@@ -2146,6 +2146,20 @@
       "stop": "停止",
       "report": "运行结束报告"
     },
+    "shiftReports": {
+      "title": "班次报告",
+      "none": "暂无班次报告。",
+      "tokens": "{tokens} 个 Token",
+      "steps": "已完成 {closed} · 待办 {open}",
+      "zeroProgress": "无进展",
+      "waiting": "{count} 项等待您处理",
+      "denied": "{count} 次被拒绝",
+      "details": "详情",
+      "outcome": "结果",
+      "stepsClosed": "已完成的步骤",
+      "stepsOpen": "未完成的步骤",
+      "deniesTitle": "被拒绝的请求"
+    },
     "usage": {
       "title": "用量",
       "windowToday": "今天",

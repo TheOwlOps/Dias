@@ -2146,6 +2146,20 @@
       "stop": "Dừng",
       "report": "Báo cáo cuối lượt"
     },
+    "shiftReports": {
+      "title": "Báo cáo ca",
+      "none": "Chưa có báo cáo ca nào.",
+      "tokens": "{tokens} token",
+      "steps": "{closed} đã đóng · {open} còn mở",
+      "zeroProgress": "Không tiến triển",
+      "waiting": "{count} đang chờ bạn",
+      "denied": "{count} lần bị từ chối",
+      "details": "Chi tiết",
+      "outcome": "Kết quả",
+      "stepsClosed": "Bước đã hoàn thành",
+      "stepsOpen": "Bước còn mở",
+      "deniesTitle": "Yêu cầu bị từ chối"
+    },
     "usage": {
       "title": "Mức dùng",
       "windowToday": "Hôm nay",

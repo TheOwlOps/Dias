@@ -2146,6 +2146,20 @@
       "stop": "Detener",
       "report": "Informe final"
     },
+    "shiftReports": {
+      "title": "Informes de turno",
+      "none": "Aún no hay informes de turno.",
+      "tokens": "{tokens} tokens",
+      "steps": "{closed} cerrados · {open} abiertos",
+      "zeroProgress": "Sin progreso",
+      "waiting": "{count} en espera de ti",
+      "denied": "{count} denegados",
+      "details": "Detalles",
+      "outcome": "Resultado",
+      "stepsClosed": "Pasos completados",
+      "stepsOpen": "Pasos abiertos",
+      "deniesTitle": "Solicitudes denegadas"
+    },
     "usage": {
       "title": "Uso",
       "windowToday": "Hoy",
