@@ -132,3 +132,41 @@ pub async fn cancel_goal_run(
         )))
     }
 }
+
+/// How many shift reports the list route returns at most.
+const SHIFT_REPORT_LIST_LIMIT: usize = 50;
+
+/// `GET /api/bots/{id}/shift-reports` — the bot's durable shift
+/// reports (one per closed Goal Runner / work-until-done run),
+/// newest first.
+pub async fn list_bot_shift_reports(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if state.storage.get_bot(&bot_id).is_none() {
+        return Err(ApiError::not_found(format!("bot not found: '{bot_id}'")));
+    }
+    let reports = crate::server::shift_reports::list_for_bot_at(
+        &boom_home_dir(),
+        &bot_id,
+        SHIFT_REPORT_LIST_LIMIT,
+    );
+    Ok(Json(json!({ "ok": true, "reports": reports })))
+}
+
+/// `GET /api/bots/{id}/shift-reports/{report_id}` — one shift
+/// report; 404 when it does not exist or belongs to another bot.
+pub async fn get_bot_shift_report(
+    State(state): State<AppState>,
+    Path((bot_id, report_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    if state.storage.get_bot(&bot_id).is_none() {
+        return Err(ApiError::not_found(format!("bot not found: '{bot_id}'")));
+    }
+    match crate::server::shift_reports::get_at(&boom_home_dir(), &bot_id, &report_id) {
+        Some(report) => Ok(Json(json!({ "ok": true, "report": report }))),
+        None => Err(ApiError::not_found(format!(
+            "shift report not found: '{report_id}'"
+        ))),
+    }
+}

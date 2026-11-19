@@ -112,6 +112,15 @@ pub struct RunnerRun {
     /// the guard existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps_done_start: Option<usize>,
+    /// Indexes (0-based) of the goal's steps that were already
+    /// done when this run started — the baseline the shift
+    /// report (`server::shift_reports`) diffs the goal's state
+    /// at close against, so step closures are attributed to the
+    /// run that actually closed them. `None` on runs journaled
+    /// before shift reports existed (their reports leave the
+    /// closed list empty rather than guessing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps_done_at_start: Option<Vec<u32>>,
 }
 
 /// A bot's current pause episode: the engine wants to work but a
@@ -315,8 +324,8 @@ fn mutate_store_at<T>(
 /// fresh continuation). Returns true when anything changed.
 pub fn reconcile_at(home: &Path) -> bool {
     let now = now_epoch();
-    mutate_store_at(home, |store| {
-        let mut changed = false;
+    let interrupted = mutate_store_at(home, |store| {
+        let mut settled = Vec::new();
         for run in store.runs.iter_mut() {
             if run.status == "running" {
                 run.status = "interrupted".to_string();
@@ -324,11 +333,18 @@ pub fn reconcile_at(home: &Path) -> bool {
                 run.outcome = Some(
                     "Boom restarted while this continuation turn was running.".to_string(),
                 );
-                changed = true;
+                settled.push(run.clone());
             }
         }
-        (changed, changed)
-    })
+        let changed = !settled.is_empty();
+        (changed, settled)
+    });
+    // A reconciled run closed too — it gets its shift report
+    // like any other settled run (generated outside the lock).
+    for run in &interrupted {
+        super::shift_reports::record_goal_run_at(home, run);
+    }
+    !interrupted.is_empty()
 }
 
 pub fn reconcile_goal_runner() {
@@ -1129,6 +1145,14 @@ pub async fn poll_goal_runner(state: &AppState) {
                     steps_done_start: Some(
                         goal.steps.iter().filter(|s| s.done).count(),
                     ),
+                    steps_done_at_start: Some(
+                        goal.steps
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, step)| step.done)
+                            .map(|(i, _)| i as u32)
+                            .collect(),
+                    ),
                 };
                 mutate_store_at(&home, |store| {
                     store.runs.push(run.clone());
@@ -1364,6 +1388,11 @@ fn finish_run(
 /// repeat guard): the run's goal is re-read at finish time and
 /// its done-step count compared with the count the run opened
 /// with ([`update_progress_track`] holds the rules).
+///
+/// A settled run also gets its durable shift report
+/// (`server::shift_reports`) — generated AFTER the store lock
+/// is released, from the settled journal entry, so the report
+/// layer's own store reads never nest inside this store's lock.
 fn finish_run_at(home: &Path, run_id: &str, status: &str, excerpt: Option<String>) {
     // Progress facts are gathered BEFORE the settle mutation:
     // the run's identity from the journal, the goal's state from
@@ -1393,9 +1422,9 @@ fn finish_run_at(home: &Path, run_id: &str, status: &str, excerpt: Option<String
             )
         });
     let run_counted = status == "done" || status == "stopped";
-    mutate_store_at(home, |store| {
+    let settled = mutate_store_at(home, |store| {
         let Some(run) = store.runs.iter_mut().find(|r| r.id == run_id) else {
-            return (false, ());
+            return (false, None);
         };
         run.ended_at = Some(now_epoch());
         run.status = status.to_string();
@@ -1416,8 +1445,11 @@ fn finish_run_at(home: &Path, run_id: &str, status: &str, excerpt: Option<String
             );
             store.progress_tracks.insert(bot_id.clone(), new_track);
         }
-        (true, ())
+        (true, Some(run.clone()))
     });
+    if let Some(run) = settled {
+        super::shift_reports::record_goal_run_at(home, &run);
+    }
 }
 
 /// Cancel a running continuation through the existing turn-cancel

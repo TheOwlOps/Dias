@@ -752,7 +752,11 @@ impl Tool for GoalGet {
          notes) plus your finished goals, newest first. Also returns your Goal Runner \
          journal summary (whether the continuation engine is enabled for you, its \
          most recent run, and any live pause) so you can report what the engine has \
-         been doing on your goal. Your active goal is also \
+         been doing on your goal, and your most recent shift reports — the durable \
+         per-run summaries of your autonomous runs (Goal Runner continuations and \
+         work-until-done runs): tokens spent, steps closed with their evidence, \
+         steps still open, anything parked waiting for the owner, and approvals \
+         the owner denied. Your active goal is also \
          injected automatically at the start of every conversation in compact form — \
          use this when you need the full notes or the history."
     }
@@ -793,11 +797,17 @@ impl Tool for GoalGet {
                 "goal_title": p.goal_title,
             })),
         });
+        // This bot's own shift reports (newest first, capped):
+        // the durable summaries of its closed autonomous runs.
+        // Identity comes from the turn context like everything
+        // else in this tool — a bot only ever reads its own.
+        let shift_reports = crate::server::shift_reports::list_for_bot(&bot_id, 5);
         Ok(serde_json::json!({
             "active": active,
             "history": history,
             "history_count": history.len(),
             "goal_runner": goal_runner,
+            "shift_reports": shift_reports,
         }))
     }
 }

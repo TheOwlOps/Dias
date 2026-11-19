@@ -55,6 +55,7 @@ pub mod language;
 pub mod oauth_state;
 pub mod routine_drafts;
 pub mod routine_triggers;
+pub mod shift_reports;
 pub mod super_agent;
 pub mod tickets;
 pub mod work_contract;
@@ -575,6 +576,17 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route(
             "/api/bots/{id}/goal-runner/clear-blocks",
             post(routes::goal_runner::post_clear_runner_blocks),
+        )
+        // Shift reports: one durable summary per closed
+        // autonomous run (Goal Runner continuations and
+        // work-until-done long runs), owner read.
+        .route(
+            "/api/bots/{id}/shift-reports",
+            get(routes::goal_runner::list_bot_shift_reports),
+        )
+        .route(
+            "/api/bots/{id}/shift-reports/{report_id}",
+            get(routes::goal_runner::get_bot_shift_report),
         )
         // Work-until-done (P2): start/list a bot's long-budget
         // runs; stop rides the existing turn-cancel signal.

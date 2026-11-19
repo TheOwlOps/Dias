@@ -664,6 +664,18 @@ pub async fn delete_bot(
             eprintln!("[boom-core] price watch cleanup for deleted bot '{bot_id}' failed: {e}")
         }
     }
+    // The bot's shift reports die with it too (same purge
+    // discipline): summaries of a deleted bot's autonomous runs
+    // have no owner surface left to be read from. Best-effort.
+    let reports_removed = crate::server::shift_reports::remove_for_bot_at(
+        &crate::server::state::boom_home_dir(),
+        &bot_id,
+    );
+    if reports_removed > 0 {
+        eprintln!(
+            "[boom-core] deleted bot '{bot_id}': removed {reports_removed} shift report(s)"
+        );
+    }
     Ok(Json(json!({ "ok": true })))
 }
 

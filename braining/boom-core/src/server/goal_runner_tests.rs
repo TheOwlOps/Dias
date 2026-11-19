@@ -269,6 +269,7 @@ fn store_roundtrip_and_turns_today() {
             ended_at: Some(started + 10),
             outcome: None,
             steps_done_start: None,
+            steps_done_at_start: None,
         });
     }
     store.runs.push(RunnerRun {
@@ -282,6 +283,7 @@ fn store_roundtrip_and_turns_today() {
         ended_at: None,
         outcome: None,
         steps_done_start: None,
+        steps_done_at_start: None,
     });
     save_store_at(&home, &store).unwrap();
     let loaded = load_store_at(&home);
@@ -309,6 +311,7 @@ fn reconcile_marks_running_runs_interrupted() {
         ended_at: None,
         outcome: None,
         steps_done_start: None,
+        steps_done_at_start: None,
     });
     store.runs.push(RunnerRun {
         id: "grun_done".to_string(),
@@ -321,6 +324,7 @@ fn reconcile_marks_running_runs_interrupted() {
         ended_at: Some(9),
         outcome: Some("finished".to_string()),
         steps_done_start: None,
+        steps_done_at_start: None,
     });
     save_store_at(&home, &store).unwrap();
     assert!(reconcile_at(&home));
@@ -437,6 +441,7 @@ fn concurrent_finish_and_config_never_lose_records() {
             ended_at: None,
             outcome: None,
             steps_done_start: None,
+            steps_done_at_start: None,
         });
     }
     save_store_at(&home, &store).unwrap();
@@ -513,6 +518,7 @@ fn challenge_pause_episode_and_run_journal_round_trip() {
         ended_at: None,
         outcome: None,
         steps_done_start: None,
+        steps_done_at_start: None,
     });
     save_store_at(&home, &store).unwrap();
 

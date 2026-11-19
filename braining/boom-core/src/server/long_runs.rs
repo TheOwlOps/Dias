@@ -180,8 +180,8 @@ fn mutate_store_at<T>(home: &Path, f: impl FnOnce(&mut LongRunStore) -> (bool, T
 /// `running` becomes `interrupted`, with a report saying so.
 pub fn reconcile_at(home: &Path) -> bool {
     let now = now_epoch();
-    mutate_store_at(home, |store| {
-        let mut changed = false;
+    let interrupted = mutate_store_at(home, |store| {
+        let mut settled = Vec::new();
         for run in store.runs.iter_mut() {
             if run.status == "running" {
                 run.status = "interrupted".to_string();
@@ -190,11 +190,20 @@ pub fn reconcile_at(home: &Path) -> bool {
                     "Boom restarted while this run was in progress; the run did not resume."
                         .to_string(),
                 );
-                changed = true;
+                settled.push(run.clone());
             }
         }
-        (changed, changed)
-    })
+        let changed = !settled.is_empty();
+        (changed, settled)
+    });
+    // A reconciled run closed too — it gets its shift report
+    // like any other settled run (no plan survives a restart,
+    // so the report's step lists stay empty rather than
+    // guessing; generated outside the lock).
+    for run in &interrupted {
+        super::shift_reports::record_long_run_at(home, run, None);
+    }
+    !interrupted.is_empty()
 }
 
 pub fn reconcile_long_runs() {
@@ -493,9 +502,9 @@ fn finish_run(
     let home = boom_home_dir();
     let (status, final_message, blocked) =
         long_run_verdict(&outcome, budget_hit, challenge_blocked);
-    mutate_store_at(&home, |store| {
+    let settled = mutate_store_at(&home, |store| {
         let Some(run) = store.runs.iter_mut().find(|r| r.id == run_id) else {
-            return (false, ());
+            return (false, None);
         };
         run.ended_at = Some(now_epoch());
         run.status = status.to_string();
@@ -510,8 +519,13 @@ fn finish_run(
             );
         }
         run.report = Some(report.chars().take(REPORT_CHARS).collect());
-        (true, ())
+        (true, Some(run.clone()))
     });
+    // The run's durable shift report, generated after the store
+    // lock is released (the report layer reads other stores).
+    if let Some(run) = settled {
+        super::shift_reports::record_long_run_at(&home, &run, plan);
+    }
 }
 
 #[cfg(test)]
