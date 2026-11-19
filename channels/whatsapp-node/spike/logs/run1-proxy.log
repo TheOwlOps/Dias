@@ -1,8 +1,0 @@
-{"t":"+0ms","run":"run1-proxy","kind":"pre_load_disk_state","authDir":"/home/hatch/workspace/boom-worktrees/bbp-p2/channels/whatsapp-node/spike/state/whatsapp_personal/auth","credsJsonExists":false,"credsSha256Before":null,"credsOnDisk":null,"proxyMode":"https-proxy-agent","proxyEnvPresent":true,"nodeVersion":"v24.22.1"}
-{"t":"+298ms","run":"run1-proxy","kind":"auth_state_loaded","credsInMemory":{"registered":false,"meId":null,"meName":null,"noiseKey":true,"identityKey":true,"signedPreKey":true,"registrationId":191}}
-{"t":"+78051ms","run":"run1-proxy","kind":"wa_version_fetch","ok":true,"version":[2,3000,1043857760],"isLatest":true}
-{"t":"+78171ms","run":"run1-proxy","kind":"socket_created","timeoutMs":40000}
-{"t":"+78173ms","run":"run1-proxy","kind":"connection_update","connection":"connecting"}
-{"t":"+118171ms","run":"run1-proxy","kind":"SPIKE_SUMMARY","finishReason":"timeout","label":"run1-proxy","proxyMode":"https-proxy-agent","qrEmitted":false,"qrLength":0,"sawConnecting":true,"sawOpen":false,"closeSequence":[],"credsUpdates":0,"errors":[],"credsJsonExistsAfter":false,"credsSha256After":null,"credsSha256Before":null,"credsSemanticsAfter":null,"elapsedMs":118171}
-{"t":"+118209ms","run":"run1-proxy","kind":"connection_update","connection":"close"}
-{"t":"+118210ms","run":"run1-proxy","kind":"connection_close","statusCode":null,"verdict":"reconnect","reasonName":"no-status-code","stateDead":false,"error":null}

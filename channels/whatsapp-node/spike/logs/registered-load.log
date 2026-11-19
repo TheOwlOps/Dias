@@ -1,6 +1,0 @@
-{"dir":"state/registered/auth","loaded":{"registered":true,"meId":"6281200000000@s.whatsapp.net","meName":"Spike","registrationId":165,"noiseKeyPresent":true,"identityKeyPresent":true}}
-{"check":"authState.creds.registered === true after load","ok":true}
-{"check":"authState.creds.me.id === 6281200000000@s.whatsapp.net","ok":true}
-{"check":"registrationId unchanged from persist run (165) — identity not regenerated","ok":true}
-{"check":"noise/identity keys still present after load","ok":true}
-REGISTERED_LOAD PASS
