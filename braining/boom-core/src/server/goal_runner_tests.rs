@@ -835,6 +835,116 @@ fn challenge_track_resets_only_on_a_real_resolution() {
 }
 
 #[test]
+fn challenge_cap_run_is_born_settled_with_exactly_one_shift_report() {
+    use crate::server::shift_reports;
+    // The cap transition journals a run that is ALREADY
+    // settled (status `skipped`, ended at creation): it never
+    // opens a turn and never passes finish_run_at /
+    // reconcile_at. Its shift report must still exist —
+    // exactly one, upserted by run id — or the owner's shift
+    // view has a blind spot exactly where the guard stopped
+    // the bot.
+    let home = temp_home("challenge-cap-report");
+    let goals_file = home.join("goals.json");
+    let goal = set_goal_at(
+        &goals_file,
+        "bot_a",
+        "Blocked goal",
+        "",
+        &["one".to_string(), "two".to_string()],
+    )
+    .unwrap();
+
+    // Drive the track the way the poll does: first park
+    // episode, release, second episode → the cap transition.
+    let (t1, became) = update_challenge_track(&ChallengeTrack::default(), Some(&goal.id), true, false, 0);
+    assert!(!became);
+    journal_challenge_track_at(&home, "bot_a", &goal, 1_000, t1, became);
+    let track = load_store_at(&home).challenge_tracks["bot_a"].clone();
+    let (t2, became) = update_challenge_track(&track, Some(&goal.id), false, false, 0);
+    assert!(!became);
+    journal_challenge_track_at(&home, "bot_a", &goal, 1_100, t2, became);
+    // No cap yet: nothing journaled, no report.
+    assert!(load_store_at(&home).runs.is_empty());
+    assert!(shift_reports::list_for_bot_at(&home, "bot_a", 50).is_empty());
+
+    let track = load_store_at(&home).challenge_tracks["bot_a"].clone();
+    let (t3, became) = update_challenge_track(&track, Some(&goal.id), true, false, 0);
+    assert!(became);
+    journal_challenge_track_at(&home, "bot_a", &goal, 1_200, t3, became);
+
+    // The journal holds exactly the one born-settled run.
+    let store = load_store_at(&home);
+    assert_eq!(store.runs.len(), 1);
+    let run = &store.runs[0];
+    assert_eq!(run.status, "skipped");
+    assert_eq!(run.started_at, 1_200);
+    assert_eq!(run.ended_at, Some(1_200));
+    assert!(run.outcome.as_deref().unwrap().contains("human check"));
+    assert!(store.challenge_tracks["bot_a"].capped);
+    let run_id = run.id.clone();
+
+    // And exactly one shift report, carrying the run's real
+    // facts: skipped by the cap, no turn ever opened (0 turns
+    // / 0 tokens — the ledger holds nothing for it), no step
+    // credited (no snapshot: the legacy shape), while the
+    // goal's open steps and true progress are still reported.
+    let reports = shift_reports::list_for_bot_at(&home, "bot_a", 50);
+    assert_eq!(reports.len(), 1);
+    let report = &reports[0];
+    assert_eq!(report.run_id, run_id);
+    assert_eq!(report.id, format!("srep_{run_id}"));
+    assert_eq!(report.run_kind, shift_reports::RUN_KIND_GOAL_RUNNER);
+    assert_eq!(report.status, "skipped");
+    assert_eq!(report.goal_id.as_deref(), Some(goal.id.as_str()));
+    assert_eq!(report.goal_title, "Blocked goal");
+    assert_eq!(report.turns, 0);
+    assert_eq!(report.total_tokens, 0);
+    assert!(report.steps_closed.is_empty());
+    assert_eq!(report.steps_open.len(), 2);
+    let progress = report.goal_progress.as_ref().unwrap();
+    assert_eq!(progress.done, 0);
+    assert_eq!(progress.total, 2);
+    assert!(!report.zero_progress);
+    assert!(report.outcome.as_deref().unwrap().contains("human check"));
+
+    // Later ticks see `capped` already set and journal
+    // nothing more: no second run, no second report.
+    let track = load_store_at(&home).challenge_tracks["bot_a"].clone();
+    let (t4, became) = update_challenge_track(&track, Some(&goal.id), true, false, 0);
+    assert!(!became);
+    if t4 != track {
+        journal_challenge_track_at(&home, "bot_a", &goal, 1_300, t4, became);
+    }
+    assert_eq!(load_store_at(&home).runs.len(), 1);
+    assert_eq!(shift_reports::list_for_bot_at(&home, "bot_a", 50).len(), 1);
+
+    // A boot reconcile afterwards leaves the settled run (and
+    // its report) alone — reconcile only closes `running`
+    // runs — and re-recording the same run upserts instead of
+    // duplicating.
+    assert!(!reconcile_at(&home));
+    shift_reports::record_goal_run_at(&home, &load_store_at(&home).runs[0].clone());
+    assert_eq!(shift_reports::list_for_bot_at(&home, "bot_a", 50).len(), 1);
+
+    // The ordinary settle path on the same journal still
+    // produces exactly its own one report — no cross-talk, no
+    // duplicate of the cap run's.
+    let mut store = load_store_at(&home);
+    store.runs.push(running_goal_run("grun_normal_1", "bot_a", &goal.id));
+    save_store_at(&home, &store).unwrap();
+    finish_run_at(&home, "grun_normal_1", "stopped", Some("ended".to_string()));
+    let reports = shift_reports::list_for_bot_at(&home, "bot_a", 50);
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports.iter().filter(|r| r.run_id == run_id).count(), 1);
+    assert_eq!(
+        reports.iter().filter(|r| r.run_id == "grun_normal_1").count(),
+        1
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn progress_track_caps_after_two_no_progress_runs() {
     let t0 = ProgressTrack::default();
     // Two counted runs with no step completed: capped.

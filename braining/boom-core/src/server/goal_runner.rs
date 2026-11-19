@@ -1005,6 +1005,68 @@ fn latest_help_resolution(
         })
 }
 
+/// Journal one challenge-track advance at `home`: persist the
+/// bot's new track and, on the transition into `capped`, the
+/// ONE born-settled `skipped` run naming the cap. That run is
+/// written to the journal already settled — it never opens a
+/// turn and never passes a settle point (`finish_run_at`,
+/// `reconcile_at`) — so its shift report is recorded here,
+/// right after the journal write and outside the store lock,
+/// exactly as the settlers record theirs. Recording upserts
+/// by run id, so a reconcile or settle that later touches the
+/// same journal can never duplicate the report. The run
+/// carries no step snapshot (it opened no turn), so its report
+/// follows the legacy shape: no step is credited to it, and
+/// the goal's progress is reported as it stands.
+fn journal_challenge_track_at(
+    home: &Path,
+    bot_id: &str,
+    goal: &BotGoal,
+    now: i64,
+    new_track: ChallengeTrack,
+    became_capped: bool,
+) {
+    let cap_run = became_capped.then(|| RunnerRun {
+        id: format!(
+            "grun_{now}_{}_{}",
+            std::process::id(),
+            RUN_SEQ.fetch_add(1, Ordering::SeqCst)
+        ),
+        bot_id: bot_id.to_string(),
+        goal_id: goal.id.clone(),
+        goal_title: goal.title.clone(),
+        session_id: format!("botmsg_{bot_id}"),
+        status: "skipped".to_string(),
+        started_at: now,
+        ended_at: Some(now),
+        outcome: Some(
+            "The bot parked on a human check (CAPTCHA) twice for this \
+             goal without the check being resolved — the Goal Runner \
+             will not open more turns for this goal until the owner \
+             clears the check in the live browser view and clears \
+             this block, or resumes the goal."
+                .chars()
+                .take(OUTCOME_CHARS)
+                .collect(),
+        ),
+        steps_done_start: None,
+        steps_done_at_start: None,
+    });
+    mutate_store_at(home, |store| {
+        store
+            .challenge_tracks
+            .insert(bot_id.to_string(), new_track.clone());
+        if let Some(run) = &cap_run {
+            store.runs.push(run.clone());
+            store.prune();
+        }
+        (true, ())
+    });
+    if let Some(run) = &cap_run {
+        super::shift_reports::record_goal_run_at(home, run);
+    }
+}
+
 /// One scheduler tick of the Goal Runner (spawned from the cron
 /// tick like the email / web-change polls; refuses to overlap
 /// itself). Per bot: gather facts, evaluate, journal + spawn on
@@ -1066,42 +1128,14 @@ pub async fn poll_goal_runner(state: &AppState) {
             );
             challenge_capped = new_track.capped;
             if new_track != track {
-                let cap_run = became_capped.then(|| RunnerRun {
-                    id: format!(
-                        "grun_{now}_{}_{}",
-                        std::process::id(),
-                        RUN_SEQ.fetch_add(1, Ordering::SeqCst)
-                    ),
-                    bot_id: bot.id.clone(),
-                    goal_id: goal.id.clone(),
-                    goal_title: goal.title.clone(),
-                    session_id: format!("botmsg_{}", bot.id),
-                    status: "skipped".to_string(),
-                    started_at: now,
-                    ended_at: Some(now),
-                    outcome: Some(
-                        "The bot parked on a human check (CAPTCHA) twice for this \
-                         goal without the check being resolved — the Goal Runner \
-                         will not open more turns for this goal until the owner \
-                         clears the check in the live browser view and clears \
-                         this block, or resumes the goal."
-                            .chars()
-                            .take(OUTCOME_CHARS)
-                            .collect(),
-                    ),
-                    steps_done_start: None,
-                    steps_done_at_start: None,
-                });
-                mutate_store_at(&home, |store| {
-                    store
-                        .challenge_tracks
-                        .insert(bot.id.clone(), new_track.clone());
-                    if let Some(run) = &cap_run {
-                        store.runs.push(run.clone());
-                        store.prune();
-                    }
-                    (true, ())
-                });
+                journal_challenge_track_at(
+                    &home,
+                    &bot.id,
+                    goal,
+                    now,
+                    new_track,
+                    became_capped,
+                );
             }
         }
         let facts = RunnerFacts {
