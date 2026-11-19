@@ -1429,6 +1429,14 @@ function safeUrl(page) {
   }
 }
 
+// Browser error documents (a blocked or failed navigation commits
+// chrome-error://chromewebdata/) are not pages a bot can work on:
+// they carry no content and no usable refs. Adoption treats them
+// as "the popup never really opened" (§4.6).
+function isErrorPageUrl(url) {
+  return typeof url === "string" && /^chrome-error:/i.test(url);
+}
+
 // A live entry whose browser died underneath it is dropped lazily;
 // the next ensure recreates it from the on-disk state.
 function liveBot(botId) {
@@ -3731,6 +3739,27 @@ function wirePage(botId, b, page) {
 // goes on pageStack; `tab_close` (or the popup closing itself)
 // returns to it. Adoption is surfaced on the next snapshot
 // (`new_tab`) — never silent.
+// Adoption holds (phase 2, §4.6): while an `open` RPC is in
+// flight, a script-opened popup must not hijack the working page
+// mid-call — the open's own snapshot has to describe the page the
+// open navigated to. Popups arriving during the hold are queued
+// and adopted the moment the open finishes, so the bot's NEXT
+// snapshot sees the new tab (with its `new_tab` note) exactly as
+// before. Clicks never hold: the click path waits for adoption
+// inside its own call.
+const adoptionHolds = new Map(); // botId -> Page[] (queued popups)
+function holdAdoption(botId) {
+  if (!adoptionHolds.has(botId)) adoptionHolds.set(botId, []);
+}
+function releaseAdoptionHold(botId, b) {
+  const queued = adoptionHolds.get(botId);
+  if (!queued) return;
+  adoptionHolds.delete(botId);
+  for (const p of queued) {
+    if (!p.isClosed()) void maybeAdoptPopup(botId, b, p);
+  }
+}
+
 async function maybeAdoptPopup(botId, b, newPage) {
   if (!b.page || b.page === newPage || newPage.isClosed()) return;
   let opener = null;
@@ -3740,6 +3769,21 @@ async function maybeAdoptPopup(botId, b, newPage) {
     return;
   }
   if (opener !== b.page) return;
+  const hold = adoptionHolds.get(botId);
+  if (hold) {
+    if (!hold.includes(newPage)) hold.push(newPage);
+    return;
+  }
+  // §4.6: a popup that has ALREADY landed on a browser error
+  // document (its navigation was blocked by the SSRF guard before
+  // this adoption ran) is not adopted at all — close it and keep
+  // the opener as the working page.
+  if (isErrorPageUrl(safeUrl(newPage) || "")) {
+    try {
+      await newPage.close();
+    } catch {}
+    return;
+  }
   const stack = pageStack.get(botId) || [];
   stack.push(b.page);
   pageStack.set(botId, stack);
@@ -3751,6 +3795,69 @@ async function maybeAdoptPopup(botId, b, newPage) {
   pendingTabNotes.set(botId, { url: safeUrl(newPage) || "" });
   bumpPerceptionGen(botId);
   notifyWaiters(popupWaiters, botId);
+  watchAdoptedPopup(botId, b, newPage);
+}
+
+// §4.6 (phase 2): adoption happens at page creation, BEFORE the
+// popup's first navigation commits — so a popup whose navigation
+// is then blocked (SSRF guard) or fails lands on an error
+// document AFTER being adopted, and the bot silently loses its
+// working page (the phase-1 ssrf scenario-6 failure: snapshots
+// of chrome-error://chromewebdata/ surfacing as `new_tab`). Watch
+// the adopted page's main-frame commits until it reaches a real
+// document: an error commit first means the popup never really
+// opened — un-adopt it.
+function watchAdoptedPopup(botId, b, newPage) {
+  const onNav = (frame) => {
+    if (frame !== newPage.mainFrame()) return;
+    const url = frame.url() || "";
+    if (/^https?:\/\//i.test(url)) {
+      newPage.off("framenavigated", onNav);
+      return;
+    }
+    if (isErrorPageUrl(url)) {
+      newPage.off("framenavigated", onNav);
+      unadoptErrorPopup(botId, b, newPage);
+    }
+  };
+  newPage.on("framenavigated", onNav);
+  // The error commit may have landed between adoption and this
+  // listener attaching.
+  if (isErrorPageUrl(safeUrl(newPage) || "")) {
+    newPage.off("framenavigated", onNav);
+    unadoptErrorPopup(botId, b, newPage);
+  }
+}
+
+function unadoptErrorPopup(botId, b, errorPage) {
+  if (b.page === errorPage) {
+    // Restore the page the bot was on before this adoption (the
+    // stack's live entries, newest first).
+    const stack = pageStack.get(botId) || [];
+    let prev = null;
+    while (stack.length) {
+      const cand = stack.pop();
+      if (cand && !cand.isClosed()) {
+        prev = cand;
+        break;
+      }
+    }
+    if (prev) b.page = prev;
+    pendingTabNotes.delete(botId);
+    bumpPerceptionGen(botId);
+  } else {
+    // A later popup superseded this one; the error page can only
+    // be sitting in the return stack — drop it from there.
+    const stack = pageStack.get(botId);
+    if (stack) {
+      const idx = stack.indexOf(errorPage);
+      if (idx !== -1) stack.splice(idx, 1);
+    }
+  }
+  // Close AFTER b.page no longer points at the error page, so
+  // the page-close wiring does not read this as the working page
+  // closing and pop the stack a second time.
+  errorPage.close().catch(() => {});
 }
 
 // Dispatch a click with one bounded self-healing retry (W4). If
@@ -5208,6 +5315,11 @@ const handlers = {
     const alreadyHere =
       normalizeUrlForRepeat(safeUrl(b.page) || "") === normalizeUrlForRepeat(url);
     let navNote = null;
+    // §4.6: hold popup adoption until this open has returned its
+    // snapshot — the snapshot must describe the page THIS call
+    // navigated to, not a script popup that raced it. Released on
+    // every exit path below (success, NAV_FAILED, SSRF_BLOCKED).
+    holdAdoption(botId);
     try {
       await gotoWithSsrfGuard(b, url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
     } catch (e) {
@@ -5215,7 +5327,10 @@ const handlers = {
       // below (A3-N28): after a blocked hop the page may still show
       // the previous page's DOM, which must never be returned as if
       // this navigation succeeded.
-      if (e instanceof RpcError && e.dataCode === "SSRF_BLOCKED") throw e;
+      if (e instanceof RpcError && e.dataCode === "SSRF_BLOCKED") {
+        releaseAdoptionHold(botId, b);
+        throw e;
+      }
       // Heavy pages (news sites with endless trackers and ads) often
       // never reach domcontentloaded inside the timeout even though
       // the article itself has rendered — measured live: vnexpress,
@@ -5242,6 +5357,7 @@ const handlers = {
           (state.ready !== "loading" || state.textLen > 0);
       } catch {}
       if (!usable) {
+        releaseAdoptionHold(botId, b);
         throw new RpcError(-32003, "NAV_FAILED", `navigation to ${url} failed: ${String(e).slice(0, 300)}`);
       }
       try {
@@ -5258,7 +5374,12 @@ const handlers = {
     }
     await settle(botId, b.page);
     b.usedAt = Date.now();
-    const snap = await takeSnapshot(botId, b.page);
+    let snap;
+    try {
+      snap = await takeSnapshot(botId, b.page);
+    } finally {
+      releaseAdoptionHold(botId, b);
+    }
     if (navNote) snap.navigation_note = navNote;
     const openChange = computeChange(openBefore, snap);
     if (openChange) {
