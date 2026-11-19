@@ -1035,6 +1035,24 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     // skipped, never fatal). Refresh triggers at store-mutation points
     // land with the shield's integration into the broker/react paths.
     crate::security::secret_shield::refresh_shield();
+    // Q6-A: scrub card numbers out of facts already stored in
+    // bot_memory.json (older builds wrote them verbatim). Runs every
+    // boot, idempotent and cheap; rewrites the file only when a fact
+    // actually changed. Counts only — no values in the log. The
+    // write path and the model-facing read paths scrub independently
+    // of this sweep, so a missed sweep (e.g. the Tauri
+    // `spawn_server` path below, which has no refresh_shield call
+    // either) never exposes a card to the model.
+    {
+        let (scanned, changed) = crate::tools::memory::sweep_memory_file_at(
+            &crate::server::state::boom_home_dir().join("bot_memory.json"),
+        );
+        if scanned > 0 {
+            eprintln!(
+                "[boom-core] memory sweep: scanned {scanned} facts, redacted {changed}"
+            );
+        }
+    }
     // Cron scheduler for bot jobs — only from the real serve paths,
     // never from AppState construction (tests build states freely).
     crate::server::cron::start_scheduler(state.clone());

@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::groups::bot_factory::BOT_FACTORY_CONTEXT;
+use crate::security::pattern_scrub::scrub_text;
 use crate::server::state::boom_home_dir;
 use super::{opt_str, req_str, schema_of, Tool, ToolError};
 
@@ -94,7 +95,12 @@ pub(crate) fn facts_at(path: &Path, bot_id: &str) -> Vec<MemoryFact> {
 
 pub(crate) fn add_fact_at(path: &Path, bot_id: &str, text: &str) -> Result<MemoryFact, ToolError> {
     let _guard = store_write_lock();
-    let text = text.trim();
+    // Q6-A: scrub card material BEFORE the length check, dedupe and
+    // save, so the limits and the dedupe key are computed on the
+    // scrubbed text and no card number ever reaches the file. The
+    // scrub is silent about values (kinds only, dropped here).
+    let (scrubbed, _) = scrub_text(text.trim());
+    let text = scrubbed.as_str();
     if text.is_empty() {
         return Err(ToolError::InvalidArgs("fact text is empty".to_string()));
     }
@@ -218,6 +224,42 @@ pub(crate) fn add_extracted_facts(bot_id: &str, candidates: &[String], max: usiz
     add_extracted_facts_at(&memory_path(), bot_id, candidates, max)
 }
 
+/// Q6-A boot sweep: scrub card material out of facts already stored
+/// in the memory file at `path` (written by older builds, or edited
+/// by hand — the write path above cannot protect those). Returns
+/// `(scanned, changed)`: total facts examined and facts whose text
+/// changed. The file is rewritten ONLY when at least one fact
+/// changed, so a clean file stays byte-identical; a rewrite keeps
+/// every entry's id and timestamp and touches only the scrubbed
+/// text. Best-effort and silent about values: a missing or corrupt
+/// file means `(0, 0)`, never a failure — the sweep must not break
+/// startup, and the read-path scrub below still protects the model.
+/// Idempotent: a second sweep over the same file changes nothing.
+pub(crate) fn sweep_memory_file_at(path: &Path) -> (usize, usize) {
+    let _guard = store_write_lock();
+    let mut all = load_all_at(path);
+    let mut scanned = 0usize;
+    let mut changed = 0usize;
+    for facts in all.values_mut() {
+        for fact in facts.iter_mut() {
+            scanned += 1;
+            let (scrubbed, _) = scrub_text(&fact.text);
+            if scrubbed != fact.text {
+                fact.text = scrubbed;
+                changed += 1;
+            }
+        }
+    }
+    if changed > 0 {
+        // A failed rewrite leaves the in-memory result unpersisted
+        // but the sweep still reports what it found; the next boot
+        // retries. The dirty facts stay on disk until a rewrite
+        // succeeds — the read path scrubs them in the meantime.
+        let _ = save_all_at(path, &all);
+    }
+    (scanned, changed)
+}
+
 pub(crate) fn remove_fact_at(path: &Path, bot_id: &str, fact_id: &str) -> Result<bool, ToolError> {
     let _guard = store_write_lock();
     let mut all = load_all_at(path);
@@ -291,7 +333,11 @@ pub(crate) fn memory_prompt_block_at(path: &Path, bot_id: &str) -> Option<String
     });
     for &i in order.iter().take(PROMPT_FACTS) {
         let fact = &facts[i];
-        let line = format!("- [{}] {}\n", fact_date_label(fact.created_at), fact.text);
+        // Q6-A: defense in depth — a fact written by an older build
+        // or edited by hand may still hold card material; the model
+        // must never see it, even before the boot sweep rewrites it.
+        let (text, _) = scrub_text(&fact.text);
+        let line = format!("- [{}] {}\n", fact_date_label(fact.created_at), text);
         if block.chars().count() + line.chars().count() > PROMPT_BLOCK_CHARS {
             break;
         }
@@ -621,9 +667,19 @@ fn fact_json(f: &MemoryFact) -> Value {
     // prompt block prefixes facts with, so recall_facts output lets
     // the model judge recency without decoding raw epoch seconds.
     // (Ordering here is untouched: ranked results stay score-first.)
+    //
+    // Q6-A: `fact_json` is the single funnel for every model-facing
+    // fact rendering — the `remember_fact` reply and both
+    // `recall_facts` branches below — so scrubbing here covers all
+    // of them at once. The owner-facing `GET /api/bots/{id}/memory`
+    // route builds its own JSON and is deliberately NOT scrubbed:
+    // the owner inspecting their own memory is not a model egress.
+    // A fact scrubbed here keeps its id/timestamp: only `text` is
+    // replaced by the marker.
+    let (text, _) = scrub_text(&f.text);
     serde_json::json!({
         "id": f.id,
-        "text": f.text,
+        "text": text,
         "created_at": f.created_at,
         "created_label": fact_date_label(f.created_at),
     })
