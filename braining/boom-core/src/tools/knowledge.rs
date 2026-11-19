@@ -689,7 +689,7 @@ fn extract_page_with_font_maps(
     let mut out = String::new();
     let mut cur_font: Option<Vec<u8>> = None;
     let mut pending: Vec<PdfTok> = Vec::new();
-    let mut show = |bytes: &[u8],
+    let show = |bytes: &[u8],
                     cur_font: &Option<Vec<u8>>,
                     font_maps: &std::collections::HashMap<
                         Vec<u8>,

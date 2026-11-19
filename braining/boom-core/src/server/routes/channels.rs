@@ -2216,7 +2216,7 @@ mod feishu_webhook_route_tests {
         defaults::{
             EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness, StaticProviderRegistry,
         },
-        state::{ChannelRegistry as _, TurnLocks},
+        state::TurnLocks,
     };
     use std::{
         collections::VecDeque,
@@ -2395,7 +2395,7 @@ mod feishu_webhook_route_tests {
         assert_eq!(msgs[0].text, "hello feishu");
 
         // Redelivery of the same message_id is deduplicated.
-        receive(
+        let _ = receive(
             &state,
             HeaderMap::new(),
             text_event("om_good1", "verify-token-1"),

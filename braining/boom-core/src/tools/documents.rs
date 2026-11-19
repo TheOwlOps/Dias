@@ -1310,7 +1310,6 @@ fn wrap_text_width(text: &str, max_width: i64, font: &ParsedFont, size: i64) -> 
         if word_w > max_width {
             if !cur.is_empty() {
                 lines.push(std::mem::take(&mut cur));
-                cur_w = 0;
             }
             let mut chunk = String::new();
             let mut chunk_w: i64 = 0;

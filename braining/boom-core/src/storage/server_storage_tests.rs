@@ -1,5 +1,5 @@
 use super::*;
-use crate::server::state::{GroupMessageMeta, Storage as _};
+use crate::server::state::GroupMessageMeta;
 
 fn test_store() -> SqliteStorage {
     let dir = std::env::temp_dir().join(format!(
@@ -48,7 +48,6 @@ fn claim_session_messages_moves_legacy_history_once() {
     assert!(store.list_session_messages("botchat_bot-b_dm").is_empty());
 }
 use super::super::open_test_db;
-use super::*;
 use crate::server::state::NewBot as ApiNewBot;
 
 fn test_storage() -> SqliteStorage {

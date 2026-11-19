@@ -290,7 +290,6 @@ impl LlmClient for ComboClient {
                         if let Some(m) = &st.current_member {
                             st.client.record_success(m);
                         }
-                        st.done = true;
                         return None;
                     }
                 }

@@ -206,7 +206,7 @@ impl Tool for WebMap {
 
         let mut found: Vec<(String, String)> = Vec::new(); // (url, title)
         let mut seen: HashSet<String> = HashSet::new();
-        let mut push = |u: String, title: String, found: &mut Vec<(String, String)>, seen: &mut HashSet<String>| {
+        let push = |u: String, title: String, found: &mut Vec<(String, String)>, seen: &mut HashSet<String>| {
             if origin_of(&u).as_deref() == Some(origin.as_str()) {
                 let key = normalize_url(&u);
                 if seen.insert(key) {

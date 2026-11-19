@@ -302,7 +302,7 @@ pub(crate) fn capture(loc: &Located) -> Fingerprint {
 /// tie-breaking). Returns (a_start, b_start, size).
 fn longest_match<T: Eq + std::hash::Hash + Clone>(
     a: &[T],
-    b: &[T],
+    _b: &[T],
     a_lo: usize,
     a_hi: usize,
     b_lo: usize,

@@ -1141,7 +1141,6 @@ fn group_context_prefix(
     )
 }
 
-/// Persist a bot reply to the group's log and return its JSON shape.
 tokio::task_local! {
     /// Threading scope for one group dispatch: the id of the incoming
     /// message when that message was itself a threaded reply. Bot
@@ -1150,6 +1149,8 @@ tokio::task_local! {
     static THREAD_REPLY_TO: String;
 }
 
+/// Persist a bot reply to the group's log and return its JSON shape.
+///
 /// `meta` is the reply turn's real captured trace (persist-design
 /// §3.4) — callers pass `trace.finish()` (the chief-synthesis caller
 /// additionally sets `synthesis` on the merged meta).
@@ -2528,16 +2529,7 @@ pub(crate) fn reconcile_stale_dms_at_boot(state: &AppState) {
     }
 }
 
-pub(crate) fn cold_dm_context(
-    state: &AppState,
-    from_bot_id: &str,
-    from_bot_name: &str,
-    origin: DmOrigin,
-) -> DmContext {
-    cold_dm_context_with_origin(state, from_bot_id, from_bot_name, origin, None)
-}
-
-/// [`cold_dm_context`] carrying the root turn's original request
+/// Cold-DM context carrying the root turn's original request
 /// text (the owner's / channel sender's message, verbatim), so a
 /// cold DM opened from this turn hands the recipient the source to
 /// verify against. Strength derives from the origin (routine →

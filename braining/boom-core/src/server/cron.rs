@@ -840,7 +840,7 @@ fn record(
     // healed by the dedupe check (or the pump sweep), never by a
     // second append.
     let recorded = match ticket_id {
-        Some(tid) => cron_tools::record_outcome_once_at(&path, &job.id, outcome)
+        Some(_) => cron_tools::record_outcome_once_at(&path, &job.id, outcome)
             .map(|opt| opt.map(|(job, _newly)| job)),
         None => cron_tools::record_outcome_at(&path, &job.id, outcome),
     };

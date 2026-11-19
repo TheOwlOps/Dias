@@ -1042,7 +1042,7 @@ mod tests {
         let (state, _seed) = seeded_put_state(dir.path());
         // Single PUT: a normal pinned config succeeds, other
         // servers are untouched.
-        put_mcp_server(
+        let _ = put_mcp_server(
             State(state.clone()),
             Path("new".to_string()),
             json_body(json!({"command": "npx", "args": ["-y", "some-pkg@1.2.3"], "disabled": true, "disabled_tools": ["alpha", "beta"]})),
@@ -1057,7 +1057,7 @@ mod tests {
         );
         // PUT keeps exact-replacement semantics: a follow-up PUT can
         // SHRINK disabled_tools (the per-tool toggle path).
-        put_mcp_server(
+        let _ = put_mcp_server(
             State(state.clone()),
             Path("new".to_string()),
             json_body(json!({"command": "npx", "args": ["-y", "some-pkg@1.2.3"], "disabled": true, "disabled_tools": ["alpha"]})),
@@ -1069,7 +1069,7 @@ mod tests {
             vec!["alpha".to_string()]
         );
         // Whole-config PUT: exact replacement of the entire config.
-        put_mcp_servers(
+        let _ = put_mcp_servers(
             State(state.clone()),
             json_body(json!({"mcp_servers": {
                 "only": {"command": "npx", "args": ["-y", "only-pkg@2.0.0"], "disabled": true}

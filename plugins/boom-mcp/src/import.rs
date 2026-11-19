@@ -949,7 +949,7 @@ fn parse_claude_command(text: &str) -> Result<ImportPreview, McpError> {
                 Some((f, v)) => (f.to_string(), Some(v.to_string())),
                 None => (tok.clone(), None),
             };
-            let mut take_value = |i: &mut usize| -> Result<String, McpError> {
+            let take_value = |i: &mut usize| -> Result<String, McpError> {
                 if let Some(v) = &inline_val {
                     return Ok(v.clone());
                 }

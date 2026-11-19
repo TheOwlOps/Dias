@@ -975,7 +975,6 @@ impl OAuthStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::sync::Arc;
 
     fn test_client() -> reqwest::Client {
@@ -1030,7 +1029,6 @@ mod tests {
     struct MockAs {
         base: String,
         requests: Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
-        register_hits: Arc<AtomicUsize>,
         _handle: tokio::task::JoinHandle<()>,
     }
 
@@ -1074,8 +1072,7 @@ mod tests {
         let addr = listener.local_addr().expect("addr");
         let base = format!("http://{addr}");
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let register_hits = Arc::new(AtomicUsize::new(0));
-        let (reqs2, hits2, base2) = (requests.clone(), register_hits.clone(), base.clone());
+        let (reqs2, base2) = (requests.clone(), base.clone());
         let handle = tokio::spawn(async move {
             loop {
                 let (mut sock, _) = match listener.accept().await {
@@ -1164,7 +1161,6 @@ mod tests {
                         (200, String::new(), meta)
                     }
                     ("POST", "/register") => {
-                        hits2.fetch_add(1, SeqCst);
                         if behavior.confidential_dcr {
                             (
                                 201,
@@ -1234,7 +1230,6 @@ mod tests {
         MockAs {
             base,
             requests,
-            register_hits,
             _handle: handle,
         }
     }

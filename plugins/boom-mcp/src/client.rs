@@ -6747,24 +6747,7 @@ sys.exit(3)
         }
     }
 
-    /// Poll a sync condition every 50ms (10s budget). ONLY for
-    /// conditions that are already true or become true without the
-    /// tokio runtime making progress: this blocks the thread, and
-    /// `#[tokio::test]` runs a current-thread runtime — a condition
-    /// that needs a background task to advance (a reconnect, a
-    /// stream dispatch) can NEVER become true while this loop
-    /// sleeps. For those, use [`wait_until_async`].
-    fn wait_until<F: FnMut() -> bool>(mut cond: F, what: &str) {
-        for _ in 0..200 {
-            if cond() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!("timed out waiting for: {what}");
-    }
-
-    /// Async sibling of [`wait_until`]: yields to the runtime
+    /// Async condition poll: yields to the runtime
     /// between polls so background tasks (the stream task, the
     /// mock server) can make the condition true.
     async fn wait_until_async<F: FnMut() -> bool>(mut cond: F, what: &str) {

@@ -2396,7 +2396,7 @@ impl Drop for ParkGuard<'_> {
 enum ReviewRun {
     Disabled,
     Verdict { verdict: ReviewVerdict, cfg: AutoReviewConfig },
-    Failure { cfg: AutoReviewConfig },
+    Failure,
 }
 
 enum ParkOutcome {
@@ -2789,7 +2789,7 @@ impl Broker {
         }
         let Some(reviewer) = self.env.reviewer.clone() else {
             self.audit_review(request_id, ident, tool, class, summary, "auto_review", "unavailable", None, &model_label, &cfg);
-            return ReviewRun::Failure { cfg };
+            return ReviewRun::Failure;
         };
         let input = ReviewInput { bot_id: ident.bot_id.clone(), tool: tool.to_string(), class: class.as_str().to_string(), summary: summary.to_string() };
         let outcome = tokio::time::timeout(Duration::from_secs(cfg.timeout_secs), reviewer.review(&input, &cfg)).await;
@@ -2806,11 +2806,11 @@ impl Broker {
             }
             Ok(Err(_f)) => {
                 self.audit_review(request_id, ident, tool, class, summary, "auto_review", "unavailable", None, &model_label, &cfg);
-                ReviewRun::Failure { cfg }
+                ReviewRun::Failure
             }
             Err(_) => {
                 self.audit_review(request_id, ident, tool, class, summary, "auto_review", "unavailable", None, &model_label, &cfg);
-                ReviewRun::Failure { cfg }
+                ReviewRun::Failure
             }
         }
     }
@@ -3058,7 +3058,7 @@ impl Broker {
                     _ => Some(Self::review_annotation(&verdict, &cfg)),
                 }
             }
-            ReviewRun::Failure { .. } => Some(Self::unavailable_annotation()),
+            ReviewRun::Failure => Some(Self::unavailable_annotation()),
         };
         self.park(ident, tool, args, classified, "broker", request_id, cancel, annotation)
             .await
@@ -3071,7 +3071,7 @@ impl Broker {
         &self,
         ident: &TurnIdentity,
         tool: &str,
-        args: &Value,
+        _args: &Value,
         classified: &Classified,
         kind: &'static str,
         request_id: String,

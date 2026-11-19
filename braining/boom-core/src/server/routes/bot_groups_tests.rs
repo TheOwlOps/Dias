@@ -2819,7 +2819,7 @@ async fn user_location_auto_report_requires_a_displayable_anchor() {
     let state = test_state(Arc::new(NoHarness));
 
     // Seed a known-good record first.
-    set_user_location_auto(
+    let _ = set_user_location_auto(
         State(state.clone()),
         body(&[(
             "report",
@@ -3003,7 +3003,7 @@ async fn user_location_auto_delete_clears_record_only() {
     assert!(out["auto"].is_null(), "got: {out}");
 
     // Seed a record, turn detection OFF, and state a manual location.
-    set_user_location_auto(
+    let _ = set_user_location_auto(
         State(state.clone()),
         body(&[(
             "report",
@@ -3012,7 +3012,7 @@ async fn user_location_auto_delete_clears_record_only() {
     )
     .await
     .unwrap();
-    set_user_location_auto(State(state.clone()), body(&[("enabled", json!(false))]))
+    let _ = set_user_location_auto(State(state.clone()), body(&[("enabled", json!(false))]))
         .await
         .unwrap();
     state

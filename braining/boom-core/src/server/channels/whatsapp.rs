@@ -248,7 +248,7 @@ pub fn parse_webhook(body: &Value) -> Vec<super::InboundMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::channels::mock::{closed_port_url, mock_server, GOOD_TOKEN};
+    use crate::server::channels::mock::{closed_port_url, mock_server};
 
     const GOOD_STORED: &str = "123456:TESTTOKEN:987654321";
 

@@ -30,7 +30,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::Value;
 
 use super::{
-    delete_token, load_oauth_client, load_token, resolve_oauth_client, save_token, Connector,
+    delete_token, load_oauth_client, load_token, save_token, Connector,
     ConnectorToken,
 };
 use crate::tools::{opt_u64, req_str, schema_of, Tool, ToolError};
@@ -134,23 +134,6 @@ fn client_secret() -> Option<String> {
         return Some(secret);
     }
     None
-}
-
-/// OAuth client credentials, unified: env → UI-saved config file.
-#[allow(dead_code)]
-fn client_credentials() -> Option<(String, String)> {
-    resolve_oauth_client(
-        CONNECTOR_ID,
-        "BOOM_GOOGLE_CLIENT_ID",
-        "BOOM_GOOGLE_CLIENT_SECRET",
-    )
-    .or_else(|| {
-        // Legacy: client_id persisted in the token file's `extra` after a
-        // previous exchange (secret still needs env/config).
-        let cid = client_id()?;
-        let sec = client_secret()?;
-        Some((cid, sec))
-    })
 }
 
 /// Pure constructor for the OAuth consent URL — easy to unit-test.

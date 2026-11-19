@@ -14,8 +14,6 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::InboundMessage;
-
 /// Slack Web API base (overridable in tests).
 pub const API_BASE: &str = "https://slack.com/api";
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -327,11 +325,6 @@ pub async fn get_user_info(
 /// receiving messages needs Socket Mode or the Events API webhook.
 pub fn poll_ingress_hint() -> String {
     "Slack không có API polling — nhận tin nhắn cần Socket Mode hoặc Events API webhook: xem docs/channels.md".to_string()
-}
-
-#[allow(dead_code)]
-fn _use_inbound() -> Option<InboundMessage> {
-    None
 }
 
 #[cfg(test)]

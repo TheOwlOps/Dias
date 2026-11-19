@@ -2853,8 +2853,6 @@ impl ReActLoop {
                             let (call, observation, is_error, duration) =
                                 execute_one(&self.shared, &parsed).await;
                             if !is_error {
-                                deliverable_last_write =
-                                    Some((target, final_text.clone()));
                                 trace.push(ReactStep {
                                     thought:
                                         "[harness] deliverable write-back of the forced synthesis"
