@@ -105,6 +105,13 @@ pub struct RunnerRun {
     pub ended_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
+    /// Steps of the run's goal already done when the run opened
+    /// (scoped repeat guard): the finish path compares it with
+    /// the count at finish time to tell a run that made progress
+    /// from one that did not. `None` on runs journaled before
+    /// the guard existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps_done_start: Option<usize>,
 }
 
 /// A bot's current pause episode: the engine wants to work but a
@@ -113,10 +120,85 @@ pub struct RunnerRun {
 /// it; re-stamping every tick would mint a new event each 30s).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RunnerPause {
-    /// "payment" | "budget" | "challenge"
+    /// "payment" | "budget" | "challenge" | "denied" | "no_progress"
     pub reason: String,
     pub since: i64,
     pub goal_title: String,
+}
+
+/// The identifying shape of one payment call (scoped repeat
+/// guard): what the approval broker saw when the owner denied
+/// it. Matching is deliberately conservative — see
+/// [`fingerprints_match`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PaymentFingerprint {
+    pub tool: String,
+    pub amount: Option<String>,
+    pub currency: Option<String>,
+    pub description: Option<String>,
+}
+
+/// One payment the owner DENIED during an autonomous turn
+/// (Goal Runner continuation or long run). The record is scoped
+/// to the goal that was active at deny time: while it stands,
+/// the Goal Runner does not open new turns for that goal, and
+/// the broker refuses the same payment again instead of
+/// re-parking it for the owner to deny a second time. Only the
+/// owner clears a record (Goal panel route); resuming the goal
+/// does NOT clear it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DeniedPayment {
+    pub id: String,
+    pub bot_id: String,
+    pub goal_id: Option<String>,
+    pub goal_title: Option<String>,
+    /// 1-based index of the goal's first open step at deny time
+    /// (a hint for the owner, not an identity).
+    pub step_hint: Option<usize>,
+    pub fingerprint: PaymentFingerprint,
+    pub denied_at: i64,
+    pub approval_id: String,
+}
+
+/// Per-bot accounting of challenge (human-check) park episodes
+/// for the CURRENT goal (scoped repeat guard). An episode is
+/// counted once, on the transition into the parked state — a
+/// park that stands across many ticks is still one episode.
+/// Two episodes with no real resolution between them cap the
+/// goal: the runner stops opening turns until the owner clears
+/// the block or the goal changes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ChallengeTrack {
+    #[serde(default)]
+    pub goal_id: Option<String>,
+    #[serde(default)]
+    pub parks: u32,
+    #[serde(default)]
+    pub in_park: bool,
+    #[serde(default)]
+    pub capped: bool,
+    /// `at_ms` of the newest sidecar help resolution this track
+    /// has already consumed. The sidecar keeps only the LAST
+    /// resolution per bot, indefinitely — without this marker a
+    /// stale "done" from an earlier episode would reset every
+    /// later episode too.
+    #[serde(default)]
+    pub last_resolution_at_ms: u64,
+}
+
+/// Per-bot accounting of consecutive Goal Runner runs that
+/// finished without completing a step, for the CURRENT goal
+/// (scoped repeat guard). Two in a row cap the goal: the
+/// runner stops opening turns until the owner clears the
+/// block, the goal makes progress, or the goal changes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ProgressTrack {
+    #[serde(default)]
+    pub goal_id: Option<String>,
+    #[serde(default)]
+    pub streak: u32,
+    #[serde(default)]
+    pub capped: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -127,6 +209,16 @@ pub struct GoalRunnerStore {
     pub runs: Vec<RunnerRun>,
     #[serde(default)]
     pub pauses: HashMap<String, RunnerPause>,
+    /// Scoped repeat guard: payments the owner denied during
+    /// autonomous turns (see [`DeniedPayment`]).
+    #[serde(default)]
+    pub denied_payments: Vec<DeniedPayment>,
+    /// Scoped repeat guard: challenge-park accounting per bot.
+    #[serde(default)]
+    pub challenge_tracks: HashMap<String, ChallengeTrack>,
+    /// Scoped repeat guard: no-progress accounting per bot.
+    #[serde(default)]
+    pub progress_tracks: HashMap<String, ProgressTrack>,
 }
 
 impl GoalRunnerStore {
@@ -260,6 +352,330 @@ pub fn pause_facts() -> Vec<(String, RunnerPause)> {
 }
 
 // ---------------------------------------------------------------------------
+// Scoped repeat guard: denied payments, challenge cap, no-progress cap
+// ---------------------------------------------------------------------------
+
+fn normalize_fingerprint_text(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Conservative identity check for a payment call: true only
+/// when the incoming call is the SAME payment as the stored
+/// (denied) one on every field. The tool must match exactly;
+/// the amount must be present on the incoming call and equal;
+/// currency and description compare case-insensitively (the
+/// description after whitespace normalization), with
+/// `None == None` counting as equal. Any doubt is a non-match:
+/// a payment that is not provably the denied one goes through
+/// the ordinary approval path, never the repeat guard.
+pub fn fingerprints_match(stored: &PaymentFingerprint, incoming: &PaymentFingerprint) -> bool {
+    if stored.tool != incoming.tool {
+        return false;
+    }
+    match (&stored.amount, &incoming.amount) {
+        (Some(a), Some(b)) if a == b => {}
+        _ => return false,
+    }
+    let currency_eq = match (&stored.currency, &incoming.currency) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.to_lowercase() == b.to_lowercase(),
+        _ => false,
+    };
+    if !currency_eq {
+        return false;
+    }
+    match (&stored.description, &incoming.description) {
+        (None, None) => true,
+        (Some(a), Some(b)) => normalize_fingerprint_text(a) == normalize_fingerprint_text(b),
+        _ => false,
+    }
+}
+
+/// Store-level insert of one denied-payment record, serialized
+/// through [`mutate_store_at`]. Dedupes on (bot, goal,
+/// fingerprint): a repeat deny of the same payment refreshes
+/// `denied_at` / `approval_id` on the existing record instead
+/// of piling up a second one.
+pub(crate) fn insert_denied_payment_at(home: &Path, record: DeniedPayment) {
+    mutate_store_at(home, |store| {
+        if let Some(existing) = store.denied_payments.iter_mut().find(|r| {
+            r.bot_id == record.bot_id
+                && r.goal_id == record.goal_id
+                && fingerprints_match(&r.fingerprint, &record.fingerprint)
+        }) {
+            existing.denied_at = record.denied_at;
+            existing.approval_id = record.approval_id.clone();
+            return (true, ());
+        }
+        store.denied_payments.push(record);
+        (true, ())
+    });
+}
+
+/// Record a payment the owner just denied — but ONLY when the
+/// deny belongs to an autonomous context: a Goal Runner run or
+/// a long run currently `running` for this bot. A deny on an
+/// ordinary owner-driven turn records nothing (the owner is
+/// right there; there is no autonomous loop to guard). Returns
+/// true when a record was written or refreshed.
+pub fn record_denied_payment(
+    bot_id: &str,
+    fp: PaymentFingerprint,
+    approval_id: &str,
+) -> bool {
+    record_denied_payment_at(&boom_home_dir(), bot_id, fp, approval_id)
+}
+
+/// [`record_denied_payment`] against the stores at `home`.
+pub(crate) fn record_denied_payment_at(
+    home: &Path,
+    bot_id: &str,
+    fp: PaymentFingerprint,
+    approval_id: &str,
+) -> bool {
+    let store = load_store_at(home);
+    let in_goal_run = store
+        .runs
+        .iter()
+        .any(|r| r.bot_id == bot_id && r.status == "running");
+    let in_long_run = super::long_runs::load_store_at(home)
+        .running_for_bot(bot_id)
+        .is_some();
+    if !in_goal_run && !in_long_run {
+        return false;
+    }
+    let goal = active_goal_at(&home.join("goals.json"), bot_id);
+    let (goal_id, goal_title, step_hint) = match &goal {
+        Some(g) => (
+            Some(g.id.clone()),
+            Some(g.title.clone()),
+            g.steps.iter().position(|s| !s.done).map(|i| i + 1),
+        ),
+        None => (None, None, None),
+    };
+    let seq = RUN_SEQ.fetch_add(1, Ordering::SeqCst);
+    let now = now_epoch();
+    insert_denied_payment_at(
+        home,
+        DeniedPayment {
+            id: format!("deny_{now}_{}_{seq}", std::process::id()),
+            bot_id: bot_id.to_string(),
+            goal_id,
+            goal_title,
+            step_hint,
+            fingerprint: fp,
+            denied_at: now,
+            approval_id: approval_id.to_string(),
+        },
+    );
+    true
+}
+
+/// The standing denied-payment record for this bot that the
+/// incoming payment provably repeats, if any.
+pub fn denied_payment_for(
+    bot_id: &str,
+    fp: &PaymentFingerprint,
+) -> Option<DeniedPayment> {
+    denied_payment_for_at(&boom_home_dir(), bot_id, fp)
+}
+
+/// [`denied_payment_for`] against the store at `home`.
+pub(crate) fn denied_payment_for_at(
+    home: &Path,
+    bot_id: &str,
+    fp: &PaymentFingerprint,
+) -> Option<DeniedPayment> {
+    load_store_at(home)
+        .denied_payments
+        .iter()
+        .find(|r| r.bot_id == bot_id && fingerprints_match(&r.fingerprint, fp))
+        .cloned()
+}
+
+/// Owner action: clear ONE denied-payment record. Returns true
+/// when a record was actually removed.
+pub fn clear_denied_payment(bot_id: &str, record_id: &str) -> bool {
+    clear_denied_payment_at(&boom_home_dir(), bot_id, record_id)
+}
+
+/// [`clear_denied_payment`] against the store at `home`.
+pub fn clear_denied_payment_at(home: &Path, bot_id: &str, record_id: &str) -> bool {
+    mutate_store_at(home, |store| {
+        let before = store.denied_payments.len();
+        store
+            .denied_payments
+            .retain(|r| !(r.bot_id == bot_id && r.id == record_id));
+        let removed = store.denied_payments.len() != before;
+        (removed, removed)
+    })
+}
+
+/// Owner action: clear the bot's SOFT repeat-guard blocks —
+/// the challenge cap and the no-progress cap. Denied-payment
+/// records are NOT soft blocks: they stand until the owner
+/// clears the specific record. This is the one canonical name
+/// for the operation; the goal-resume path in `tools/goals.rs`
+/// calls it too (resuming a goal is the owner saying "try
+/// again", which is exactly what the soft blocks wait for).
+pub fn clear_soft_blocks(bot_id: &str) {
+    clear_soft_blocks_at(&boom_home_dir(), bot_id);
+}
+
+/// [`clear_soft_blocks`] against the store at `home`.
+pub fn clear_soft_blocks_at(home: &Path, bot_id: &str) {
+    mutate_store_at(home, |store| {
+        let challenge = store.challenge_tracks.remove(bot_id).is_some();
+        let progress = store.progress_tracks.remove(bot_id).is_some();
+        (challenge || progress, ())
+    });
+}
+
+/// The bot's standing repeat-guard blocks, in the shape the
+/// Goal Runner route returns: the denied-payment records, the
+/// challenge-cap state, and the no-progress state.
+pub fn runner_blocks_view(bot_id: &str) -> serde_json::Value {
+    runner_blocks_view_at(&boom_home_dir(), bot_id)
+}
+
+/// [`runner_blocks_view`] against the store at `home`.
+pub fn runner_blocks_view_at(home: &Path, bot_id: &str) -> serde_json::Value {
+    let store = load_store_at(home);
+    let denied: Vec<&DeniedPayment> = store
+        .denied_payments
+        .iter()
+        .filter(|r| r.bot_id == bot_id)
+        .collect();
+    let challenge = store.challenge_tracks.get(bot_id).map(|t| {
+        serde_json::json!({
+            "goal_id": t.goal_id,
+            "parks": t.parks,
+            "capped": t.capped,
+        })
+    });
+    let no_progress = store.progress_tracks.get(bot_id).map(|t| {
+        serde_json::json!({
+            "goal_id": t.goal_id,
+            "streak": t.streak,
+            "capped": t.capped,
+        })
+    });
+    serde_json::json!({
+        "denied_payments": denied,
+        "challenge": challenge,
+        "no_progress": no_progress,
+    })
+}
+
+/// Advance one bot's challenge-park accounting by one poll
+/// observation. Pure over the track so the state machine is
+/// unit-testable without a sidecar. Rules:
+///
+/// - a different goal starts a fresh track;
+/// - a FRESH resolution (its `at_ms` newer than the consumed
+///   marker) with outcome "done" resets the track — the owner
+///   really cleared the check; a fresh "skipped" resolution is
+///   consumed (marker advances) but does NOT reset;
+/// - entering the parked state counts ONE episode, however
+///   many ticks the park stands for; leaving it only clears
+///   `in_park`;
+/// - the second episode caps the track.
+///
+/// Returns the new track plus whether THIS observation is the
+/// transition into `capped` (the poll journals the cap run
+/// exactly once, on that transition).
+pub fn update_challenge_track(
+    track: &ChallengeTrack,
+    goal_id: Option<&str>,
+    parked_now: bool,
+    resolution_done: bool,
+    resolution_at_ms: u64,
+) -> (ChallengeTrack, bool) {
+    let mut out = track.clone();
+    if out.goal_id.as_deref() != goal_id {
+        out = ChallengeTrack {
+            goal_id: goal_id.map(str::to_string),
+            parks: 0,
+            in_park: false,
+            capped: false,
+            // The consumed marker carries over: a resolution
+            // recorded for the old goal must never reset the
+            // new goal's track.
+            last_resolution_at_ms: out.last_resolution_at_ms,
+        };
+    }
+    if resolution_at_ms > out.last_resolution_at_ms {
+        out.last_resolution_at_ms = resolution_at_ms;
+        if resolution_done {
+            out.parks = 0;
+            out.capped = false;
+            out.in_park = false;
+        }
+    }
+    let mut became_capped = false;
+    if parked_now {
+        if !out.in_park {
+            out.parks += 1;
+            out.in_park = true;
+            if out.parks >= 2 && !out.capped {
+                out.capped = true;
+                became_capped = true;
+            }
+        }
+    } else {
+        out.in_park = false;
+    }
+    (out, became_capped)
+}
+
+/// Advance one bot's no-progress accounting for one finished
+/// Goal Runner run. Pure over the track. Rules:
+///
+/// - a different goal starts a fresh track;
+/// - a goal that is terminal (done/dropped) or gone, or a run
+///   that completed MORE steps than it started with, resets
+///   the streak and the cap;
+/// - otherwise a run that really ran (`run_counted`: its final
+///   status is `done` or `stopped`) extends the streak; two
+///   in a row cap the track. Runs that failed, were skipped or
+///   were interrupted neither extend nor reset the streak —
+///   they say nothing about progress.
+pub fn update_progress_track(
+    track: &ProgressTrack,
+    goal_id: Option<&str>,
+    steps_done_start: Option<usize>,
+    steps_done_now: Option<usize>,
+    goal_terminal_or_gone: bool,
+    run_counted: bool,
+) -> ProgressTrack {
+    let mut out = track.clone();
+    if out.goal_id.as_deref() != goal_id {
+        out = ProgressTrack {
+            goal_id: goal_id.map(str::to_string),
+            streak: 0,
+            capped: false,
+        };
+    }
+    let progressed = matches!(
+        (steps_done_start, steps_done_now),
+        (Some(start), Some(now)) if now > start
+    );
+    if goal_terminal_or_gone || progressed {
+        out.streak = 0;
+        out.capped = false;
+    } else if run_counted {
+        out.streak += 1;
+        if out.streak >= 2 {
+            out.capped = true;
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
 // Config updates (the Goal panel's controls)
 // ---------------------------------------------------------------------------
 
@@ -327,6 +743,17 @@ pub struct RunnerFacts {
     /// the owner can still clear it, and until they do the engine
     /// must not burn ticks against the wall).
     pub challenge_parked: bool,
+    /// Scoped repeat guard: a payment the owner denied during
+    /// an autonomous turn stands recorded against the bot's
+    /// CURRENT active goal.
+    pub denied_parked: bool,
+    /// Scoped repeat guard: the bot parked on a human check
+    /// twice for the current goal with no real resolution
+    /// between the episodes.
+    pub challenge_capped: bool,
+    /// Scoped repeat guard: two Goal Runner runs in a row for
+    /// the current goal finished without completing a step.
+    pub no_progress_capped: bool,
     pub turn_running: bool,
     pub in_quiet_hours: bool,
     pub turns_today: u32,
@@ -363,6 +790,20 @@ pub fn evaluate(config: &RunnerConfig, facts: &RunnerFacts) -> RunnerDecision {
     }
     if facts.challenge_parked {
         return RunnerDecision::Skip("challenge_parked");
+    }
+    // Scoped repeat guard, in order: a denied payment is the
+    // owner's explicit decision on THIS goal — it outranks the
+    // two soft caps, which outrank the ordinary turn/quiet/
+    // budget checks (a capped goal must surface its cap as the
+    // pause reason, not hide behind a busy turn).
+    if facts.denied_parked {
+        return RunnerDecision::Skip("denied_payment");
+    }
+    if facts.challenge_capped {
+        return RunnerDecision::Skip("challenge_capped");
+    }
+    if facts.no_progress_capped {
+        return RunnerDecision::Skip("no_progress");
     }
     if facts.turn_running {
         return RunnerDecision::Skip("turn_running");
@@ -519,6 +960,35 @@ impl Drop for PollGuard {
     }
 }
 
+/// The bot's newest recorded help resolution in one sidecar
+/// pool-status snapshot: (outcome, at_ms). The snapshot DOES
+/// carry `last_help_resolutions` per bot (written by a live-view
+/// release carrying a `help_outcome`: "done" | "skipped"), so
+/// the challenge track can reset on a real resolution — keyed
+/// by `at_ms`, because the sidecar keeps the last resolution
+/// indefinitely and a stale one must never reset a later
+/// episode (see [`ChallengeTrack::last_resolution_at_ms`]).
+fn latest_help_resolution(
+    status: &serde_json::Value,
+    bot_id: &str,
+) -> Option<(String, u64)> {
+    status
+        .get("last_help_resolutions")
+        .and_then(serde_json::Value::as_array)?
+        .iter()
+        .filter(|r| r.get("bot_id").and_then(serde_json::Value::as_str) == Some(bot_id))
+        .max_by_key(|r| r.get("at_ms").and_then(serde_json::Value::as_u64).unwrap_or(0))
+        .map(|r| {
+            (
+                r.get("outcome")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                r.get("at_ms").and_then(serde_json::Value::as_u64).unwrap_or(0),
+            )
+        })
+}
+
 /// One scheduler tick of the Goal Runner (spawned from the cron
 /// tick like the email / web-change polls; refuses to overlap
 /// itself). Per bot: gather facts, evaluate, journal + spawn on
@@ -548,6 +1018,75 @@ pub async fn poll_goal_runner(state: &AppState) {
         let store = load_store_at(&home);
         let config = store.config_for(&bot.id);
         let goal = active_goal_at(&goals_file, &bot.id);
+        let challenge_parked = crate::tools::challenge_help::is_waiting_on_challenge_help(
+            &bot.id,
+        ) || challenge_status.as_ref().is_some_and(|status| {
+            crate::tools::challenge_help::standing_challenge_help_in(status, &bot.id)
+        });
+        // Scoped repeat guard — challenge cap: advance the bot's
+        // park-episode accounting for the current goal BEFORE
+        // evaluating, so this tick's facts carry the cap. The
+        // transition into `capped` journals ONE skipped run
+        // naming the cap; later ticks see `capped` already set
+        // and journal nothing more.
+        let mut challenge_capped = false;
+        if let Some(goal) = &goal {
+            let (resolution_done, resolution_at_ms) = challenge_status
+                .as_ref()
+                .and_then(|status| latest_help_resolution(status, &bot.id))
+                .map(|(outcome, at_ms)| (outcome == "done", at_ms))
+                .unwrap_or((false, 0));
+            let track = store
+                .challenge_tracks
+                .get(&bot.id)
+                .cloned()
+                .unwrap_or_default();
+            let (new_track, became_capped) = update_challenge_track(
+                &track,
+                Some(&goal.id),
+                challenge_parked,
+                resolution_done,
+                resolution_at_ms,
+            );
+            challenge_capped = new_track.capped;
+            if new_track != track {
+                let cap_run = became_capped.then(|| RunnerRun {
+                    id: format!(
+                        "grun_{now}_{}_{}",
+                        std::process::id(),
+                        RUN_SEQ.fetch_add(1, Ordering::SeqCst)
+                    ),
+                    bot_id: bot.id.clone(),
+                    goal_id: goal.id.clone(),
+                    goal_title: goal.title.clone(),
+                    session_id: format!("botmsg_{}", bot.id),
+                    status: "skipped".to_string(),
+                    started_at: now,
+                    ended_at: Some(now),
+                    outcome: Some(
+                        "The bot parked on a human check (CAPTCHA) twice for this \
+                         goal without the check being resolved — the Goal Runner \
+                         will not open more turns for this goal until the owner \
+                         clears the check in the live browser view and clears \
+                         this block, or resumes the goal."
+                            .chars()
+                            .take(OUTCOME_CHARS)
+                            .collect(),
+                    ),
+                    steps_done_start: None,
+                });
+                mutate_store_at(&home, |store| {
+                    store
+                        .challenge_tracks
+                        .insert(bot.id.clone(), new_track.clone());
+                    if let Some(run) = &cap_run {
+                        store.runs.push(run.clone());
+                        store.prune();
+                    }
+                    (true, ())
+                });
+            }
+        }
         let facts = RunnerFacts {
             goal_active: goal.is_some(),
             goal_open_steps: goal
@@ -555,10 +1094,17 @@ pub async fn poll_goal_runner(state: &AppState) {
                 .map(|g| g.steps.iter().filter(|s| !s.done).count() as u32)
                 .unwrap_or(0),
             payment_parked: super::approvals::bot_has_parked_payment(&bot.id),
-            challenge_parked: crate::tools::challenge_help::is_waiting_on_challenge_help(
-                &bot.id,
-            ) || challenge_status.as_ref().is_some_and(|status| {
-                crate::tools::challenge_help::standing_challenge_help_in(status, &bot.id)
+            challenge_parked,
+            denied_parked: goal.as_ref().is_some_and(|g| {
+                store.denied_payments.iter().any(|r| {
+                    r.bot_id == bot.id && r.goal_id.as_deref() == Some(g.id.as_str())
+                })
+            }),
+            challenge_capped,
+            no_progress_capped: goal.as_ref().is_some_and(|g| {
+                store.progress_tracks.get(&bot.id).is_some_and(|t| {
+                    t.capped && t.goal_id.as_deref() == Some(g.id.as_str())
+                })
             }),
             turn_running: state.turn.is_running(&bot_turn_key(&bot.id)),
             in_quiet_hours: in_quiet_hours(&config, now_mins),
@@ -580,6 +1126,9 @@ pub async fn poll_goal_runner(state: &AppState) {
                     started_at: now,
                     ended_at: None,
                     outcome: None,
+                    steps_done_start: Some(
+                        goal.steps.iter().filter(|s| s.done).count(),
+                    ),
                 };
                 mutate_store_at(&home, |store| {
                     store.runs.push(run.clone());
@@ -595,7 +1144,9 @@ pub async fn poll_goal_runner(state: &AppState) {
                 // while the same reason continues.
                 let pause_reason = match reason {
                     "payment_parked" => Some("payment"),
-                    "challenge_parked" => Some("challenge"),
+                    "challenge_parked" | "challenge_capped" => Some("challenge"),
+                    "denied_payment" => Some("denied"),
+                    "no_progress" => Some("no_progress"),
                     "budget_turns" | "budget_tokens" | "quota_exhausted" => Some("budget"),
                     _ => None,
                 };
@@ -643,14 +1194,21 @@ fn spawn_continuation(state: AppState, bot: Bot, goal: BotGoal, run: RunnerRun) 
     let session_id = run.session_id.clone();
     let run_id = run.id.clone();
     tokio::spawn(async move {
-        let outcome = run_bot_message_turn_full(
-            &state,
-            &bot,
-            &prompt,
-            "Goal Runner",
-            &session_id,
-            None,
-            Vec::new(),
+        // Scoped repeat guard: the turn runs marked as an
+        // autonomous Goal Runner turn, so a payment deny inside
+        // it is recorded against the goal (see
+        // `record_denied_payment`) instead of re-parking forever.
+        let outcome = crate::wiring::with_autonomous_turn(
+            crate::wiring::AutonomousTurnKind::GoalRunner,
+            run_bot_message_turn_full(
+                &state,
+                &bot,
+                &prompt,
+                "Goal Runner",
+                &session_id,
+                None,
+                Vec::new(),
+            ),
         )
         .await;
         crate::tools::plan::settle_plan(&session_id);
@@ -801,7 +1359,40 @@ fn finish_run(
 /// Settle one journaled run in the store at `home`, serialized
 /// through [`mutate_store_at`]. Unknown run ids settle nothing
 /// (and save nothing), exactly as the unlocked code did.
+///
+/// Settling also advances the bot's no-progress track (scoped
+/// repeat guard): the run's goal is re-read at finish time and
+/// its done-step count compared with the count the run opened
+/// with ([`update_progress_track`] holds the rules).
 fn finish_run_at(home: &Path, run_id: &str, status: &str, excerpt: Option<String>) {
+    // Progress facts are gathered BEFORE the settle mutation:
+    // the run's identity from the journal, the goal's state from
+    // goals.json (a read only — no other store is mutated while
+    // the goal-runner lock is held).
+    let progress = load_store_at(home)
+        .runs
+        .iter()
+        .find(|r| r.id == run_id)
+        .map(|run| {
+            let goal = goals_at(&home.join("goals.json"), &run.bot_id)
+                .into_iter()
+                .find(|g| g.id == run.goal_id);
+            let (steps_done_now, goal_terminal_or_gone) = match &goal {
+                Some(g) => (
+                    Some(g.steps.iter().filter(|s| s.done).count()),
+                    g.status == "done" || g.status == "dropped",
+                ),
+                None => (None, true),
+            };
+            (
+                run.bot_id.clone(),
+                run.goal_id.clone(),
+                run.steps_done_start,
+                steps_done_now,
+                goal_terminal_or_gone,
+            )
+        });
+    let run_counted = status == "done" || status == "stopped";
     mutate_store_at(home, |store| {
         let Some(run) = store.runs.iter_mut().find(|r| r.id == run_id) else {
             return (false, ());
@@ -809,6 +1400,22 @@ fn finish_run_at(home: &Path, run_id: &str, status: &str, excerpt: Option<String
         run.ended_at = Some(now_epoch());
         run.status = status.to_string();
         run.outcome = excerpt;
+        if let Some((bot_id, goal_id, start, now_steps, terminal_or_gone)) = &progress {
+            let track = store
+                .progress_tracks
+                .get(bot_id)
+                .cloned()
+                .unwrap_or_default();
+            let new_track = update_progress_track(
+                &track,
+                Some(goal_id),
+                *start,
+                *now_steps,
+                *terminal_or_gone,
+                run_counted,
+            );
+            store.progress_tracks.insert(bot_id.clone(), new_track);
+        }
         (true, ())
     });
 }
