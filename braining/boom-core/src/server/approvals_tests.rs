@@ -755,6 +755,14 @@ fn ident(bot: &str, session: &str, turn: &str) -> TurnIdentity {
         bot_id: bot.to_string(),
         session_id: session.to_string(),
         turn_key: turn.to_string(),
+        autonomous: false,
+    }
+}
+
+fn ident_autonomous(bot: &str, session: &str, turn: &str) -> TurnIdentity {
+    TurnIdentity {
+        autonomous: true,
+        ..ident(bot, session, turn)
     }
 }
 
@@ -2926,6 +2934,7 @@ fn question_identity() -> TurnIdentity {
         bot_id: "question-test-bot".to_string(),
         session_id: "question-test-session".to_string(),
         turn_key: "question-test-turn".to_string(),
+        autonomous: false,
     }
 }
 

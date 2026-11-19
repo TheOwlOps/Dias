@@ -894,6 +894,7 @@ async fn run_check_command(
             bot_id: ident.bot_id.clone(),
             session_id: ident.session_id.clone(),
             turn_key: format!("work_contract_{}_{}", contract.id, round),
+            autonomous: false,
         };
         if let Err(reason) = broker
             .evaluate(&identity, "shell_run", &args, &classified, None)

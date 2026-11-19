@@ -804,6 +804,60 @@ pub async fn with_turn_budget<F: std::future::Future>(
     TURN_BUDGET.scope(budget, fut).await
 }
 
+/// Which autonomous engine opened a turn, when one did. Ordinary
+/// owner turns carry no kind: the distinction is what scopes the
+/// repeat guard's enforcement (see [`scoped_loop_guard_mode`]) and
+/// the broker's sticky payment denial to self-started work only —
+/// a chat turn the owner is watching keeps the historical
+/// behaviour byte-identical.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutonomousTurnKind {
+    /// A Goal Runner continuation turn.
+    GoalRunner,
+    /// A work-until-done long run.
+    LongRun,
+}
+
+tokio::task_local! {
+    /// The autonomous engine that opened the current turn, when
+    /// its executor installed one (see [`with_autonomous_turn`]).
+    pub static AUTONOMOUS_TURN: AutonomousTurnKind;
+}
+
+/// Run `fut` with an autonomous-turn scope installed for every
+/// turn started inside it. The Goal Runner continuation and the
+/// long-run executor wrap their turn call in this; nothing else
+/// does, so `autonomous_turn_kind()` is `None` on every ordinary
+/// turn.
+pub async fn with_autonomous_turn<F: std::future::Future>(
+    kind: AutonomousTurnKind,
+    fut: F,
+) -> F::Output {
+    AUTONOMOUS_TURN.scope(kind, fut).await
+}
+
+/// The autonomous engine that opened the current turn, if any.
+pub fn autonomous_turn_kind() -> Option<AutonomousTurnKind> {
+    AUTONOMOUS_TURN.try_with(|k| *k).ok()
+}
+
+/// The loop guard mode a turn actually runs with. The resolved
+/// setting stays the owner's word — except that an autonomous
+/// turn under `shadow` is promoted to `active`: a bot working
+/// unattended is exactly the case the guard's ladder exists for,
+/// and nobody is watching its shadow logs. An explicit `off`
+/// still wins over the promotion, and `active` stays `active`.
+pub fn scoped_loop_guard_mode(
+    resolved: crate::harness::loop_guard::LoopGuardMode,
+    autonomous: bool,
+) -> crate::harness::loop_guard::LoopGuardMode {
+    use crate::harness::loop_guard::LoopGuardMode;
+    match (autonomous, resolved) {
+        (true, LoopGuardMode::Shadow) => LoopGuardMode::Active,
+        _ => resolved,
+    }
+}
+
 pub struct WiredHarness {
     make_client: Arc<
         dyn Fn() -> Result<ActiveClient, providers::ProviderError> + Send + Sync,
@@ -1127,6 +1181,11 @@ impl WiredHarness {
         // budget override around this turn; absent one, the
         // configuration is exactly the historical default.
         let turn_budget = TURN_BUDGET.try_with(|b| *b).unwrap_or_default();
+        // Scoped repeat guard: a turn an autonomous engine opened
+        // (Goal Runner continuation, long run) enforces the loop
+        // guard even when the owner's setting is shadow — see
+        // `scoped_loop_guard_mode`. Ordinary turns are untouched.
+        let autonomous = autonomous_turn_kind().is_some();
         let config = HarnessConfig {
             max_turns: turn_budget
                 .max_turns
@@ -1135,7 +1194,10 @@ impl WiredHarness {
             // persisted setting each turn, with the
             // `BOOM_LOOP_GUARD` env var overriding — graduating
             // shadow → active is a settings flip, not a rebuild.
-            loop_guard_mode: crate::harness::loop_guard::resolve_loop_guard_mode(),
+            loop_guard_mode: scoped_loop_guard_mode(
+                crate::harness::loop_guard::resolve_loop_guard_mode(),
+                autonomous,
+            ),
             // Loop guard learning (P4, DESIGN §Lớp 3): production
             // turns learn into `$BOOM_HOME/loop_guard/stats.json`.
             loop_guard_store: Some(crate::server::state::boom_home_dir()),
@@ -1173,9 +1235,10 @@ impl WiredHarness {
         let park_bot = req.bot_id.clone();
         let mut react_loop = ReActLoop::new(llm, executor, config, schemas)
             .with_policy(Arc::new(
-                crate::server::approvals::ApprovalGatePolicy::for_turn(
+                crate::server::approvals::ApprovalGatePolicy::for_turn_scoped(
                     req.bot_id.clone(),
                     req.session_id.clone(),
+                    autonomous,
                 ),
             ))
             .with_park_check(Arc::new(move || {

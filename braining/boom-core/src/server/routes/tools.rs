@@ -134,6 +134,7 @@ async fn run_tool_jail_scoped(
                 std::process::id(),
                 API_RUN_SEQ.fetch_add(1, Ordering::Relaxed)
             ),
+            autonomous: false,
         };
         if let Err(reason) = global_broker()
             .evaluate(&identity, &tool_name, &args_value, &classified, None)
@@ -148,6 +149,7 @@ async fn run_tool_jail_scoped(
             bot_id: "api_tools_run".to_string(),
             session_id: "api_tools_run".to_string(),
             turn_key: format!("api_tools_run_{}_{}", std::process::id(), API_RUN_SEQ.fetch_add(1, Ordering::Relaxed)),
+            autonomous: false,
         };
         if let Err(reason) = global_broker().evaluate_reviewed(&identity, &tool_name, &args_value, &reviewed, None).await {
             return Err(ApiError::new(StatusCode::FORBIDDEN, reason));

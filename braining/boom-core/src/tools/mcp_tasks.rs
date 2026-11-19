@@ -411,6 +411,7 @@ async fn answer_task_question(
         bot_id: rec.bot_id.clone(),
         session_id: rec.session_id.clone(),
         turn_key: format!("mcp-task:{}", rec.job_id),
+        autonomous: false,
     };
     match ask_question(&identity, &rec.boom_name, &input_requests, QUESTION_TIMEOUT).await {
         Ok(answers) => {

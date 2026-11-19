@@ -291,6 +291,11 @@ pub struct TurnIdentity {
     pub bot_id: String,
     pub session_id: String,
     pub turn_key: String,
+    /// True when an autonomous engine (Goal Runner continuation,
+    /// long run) opened this turn rather than the owner chatting.
+    /// Only autonomous turns are subject to the broker's sticky
+    /// payment denial; every other identity defaults to `false`.
+    pub autonomous: bool,
 }
 
 fn next_turn_key() -> String {
@@ -312,6 +317,7 @@ pub struct ApprovalGatePolicy {
     bot_id: Option<String>,
     session_id: Option<String>,
     turn_key: String,
+    autonomous: bool,
 }
 
 impl ApprovalGatePolicy {
@@ -321,17 +327,31 @@ impl ApprovalGatePolicy {
             bot_id: None,
             session_id: None,
             turn_key: next_turn_key(),
+            autonomous: false,
         }
     }
 
     /// The production constructor: one policy per turn, identity
     /// threaded from the turn request the wiring layer holds.
     pub fn for_turn(bot_id: Option<String>, session_id: String) -> Self {
+        Self::for_turn_scoped(bot_id, session_id, false)
+    }
+
+    /// [`for_turn`](Self::for_turn) with the turn's autonomous
+    /// scope attached: the wiring layer passes the scope it read
+    /// from its task-local, so the broker can apply the sticky
+    /// payment denial to self-started turns only.
+    pub fn for_turn_scoped(
+        bot_id: Option<String>,
+        session_id: String,
+        autonomous: bool,
+    ) -> Self {
         Self {
             broker: global_broker(),
             bot_id,
             session_id: Some(session_id),
             turn_key: next_turn_key(),
+            autonomous,
         }
     }
 
@@ -346,6 +366,7 @@ impl ApprovalGatePolicy {
             bot_id,
             session_id,
             turn_key: next_turn_key(),
+            autonomous: false,
         }
     }
 
@@ -368,6 +389,7 @@ impl ApprovalGatePolicy {
                 .clone()
                 .unwrap_or_else(|| "default".to_string()),
             turn_key: self.turn_key.clone(),
+            autonomous: self.autonomous,
         }
     }
 }
@@ -923,6 +945,7 @@ pub fn current_turn_identity() -> TurnIdentity {
         bot_id,
         session_id: "default".to_string(),
         turn_key: next_turn_key(),
+        autonomous: false,
     }
 }
 
