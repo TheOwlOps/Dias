@@ -92,7 +92,7 @@ Beyond the core surface, the same router serves these families (paths verified a
 
 | Family | Representative paths |
 |---|---|
-| Bots | `GET`/`POST /api/bots`, `GET`/`PUT`/`DELETE /api/bots/{id}`, `POST /api/bots/{id}/message`, `/api/bots/{id}/memory`, `/api/bots/{id}/lessons`, `/api/bots/{id}/goal`, `/api/bots/{id}/crons`, `/api/bots/{id}/custom-skills`, `/api/bots/{id}/primary`, `PUT /api/bots/{id}/super-agent` |
+| Bots | `GET`/`POST /api/bots`, `GET`/`PUT`/`DELETE /api/bots/{id}`, `POST /api/bots/{id}/message`, `/api/bots/{id}/memory`, `/api/bots/{id}/lessons`, `/api/bots/{id}/goal`, `/api/bots/{id}/crons`, `/api/bots/{id}/custom-skills`, `/api/bots/{id}/primary`, `PUT /api/bots/{id}/super-agent`, `GET /api/bots/{id}/shift-reports`, `GET /api/bots/{id}/shift-reports/{report_id}` |
 | Bot groups and DMs | `/api/bot-groups`, `/api/bot-groups/{id}/message`, `/api/bot-groups/{id}/dms`, `/api/bot-dms`, `/api/groups`, `/api/groups/mute`, `/api/groups/policy` |
 | Turns | `POST /api/turns/cancel`, `GET /api/turns/status` |
 | Sessions and plans | `GET /api/sessions/{id}/messages`, `POST /api/sessions/{id}/compact`, `GET /api/plans/{session_id}` |
