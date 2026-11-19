@@ -88,6 +88,48 @@ fn evaluate_walks_the_hard_stops_in_order() {
         evaluate(&config, &f),
         RunnerDecision::Skip("payment_parked")
     );
+    // Scoped repeat guard, in contract order: denied_payment
+    // ranks below a live challenge park but above the two soft
+    // caps; all three outrank a running turn.
+    let mut f = ready_facts();
+    f.denied_parked = true;
+    f.turn_running = true;
+    assert_eq!(
+        evaluate(&config, &f),
+        RunnerDecision::Skip("denied_payment")
+    );
+    let mut f = ready_facts();
+    f.denied_parked = true;
+    f.challenge_parked = true;
+    assert_eq!(
+        evaluate(&config, &f),
+        RunnerDecision::Skip("challenge_parked")
+    );
+    let mut f = ready_facts();
+    f.challenge_capped = true;
+    f.denied_parked = true;
+    assert_eq!(
+        evaluate(&config, &f),
+        RunnerDecision::Skip("denied_payment")
+    );
+    let mut f = ready_facts();
+    f.challenge_capped = true;
+    f.turn_running = true;
+    assert_eq!(
+        evaluate(&config, &f),
+        RunnerDecision::Skip("challenge_capped")
+    );
+    let mut f = ready_facts();
+    f.no_progress_capped = true;
+    f.challenge_capped = true;
+    assert_eq!(
+        evaluate(&config, &f),
+        RunnerDecision::Skip("challenge_capped")
+    );
+    let mut f = ready_facts();
+    f.no_progress_capped = true;
+    f.turn_running = true;
+    assert_eq!(evaluate(&config, &f), RunnerDecision::Skip("no_progress"));
     // Quiet hours.
     let mut f = ready_facts();
     f.in_quiet_hours = true;
@@ -226,6 +268,7 @@ fn store_roundtrip_and_turns_today() {
             started_at: started,
             ended_at: Some(started + 10),
             outcome: None,
+            steps_done_start: None,
         });
     }
     store.runs.push(RunnerRun {
@@ -238,6 +281,7 @@ fn store_roundtrip_and_turns_today() {
         started_at: day_start + 30,
         ended_at: None,
         outcome: None,
+        steps_done_start: None,
     });
     save_store_at(&home, &store).unwrap();
     let loaded = load_store_at(&home);
@@ -264,6 +308,7 @@ fn reconcile_marks_running_runs_interrupted() {
         started_at: 10,
         ended_at: None,
         outcome: None,
+        steps_done_start: None,
     });
     store.runs.push(RunnerRun {
         id: "grun_done".to_string(),
@@ -275,6 +320,7 @@ fn reconcile_marks_running_runs_interrupted() {
         started_at: 5,
         ended_at: Some(9),
         outcome: Some("finished".to_string()),
+        steps_done_start: None,
     });
     save_store_at(&home, &store).unwrap();
     assert!(reconcile_at(&home));
@@ -390,6 +436,7 @@ fn concurrent_finish_and_config_never_lose_records() {
             started_at: 100,
             ended_at: None,
             outcome: None,
+            steps_done_start: None,
         });
     }
     save_store_at(&home, &store).unwrap();
@@ -465,6 +512,7 @@ fn challenge_pause_episode_and_run_journal_round_trip() {
         started_at: 4242,
         ended_at: None,
         outcome: None,
+        steps_done_start: None,
     });
     save_store_at(&home, &store).unwrap();
 
@@ -544,5 +592,409 @@ fn goal_terminal_complete_reads_the_goal_store() {
     // Unknown goal / unknown bot → never complete.
     assert!(!goal_terminal_complete(&home, "bot_gate", "goal_missing"));
     assert!(!goal_terminal_complete(&home, "bot_other", &goal.id));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+// -- Scoped repeat guard -------------------------------------------------
+
+fn fp(
+    tool: &str,
+    amount: Option<&str>,
+    currency: Option<&str>,
+    description: Option<&str>,
+) -> PaymentFingerprint {
+    PaymentFingerprint {
+        tool: tool.to_string(),
+        amount: amount.map(str::to_string),
+        currency: currency.map(str::to_string),
+        description: description.map(str::to_string),
+    }
+}
+
+#[test]
+fn fingerprint_matching_is_conservative() {
+    let stored = fp("pay_invoice", Some("500000"), Some("VND"), Some("Pay vendor X"));
+    // Identical → match.
+    assert!(fingerprints_match(
+        &stored,
+        &fp("pay_invoice", Some("500000"), Some("VND"), Some("Pay vendor X"))
+    ));
+    // Currency and description compare case-insensitively, and
+    // the description after whitespace normalization.
+    assert!(fingerprints_match(
+        &stored,
+        &fp(
+            "pay_invoice",
+            Some("500000"),
+            Some("vnd"),
+            Some("  pay   vendor x ")
+        )
+    ));
+    // Any single field differing breaks the match.
+    assert!(!fingerprints_match(
+        &stored,
+        &fp("other_tool", Some("500000"), Some("VND"), Some("Pay vendor X"))
+    ));
+    assert!(!fingerprints_match(
+        &stored,
+        &fp("pay_invoice", Some("400000"), Some("VND"), Some("Pay vendor X"))
+    ));
+    assert!(!fingerprints_match(
+        &stored,
+        &fp("pay_invoice", Some("500000"), Some("USD"), Some("Pay vendor X"))
+    ));
+    assert!(!fingerprints_match(
+        &stored,
+        &fp("pay_invoice", Some("500000"), Some("VND"), Some("Pay vendor Y"))
+    ));
+    assert!(!fingerprints_match(
+        &stored,
+        &fp("pay_invoice", Some("500000"), None, Some("Pay vendor X"))
+    ));
+    assert!(!fingerprints_match(
+        &stored,
+        &fp("pay_invoice", Some("500000"), Some("VND"), None)
+    ));
+    // The incoming amount must be present: absent never matches,
+    // even when the stored amount is absent too.
+    assert!(!fingerprints_match(
+        &stored,
+        &fp("pay_invoice", None, Some("VND"), Some("Pay vendor X"))
+    ));
+    let no_amount = fp("pay_invoice", None, Some("VND"), Some("Pay vendor X"));
+    assert!(!fingerprints_match(
+        &no_amount,
+        &fp("pay_invoice", None, Some("VND"), Some("Pay vendor X"))
+    ));
+    // None == None counts as equal for currency/description.
+    let bare = fp("pay_invoice", Some("10"), None, None);
+    assert!(fingerprints_match(
+        &bare,
+        &fp("pay_invoice", Some("10"), None, None)
+    ));
+}
+
+fn running_goal_run(id: &str, bot_id: &str, goal_id: &str) -> RunnerRun {
+    RunnerRun {
+        id: id.to_string(),
+        bot_id: bot_id.to_string(),
+        goal_id: goal_id.to_string(),
+        goal_title: "G".to_string(),
+        session_id: format!("botmsg_{bot_id}"),
+        status: "running".to_string(),
+        started_at: 100,
+        ended_at: None,
+        outcome: None,
+        steps_done_start: Some(0),
+    }
+}
+
+#[test]
+fn record_denied_payment_needs_autonomous_context_and_dedupes() {
+    let home = temp_home("deny-record");
+    let goals_file = home.join("goals.json");
+    let goal = set_goal_at(
+        &goals_file,
+        "bot_a",
+        "Buy supplies",
+        "",
+        &["pay the vendor".to_string(), "ship it".to_string()],
+    )
+    .unwrap();
+    // No autonomous context anywhere yet: nothing is recorded.
+    let print = fp("pay_invoice", Some("500000"), Some("VND"), Some("Pay vendor X"));
+    assert!(!record_denied_payment_at(&home, "bot_a", print.clone(), "appr_0"));
+    assert!(load_store_at(&home).denied_payments.is_empty());
+    // A running Goal Runner run is the context: the deny lands,
+    // scoped to the active goal with its first open step as hint.
+    let mut store = GoalRunnerStore::default();
+    store.runs.push(running_goal_run("grun_d1", "bot_a", &goal.id));
+    save_store_at(&home, &store).unwrap();
+    assert!(record_denied_payment_at(&home, "bot_a", print.clone(), "appr_1"));
+    let loaded = load_store_at(&home);
+    assert_eq!(loaded.denied_payments.len(), 1);
+    let record = &loaded.denied_payments[0];
+    assert!(record.id.starts_with("deny_"), "id: {}", record.id);
+    assert_eq!(record.goal_id.as_deref(), Some(goal.id.as_str()));
+    assert_eq!(record.goal_title.as_deref(), Some("Buy supplies"));
+    assert_eq!(record.step_hint, Some(1));
+    assert_eq!(record.approval_id, "appr_1");
+    // The lookup the broker uses finds it — and only for the
+    // same payment.
+    assert!(denied_payment_for_at(&home, "bot_a", &print).is_some());
+    assert!(denied_payment_for_at(
+        &home,
+        "bot_a",
+        &fp("pay_invoice", Some("1"), Some("VND"), Some("Pay vendor X"))
+    )
+    .is_none());
+    assert!(denied_payment_for_at(&home, "bot_b", &print).is_none());
+    // A repeat deny of the same payment refreshes the record
+    // instead of adding a second one.
+    assert!(record_denied_payment_at(&home, "bot_a", print.clone(), "appr_2"));
+    let loaded = load_store_at(&home);
+    assert_eq!(loaded.denied_payments.len(), 1);
+    assert_eq!(loaded.denied_payments[0].approval_id, "appr_2");
+    // Another bot with no running run still records nothing.
+    assert!(!record_denied_payment_at(&home, "bot_b", print, "appr_3"));
+    assert_eq!(load_store_at(&home).denied_payments.len(), 1);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn record_denied_payment_accepts_a_running_long_run() {
+    use crate::server::long_runs::{LongRun, LongRunStore};
+    let home = temp_home("deny-longrun");
+    let mut lr_store = LongRunStore::default();
+    lr_store.runs.push(LongRun {
+        id: "lrun_1".to_string(),
+        bot_id: "bot_lr".to_string(),
+        session_id: "botmsg_bot_lr".to_string(),
+        task: "research and buy".to_string(),
+        budget_mins: 60,
+        status: "running".to_string(),
+        started_at: 100,
+        ended_at: None,
+        report: None,
+        blocked_on_challenge: false,
+    });
+    crate::server::long_runs::save_store_at(&home, &lr_store).unwrap();
+    let print = fp("pay_invoice", Some("10"), None, None);
+    assert!(record_denied_payment_at(&home, "bot_lr", print, "appr_lr"));
+    let loaded = load_store_at(&home);
+    assert_eq!(loaded.denied_payments.len(), 1);
+    // No active goal: the record stands unscoped.
+    assert_eq!(loaded.denied_payments[0].goal_id, None);
+    assert_eq!(loaded.denied_payments[0].step_hint, None);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn challenge_track_counts_episodes_and_caps_at_two() {
+    let t0 = ChallengeTrack::default();
+    // First park: one episode; standing across ticks counts once.
+    let (t1, became) = update_challenge_track(&t0, Some("g1"), true, false, 0);
+    assert!(!became);
+    assert_eq!(t1.parks, 1);
+    assert!(t1.in_park);
+    assert!(!t1.capped);
+    let (t2, _) = update_challenge_track(&t1, Some("g1"), true, false, 0);
+    assert_eq!(t2.parks, 1, "a standing park is one episode");
+    // Leaving the park clears in_park only.
+    let (t3, _) = update_challenge_track(&t2, Some("g1"), false, false, 0);
+    assert_eq!(t3.parks, 1);
+    assert!(!t3.in_park);
+    // Second episode caps, exactly on the transition.
+    let (t4, became) = update_challenge_track(&t3, Some("g1"), true, false, 0);
+    assert!(became);
+    assert_eq!(t4.parks, 2);
+    assert!(t4.capped);
+    // A later tick does not re-fire the transition.
+    let (t5, became) = update_challenge_track(&t4, Some("g1"), false, false, 0);
+    assert!(!became);
+    assert!(t5.capped, "the cap stands until cleared or resolved");
+    // A different goal starts a fresh track.
+    let (t6, _) = update_challenge_track(&t5, Some("g2"), true, false, 0);
+    assert_eq!(t6.goal_id.as_deref(), Some("g2"));
+    assert_eq!(t6.parks, 1);
+    assert!(!t6.capped);
+}
+
+#[test]
+fn challenge_track_resets_only_on_a_real_resolution() {
+    let mut track = ChallengeTrack {
+        goal_id: Some("g1".to_string()),
+        parks: 2,
+        in_park: false,
+        capped: true,
+        last_resolution_at_ms: 0,
+    };
+    // A "skipped" hand-back is consumed but does NOT reset.
+    let (t, _) = update_challenge_track(&track, Some("g1"), false, false, 1_000);
+    assert_eq!(t.parks, 2);
+    assert!(t.capped);
+    assert_eq!(t.last_resolution_at_ms, 1_000);
+    track = t;
+    // A STALE "done" (older than the consumed marker) does not
+    // reset either — the sidecar keeps the last resolution
+    // indefinitely.
+    let (t, _) = update_challenge_track(&track, Some("g1"), false, true, 500);
+    assert!(t.capped);
+    // A fresh "done" resets the whole track.
+    let (t, _) = update_challenge_track(&track, Some("g1"), false, true, 2_000);
+    assert_eq!(t.parks, 0);
+    assert!(!t.capped);
+    assert!(!t.in_park);
+}
+
+#[test]
+fn progress_track_caps_after_two_no_progress_runs() {
+    let t0 = ProgressTrack::default();
+    // Two counted runs with no step completed: capped.
+    let t1 = update_progress_track(&t0, Some("g1"), Some(0), Some(0), false, true);
+    assert_eq!(t1.streak, 1);
+    assert!(!t1.capped);
+    let t2 = update_progress_track(&t1, Some("g1"), Some(0), Some(0), false, true);
+    assert_eq!(t2.streak, 2);
+    assert!(t2.capped);
+    // A run that completed a step resets streak and cap.
+    let t3 = update_progress_track(&t2, Some("g1"), Some(0), Some(1), false, true);
+    assert_eq!(t3.streak, 0);
+    assert!(!t3.capped);
+    // A failed run neither extends nor resets the streak.
+    let t4 = update_progress_track(&t1, Some("g1"), Some(0), Some(0), false, false);
+    assert_eq!(t4.streak, 1);
+    assert!(!t4.capped);
+    // A terminal/gone goal resets.
+    let t5 = update_progress_track(&t2, Some("g1"), Some(0), Some(0), true, true);
+    assert_eq!(t5.streak, 0);
+    assert!(!t5.capped);
+    // A different goal starts fresh.
+    let t6 = update_progress_track(&t2, Some("g2"), Some(0), Some(0), false, true);
+    assert_eq!(t6.goal_id.as_deref(), Some("g2"));
+    assert_eq!(t6.streak, 1);
+}
+
+#[test]
+fn finish_run_advances_the_no_progress_track() {
+    let home = temp_home("progress-finish");
+    let goals_file = home.join("goals.json");
+    let goal = set_goal_at(
+        &goals_file,
+        "bot_a",
+        "Two steps",
+        "",
+        &["one".to_string(), "two".to_string()],
+    )
+    .unwrap();
+    let mut store = GoalRunnerStore::default();
+    for id in ["grun_p1", "grun_p2", "grun_p3", "grun_p4"] {
+        store.runs.push(running_goal_run(id, "bot_a", &goal.id));
+    }
+    save_store_at(&home, &store).unwrap();
+    finish_run_at(&home, "grun_p1", "stopped", Some("ended".to_string()));
+    let loaded = load_store_at(&home);
+    assert_eq!(loaded.progress_tracks["bot_a"].streak, 1);
+    assert!(!loaded.progress_tracks["bot_a"].capped);
+    finish_run_at(&home, "grun_p2", "stopped", Some("ended".to_string()));
+    let loaded = load_store_at(&home);
+    assert_eq!(loaded.progress_tracks["bot_a"].streak, 2);
+    assert!(loaded.progress_tracks["bot_a"].capped);
+    // A failed run says nothing about progress: streak stands.
+    finish_run_at(&home, "grun_p3", "failed", Some("boom".to_string()));
+    let loaded = load_store_at(&home);
+    assert_eq!(loaded.progress_tracks["bot_a"].streak, 2);
+    assert!(loaded.progress_tracks["bot_a"].capped);
+    // A run during which a step actually completed resets.
+    crate::tools::goals::progress_at(
+        &goals_file,
+        "bot_a",
+        &[1],
+        &[],
+        None,
+        None,
+        &[(1, "one.md".to_string())],
+    )
+    .unwrap();
+    finish_run_at(&home, "grun_p4", "stopped", Some("ended".to_string()));
+    let loaded = load_store_at(&home);
+    assert_eq!(loaded.progress_tracks["bot_a"].streak, 0);
+    assert!(!loaded.progress_tracks["bot_a"].capped);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn clear_denied_payment_and_soft_blocks() {
+    let home = temp_home("clear-blocks");
+    insert_denied_payment_at(
+        &home,
+        DeniedPayment {
+            id: "deny_1".to_string(),
+            bot_id: "bot_a".to_string(),
+            goal_id: Some("g1".to_string()),
+            goal_title: Some("G".to_string()),
+            step_hint: Some(1),
+            fingerprint: fp("pay_invoice", Some("10"), None, None),
+            denied_at: 100,
+            approval_id: "appr_1".to_string(),
+        },
+    );
+    let mut store = load_store_at(&home);
+    store.challenge_tracks.insert(
+        "bot_a".to_string(),
+        ChallengeTrack {
+            goal_id: Some("g1".to_string()),
+            parks: 2,
+            in_park: false,
+            capped: true,
+            last_resolution_at_ms: 0,
+        },
+    );
+    store.progress_tracks.insert(
+        "bot_a".to_string(),
+        ProgressTrack {
+            goal_id: Some("g1".to_string()),
+            streak: 2,
+            capped: true,
+        },
+    );
+    save_store_at(&home, &store).unwrap();
+    // The blocks view shows all three.
+    let view = runner_blocks_view_at(&home, "bot_a");
+    assert_eq!(view["denied_payments"].as_array().unwrap().len(), 1);
+    assert_eq!(view["challenge"]["parks"], 2);
+    assert_eq!(view["challenge"]["capped"], true);
+    assert_eq!(view["no_progress"]["streak"], 2);
+    assert_eq!(view["no_progress"]["capped"], true);
+    // Clearing soft blocks removes the two tracks and leaves
+    // the denied-payment record standing.
+    clear_soft_blocks_at(&home, "bot_a");
+    let loaded = load_store_at(&home);
+    assert!(loaded.challenge_tracks.is_empty());
+    assert!(loaded.progress_tracks.is_empty());
+    assert_eq!(loaded.denied_payments.len(), 1);
+    // Clearing a denied record is per-record and per-bot.
+    assert!(!clear_denied_payment_at(&home, "bot_b", "deny_1"));
+    assert!(clear_denied_payment_at(&home, "bot_a", "deny_1"));
+    assert!(load_store_at(&home).denied_payments.is_empty());
+    assert!(!clear_denied_payment_at(&home, "bot_a", "deny_1"));
+    let view = runner_blocks_view_at(&home, "bot_a");
+    assert_eq!(view["denied_payments"].as_array().unwrap().len(), 0);
+    assert!(view["challenge"].is_null());
+    assert!(view["no_progress"].is_null());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn store_file_without_guard_fields_still_loads() {
+    // A goal_runner.json written before the repeat guard
+    // existed (no denied_payments / tracks, a run with no
+    // steps_done_start) loads with empty guard state.
+    let home = temp_home("legacy-store");
+    std::fs::write(
+        home.join("goal_runner.json"),
+        r#"{
+            "configs": {},
+            "runs": [{
+                "id": "grun_old",
+                "bot_id": "bot_a",
+                "goal_id": "g1",
+                "goal_title": "G",
+                "session_id": "botmsg_bot_a",
+                "status": "done",
+                "started_at": 5,
+                "ended_at": 9,
+                "outcome": "done"
+            }],
+            "pauses": {}
+        }"#,
+    )
+    .unwrap();
+    let loaded = load_store_at(&home);
+    assert_eq!(loaded.runs.len(), 1);
+    assert_eq!(loaded.runs[0].steps_done_start, None);
+    assert!(loaded.denied_payments.is_empty());
+    assert!(loaded.challenge_tracks.is_empty());
+    assert!(loaded.progress_tracks.is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
