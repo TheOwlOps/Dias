@@ -93,11 +93,34 @@ import urllib.error
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+def load_api_token():
+    """The Boom backend requires `Authorization: Bearer <token>`
+    on every /api/* route; the token lives in
+    $BOOM_HOME/.api_token (BOOM_API_TOKEN overrides it). Without
+    one, every backend call answers 401 — the fixture server is
+    a different origin and never receives the header."""
+    tok = os.environ.get("BOOM_API_TOKEN", "").strip()
+    if tok:
+        return tok
+    home = os.environ.get("BOOM_HOME") or os.path.join(
+        os.path.expanduser("~"), ".boom")
+    try:
+        with open(os.path.join(home, ".api_token"), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+API_TOKEN = load_api_token()
+
+
 def http_json(url, method="GET", body=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
+    headers = {"Content-Type": "application/json"}
+    if API_TOKEN and "/api/" in url:
+        headers["Authorization"] = f"Bearer {API_TOKEN}"
     req = urllib.request.Request(
-        url, data=data, method=method,
-        headers={"Content-Type": "application/json"},
+        url, data=data, method=method, headers=headers,
     )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8"))
@@ -367,6 +390,10 @@ def main():
 
     chain_code = args.chain_code or f"MANGO-{random.randint(100, 999)}"
     print(f"chain code for this run: {chain_code}")
+    if not API_TOKEN:
+        print("WARNING: no API token found (BOOM_API_TOKEN / "
+              "$BOOM_HOME/.api_token) — backend calls will fail "
+              "with 401 unauthorized")
 
     fixture_base = f"http://127.0.0.1:{args.fixture_port}"
     ensure_fixture(fixture_base, args.fixture_port, chain_code)

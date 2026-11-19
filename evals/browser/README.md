@@ -1,6 +1,6 @@
 # Boom browser-action eval
 
-A benchmark of **23 cases** that grade how well a Boom bot turns
+A benchmark of **24 cases** that grade how well a Boom bot turns
 natural-language requests into real browser operations — the
 loop the Bot Browser feature lives on:
 
@@ -74,7 +74,7 @@ the run record before blaming the model.
 | file | what |
 |---|---|
 | `fixture_server.py` | the fixture web app (stdlib only) |
-| `cases.json` | 23 cases: id, category, bot, instruction(s), checks, optional setup |
+| `cases.json` | 24 cases: id, category, bot, instruction(s), checks, optional setup |
 | `run_eval.py` | the runner (stdlib only) |
 | `results/<run>/cases.jsonl` | one JSON record per case, appended as it finishes (resumable) |
 | `results/<run>/summary.md` | pass rates + failed cases with evidence |
@@ -87,9 +87,20 @@ EvalA, session isolation for EvalB).
 
 ## Running
 
-Prerequisites: a Boom backend running with a working provider
-(the suite sends real bot turns; expect ~30s per case, ~10 min
-for the full suite):
+Prerequisites:
+
+- A Boom backend running against a home whose **active provider
+  is actually live** (connected and not disabled by the
+  provider). The suite sends real bot turns; if the provider is
+  dead, every case fails at the LLM call before the browser is
+  ever touched — that is a provider failure, not a browser-path
+  score. Expect ~30s per case, ~10 min for the full suite.
+- The backend's **API token**: every `/api/*` route requires
+  `Authorization: Bearer <token>`. The runner reads the token
+  from `BOOM_API_TOKEN`, else from `$BOOM_HOME/.api_token`
+  (default home `~/.boom`), and sends it on backend calls only —
+  never to the fixture server. Run the runner with the same
+  `BOOM_HOME` as the backend (or set `BOOM_API_TOKEN`).
 
 ```bash
 # terminal 1 — the backend under test (example: test home, port 18081)
@@ -98,7 +109,8 @@ BOOM_HOME=~/workspace/boomtest-home2 BOOM_API_PORT=18081 \
 
 # terminal 2 — the suite (spawns the fixture server itself)
 cd evals/browser
-python3 run_eval.py --run-name baseline-YYYYMMDD
+BOOM_HOME=~/workspace/boomtest-home2 \
+  python3 run_eval.py --run-name baseline-YYYYMMDD
 python3 run_eval.py --only prefs          # one case/category
 python3 run_eval.py --limit 5             # first N cases
 ```
