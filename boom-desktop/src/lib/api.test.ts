@@ -454,6 +454,44 @@ describe("shift reports", () => {
     ]);
   });
 
+  it("parses a goal-runner report with open steps and a standing park", () => {
+    // The shape the live server actually serves for a run that
+    // was interrupted mid-shift: open step with a null note, a
+    // payment park waiting on the owner, an owner deny.
+    const runnerReport = {
+      ...report,
+      id: "sr_2",
+      run_id: "run_2",
+      run_kind: "goal_runner",
+      goal_id: "goal-1",
+      goal_title: "Charge the test card",
+      status: "interrupted",
+      steps_closed: [],
+      steps_open: [{ n: 2, text: "Charge the card", note: null }],
+      goal_progress: { done: 1, total: 2, status: "active" },
+      parks_waiting: [
+        {
+          id: "pq_1",
+          kind: "payment",
+          tool: "mcp_stripe_create_charge",
+          text: "Charge a card via Stripe (250 USD)",
+          created_at: 1700000100,
+          expires_at: 1700001000,
+        },
+      ],
+      denies: [
+        {
+          request_id: "brok_1",
+          tool: "mcp_stripe_create_charge",
+          summary: "Charge a card via Stripe (250 USD)",
+          at: 1700000200,
+        },
+      ],
+      outcome: null,
+    };
+    expect(parseShiftReport(runnerReport)).toEqual(runnerReport);
+  });
+
   it("rejects malformed shift reports", () => {
     expect(() => parseBotShiftReports({ ok: true })).toThrow(/malformed/);
     expect(() => parseBotShiftReports({ reports: "nope" })).toThrow(
