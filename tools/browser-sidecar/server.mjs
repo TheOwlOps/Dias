@@ -497,6 +497,17 @@ const KEY_PRESS_TIMEOUT_MS = envInt("BOOM_BROWSER_KEY_PRESS_TIMEOUT_MS", 5_000);
 const DIALOG_OP_TIMEOUT_MS = envInt("BOOM_BROWSER_DIALOG_TIMEOUT_MS", 10_000);
 const TAB_CLOSE_TIMEOUT_MS = envInt("BOOM_BROWSER_TAB_CLOSE_TIMEOUT_MS", 10_000);
 const RESOLVE_TIMEOUT_MS = envInt("BOOM_BROWSER_RESOLVE_TIMEOUT_MS", 10_000);
+// Phase-2 (§4.5): sub-deadlines for the small in-page reads and CDP
+// sends that previously had NO bound of their own and could hold a
+// call until the 75s outer deadline on a wedged renderer. Each is
+// far below the deadline of the phase that contains it (settle cap
+// 4s, action 30s, call 75s), so healthy behaviour is unchanged.
+const EVAL_TIMEOUT_MS = envInt("BOOM_BROWSER_EVAL_TIMEOUT_MS", 5_000);
+const SETTLE_EVAL_TIMEOUT_MS = envInt("BOOM_BROWSER_SETTLE_EVAL_TIMEOUT_MS", 2_000);
+const CDP_SEND_TIMEOUT_MS = envInt("BOOM_BROWSER_CDP_SEND_TIMEOUT_MS", 5_000);
+// Total budget for ONE classify_refs call: the per-ref reads share
+// this envelope instead of each getting a fresh unbounded wait.
+const CLASSIFY_REFS_TIMEOUT_MS = envInt("BOOM_BROWSER_CLASSIFY_REFS_TIMEOUT_MS", 30_000);
 const LAUNCH_TIMEOUT_MS = envInt("BOOM_BROWSER_LAUNCH_TIMEOUT_MS", 60_000);
 const BATCH_TYPE_DEADLINE_MS = envInt("BOOM_BROWSER_BATCH_TYPE_TIMEOUT_MS", 60_000);
 const SCROLL_TIMEOUT_MS = envInt("BOOM_BROWSER_SCROLL_TIMEOUT_MS", 10_000);
@@ -4622,7 +4633,16 @@ async function waitForDomQuiet(page) {
   const deadline = Date.now() + SETTLE_CAP_MS;
   let last = null;
   try {
-    last = await page.evaluate(structureSignatureInPage);
+    // §4.5: each signature read carries its own sub-deadline — a
+    // wedged evaluate must not freeze the loop past SETTLE_CAP_MS
+    // (the catch below treats a timeout like any other read
+    // failure: settle simply ends).
+    last = await withDeadline(
+      page.evaluate(structureSignatureInPage),
+      SETTLE_EVAL_TIMEOUT_MS,
+      "settle signature evaluate",
+      "OP_TIMEOUT"
+    );
   } catch {
     return; // mid-navigation or closed: nothing meaningful to await
   }
@@ -4631,7 +4651,12 @@ async function waitForDomQuiet(page) {
     await sleepMs(SETTLE_POLL_MS);
     let sig = null;
     try {
-      sig = await page.evaluate(structureSignatureInPage);
+      sig = await withDeadline(
+        page.evaluate(structureSignatureInPage),
+        SETTLE_EVAL_TIMEOUT_MS,
+        "settle signature evaluate",
+        "OP_TIMEOUT"
+      );
     } catch {
       return;
     }
@@ -4943,17 +4968,22 @@ async function resolveRef(botId, page, ref) {
 // fields use fill(), which dispatches the input events React / Vue
 // forms listen for (input, textarea, contenteditable).
 async function fillFieldValue(el, ref, text) {
-  const meta = await el.evaluate((node) => {
-    const tag = node.tagName.toLowerCase();
-    return {
-      tag,
-      editable:
-        tag === "input" ||
-        tag === "textarea" ||
-        tag === "select" ||
-        node.isContentEditable === true,
-    };
-  });
+  const meta = await withDeadline(
+    el.evaluate((node) => {
+      const tag = node.tagName.toLowerCase();
+      return {
+        tag,
+        editable:
+          tag === "input" ||
+          tag === "textarea" ||
+          tag === "select" ||
+          node.isContentEditable === true,
+      };
+    }),
+    EVAL_TIMEOUT_MS,
+    "type field-meta evaluate",
+    "ACTION_TIMEOUT"
+  );
   if (!meta.editable) {
     throw new RpcError(
       -32005,
@@ -4963,12 +4993,17 @@ async function fillFieldValue(el, ref, text) {
   }
   await el.scrollIntoViewIfNeeded({ timeout: 5000 });
   if (meta.tag === "select") {
-    const options = await el.evaluate((node) =>
-      Array.from(node.options || []).map((o, i) => ({
-        index: i,
-        value: o.value,
-        label: (o.textContent || "").trim(),
-      }))
+    const options = await withDeadline(
+      el.evaluate((node) =>
+        Array.from(node.options || []).map((o, i) => ({
+          index: i,
+          value: o.value,
+          label: (o.textContent || "").trim(),
+        }))
+      ),
+      EVAL_TIMEOUT_MS,
+      "type select-options evaluate",
+      "ACTION_TIMEOUT"
     );
     const want = text.trim();
     const hit =
@@ -5056,12 +5091,17 @@ const handlers = {
       // (flagged as partial) instead of failing the whole open.
       let usable = false;
       try {
-        const state = await b.page.evaluate(() => ({
-          href: location.href,
-          ready: document.readyState,
-          hasBody: Boolean(document.body),
-          textLen: document.body ? document.body.innerText.length : 0,
-        }));
+        const state = await withDeadline(
+          b.page.evaluate(() => ({
+            href: location.href,
+            ready: document.readyState,
+            hasBody: Boolean(document.body),
+            textLen: document.body ? document.body.innerText.length : 0,
+          })),
+          EVAL_TIMEOUT_MS,
+          "open fallback state evaluate",
+          "OP_TIMEOUT"
+        );
         usable =
           /^https?:\/\//i.test(state.href) &&
           state.hasBody &&
@@ -5071,7 +5111,12 @@ const handlers = {
         throw new RpcError(-32003, "NAV_FAILED", `navigation to ${url} failed: ${String(e).slice(0, 300)}`);
       }
       try {
-        await b.page.evaluate(() => window.stop());
+        await withDeadline(
+          b.page.evaluate(() => window.stop()),
+          EVAL_TIMEOUT_MS,
+          "open fallback window.stop()",
+          "OP_TIMEOUT"
+        );
       } catch {}
       navNote =
         `page did not finish loading within ${Math.round(NAV_TIMEOUT_MS / 1000)}s; ` +
@@ -5147,10 +5192,15 @@ const handlers = {
     assertNotHeld(botId);
     let dims = null;
     try {
-      dims = await b.page.evaluate(() => ({
-        width: document.documentElement ? document.documentElement.scrollWidth : 0,
-        height: document.documentElement ? document.documentElement.scrollHeight : 0,
-      }));
+      dims = await withDeadline(
+        b.page.evaluate(() => ({
+          width: document.documentElement ? document.documentElement.scrollWidth : 0,
+          height: document.documentElement ? document.documentElement.scrollHeight : 0,
+        })),
+        EVAL_TIMEOUT_MS,
+        "screenshot dimensions evaluate",
+        "OP_TIMEOUT"
+      );
     } catch {}
     b.usedAt = Date.now();
     return {
@@ -5508,7 +5558,17 @@ const handlers = {
     // honors a record whose URL still matches the live page (N2).
     const pageUrl = safeUrl(b.page);
     const fields = [];
+    // §4.5: ONE total budget for the whole refs loop — a wedged
+    // renderer on an early ref must not let every later ref add
+    // its own unbounded wait inside a single RPC. Once the budget
+    // is spent, remaining refs answer "unreadable" (the probe's
+    // fail-closed class) instead of hanging.
+    const classifyDeadline = Date.now() + CLASSIFY_REFS_TIMEOUT_MS;
     for (const ref of refs) {
+      if (Date.now() >= classifyDeadline) {
+        fields.push({ ref, class: "unknown", reason: "unreadable", form_has_password: false, form_has_card_fields: false, label: null, is_submit_control: false });
+        continue;
+      }
       let el;
       try {
         ({ el } = await resolveRef(botId, b.page, ref));
@@ -5527,7 +5587,14 @@ const handlers = {
       }
       let info;
       try {
-        info = await el.evaluate(fieldClassInPage);
+        const remaining = classifyDeadline - Date.now();
+        if (remaining <= 0) throw new Error("classify_refs budget exhausted");
+        info = await withDeadline(
+          el.evaluate(fieldClassInPage),
+          remaining,
+          "classify_refs field-class evaluate",
+          "OP_TIMEOUT"
+        );
       } catch {
         // The node died between resolution and the class read: the
         // class is genuinely undeterminable (NOT a bad ref) — core
@@ -5580,11 +5647,16 @@ const handlers = {
     let granted = false;
     try {
       const session = await cdpSessionFor(botId, b);
-      await session.send("Browser.setPermission", {
-        permission: { name: "geolocation" },
-        setting: "granted",
-        ...(origin ? { origin } : {}),
-      });
+      await withDeadline(
+        session.send("Browser.setPermission", {
+          permission: { name: "geolocation" },
+          setting: "granted",
+          ...(origin ? { origin } : {}),
+        }),
+        CDP_SEND_TIMEOUT_MS,
+        "geolocation Browser.setPermission",
+        "OP_TIMEOUT"
+      );
       granted = true;
     } catch {}
     if (!granted) {
@@ -5783,10 +5855,15 @@ const handlers = {
     let regrounded = false;
     try {
       ({ el, regrounded } = await resolveRef(botId, b.page, uploadRef));
-      const kind = await el.evaluate((n) => ({
-        tag: n.tagName.toLowerCase(),
-        type: String(n.getAttribute("type") || "").toLowerCase(),
-      }));
+      const kind = await withDeadline(
+        el.evaluate((n) => ({
+          tag: n.tagName.toLowerCase(),
+          type: String(n.getAttribute("type") || "").toLowerCase(),
+        })),
+        EVAL_TIMEOUT_MS,
+        "upload kind evaluate",
+        "ACTION_TIMEOUT"
+      );
       if (!(kind.tag === "input" && kind.type === "file")) {
         throw new RpcError(
           -32005,
@@ -6204,7 +6281,12 @@ const handlers = {
         ev.deltaX = Number(params.deltaX) || 0;
         ev.deltaY = Number(params.deltaY) || 0;
       }
-      await session.send("Input.dispatchMouseEvent", ev);
+      await withDeadline(
+        session.send("Input.dispatchMouseEvent", ev),
+        CDP_SEND_TIMEOUT_MS,
+        "input dispatchMouseEvent",
+        "OP_TIMEOUT"
+      );
     } else {
       const key = params.key;
       if (typeof key !== "string" || !key) {
@@ -6216,12 +6298,22 @@ const handlers = {
       if (typeof params.text === "string" && params.text) {
         down.text = params.text;
       }
-      await session.send("Input.dispatchKeyEvent", down);
-      await session.send("Input.dispatchKeyEvent", {
-        type: "keyUp",
-        key,
-        modifiers: 0,
-      });
+      await withDeadline(
+        session.send("Input.dispatchKeyEvent", down),
+        CDP_SEND_TIMEOUT_MS,
+        "input dispatchKeyEvent (down)",
+        "OP_TIMEOUT"
+      );
+      await withDeadline(
+        session.send("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key,
+          modifiers: 0,
+        }),
+        CDP_SEND_TIMEOUT_MS,
+        "input dispatchKeyEvent (up)",
+        "OP_TIMEOUT"
+      );
     }
     b.usedAt = Date.now();
     return { ok: true, bot_id: botId };
