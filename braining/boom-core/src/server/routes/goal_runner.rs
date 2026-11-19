@@ -38,6 +38,7 @@ fn runner_view(state: &AppState, bot_id: &str) -> Result<Value, ApiError> {
         "tokens_today": gr::tokens_today_for_bot(bot_id, day_start),
         "pause": pause,
         "last_run": last_run,
+        "blocks": gr::runner_blocks_view_at(&home, bot_id),
     }))
 }
 
@@ -86,6 +87,35 @@ pub async fn put_bot_goal_runner(
     }
     gr::update_config(&bot_id, patch);
     Ok(Json(runner_view(&state, &bot_id)?))
+}
+
+/// `DELETE /api/bots/{id}/goal-runner/denied-payments/{record_id}`
+/// — the owner clears ONE denied-payment record (scoped repeat
+/// guard). `removed` says whether a record actually stood.
+pub async fn delete_denied_payment(
+    State(state): State<AppState>,
+    Path((bot_id, record_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    if state.storage.get_bot(&bot_id).is_none() {
+        return Err(ApiError::not_found(format!("bot not found: '{bot_id}'")));
+    }
+    let removed = gr::clear_denied_payment(&bot_id, &record_id);
+    Ok(Json(json!({ "ok": true, "removed": removed })))
+}
+
+/// `POST /api/bots/{id}/goal-runner/clear-blocks` — the owner
+/// clears the bot's SOFT repeat-guard blocks (challenge cap +
+/// no-progress cap). Denied-payment records are untouched;
+/// each is cleared on its own route above.
+pub async fn post_clear_runner_blocks(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if state.storage.get_bot(&bot_id).is_none() {
+        return Err(ApiError::not_found(format!("bot not found: '{bot_id}'")));
+    }
+    gr::clear_soft_blocks(&bot_id);
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// `POST /api/goal-runner/runs/{id}/cancel` — 404 when the run is

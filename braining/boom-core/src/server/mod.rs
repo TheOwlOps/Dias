@@ -565,6 +565,17 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/goal-runner/runs/{id}/cancel",
             post(routes::goal_runner::cancel_goal_run),
         )
+        // Scoped repeat guard: owner controls for the blocks the
+        // guard raises — clear one denied payment, or clear the
+        // soft caps (challenge / no-progress) together.
+        .route(
+            "/api/bots/{id}/goal-runner/denied-payments/{record_id}",
+            delete(routes::goal_runner::delete_denied_payment),
+        )
+        .route(
+            "/api/bots/{id}/goal-runner/clear-blocks",
+            post(routes::goal_runner::post_clear_runner_blocks),
+        )
         // Work-until-done (P2): start/list a bot's long-budget
         // runs; stop rides the existing turn-cancel signal.
         .route(

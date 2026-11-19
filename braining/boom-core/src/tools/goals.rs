@@ -463,10 +463,22 @@ pub(crate) fn set_goal_paused_at(
             "bot has no live goal to pause or resume".to_string(),
         ));
     };
+    let was_paused = goal.status == "paused";
     goal.status = if paused { "paused" } else { "active" }.to_string();
     goal.updated_at = now_secs();
     let updated = goal.clone();
     save_all_at(path, &all)?;
+    if !paused && was_paused {
+        // Resuming is the owner saying "try again": clear the
+        // Goal Runner's SOFT repeat-guard blocks (challenge cap
+        // + no-progress cap) for this bot. Denied-payment
+        // records are not soft blocks — they stand until the
+        // owner clears the specific record. The runner store
+        // lives beside goals.json (same Boom home).
+        if let Some(home) = path.parent() {
+            crate::server::goal_runner::clear_soft_blocks_at(home, bot_id);
+        }
+    }
     Ok(updated)
 }
 

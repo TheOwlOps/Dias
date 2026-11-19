@@ -573,7 +573,7 @@ pub fn signals_from_open_plan(
 /// the Initiative route maps between the two).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunnerPauseFact {
-    /// payment | budget | challenge
+    /// payment | budget | challenge | denied | no_progress
     pub reason: String,
     pub since: i64,
     pub goal_title: String,
@@ -619,6 +619,42 @@ pub fn signals_from_goal_runner_pauses(
                      approval is waiting. Tell me exactly what payment is \
                      waiting, what it is for, and what happens after I decide \
                      it in the Activity panel.",
+                    fact.goal_title
+                ),
+            )
+        } else if fact.reason == "denied" {
+            (
+                "Goal Runner paused — payment denied".to_string(),
+                format!(
+                    "While pursuing \"{}\", the Goal Runner tried a payment you \
+                     denied. The engine stays paused for that goal until you \
+                     clear the denied payment in this bot's Goal panel — it \
+                     never retries a payment you have denied.",
+                    excerpt(&fact.goal_title, 80),
+                ),
+                format!(
+                    "The Goal Runner paused on my goal \"{}\" because a payment \
+                     I denied is recorded against it. Tell me exactly which \
+                     payment was denied, and what I need to do in the Goal \
+                     panel if I want the engine to try again.",
+                    fact.goal_title
+                ),
+            )
+        } else if fact.reason == "no_progress" {
+            (
+                "Goal Runner paused — no progress".to_string(),
+                format!(
+                    "The Goal Runner ran twice in a row on \"{}\" without \
+                     completing a step, so it paused instead of burning more \
+                     turns. It resumes when you clear the block in this bot's \
+                     Goal panel, resume the goal, or the goal changes.",
+                    excerpt(&fact.goal_title, 80),
+                ),
+                format!(
+                    "The Goal Runner paused on my goal \"{}\" because its last \
+                     runs made no progress. Summarize what the runs did, what \
+                     seems stuck, and what you would change before I clear \
+                     the block.",
                     fact.goal_title
                 ),
             )
