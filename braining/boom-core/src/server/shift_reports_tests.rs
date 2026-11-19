@@ -310,6 +310,69 @@ fn legacy_run_without_snapshot_attributes_nothing() {
 }
 
 #[test]
+fn wire_shape_keeps_nullable_keys_explicit() {
+    // The wire contract: nullable fields serialize as explicit
+    // nulls, never as absent keys — strict consumers reject a
+    // missing key. (A first build skipped None fields and the
+    // desktop section wedged on exactly that.)
+    let report = ShiftReport {
+        id: "srep_x".to_string(),
+        bot_id: "bot_a".to_string(),
+        run_id: "lrun_x".to_string(),
+        run_kind: RUN_KIND_LONG_RUN.to_string(),
+        goal_id: None,
+        goal_title: "t".to_string(),
+        session_id: "botmsg_bot_a".to_string(),
+        status: "done".to_string(),
+        started_at: 1,
+        ended_at: 2,
+        turns: 1,
+        input_tokens: 3,
+        output_tokens: 4,
+        total_tokens: 7,
+        steps_closed: vec![ShiftStepClosed {
+            n: 1,
+            text: "s".to_string(),
+            evidence: None,
+        }],
+        steps_open: vec![ShiftStepOpen {
+            n: 2,
+            text: "s".to_string(),
+            note: None,
+        }],
+        goal_progress: None,
+        parks_waiting: Vec::new(),
+        denies: Vec::new(),
+        zero_progress: false,
+        outcome: None,
+        generated_at: 2,
+    };
+    let v = serde_json::to_value(&report).unwrap();
+    for key in ["goal_id", "goal_progress", "outcome"] {
+        assert!(v.get(key).is_some_and(|x| x.is_null()), "key {key}");
+    }
+    assert!(v["steps_closed"][0].get("evidence").is_some_and(|x| x.is_null()));
+    assert!(v["steps_open"][0].get("note").is_some_and(|x| x.is_null()));
+    // And the round trip back parses.
+    let back: ShiftReport = serde_json::from_value(v).unwrap();
+    assert_eq!(back, report);
+    // Reports stored by the first build (keys absent) still
+    // deserialize — the store must not lose them.
+    let legacy = serde_json::json!({
+        "id": "srep_y", "bot_id": "bot_a", "run_id": "grun_y",
+        "run_kind": "goal_runner", "goal_title": "t",
+        "session_id": "botmsg_bot_a", "status": "stopped",
+        "started_at": 1, "ended_at": 2, "turns": 1,
+        "input_tokens": 3, "output_tokens": 4, "total_tokens": 7,
+        "steps_closed": [], "steps_open": [], "parks_waiting": [],
+        "denies": [], "zero_progress": false, "generated_at": 2
+    });
+    let parsed: ShiftReport = serde_json::from_value(legacy).unwrap();
+    assert_eq!(parsed.goal_id, None);
+    assert_eq!(parsed.outcome, None);
+}
+
+#[test]
 fn record_list_get_and_purge_round_trip() {
     let home = temp_home("store");
     let goals_file = home.join("goals.json");

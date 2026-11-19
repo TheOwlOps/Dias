@@ -60,7 +60,7 @@ pub struct ShiftStepClosed {
     /// 1-based step number, as shown in the goal / plan.
     pub n: u32,
     pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub evidence: Option<String>,
 }
 
@@ -71,7 +71,7 @@ pub struct ShiftStepClosed {
 pub struct ShiftStepOpen {
     pub n: u32,
     pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub note: Option<String>,
 }
 
@@ -119,7 +119,7 @@ pub struct ShiftReport {
     pub run_id: String,
     /// [`RUN_KIND_GOAL_RUNNER`] | [`RUN_KIND_LONG_RUN`]
     pub run_kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub goal_id: Option<String>,
     pub goal_title: String,
     pub session_id: String,
@@ -134,7 +134,7 @@ pub struct ShiftReport {
     pub total_tokens: u64,
     pub steps_closed: Vec<ShiftStepClosed>,
     pub steps_open: Vec<ShiftStepOpen>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub goal_progress: Option<ShiftGoalProgress>,
     /// Parks standing for this bot when the run closed.
     pub parks_waiting: Vec<ShiftPark>,
@@ -144,7 +144,7 @@ pub struct ShiftReport {
     /// the zero-progress pattern the night-shift drill measured
     /// (a full run re-verifying already-finished work).
     pub zero_progress: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub outcome: Option<String>,
     pub generated_at: i64,
 }
