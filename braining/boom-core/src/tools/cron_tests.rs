@@ -2014,3 +2014,47 @@ fn remove_jobs_for_bot_at_removes_only_that_bots_jobs() {
     assert!(remove_jobs_for_bot_at(&home, "bot_x").unwrap().is_empty());
     std::fs::remove_dir_all(&home).ok();
 }
+
+// -- is_auth_failure: Q6-B sign-in-loss classification ----------------
+
+#[test]
+fn is_auth_failure_classifies_connector_sign_in_loss() {
+    // The connectors' own reconnect wording, verbatim-ish.
+    assert!(is_auth_failure(
+        "canva access token expired and the refresh failed (the stored refresh token may \
+         be revoked) — reconnect the Canva connector"
+    ));
+    assert!(is_auth_failure(
+        "google calendar token expired and no refresh token is stored — reconnect the \
+         connector (Settings → Connectors)"
+    ));
+    assert!(is_auth_failure(
+        "Canva rejected the access token (401 Unauthorized): bad token — reconnect the \
+         Canva connector"
+    ));
+    assert!(is_auth_failure(
+        "google calendar rejected the access token (401)"
+    ));
+    assert!(is_auth_failure("provider returned 401"));
+    assert!(is_auth_failure("HTTP 401 Unauthorized"));
+    assert!(is_auth_failure(
+        "invalid_grant: token has been expired or revoked"
+    ));
+    assert!(is_auth_failure("the session expired, please sign in again"));
+}
+
+#[test]
+fn is_auth_failure_rejects_generic_and_forbidden_errors() {
+    // Generic failures stay generic — they must not card as reconnect.
+    assert!(!is_auth_failure("provider 503"));
+    assert!(!is_auth_failure("timeout after 30s"));
+    assert!(!is_auth_failure("rate limited, retry later"));
+    assert!(!is_auth_failure("delivery failed: channel unreachable"));
+    // 403 is forbidden / provider ToS — reconnecting would not help.
+    assert!(!is_auth_failure("HTTP 403 Forbidden: account disabled"));
+    // A bare 401 must be a standalone token, not a substring of a
+    // number or an id.
+    assert!(!is_auth_failure("job failed after 1401ms"));
+    assert!(!is_auth_failure("error 4010: unknown code"));
+    assert!(!is_auth_failure(""));
+}

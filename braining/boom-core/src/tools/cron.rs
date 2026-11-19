@@ -85,6 +85,59 @@ pub const MAX_ACTIVE_JOBS_PER_BOT: usize = 10;
 pub const MAX_CONSECUTIVE_FAILURES: u32 = 5;
 /// Outcomes kept per job (newest last); older ones drop off.
 pub const MAX_OUTCOME_HISTORY: usize = 20;
+
+/// Whether a recorded run error means the connector lost its
+/// sign-in (Q6-B): the routine cannot succeed again until the
+/// owner reconnects it, so the failure is auth-class, not a
+/// generic error.
+///
+/// Classification runs over the recorded error text only — the
+/// cron layer has no HTTP status of its own. Two shapes match:
+/// the connectors' own reconnect wording ("reconnect the
+/// connector", "token expired", …) and HTTP 401 markers. A bare
+/// `401` must be a standalone token, not a substring — an error
+/// mentioning e.g. `1401ms` or id `4010` is not a 401. Connectors
+/// that surface a 401 already retried once after a token refresh
+/// (see `connectors::canva` / `gcalendar`), so a surfaced 401 is
+/// a real sign-in loss, not a transient.
+///
+/// Deliberately NOT matched: 403 (forbidden / provider ToS —
+/// reconnecting would not help) and delivery failures.
+pub fn is_auth_failure(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    // HTTP 401 as a standalone token.
+    if lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| tok == "401")
+    {
+        return true;
+    }
+    const PHRASES: &[&str] = &[
+        "unauthorized",
+        "unauthenticated",
+        "invalid_token",
+        "invalid_grant",
+        "token expired",
+        "token has expired",
+        "token revoked",
+        "refresh token",
+        "reconnect the connector",
+        "re-authorize",
+        "reauthorize",
+        "re-authenticate",
+        "reauthenticate",
+        "sign-in expired",
+        "signed out",
+        "session expired",
+        "authentication failed",
+        "authentication expired",
+        "not authenticated",
+        "login expired",
+        "please sign in",
+        "please log in",
+    ];
+    PHRASES.iter().any(|p| lower.contains(p))
+}
 /// Reply excerpts stored in an outcome are cut to this many chars.
 pub const REPLY_EXCERPT_CHARS: usize = 200;
 

@@ -10,7 +10,10 @@
 //!   background subagent job that FAILED, was INTERRUPTED by a
 //!   restart, or finished with a `partial`/`unstructured` report; or
 //!   a routine whose latest recorded run errored (or that
-//!   auto-disabled after repeated failures). No extra model call, no
+//!   auto-disabled after repeated failures) — with a distinct
+//!   reconnect card when the failure is auth-class (Q6-B: the
+//!   connector lost its sign-in, so reconnecting, not a fix, is
+//!   the unblocking step). No extra model call, no
 //!   transcript scraping, no speculation about what the owner
 //!   "might" want.
 //! - **Primary Bot signals (P3).** Two more fact-grown signals ride
@@ -58,7 +61,7 @@ use chrono::TimeZone;
 use serde::{Deserialize, Serialize};
 
 use crate::harness::subagent::{JobStatus, SubagentJob};
-use crate::tools::cron::{CronJob, CronOutcomeStatus};
+use crate::tools::cron::{is_auth_failure, CronJob, CronOutcomeStatus};
 
 // ---------------------------------------------------------------------------
 // Config (kv `settings.initiative`) — the `attention` pattern.
@@ -140,6 +143,14 @@ pub enum SuggestionKind {
     /// A routine's latest recorded run errored (or the routine
     /// auto-disabled after consecutive failures).
     RoutineFailing,
+    /// Q6-B: a routine's latest recorded run failed because its
+    /// connector lost its sign-in (see
+    /// [`crate::tools::cron::is_auth_failure`]) — the routine
+    /// cannot succeed again until the owner reconnects the
+    /// connector. A distinct card from [`Self::RoutineFailing`]
+    /// so the owner sees at a glance that reconnecting, not a
+    /// fix, is the unblocking step.
+    RoutineReconnect,
     /// P5: this conversation's durable plan still has open steps.
     PlanUnfinished,
     /// P5: the bot's Goal Runner is paused (payment park, the
@@ -442,9 +453,51 @@ pub fn signals_from_cron_jobs(
             .unwrap_or_else(|| excerpt(&job.prompt, 60));
         let last_error = excerpt(last.error.as_deref().unwrap_or(""), EXCERPT_CHARS);
         let failures = job.consecutive_failures.max(1);
-        let mut detail = format!(
-            "{failures} failed run(s) in a row. Last error: {last_error}"
-        );
+        // Q6-B: an auth-class failure cards as a RECONNECT signal
+        // from the FIRST such run — the connectors already retried
+        // once after a token refresh before reporting it, so the
+        // first surfaced auth error is actionable; waiting for the
+        // 5-failure auto-disable would burn four more runs that
+        // cannot succeed. A generic failure keeps the existing
+        // RoutineFailing card. One job yields exactly one of the
+        // two, never both.
+        let auth = last.error.as_deref().map_or(false, is_auth_failure);
+        if auth {
+            let mut detail = format!(
+                "{failures} failed run(s) in a row because its connector lost its sign-in. \
+                 Last error: {last_error} Reconnect the connector in Settings → Connectors, \
+                 then re-enable the routine — it cannot succeed until you do."
+            );
+            if let Some(reason) = &job.disabled_reason {
+                detail = format!("{detail} Auto-disabled: {}", excerpt(reason, 160));
+            }
+            let mut prompt = format!(
+                "The routine \"{name}\" (id {}) keeps failing because its connector lost its \
+                 sign-in. Last error: {last_error} Please tell me exactly which connector \
+                 needs reconnecting and how to reconnect it (Settings → Connectors). ",
+                job.id
+            );
+            if job.disabled_reason.is_some() {
+                prompt.push_str(
+                    "The routine auto-disabled itself after repeated failures, so it stays \
+                     paused until I reconnect the connector and re-enable it. ",
+                );
+            }
+            prompt.push_str(
+                "Do not try to work around the sign-in — the routine cannot succeed until I \
+                 reconnect it.",
+            );
+            out.push(Signal {
+                kind: SuggestionKind::RoutineReconnect,
+                dedupe_key: format!("routine_reconnect:{}:{at}", job.id),
+                title: format!("Routine needs reconnect: {name}"),
+                detail,
+                prompt,
+                at,
+            });
+            continue;
+        }
+        let mut detail = format!("{failures} failed run(s) in a row. Last error: {last_error}");
         if let Some(reason) = &job.disabled_reason {
             detail = format!("{detail} Auto-disabled: {}", excerpt(reason, 160));
         }

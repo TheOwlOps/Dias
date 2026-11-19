@@ -253,6 +253,78 @@ fn healthy_routine_is_quiet_and_auto_disabled_still_signals() {
     assert!(signals[0].detail.contains("Auto-disabled"));
 }
 
+// Q6-B: an auth-class failure cards as a distinct RECONNECT
+// signal — from the FIRST such run, not only at auto-disable —
+// and never alongside the generic RoutineFailing card.
+
+#[test]
+fn auth_failure_routine_signals_reconnect_not_generic_failure() {
+    let jobs = vec![cron_job(
+        "r1",
+        CronOutcomeStatus::Error,
+        Some("Canva rejected the access token (401 Unauthorized) — reconnect the Canva connector"),
+        NOW - 50,
+        1,
+        None,
+    )];
+    // Still the canonical DM only, like every bot-level signal.
+    assert!(signals_from_cron_jobs(&jobs, "bot_a", "botchat_bot_a_x", NOW).is_empty());
+    let signals = signals_from_cron_jobs(&jobs, "bot_a", "botmsg_bot_a", NOW);
+    assert_eq!(signals.len(), 1, "one job yields exactly one signal");
+    assert_eq!(signals[0].kind, SuggestionKind::RoutineReconnect);
+    // The wire shape the desktop reads is the snake_case kind string.
+    assert_eq!(
+        serde_json::to_value(signals[0].kind).unwrap(),
+        serde_json::json!("routine_reconnect")
+    );
+    assert_eq!(
+        signals[0].dedupe_key,
+        format!("routine_reconnect:r1:{}", NOW - 50)
+    );
+    assert!(signals[0].title.contains("reconnect"));
+    assert!(signals[0].title.contains("Routine r1"));
+    assert!(signals[0].detail.contains("Settings → Connectors"));
+    assert!(signals[0].detail.contains("cannot succeed until you do"));
+    assert!(signals[0].prompt.contains("reconnect"));
+    assert!(signals[0].prompt.contains("Do not try to work around"));
+}
+
+#[test]
+fn auth_failure_auto_disabled_reconnect_card_carries_the_reason() {
+    let jobs = vec![cron_job(
+        "r1",
+        CronOutcomeStatus::Error,
+        Some("google calendar token expired and no refresh token is stored — reconnect the connector"),
+        NOW - 50,
+        5,
+        Some("auto-disabled after 5 consecutive failed runs (last error: token expired)"),
+    )];
+    let signals = signals_from_cron_jobs(&jobs, "bot_a", "botmsg_bot_a", NOW);
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].kind, SuggestionKind::RoutineReconnect);
+    assert!(signals[0].detail.contains("Auto-disabled"));
+    assert!(signals[0].prompt.contains("auto-disabled"));
+}
+
+#[test]
+fn forbidden_failure_stays_a_generic_routine_failure() {
+    let jobs = vec![cron_job(
+        "r1",
+        CronOutcomeStatus::Error,
+        Some("HTTP 403 Forbidden: account disabled"),
+        NOW - 50,
+        3,
+        None,
+    )];
+    let signals = signals_from_cron_jobs(&jobs, "bot_a", "botmsg_bot_a", NOW);
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].kind, SuggestionKind::RoutineFailing);
+    assert_eq!(
+        signals[0].dedupe_key,
+        format!("routine_failing:r1:{}", NOW - 50)
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Planner gates
 // ---------------------------------------------------------------------------

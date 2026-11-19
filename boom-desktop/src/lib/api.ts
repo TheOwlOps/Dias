@@ -2120,7 +2120,7 @@ export interface InitiativeSuggestion {
   id: string;
   bot_id: string;
   session_id: string;
-  /** job_failed | job_interrupted | job_partial | routine_failing */
+  /** job_failed | job_interrupted | job_partial | routine_failing | routine_reconnect */
   kind: string;
   title: string;
   detail: string;
