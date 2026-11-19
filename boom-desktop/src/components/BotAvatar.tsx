@@ -102,7 +102,7 @@ export type BotAvatarFace = (typeof BOT_AVATAR_FACES)[number];
 /* The colour swatches, the id hash and the per-bot colour live in
  * lib/botPalette (pure data + math, importable without this
  * renderer); re-exported here for this module's existing consumers. */
-export { BOT_AVATAR_COLORS, botColor, botHue } from "../lib/botPalette";
+export { botColor, botHue } from "../lib/botPalette";
 import { botColor, botHue } from "../lib/botPalette";
 
 /** The stock bot emojis. Bots still carrying either get the avatar;

@@ -12,7 +12,6 @@ import { type BotGroup, type BotRef, type GroupPreview } from "../lib/botGroups"
 import { formatSmartTime } from "../lib/formatTime";
 import { MemberAvatarStack } from "./BotGroupManager";
 import { ChannelMonitor } from "./ChannelMonitor";
-import { BoomiAvatar } from "./BoomiAvatar";
 import { BotAvatar } from "./BotAvatar";
 import { Skeleton, SkeletonAvatar } from "./Skeleton";
 import { BoomiEmptyState } from "./BoomiEmptyState";
@@ -220,16 +219,6 @@ function ConnectionsStrip({ status }: { status: ConnectionStatus | null }) {
         </span>
       )}
     </span>
-  );
-}
-
-function Logo({ collapsed }: { collapsed: boolean }) {
-  return (
-    <div className="sidebar-logo" title="Boom">
-      {/* Boomi mascot as the app icon. */}
-      <BoomiAvatar size={28} alt="Boomi" />
-      {!collapsed && <span className="font-display logo-word">Boom</span>}
-    </div>
   );
 }
 

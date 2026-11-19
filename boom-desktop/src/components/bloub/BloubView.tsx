@@ -20,7 +20,6 @@ import { DEMI_VIEWBOX, RAYON } from "./repere";
 import { NOTIF_BLUE } from "./decor";
 import { clamp, easings } from "./math";
 
-export type { StateId as BloubStateId };
 
 /* --- frame rendering (SVG, eyes as holes through the body) ------ */
 

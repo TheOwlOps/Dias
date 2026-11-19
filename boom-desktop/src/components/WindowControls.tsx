@@ -5,7 +5,6 @@ import { detectPlatform } from "../lib/platform";
 import "./WindowControls.css";
 
 export { detectPlatform } from "../lib/platform";
-export type { PlatformId } from "../lib/platform";
 
 /**
  * WindowControls — self-drawn caption buttons for Windows (P3.3).

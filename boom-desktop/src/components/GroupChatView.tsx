@@ -2335,4 +2335,3 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
   );
 }
 
-export type { Props as GroupChatViewProps };

@@ -2596,29 +2596,8 @@ export function approveMcpServer(name: string): Promise<void> {
  * Keys are only ever sent to the backend; the client never persists them
  * (localStorage included).
  */
-export interface ProviderConfigDraft {
-  /** API key for the provider; omit when the provider needs no key (Ollama). */
-  apiKey?: string;
-  /** Model id the wizard picked for this provider. */
-  model?: string;
-  /** Custom base URL (OpenAI-compatible endpoints only). */
-  baseUrl?: string;
-}
-
 function parseOkFlag(v: unknown, path: string): void {
   if (!isRecord(v) || v.ok !== true) throw new Error(`malformed response: ${path}`);
-}
-
-/** Save the wizard's provider choice (writes ~/.boom/providers.json 0600). */
-export function saveProviderConfig(providerId: string, draft: ProviderConfigDraft): Promise<void> {
-  return sendJson('POST', '/api/providers/config',
-    (v) => parseOkFlag(v, 'POST /api/providers/config'),
-    {
-      provider_id: providerId,
-      api_key: draft.apiKey,
-      model: draft.model,
-      base_url: draft.baseUrl,
-    });
 }
 
 /* ---------------- Provider-not-configured detection --------------------- */

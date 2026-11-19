@@ -12,7 +12,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Copy, Download, RotateCcw, XCircle } from 'lucide-react';
+import { Check, Copy, Download } from 'lucide-react';
 import { MermaidDiagram } from './MermaidDiagram';
 import type { ChatMessage } from '../lib/types';
 import { useLanguage } from '../lib/language';
@@ -21,12 +21,6 @@ import { isAudioAttachment, VoiceMemoPlayer } from './VoiceMemoPlayer';
 
 const MONO = "'JetBrains Mono', monospace";
 const BODY = "'Work Sans', sans-serif";
-
-const ghostBtn: React.CSSProperties = {
-  display: 'inline-flex', alignItems: 'center', gap: 6, background: 'transparent',
-  border: '1px solid var(--border)', borderRadius: 8, padding: '4px 10px',
-  fontSize: 12, fontFamily: BODY, color: 'var(--muted)', cursor: 'pointer',
-};
 
 /**
  * When true, code blocks rendered below this provider hide their
@@ -273,21 +267,3 @@ export const MessageBubble = memo(function MessageBubble({
     </>
   );
 });
-
-export function ErrorCard({ message, onRetry }: { message: string; onRetry?: () => void }) {
-  const { t } = useLanguage();
-  return (
-    <div role="alert"
-      style={{ display: 'flex', alignItems: 'center', gap: 10, background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: 10, padding: '10px 14px', margin: '8px 0' }}>
-      <XCircle size={16} style={{ color: 'var(--danger)', flexShrink: 0 }} />
-      <span style={{ flex: 1, fontSize: 14, fontFamily: BODY, lineHeight: 1.5, color: 'var(--text)' }}>{message}</span>
-      {onRetry && (
-        <button type="button" onClick={onRetry}
-          style={{ ...ghostBtn, borderColor: 'rgba(239, 68, 68, 0.5)', color: 'var(--danger)', fontSize: 13, padding: '6px 12px', flexShrink: 0 }}>
-          <RotateCcw size={13} />
-          {t('chat.retry')}
-        </button>
-      )}
-    </div>
-  );
-}

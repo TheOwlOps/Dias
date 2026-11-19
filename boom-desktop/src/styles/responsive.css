@@ -127,14 +127,6 @@ div[class*="max-w-5xl"] /* SettingsModal panel (Tailwind-only classes) */ {
     gap: 4px;
   }
 
-  .h-dvh > div > div:has(> aside.sidebar):not(.absolute) .sidebar-logo {
-    padding: 4px 0;
-  }
-
-  .h-dvh > div > div:has(> aside.sidebar):not(.absolute) .sidebar-logo .logo-word {
-    display: none;
-  }
-
   .h-dvh > div > div:has(> aside.sidebar):not(.absolute) .sidebar-search {
     display: none;
   }

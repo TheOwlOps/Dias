@@ -305,5 +305,3 @@ export function SettingsModal({ open, onClose, initialSection, usageRefreshNonce
   );
 }
 
-// Re-export for the notification icon used in SettingsPage section nav.
-export { Bell };

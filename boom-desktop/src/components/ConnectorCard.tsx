@@ -28,7 +28,6 @@ import {
 import { connectorLabel } from "./connectorLabels";
 import { useLanguage } from "../lib/language";
 
-export { GOOGLE_OAUTH_CONNECTOR_IDS } from "./ConnectorConnectDialog";
 
 export interface ConnectorCardData {
   id: string;
