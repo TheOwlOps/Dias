@@ -2931,6 +2931,62 @@ impl Broker {
                 store.label()
             ));
         }
+        // Sticky payment denial (scoped repeat guard): on an
+        // AUTONOMOUS turn, a payment call whose fingerprint matches
+        // a charge the owner already denied for the bot's running
+        // goal is refused outright — no review, no park, no second
+        // card. Without this, a denied charge was retried verbatim
+        // by the next self-started run and parked again, burning a
+        // full turn per cycle on a question the owner had already
+        // answered. Ordinary turns never take this branch: the
+        // owner is present and a fresh park is the honest move.
+        if ident.autonomous && class == BrokerClass::Payment {
+            let fp = super::goal_runner::PaymentFingerprint {
+                tool: tool.to_string(),
+                amount: classified
+                    .payment
+                    .as_ref()
+                    .and_then(|p| p.amount.clone()),
+                currency: classified
+                    .payment
+                    .as_ref()
+                    .and_then(|p| p.currency.clone()),
+                description: classified
+                    .payment
+                    .as_ref()
+                    .and_then(|p| p.description.clone()),
+            };
+            if let Some(record) =
+                super::goal_runner::denied_payment_for(&ident.bot_id, &fp)
+            {
+                self.audit(
+                    "denied_sticky_block",
+                    &request_id,
+                    &ident.bot_id,
+                    &ident.session_id,
+                    tool,
+                    class,
+                    &summary,
+                    "goal_runner",
+                    "deny",
+                    Some(json!({
+                        "denied_payment_id": record.id,
+                        "goal_id": record.goal_id,
+                        "goal_title": record.goal_title,
+                        "denied_at": record.denied_at,
+                    })),
+                );
+                return Err(format!(
+                    "approval broker: this charge was already denied by the owner \
+                     for the goal \"{}\" and will not be asked again (tool '{tool}' \
+                     was not executed). The step stays blocked until the owner \
+                     lifts the denial or changes the goal — do not retry this \
+                     charge or rephrase it; work on something else, or report \
+                     to the owner that the step is waiting on them.",
+                    record.goal_title.as_deref().unwrap_or("the current goal")
+                ));
+            }
+        }
         // Class deny floors (shell catastrophic list;
         // browser-permissions deny for fills). These are protections,
         // not approvals — under the old policy no approval could
@@ -3210,32 +3266,78 @@ impl Broker {
     /// always be approved fresh. `allow_once` / `always` release
     /// once; anything else denies.
     pub fn decide(&self, id: &str, decision: &str) -> DecideOutcome {
-        let mut inner = self.lock();
-        let now = now_secs();
-        let Some(pos) = inner
-            .pending
-            .iter()
-            .position(|p| p.id == id && p.expires_at > now)
-        else {
-            return DecideOutcome::NotFound;
-        };
-        if decision == "allow_remember" {
-            return DecideOutcome::RememberNotAllowed;
-        }
-        let mut pending = inner.pending.remove(pos);
-        let Some(sender) = pending.sender.take() else {
-            return DecideOutcome::NotFound;
-        };
-        match decision {
-            "allow_once" | "always" => {
-                let _ = sender.send(Decision::AllowOnce);
-                DecideOutcome::GrantedOnce
+        let (outcome, denied_payment) = {
+            let mut inner = self.lock();
+            let now = now_secs();
+            let Some(pos) = inner
+                .pending
+                .iter()
+                .position(|p| p.id == id && p.expires_at > now)
+            else {
+                return DecideOutcome::NotFound;
+            };
+            if decision == "allow_remember" {
+                return DecideOutcome::RememberNotAllowed;
             }
-            _ => {
-                let _ = sender.send(Decision::Deny);
-                DecideOutcome::Denied
-            }
+            let mut pending = inner.pending.remove(pos);
+            let Some(sender) = pending.sender.take() else {
+                return DecideOutcome::NotFound;
+            };
+            let outcome = match decision {
+                "allow_once" | "always" => {
+                    let _ = sender.send(Decision::AllowOnce);
+                    DecideOutcome::GrantedOnce
+                }
+                _ => {
+                    let _ = sender.send(Decision::Deny);
+                    DecideOutcome::Denied
+                }
+            };
+            // Sticky payment denial (scoped repeat guard): an
+            // explicit owner deny of a payment card is remembered
+            // against the bot's running goal, so the next
+            // autonomous run does not park the identical charge
+            // again. Only this explicit decide path records —
+            // timeouts and turn-end resolutions never reach here.
+            // Whether the denial sticks (a goal is actually
+            // running for this bot) is the store's call.
+            let denied_payment = if matches!(outcome, DecideOutcome::Denied)
+                && pending.class == BrokerClass::Payment
+            {
+                Some((
+                    pending.bot_id.clone(),
+                    super::goal_runner::PaymentFingerprint {
+                        tool: pending.tool.clone(),
+                        amount: pending
+                            .payment
+                            .as_ref()
+                            .and_then(|p| p.amount.clone()),
+                        currency: pending
+                            .payment
+                            .as_ref()
+                            .and_then(|p| p.currency.clone()),
+                        description: pending
+                            .payment
+                            .as_ref()
+                            .and_then(|p| p.description.clone()),
+                    },
+                    pending.id.clone(),
+                ))
+            } else {
+                None
+            };
+            (outcome, denied_payment)
+        };
+        if let Some((bot_id, fp, approval_id)) = denied_payment {
+            // Best-effort: a failed record must never fail the
+            // owner's decision itself.
+            let _ = super::goal_runner::record_denied_payment(
+                &bot_id,
+                fp,
+                &approval_id,
+            );
         }
+        outcome
     }
 
     /// IDEA 1 blocked wiring: when `session_id` has no live parked
