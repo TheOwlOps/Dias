@@ -1124,6 +1124,30 @@ const pageStack = new Map();
 const pendingTabNotes = new Map();
 const wiredPages = new WeakSet(); // pages with dialog/download wiring
 
+// Phase-2 event waiters (audit §4.2): the click path used to POLL
+// for dialogs and popup adoptions on fixed quanta (200ms dialog
+// poll, 200ms popup floor). These waiter sets let the producers
+// (the dialog wiring, popup adoption) resolve the consumers
+// (awaitActionOrDialog, waitForPopupAdoption) the moment the
+// event lands instead. dialogWaiters / popupWaiters:
+// botId -> Set<resolve>.
+const dialogWaiters = new Map();
+const popupWaiters = new Map();
+function addWaiter(map, botId, resolve) {
+  let set = map.get(botId);
+  if (!set) {
+    set = new Set();
+    map.set(botId, set);
+  }
+  set.add(resolve);
+}
+function notifyWaiters(map, botId) {
+  const set = map.get(botId);
+  if (!set) return;
+  map.delete(botId);
+  for (const resolve of set) resolve();
+}
+
 function dialogStubSnapshot(botId, page) {
   const pend = pendingDialogs.get(botId);
   const base = snapBaseline.get(botId);
@@ -3682,6 +3706,7 @@ function wirePage(botId, b, page) {
       },
       page,
     });
+    notifyWaiters(dialogWaiters, botId);
   });
   page.on("close", () => {
     const pend = pendingDialogs.get(botId);
@@ -3725,6 +3750,7 @@ async function maybeAdoptPopup(botId, b, newPage) {
   });
   pendingTabNotes.set(botId, { url: safeUrl(newPage) || "" });
   bumpPerceptionGen(botId);
+  notifyWaiters(popupWaiters, botId);
 }
 
 // Dispatch a click with one bounded self-healing retry (W4). If
@@ -3775,7 +3801,26 @@ async function awaitActionOrDialog(botId, actionPromise) {
   while (!settled) {
     const pend = pendingDialogs.get(botId);
     if (pend) return { dialog: pend.info };
-    await Promise.race([tracked, sleepMs(200)]);
+    // Event-driven (phase 2, §4.2): the dialog wiring resolves
+    // this waiter the moment a dialog is held — no 200ms poll
+    // quantum on the action's completion. The waiter registration
+    // and the pendingDialogs check above are in the same
+    // synchronous stretch, so a dialog landing between them is
+    // seen by the NEXT loop iteration's check after the race
+    // resolves via `tracked` — and one landing after registration
+    // notifies directly. The 1s backstop only guards a producer
+    // path that ever forgets to notify.
+    await Promise.race([
+      tracked,
+      new Promise((resolve) => {
+        addWaiter(dialogWaiters, botId, resolve);
+        setTimeout(() => {
+          const set = dialogWaiters.get(botId);
+          if (set) set.delete(resolve);
+          resolve();
+        }, 1_000).unref();
+      }),
+    ]);
   }
   if (settled !== "done") throw settled.error;
   const pend = pendingDialogs.get(botId);
@@ -3796,15 +3841,42 @@ function assertNoPendingDialog(botId) {
 
 // After a click, give a popup the click may have opened a brief
 // window to surface + be adopted, so the returned snapshot is of
-// the NEW page rather than the opener the model just left. Exits
-// early (~200ms) when no new page appears.
+// the NEW page rather than the opener the model just left.
+// Event-driven (phase 2, §4.2): the wait resolves on the context
+// "page" event / the adoption notification instead of polling —
+// a click that opens no popup pays only the short grace window
+// (POPUP_GRACE_MS) for the event to fire, not the old fixed
+// 200ms floor; a popup that does appear extends the wait to the
+// same 600ms total the poll used, until adoption lands.
+const POPUP_GRACE_MS = 100;
+const POPUP_ADOPTION_WINDOW_MS = 600;
 async function waitForPopupAdoption(botId, context, pagesBefore) {
+  if (pendingTabNotes.has(botId)) return;
   const started = Date.now();
-  while (Date.now() - started < 600) {
-    if (pendingTabNotes.has(botId)) return;
-    if (context.pages().length <= pagesBefore && Date.now() - started >= 200) return;
-    await sleepMs(50);
-  }
+  const appeared = await new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      context.off("page", onPage);
+      resolve(v);
+    };
+    const onPage = () => finish(true);
+    context.on("page", onPage);
+    addWaiter(popupWaiters, botId, () => finish(true));
+    setTimeout(
+      () => finish(context.pages().length > pagesBefore),
+      POPUP_GRACE_MS
+    ).unref();
+  });
+  if (pendingTabNotes.has(botId)) return;
+  if (!appeared && context.pages().length <= pagesBefore) return;
+  const remaining = POPUP_ADOPTION_WINDOW_MS - (Date.now() - started);
+  if (remaining <= 0) return;
+  await new Promise((resolve) => {
+    addWaiter(popupWaiters, botId, resolve);
+    setTimeout(resolve, remaining).unref();
+  });
 }
 
 async function ensureBotPage(botId) {
