@@ -43,11 +43,7 @@ tauri-plugin-opener = "2"
 tauri-plugin-deep-link = "2"
 # NOTE: tauri-plugin-shell was removed with the Python sidecar (2026-10-16):
 # the backend is now boom-core in-process, so nothing spawns a sidecar.
-# Pure Rust backend (replaces Python/PyInstaller): axum HTTP server serving
-# the same /api/* surface as gateway/api.py, spawned in-process by Tauri.
-axum = "0.8"
 tokio = { version = "1", features = ["full"] }
-tower-http = { version = "0.5", features = ["cors"] }
 # HTTP client for LLM provider calls (chat endpoint). default-features=false
 # drops native-tls (no system OpenSSL needed); rustls is pure Rust.
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
@@ -60,7 +56,3 @@ sha2 = "0.10"
 # transitively in the workspace lockfile (tao/wry/webview2).
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = ["Devices_Geolocation", "Foundation"] }
-
-[dev-dependencies]
-# Needed by backend endpoint tests (tower::ServiceExt::oneshot).
-tower = { version = "0.4", features = ["util"] }
