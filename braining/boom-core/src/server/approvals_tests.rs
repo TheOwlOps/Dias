@@ -3247,3 +3247,210 @@ async fn payment_park_raises_one_durable_question_and_resolution_clears_it() {
     }
     assert!(left.is_empty(), "resolution clears the question: {left:?}");
 }
+
+// ---------------------------------------------------------------------------
+// Scoped repeat guard — sticky payment denial
+// ---------------------------------------------------------------------------
+
+/// RAII guard: serializes on the shared TestRoot lock (the same
+/// lock `BrokerFileEnv` holds) and points `$BOOM_HOME` at the SAME
+/// temp dir the test's broker env uses, so the broker and the
+/// Goal Runner store share one home.
+struct StickyHome {
+    _lock: crate::tools::test_support::TestRoot,
+    dir: tempfile::TempDir,
+    prev_home: Option<std::ffi::OsString>,
+}
+
+impl StickyHome {
+    fn new() -> Self {
+        let lock = crate::tools::test_support::TestRoot::new();
+        let dir = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var_os("BOOM_HOME");
+        std::env::set_var("BOOM_HOME", dir.path());
+        Self {
+            _lock: lock,
+            dir,
+            prev_home,
+        }
+    }
+
+    fn path(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+}
+
+impl Drop for StickyHome {
+    fn drop(&mut self) {
+        match &self.prev_home {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
+    }
+}
+
+fn sticky_fingerprint() -> crate::server::goal_runner::PaymentFingerprint {
+    crate::server::goal_runner::PaymentFingerprint {
+        tool: "mcp_stripe_create_charge".to_string(),
+        amount: Some("2500".to_string()),
+        currency: Some("USD".to_string()),
+        description: Some("Pro plan".to_string()),
+    }
+}
+
+fn seed_denied_payment(home: &std::path::Path, bot: &str) {
+    crate::server::goal_runner::insert_denied_payment_at(
+        home,
+        crate::server::goal_runner::DeniedPayment {
+            id: "denied_seed_1".to_string(),
+            bot_id: bot.to_string(),
+            goal_id: Some("goal_seed_1".to_string()),
+            goal_title: Some("Seeded goal".to_string()),
+            step_hint: None,
+            fingerprint: sticky_fingerprint(),
+            denied_at: 1_700_000_000,
+            approval_id: "brok_seed".to_string(),
+        },
+    );
+}
+
+#[tokio::test]
+async fn sticky_denial_blocks_autonomous_repeat_without_parking() {
+    let home = StickyHome::new();
+    seed_denied_payment(home.path(), "bot_sticky");
+    let broker = broker_in(home.path());
+    let args = json!({"amount": 2500, "currency": "usd", "description": "Pro plan"});
+    let classified = broker
+        .classify_call("mcp_stripe_create_charge", &args)
+        .unwrap();
+    assert_eq!(classified.class, BrokerClass::Payment);
+    let err = broker
+        .evaluate(
+            &ident_autonomous("bot_sticky", "sess_sticky", "t"),
+            "mcp_stripe_create_charge",
+            &args,
+            &classified,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.contains("already denied by the owner"), "{err}");
+    // The whole point: no second card — the pending list stays empty.
+    let snap = broker.snapshot();
+    assert!(
+        snap["pending"].as_array().is_none_or(|a| a.is_empty()),
+        "pending must stay empty: {snap}"
+    );
+    let audit = read_audit(home.path());
+    assert!(
+        audit.iter().any(|l| {
+            l["event"] == "denied_sticky_block"
+                && l["denied_payment_id"] == "denied_seed_1"
+                && l["goal_id"] == "goal_seed_1"
+        }),
+        "audit: {audit:?}"
+    );
+}
+
+#[tokio::test]
+async fn sticky_denial_never_applies_to_owner_turns() {
+    // Same record, same charge — but the turn is an ordinary owner
+    // turn, so the broker parks as it always has.
+    let home = StickyHome::new();
+    seed_denied_payment(home.path(), "bot_sticky_owner");
+    let broker = std::sync::Arc::new(broker_in(home.path()));
+    let args = json!({"amount": 2500, "currency": "usd", "description": "Pro plan"});
+    let classified = broker
+        .classify_call("mcp_stripe_create_charge", &args)
+        .unwrap();
+    let b2 = broker.clone();
+    let id2 = ident("bot_sticky_owner", "sess_sticky_owner", "t");
+    let handle = tokio::spawn(async move {
+        b2.evaluate(&id2, "mcp_stripe_create_charge", &args, &classified, None)
+            .await
+    });
+    let pending = wait_pending(&broker).await;
+    let pid = pending["id"].as_str().unwrap().to_string();
+    assert!(matches!(broker.decide(&pid, "deny"), DecideOutcome::Denied));
+    assert!(handle.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn sticky_denial_mismatched_amount_still_parks() {
+    // Conservative matching at the broker: a different amount is a
+    // different charge, so an autonomous turn parks it normally.
+    let home = StickyHome::new();
+    seed_denied_payment(home.path(), "bot_sticky_mismatch");
+    let broker = std::sync::Arc::new(broker_in(home.path()));
+    let args = json!({"amount": 9999, "currency": "usd", "description": "Pro plan"});
+    let classified = broker
+        .classify_call("mcp_stripe_create_charge", &args)
+        .unwrap();
+    let b2 = broker.clone();
+    let id2 = ident_autonomous("bot_sticky_mismatch", "sess_sticky_mismatch", "t");
+    let handle = tokio::spawn(async move {
+        b2.evaluate(&id2, "mcp_stripe_create_charge", &args, &classified, None)
+            .await
+    });
+    let pending = wait_pending(&broker).await;
+    let pid = pending["id"].as_str().unwrap().to_string();
+    assert!(matches!(broker.decide(&pid, "deny"), DecideOutcome::Denied));
+    assert!(handle.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn decide_deny_records_sticky_denial_for_running_goal() {
+    let home = StickyHome::new();
+    // A Goal Runner continuation is running for this bot.
+    let mut store = crate::server::goal_runner::load_store_at(home.path());
+    store.runs.push(crate::server::goal_runner::RunnerRun {
+        id: "run_seed_1".to_string(),
+        bot_id: "bot_decide_sticky".to_string(),
+        goal_id: "goal_live_1".to_string(),
+        goal_title: "Live goal".to_string(),
+        session_id: "sess_decide_sticky".to_string(),
+        status: "running".to_string(),
+        started_at: 1_700_000_000,
+        ended_at: None,
+        outcome: None,
+    });
+    crate::server::goal_runner::save_store_at(home.path(), &store).unwrap();
+    // …and the goal it serves is the bot's active goal (the record
+    // takes its goal scope from the goals store).
+    let goals_file = home.path().join("goals.json");
+    crate::tools::goals::set_goal_at(
+        &goals_file,
+        "bot_decide_sticky",
+        "Live goal",
+        "",
+        &["first step".to_string()],
+    )
+    .unwrap();
+    let goal = crate::tools::goals::active_goal_at(&goals_file, "bot_decide_sticky")
+        .expect("seeded goal must be active");
+
+    let broker = std::sync::Arc::new(broker_in(home.path()));
+    let args = json!({"amount": 2500, "currency": "usd", "description": "Pro plan"});
+    let classified = broker
+        .classify_call("mcp_stripe_create_charge", &args)
+        .unwrap();
+    let b2 = broker.clone();
+    let id2 = ident_autonomous("bot_decide_sticky", "sess_decide_sticky", "t");
+    let handle = tokio::spawn(async move {
+        b2.evaluate(&id2, "mcp_stripe_create_charge", &args, &classified, None)
+            .await
+    });
+    let pending = wait_pending(&broker).await;
+    let pid = pending["id"].as_str().unwrap().to_string();
+    assert!(matches!(broker.decide(&pid, "deny"), DecideOutcome::Denied));
+    assert!(handle.await.unwrap().is_err());
+
+    let record = crate::server::goal_runner::denied_payment_for(
+        "bot_decide_sticky",
+        &sticky_fingerprint(),
+    )
+    .expect("the explicit deny must leave a sticky record");
+    assert_eq!(record.goal_id.as_deref(), Some(goal.id.as_str()));
+    assert_eq!(record.goal_title.as_deref(), Some("Live goal"));
+    assert_eq!(record.approval_id, pid);
+}

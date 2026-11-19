@@ -2133,3 +2133,41 @@ fn llm_error_classifier_maps_kinds() {
     assert!(dead.raw.contains("LLM API error (HTTP 403)"));
     assert_eq!(format!("{dead}"), dead.raw);
 }
+
+// ---------------------------------------------------------------------------
+// Scoped repeat guard — autonomous turns promote shadow → active
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scoped_loop_guard_mode_promotes_shadow_only_for_autonomous_turns() {
+    use super::scoped_loop_guard_mode;
+    use crate::harness::loop_guard::LoopGuardMode::{Active, Off, Shadow};
+    // The promotion: unattended work enforces the ladder even
+    // when the owner's setting only observes.
+    assert_eq!(scoped_loop_guard_mode(Shadow, true), Active);
+    // An ordinary turn keeps the resolved mode exactly.
+    assert_eq!(scoped_loop_guard_mode(Shadow, false), Shadow);
+    // The owner's explicit off wins over the promotion.
+    assert_eq!(scoped_loop_guard_mode(Off, true), Off);
+    assert_eq!(scoped_loop_guard_mode(Off, false), Off);
+    // Already active stays active either way.
+    assert_eq!(scoped_loop_guard_mode(Active, true), Active);
+    assert_eq!(scoped_loop_guard_mode(Active, false), Active);
+}
+
+#[tokio::test]
+async fn autonomous_turn_scope_is_visible_inside_and_absent_outside() {
+    use super::{autonomous_turn_kind, with_autonomous_turn, AutonomousTurnKind};
+    assert_eq!(autonomous_turn_kind(), None);
+    let inside = with_autonomous_turn(AutonomousTurnKind::GoalRunner, async {
+        autonomous_turn_kind()
+    })
+    .await;
+    assert_eq!(inside, Some(AutonomousTurnKind::GoalRunner));
+    let inside_long = with_autonomous_turn(AutonomousTurnKind::LongRun, async {
+        autonomous_turn_kind()
+    })
+    .await;
+    assert_eq!(inside_long, Some(AutonomousTurnKind::LongRun));
+    assert_eq!(autonomous_turn_kind(), None);
+}
