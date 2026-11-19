@@ -482,12 +482,36 @@ async fn screenshot_challenge_is_an_honest_error() {
 #[test]
 fn screenshot_file_name_cases() {
     assert_eq!(
-        screenshot_file_name("https://Docs.Example.com:8443/a/b?x=1", 42),
+        screenshot_file_name("https://Docs.Example.com:8443/a/b?x=1", 42, "png"),
         "docs.example.com-42.png"
     );
-    assert_eq!(screenshot_file_name("https://ex.com/", 7), "ex.com-7.png");
-    assert_eq!(screenshot_file_name("not a url", 7), "not-a-url-7.png");
-    assert_eq!(screenshot_file_name("", 7), "page-7.png");
+    assert_eq!(screenshot_file_name("https://ex.com/", 7, "png"), "ex.com-7.png");
+    assert_eq!(screenshot_file_name("not a url", 7, "png"), "not-a-url-7.png");
+    assert_eq!(screenshot_file_name("", 7, "png"), "page-7.png");
+    assert_eq!(screenshot_file_name("https://ex.com/", 7, "jpg"), "ex.com-7.jpg");
+}
+
+/// A minimal JPEG header: SOI + a SOF0 segment carrying 800×600.
+fn tiny_jpeg() -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&[0xFF, 0xD8]); // SOI
+    v.extend_from_slice(&[0xFF, 0xC0]); // SOF0
+    v.extend_from_slice(&17u16.to_be_bytes()); // segment length
+    v.push(8); // precision
+    v.extend_from_slice(&600u16.to_be_bytes()); // height
+    v.extend_from_slice(&800u16.to_be_bytes()); // width
+    v.extend_from_slice(&[3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]); // components
+    v
+}
+
+#[test]
+fn jpeg_dimensions_cases() {
+    assert_eq!(jpeg_dimensions(&tiny_jpeg()), Some((800, 600)));
+    assert_eq!(jpeg_dimensions(b"this is not a jpeg at all"), None);
+    assert_eq!(jpeg_dimensions(&tiny_jpeg()[..6]), None);
+    assert_eq!(screenshot_image_format(&tiny_jpeg()), Some("jpeg"));
+    assert_eq!(screenshot_image_format(&tiny_png()), Some("png"));
+    assert_eq!(screenshot_image_format(b"nope"), None);
 }
 
 /// A minimal PNG header: signature + an IHDR carrying 800×600.
@@ -514,11 +538,11 @@ fn png_dimensions_cases() {
 }
 
 #[test]
-fn write_screenshot_png_saves_and_shapes_metadata() {
+fn write_screenshot_image_saves_png_and_shapes_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("screenshots").join("ex.com-1.png");
     let png = tiny_png();
-    let meta = write_screenshot_png(&png, &target).unwrap();
+    let meta = write_screenshot_image(&png, &target).unwrap();
     assert_eq!(meta["bytes"], png.len());
     assert_eq!(meta["width"], 800);
     assert_eq!(meta["height"], 600);
@@ -529,11 +553,25 @@ fn write_screenshot_png_saves_and_shapes_metadata() {
 }
 
 #[test]
-fn write_screenshot_png_rejects_non_png_without_writing() {
+fn write_screenshot_image_saves_jpeg_and_shapes_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("screenshots").join("ex.com-1.jpg");
+    let jpeg = tiny_jpeg();
+    let meta = write_screenshot_image(&jpeg, &target).unwrap();
+    assert_eq!(meta["bytes"], jpeg.len());
+    assert_eq!(meta["width"], 800);
+    assert_eq!(meta["height"], 600);
+    assert_eq!(meta["format"], "jpeg");
+    assert_eq!(meta["full_page"], true);
+    assert_eq!(std::fs::read(&target).unwrap(), jpeg);
+}
+
+#[test]
+fn write_screenshot_image_rejects_non_image_without_writing() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("screenshots").join("bad.png");
-    let err = write_screenshot_png(b"<html>not a png</html>", &target).unwrap_err();
-    assert!(err.to_string().contains("not a valid PNG"), "err: {err}");
+    let err = write_screenshot_image(b"<html>not an image</html>", &target).unwrap_err();
+    assert!(err.to_string().contains("not a valid"), "err: {err}");
     assert!(!target.exists(), "a rejected payload must not become a file");
 }
 

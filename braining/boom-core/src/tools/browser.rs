@@ -978,15 +978,18 @@ pub(crate) async fn open_in_browser(url: &str) -> Result<Value, ToolError> {
     Ok(snap)
 }
 
-/// Capture a full-page PNG screenshot of `url` in the calling
-/// bot's real browser: navigate exactly like [`open_in_browser`]
-/// (same permission + SSRF discipline, same final-URL check),
-/// then ask the sidecar to capture the page it just loaded. The
-/// result carries the PNG base64 in `image_base64` plus byte and
-/// dimension metadata; decoding and saving it is the caller's
-/// job. When the browser path is unavailable (no sidecar, browser
-/// refused), the error propagates unchanged — callers must
-/// surface it honestly rather than pretend a screenshot exists.
+/// Capture a full-page screenshot of `url` in the calling bot's
+/// real browser: navigate exactly like [`open_in_browser`] (same
+/// permission + SSRF discipline, same final-URL check), then ask
+/// the sidecar to capture the page it just loaded. The capture is
+/// JPEG (quality 80) — the same full-page image at a fraction of
+/// the capture time and, on image-bearing pages, the bytes; the
+/// result carries the base64 in `image_base64` plus a `format`
+/// field and byte/dimension metadata, and decoding and saving it
+/// is the caller's job. When the browser path is unavailable (no
+/// sidecar, browser refused), the error propagates unchanged —
+/// callers must surface it honestly rather than pretend a
+/// screenshot exists.
 pub(crate) async fn screenshot_in_browser(url: &str) -> Result<Value, ToolError> {
     check_permission("visit")?;
     ssrf_check_browser_url(url).await?;
@@ -996,7 +999,10 @@ pub(crate) async fn screenshot_in_browser(url: &str) -> Result<Value, ToolError>
         .await?;
     check_snapshot_final_url(&snap).await?;
     manager()
-        .call("screenshot", json!({ "bot_id": bot_id, "full_page": true }))
+        .call(
+            "screenshot",
+            json!({ "bot_id": bot_id, "full_page": true, "format": "jpeg" }),
+        )
         .await
 }
 

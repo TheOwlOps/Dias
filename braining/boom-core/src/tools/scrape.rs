@@ -20,7 +20,7 @@
 //!
 //! Two more formats ride the same pipeline: `html` returns the
 //! page's raw markup from the static fetch (capped like every
-//! other format), and `screenshot` captures a full-page PNG
+//! other format), and `screenshot` captures a full-page JPEG
 //! through the calling bot's real browser and saves it into the
 //! bot's workspace (the result carries the file path + pixel
 //! dimensions). `summarize: true` adds a short model-written
@@ -600,7 +600,7 @@ impl Tool for WebScrape {
          repeatedly; prefer `json_schema` for one-off semantic extraction. \
          MORE FORMATS: `html` returns the page's raw HTML source (static fetch only, \
          capped at `max_chars`); `screenshot` renders the page in the bot's real browser, \
-         saves a full-page PNG into the bot's workspace and returns its path plus pixel \
+         saves a full-page JPEG into the bot's workspace and returns its path plus pixel \
          dimensions in the `screenshot` field (an error if the browser is unavailable). \
          With `summarize: true` the result also gains a `summary` — a short summary one \
          model call writes from the scraped content (plus `summary_model` naming the \
@@ -1192,7 +1192,7 @@ async fn apply_extraction(result: &mut Value, schema: &Value) -> Result<(), Tool
 }
 
 /// Capture a full-page screenshot of the scraped URL through the
-/// calling bot's real browser and save the PNG into the bot's
+/// calling bot's real browser and save the image into the bot's
 /// workspace, attaching a `screenshot` metadata field (path,
 /// bytes, pixel size). The browser path is the same escalation
 /// machinery the scrape itself uses; when it is unavailable the
@@ -1220,9 +1220,16 @@ async fn apply_screenshot(result: &mut Value, url: &str) -> Result<(), ToolError
         .map_err(|e| {
             ToolError::Other(format!("browser screenshot was not valid base64: {e}"))
         })?;
-    let name = screenshot_file_name(url, unix_now_secs());
+    // The file extension follows the ACTUAL image bytes (the
+    // browser path captures JPEG by default; a PNG payload keeps
+    // .png) — never the caller's claim.
+    let ext = match screenshot_image_format(&bytes) {
+        Some("jpeg") => "jpg",
+        _ => "png",
+    };
+    let name = screenshot_file_name(url, unix_now_secs(), ext);
     let target = super::fs::resolve_safe(&format!("screenshots/{name}"))?;
-    result["screenshot"] = write_screenshot_png(&bytes, &target)?;
+    result["screenshot"] = write_screenshot_image(&bytes, &target)?;
     Ok(())
 }
 
@@ -1231,11 +1238,24 @@ async fn apply_screenshot(result: &mut Value, url: &str) -> Result<(), ToolError
 /// the bot's workspace for little model value.
 const MAX_SCREENSHOT_BYTES: usize = 25 * 1024 * 1024;
 
-/// Validate `bytes` as a PNG (signature + IHDR dimensions),
-/// write them to `target`, and shape the result metadata. All
-/// validation runs before anything touches disk: an oversized or
-/// non-PNG payload from the browser is an error, never a file.
-fn write_screenshot_png(bytes: &[u8], target: &std::path::Path) -> Result<Value, ToolError> {
+/// The image format of a screenshot payload, from its magic
+/// bytes alone: "png" or "jpeg". None for anything else.
+fn screenshot_image_format(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+        Some("png")
+    } else if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        Some("jpeg")
+    } else {
+        None
+    }
+}
+
+/// Validate `bytes` as a PNG or JPEG image (signature + header
+/// dimensions), write them to `target`, and shape the result
+/// metadata. All validation runs before anything touches disk:
+/// an oversized or non-image payload from the browser is an
+/// error, never a file.
+fn write_screenshot_image(bytes: &[u8], target: &std::path::Path) -> Result<Value, ToolError> {
     if bytes.len() > MAX_SCREENSHOT_BYTES {
         return Err(ToolError::Other(format!(
             "browser screenshot is {} bytes, over Boom's {} MB cap — not saved",
@@ -1243,9 +1263,25 @@ fn write_screenshot_png(bytes: &[u8], target: &std::path::Path) -> Result<Value,
             MAX_SCREENSHOT_BYTES / (1024 * 1024)
         )));
     }
-    let (width, height) = png_dimensions(bytes).ok_or_else(|| {
-        ToolError::Other("browser screenshot was not a valid PNG image".to_string())
-    })?;
+    let (format, (width, height)) = match screenshot_image_format(bytes) {
+        Some("png") => (
+            "png",
+            png_dimensions(bytes).ok_or_else(|| {
+                ToolError::Other("browser screenshot was not a valid PNG image".to_string())
+            })?,
+        ),
+        Some("jpeg") => (
+            "jpeg",
+            jpeg_dimensions(bytes).ok_or_else(|| {
+                ToolError::Other("browser screenshot was not a valid JPEG image".to_string())
+            })?,
+        ),
+        _ => {
+            return Err(ToolError::Other(
+                "browser screenshot was not a valid PNG or JPEG image".to_string(),
+            ))
+        }
+    };
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(ToolError::Io)?;
     }
@@ -1255,9 +1291,51 @@ fn write_screenshot_png(bytes: &[u8], target: &std::path::Path) -> Result<Value,
         "bytes": bytes.len(),
         "width": width,
         "height": height,
-        "format": "png",
+        "format": format,
         "full_page": true,
     }))
+}
+
+/// Pixel dimensions from a JPEG's first SOF0/SOF1/SOF2 segment
+/// (height/width are big-endian u16 after the precision byte).
+/// None for anything that is not a JPEG with a well-formed SOF
+/// before the scan data.
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2usize;
+    while i + 3 < bytes.len() {
+        if bytes[i] != 0xFF {
+            return None;
+        }
+        let marker = bytes[i + 1];
+        // Standalone markers carry no length field.
+        if marker == 0xD8 || marker == 0xD9 || (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            i += 2;
+            continue;
+        }
+        if marker == 0xDA {
+            return None; // scan data starts — no SOF seen
+        }
+        let len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
+        if len < 2 || i + 2 + len > bytes.len() {
+            return None;
+        }
+        if matches!(marker, 0xC0 | 0xC1 | 0xC2) {
+            if len < 7 {
+                return None;
+            }
+            let height = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+            let width = u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as u32;
+            if width == 0 || height == 0 {
+                return None;
+            }
+            return Some((width, height));
+        }
+        i += 2 + len;
+    }
+    None
 }
 
 /// Pixel dimensions from a PNG's IHDR chunk (width/height are
@@ -1278,7 +1356,7 @@ fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 /// `screenshots/` file name for one capture: the URL's host,
 /// sanitized to filename-safe characters, plus a unix timestamp
 /// so repeated captures of the same page never overwrite.
-fn screenshot_file_name(url: &str, ts: u64) -> String {
+fn screenshot_file_name(url: &str, ts: u64, ext: &str) -> String {
     let after_scheme = url.split("://").nth(1).unwrap_or(url);
     let host = after_scheme.split(['/', '?', '#', ':']).next().unwrap_or("").trim();
     let mut clean: String = host
@@ -1294,7 +1372,7 @@ fn screenshot_file_name(url: &str, ts: u64) -> String {
     if clean.is_empty() {
         clean = "page".to_string();
     }
-    format!("{clean}-{ts}.png")
+    format!("{clean}-{ts}.{ext}")
 }
 
 fn unix_now_secs() -> u64 {

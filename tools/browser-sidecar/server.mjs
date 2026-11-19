@@ -5298,11 +5298,24 @@ const handlers = {
     assertNoPendingDialog(botId);
     const b = await botPageForRead(botId);
     const fullPage = !params || params.full_page !== false;
+    // Phase 2 (§4.4): callers that feed the capture to a file (the
+    // scrape screenshot path) can ask for JPEG — same page, same
+    // full-page extent, much faster to capture (~365ms vs ~950ms
+    // on the phase-1 heavy fixture) and far smaller on
+    // image-bearing pages; on flat text pages PNG can be smaller,
+    // which is why this stays opt-in per call. The default stays
+    // PNG for every caller that does not opt in.
+    const format =
+      params && params.format === "jpeg" ? "jpeg" : "png";
     // Q4 (A-GAP-7): page.screenshot() had no deadline of its own —
     // a very large full-page capture on a wedged renderer waited
     // out the 75s outer deadline. 30s bounds the capture itself.
     const buf = await withDeadline(
-      b.page.screenshot({ type: "png", fullPage }),
+      b.page.screenshot(
+        format === "jpeg"
+          ? { type: "jpeg", quality: 80, fullPage }
+          : { type: "png", fullPage }
+      ),
       SCREENSHOT_TIMEOUT_MS,
       "screenshot",
       "ACTION_TIMEOUT"
@@ -5327,6 +5340,7 @@ const handlers = {
     return {
       image_base64: buf.toString("base64"),
       bytes: buf.length,
+      format,
       width: dims && dims.width ? dims.width : null,
       height: dims && dims.height ? dims.height : null,
       url: b.page.url(),
