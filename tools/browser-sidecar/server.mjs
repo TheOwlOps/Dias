@@ -4395,14 +4395,27 @@ function collectInPage({ maxText, maxElements, maxOptions, refOffset, wantText }
     if (item.label && item.label.length >= 3) labelSet.add(item.label);
   }
   const bodyText = (document.body && document.body.innerText) || "";
+  // Head+tail cut (phase 2, §4.3): the old head-only cut hid the
+  // END of the page entirely — footers, totals and submit rows
+  // live there. Same character budget: ~3/4 head + ~1/4 tail with
+  // an explicit elision marker between them, so the model can
+  // see both ends and knows the middle is missing.
+  const TRUNC_MARKER = "\n…[text truncated]…\n";
+  function cutText(t) {
+    if (t.length <= maxText) return t;
+    const headLen = Math.floor(maxText * 0.75);
+    const tailLen = maxText - headLen - TRUNC_MARKER.length;
+    return t.slice(0, headLen) + TRUNC_MARKER + t.slice(t.length - tailLen);
+  }
   result.text =
     labelSet.size === 0
-      ? bodyText.slice(0, maxText)
-      : bodyText
-          .split("\n")
-          .filter((line) => !labelSet.has(line.trim()))
-          .join("\n")
-          .slice(0, maxText);
+      ? cutText(bodyText)
+      : cutText(
+          bodyText
+            .split("\n")
+            .filter((line) => !labelSet.has(line.trim()))
+            .join("\n")
+        );
   window.__boomRefs = refs;
   return result;
 }
