@@ -733,3 +733,175 @@ fn concurrent_adds_never_lose_facts() {
     );
     let _ = std::fs::remove_file(&path);
 }
+
+// ---------------------------------------------------------------------------
+// Q6-A — card scrubbing on the memory write/read paths + boot sweep.
+// Test card numbers are the networks' public test numbers, never real.
+// ---------------------------------------------------------------------------
+
+const Q6A_VISA: &str = "4111111111111111";
+const Q6A_MC: &str = "5555555555554444";
+const Q6A_AMEX: &str = "378282246310005";
+
+#[test]
+fn write_path_stores_marker_not_card_number() {
+    let path = temp_path("q6a-write");
+    let _ = std::fs::remove_file(&path);
+    let fact = add_fact_at(
+        &path,
+        "bot_q6a",
+        &format!("thẻ visa của tôi là {Q6A_VISA} hết hạn 12/28 cvv 123"),
+    )
+    .unwrap();
+    assert_eq!(
+        fact.text,
+        "thẻ visa của tôi là [REDACTED:card_number] hết hạn [REDACTED:card_expiry] cvv [REDACTED:card_cvv]"
+    );
+    // Read the file directly, not through any tool output: the raw
+    // digits must not be on disk at all.
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(!raw.contains(Q6A_VISA), "card digits leaked to disk");
+    assert!(!raw.contains("12/28"), "expiry leaked to disk");
+    assert!(raw.contains("[REDACTED:card_number]"));
+    assert!(raw.contains("[REDACTED:card_expiry]"));
+    assert!(raw.contains("[REDACTED:card_cvv]"));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn write_path_dedupe_uses_scrubbed_text() {
+    let path = temp_path("q6a-write-dedupe");
+    let _ = std::fs::remove_file(&path);
+    let first = add_fact_at(&path, "bot_q6a", &format!("thẻ {Q6A_VISA}")).unwrap();
+    // Same number, different grouping: scrubs to the same text, so
+    // it dedupes instead of storing a second fact.
+    let dup = add_fact_at(&path, "bot_q6a", "thẻ 4111 1111 1111 1111").unwrap();
+    assert_eq!(dup.id, first.id);
+    assert_eq!(facts_at(&path, "bot_q6a").len(), 1);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn extracted_facts_path_is_scrubbed_via_add_fact() {
+    let path = temp_path("q6a-extracted");
+    let _ = std::fs::remove_file(&path);
+    let stored = add_extracted_facts_at(
+        &path,
+        "bot_q6a",
+        &[
+            format!("thẻ master {Q6A_MC}"),
+            format!("amex {Q6A_AMEX} hết hạn 01/30"),
+        ],
+        5,
+    );
+    assert_eq!(stored, 2);
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(!raw.contains(Q6A_MC));
+    assert!(!raw.contains(Q6A_AMEX));
+    assert!(!raw.contains("01/30"));
+    assert_eq!(facts_at(&path, "bot_q6a").len(), 2);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn prompt_block_and_fact_json_scrub_legacy_dirty_facts() {
+    let path = temp_path("q6a-read");
+    let _ = std::fs::remove_file(&path);
+    // Plant a dirty file directly, as an older build would have
+    // written it — bypassing the (now scrubbing) write path.
+    let body = format!(
+        r#"{{"bot_q6a":[{{"id":"m1","text":"thẻ visa {Q6A_VISA} hết hạn 12/28","created_at":1760000000}}]}}"#
+    );
+    std::fs::write(&path, body).unwrap();
+    // Prompt block (model-facing): marker in, digits out.
+    let block = memory_prompt_block_at(&path, "bot_q6a").unwrap();
+    assert!(block.contains("[REDACTED:card_number]"));
+    assert!(block.contains("[REDACTED:card_expiry]"));
+    assert!(!block.contains(Q6A_VISA));
+    assert!(!block.contains("12/28"));
+    // fact_json (the recall_facts / remember_fact funnel): same.
+    let facts = facts_at(&path, "bot_q6a");
+    assert_eq!(facts.len(), 1);
+    let v = fact_json(&facts[0]);
+    assert_eq!(v["id"], "m1");
+    assert_eq!(v["created_at"], 1760000000);
+    assert_eq!(
+        v["text"],
+        "thẻ visa [REDACTED:card_number] hết hạn [REDACTED:card_expiry]"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn sweep_repairs_dirty_fact_and_leaves_clean_entry_identical() {
+    let path = temp_path("q6a-sweep");
+    let _ = std::fs::remove_file(&path);
+    let body = format!(
+        r#"{{"bot_q6a":[
+            {{"id":"dirty","text":"thẻ visa {Q6A_VISA} hết hạn 12/28 cvv 123","created_at":1760000000}},
+            {{"id":"clean","text":"User thích cà phê đen","created_at":1760000100}}
+        ],
+        "bot_other":[
+            {{"id":"other-clean","text":"User based in Da Nang","created_at":1760000200}}
+        ]}}"#
+    );
+    std::fs::write(&path, &body).unwrap();
+    let clean_before = facts_at(&path, "bot_q6a")
+        .into_iter()
+        .find(|f| f.id == "clean")
+        .unwrap();
+    let (scanned, changed) = sweep_memory_file_at(&path);
+    assert_eq!(scanned, 3);
+    assert_eq!(changed, 1);
+    // Dirty entry scrubbed, id/timestamp kept.
+    let after = facts_at(&path, "bot_q6a");
+    let dirty = after.iter().find(|f| f.id == "dirty").unwrap();
+    assert_eq!(
+        dirty.text,
+        "thẻ visa [REDACTED:card_number] hết hạn [REDACTED:card_expiry] cvv [REDACTED:card_cvv]"
+    );
+    assert_eq!(dirty.created_at, 1760000000);
+    // Clean entries byte-identical: same id/text/timestamp, and the
+    // raw file still carries their exact original text.
+    let clean_after = after.iter().find(|f| f.id == "clean").unwrap();
+    assert_eq!(clean_after.text, clean_before.text);
+    assert_eq!(clean_after.created_at, clean_before.created_at);
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("User thích cà phê đen"));
+    assert!(raw.contains("User based in Da Nang"));
+    assert!(!raw.contains(Q6A_VISA));
+    // Second sweep: nothing left to change.
+    let (scanned2, changed2) = sweep_memory_file_at(&path);
+    assert_eq!((scanned2, changed2), (3, 0));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn sweep_leaves_clean_file_byte_identical() {
+    let path = temp_path("q6a-sweep-clean");
+    let _ = std::fs::remove_file(&path);
+    add_fact_at(&path, "bot_q6a", "User thích cà phê đen").unwrap();
+    add_fact_at(&path, "bot_q6a", "sđt 0901234567").unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let (scanned, changed) = sweep_memory_file_at(&path);
+    assert_eq!((scanned, changed), (2, 0));
+    let after = std::fs::read(&path).unwrap();
+    assert_eq!(before, after, "clean file must not be rewritten");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn sweep_on_missing_or_corrupt_file_is_a_noop() {
+    let path = temp_path("q6a-sweep-missing");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(sweep_memory_file_at(&path), (0, 0));
+    assert!(!path.exists(), "sweep must not create the file");
+    std::fs::write(&path, "{not json").unwrap();
+    assert_eq!(sweep_memory_file_at(&path), (0, 0));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "{not json",
+        "corrupt file must be left alone"
+    );
+    let _ = std::fs::remove_file(&path);
+}
