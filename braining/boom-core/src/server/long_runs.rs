@@ -332,16 +332,23 @@ pub fn start_long_run(
                 crate::harness::cancel::request_cancel_pending(&cancel_key);
             })
         };
-        let outcome = crate::wiring::with_turn_budget(
-            budget_override(budget_mins),
-            run_bot_message_turn_full(
-                &state,
-                &bot,
-                &prompt,
-                "Work until done",
-                &session,
-                None,
-                Vec::new(),
+        // Scoped repeat guard: a long run is autonomous work —
+        // its turn carries the autonomous scope (loop guard
+        // enforced under a shadow setting, sticky payment denial
+        // in the broker) alongside the budget override.
+        let outcome = crate::wiring::with_autonomous_turn(
+            crate::wiring::AutonomousTurnKind::LongRun,
+            crate::wiring::with_turn_budget(
+                budget_override(budget_mins),
+                run_bot_message_turn_full(
+                    &state,
+                    &bot,
+                    &prompt,
+                    "Work until done",
+                    &session,
+                    None,
+                    Vec::new(),
+                ),
             ),
         )
         .await;
