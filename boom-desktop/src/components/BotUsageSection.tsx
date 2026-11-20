@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Coins } from "lucide-react";
-import { getBotUsage, type BotUsageDetail, type BotUsageWindow } from "../lib/api";
+import {
+  getBotGoalRunner,
+  getBotUsage,
+  type BotUsageDetail,
+  type BotUsageWindow,
+  type GoalRunnerBudget,
+} from "../lib/api";
 import { useLanguage } from "../lib/language";
 import { useTweenedNumber } from "../lib/useTweenedNumber";
 import { SkeletonCard } from "./Skeleton";
@@ -19,6 +25,15 @@ import { SkeletonCard } from "./Skeleton";
  *
  * Costs are list-price ESTIMATES and are labeled as such; a model
  * with no known price shows "no price" instead of a fabricated $0.
+ *
+ * The card's foot carries today's remaining budget (the `budget`
+ * block of GET /api/bots/{id}/goal-runner, fetched on the same
+ * refresh rhythm as the ledger above — no second poll). The daily
+ * budgets gate Goal Runner self-runs only; long runs budget
+ * separately and can push tokens past the cap, which the block
+ * shows honestly as 0 remaining plus the overage. A failed budget
+ * read never blanks the usage figures: the block stays hidden
+ * until its first successful read and keeps its last figures after.
  *
  * Liveliness: while the bot works, the section shows a live
  * indicator in the bot's identity colour, polls the ledger every
@@ -47,6 +62,16 @@ function fmtUsd(v: number): string {
 
 function fmtPct(share: number): string {
   return `${(share * 100).toFixed(1)}%`;
+}
+
+/** Share of a daily budget already used — the width of a budget
+ *  bar. Clamped to 0..1: an over-cap day (a long run pushed past
+ *  the token cap) reads as a full bar, with the excess carried by
+ *  the overage line instead of an overflowing bar. A zero budget
+ *  with anything used also reads full; with nothing used, empty. */
+function budgetUsedShare(used: number, budget: number): number {
+  if (budget <= 0) return used > 0 ? 1 : 0;
+  return Math.min(1, Math.max(0, used / budget));
 }
 
 /** One model's share of the window's total tokens (input + output
@@ -78,8 +103,25 @@ export function BotUsageSection({
   /** The bot+window the current `data` belongs to — refreshes for
    *  the same key keep figures on screen; a key change re-seeds. */
   const dataKeyRef = useRef<string | null>(null);
+  /** Today's budget block for THIS bot; null until the first
+   *  successful goal-runner read (block hidden meanwhile). */
+  const [budget, setBudget] = useState<GoalRunnerBudget | null>(null);
+  const budgetBotRef = useRef<string | null>(null);
 
   const refresh = useCallback(async () => {
+    // The budget rides the same refresh as the ledger (initial
+    // load, turn-end edge, working poll) instead of polling on its
+    // own clock. Its failure is isolated: it never blanks the
+    // usage figures, and prior budget figures stay on screen.
+    void (async () => {
+      try {
+        const view = await getBotGoalRunner(botId);
+        setBudget(view.budget);
+        budgetBotRef.current = botId;
+      } catch {
+        // Keep prior budget state — see the header note.
+      }
+    })();
     try {
       const next = await getBotUsage(botId, window);
       setData(next);
@@ -99,6 +141,7 @@ export function BotUsageSection({
       setData(null);
       setLoaded(false);
     }
+    if (budgetBotRef.current !== botId) setBudget(null);
     void refresh();
   }, [refresh, botId, window]);
 
@@ -126,6 +169,8 @@ export function BotUsageSection({
   const cacheReadTokens = useTweenedNumber(data?.cache_read_tokens ?? 0);
   const cacheShare = useTweenedNumber(data?.cache_read_share ?? 0);
   const costUsd = useTweenedNumber(data?.total_cost_usd ?? 0);
+  const turnsRemaining = useTweenedNumber(budget?.turns_remaining ?? 0);
+  const tokensRemaining = useTweenedNumber(budget?.tokens_remaining ?? 0);
 
   return (
     <div className="botpanel-section">
@@ -229,6 +274,93 @@ export function BotUsageSection({
             </div>
           </>
         )}
+
+        {loaded && budget ? (
+          !budget.enabled ? (
+            <p className="botpanel-usage-budget-disabled">
+              {t("botPanel.usage.budgetDisabled")}
+            </p>
+          ) : (
+            <div className="botpanel-usage-budget">
+              <div className="botpanel-usage-budget-title">
+                {t("botPanel.usage.budgetTitle")}
+              </div>
+
+              <div className="botpanel-usage-budget-row">
+                <div className="botpanel-usage-budget-head">
+                  <span className="botpanel-usage-stat-label">
+                    {t("botPanel.usage.turns")}
+                  </span>
+                  <span className="botpanel-usage-budget-value">
+                    {fmtNum(Math.round(turnsRemaining))}{" "}
+                    <span className="botpanel-usage-budget-of">
+                      {t("botPanel.usage.budgetOf", {
+                        budget: fmtNum(budget.turn_budget),
+                      })}
+                    </span>
+                  </span>
+                </div>
+                <div className="botpanel-usage-bar" aria-hidden="true">
+                  <div
+                    className="botpanel-usage-bar-fill"
+                    style={{
+                      transform: `scaleX(${budgetUsedShare(budget.turns_used, budget.turn_budget)})`,
+                    }}
+                  />
+                </div>
+                {budget.turns_over > 0 && (
+                  <p className="botpanel-usage-budget-over">
+                    {t("botPanel.usage.budgetOverTurns", {
+                      n: fmtNum(budget.turns_over),
+                    })}
+                  </p>
+                )}
+              </div>
+
+              <div className="botpanel-usage-budget-row">
+                <div className="botpanel-usage-budget-head">
+                  <span className="botpanel-usage-stat-label">
+                    {t("botPanel.usage.budgetTokens")}
+                  </span>
+                  <span className="botpanel-usage-budget-value">
+                    {fmtNum(Math.round(tokensRemaining))}{" "}
+                    <span className="botpanel-usage-budget-of">
+                      {t("botPanel.usage.budgetOf", {
+                        budget: fmtNum(budget.token_budget),
+                      })}
+                    </span>
+                  </span>
+                </div>
+                <div className="botpanel-usage-bar" aria-hidden="true">
+                  <div
+                    className="botpanel-usage-bar-fill"
+                    style={{
+                      transform: `scaleX(${budgetUsedShare(budget.tokens_used, budget.token_budget)})`,
+                    }}
+                  />
+                </div>
+                {budget.tokens_over > 0 && (
+                  <p className="botpanel-usage-budget-over">
+                    {t("botPanel.usage.budgetOverTokens", {
+                      n: fmtNum(budget.tokens_over),
+                    })}
+                  </p>
+                )}
+              </div>
+
+              {budget.long_run_tokens_today > 0 && (
+                <p className="botpanel-usage-budget-longrun">
+                  {t("botPanel.usage.budgetLongRunToday", {
+                    n: fmtNum(budget.long_run_tokens_today),
+                  })}
+                </p>
+              )}
+              <p className="botpanel-usage-note">
+                {t("botPanel.usage.budgetLongRunNote")}
+              </p>
+            </div>
+          )
+        ) : null}
       </div>
     </div>
   );

@@ -7,7 +7,12 @@
  * renders window totals, the cache-read share, the labeled cost
  * ESTIMATE, and the per-model breakdown. Switching the window
  * re-fetches with the new window. An unpriced model shows the
- * "no price" label, never a fabricated $0. Rendered without a
+ * "no price" label, never a fabricated $0. The remaining-budget
+ * block reads the goal-runner route's `budget` block on the same
+ * refresh: enabled shows remaining turns/tokens with used-share
+ * bars, an over-cap day shows 0 plus the overage line, disabled
+ * shows only the quiet no-cap line, and the long-run line appears
+ * only when long runs spent tokens today. Rendered without a
  * LanguageProvider, so labels assert as i18n keys.
  */
 import { act } from "react";
@@ -22,6 +27,44 @@ import { BotUsageSection } from "./BotUsageSection";
 let calls: string[] = [];
 let empty = false;
 let unpriced = false;
+/** Budget block served by the goal-runner route; null = the route
+ *  errors (budget block must stay hidden, usage unaffected). */
+let budgetFixture: Record<string, unknown> | null = null;
+
+function runnerJson() {
+  return {
+    ok: true,
+    config: {
+      enabled: true,
+      daily_turn_budget: 24,
+      daily_token_budget: 500000,
+      quiet_start: null,
+      quiet_end: null,
+    },
+    turns_today: 3,
+    tokens_today: 123456,
+    pause: null,
+    last_run: null,
+    budget: budgetFixture,
+  };
+}
+
+function budget(overrides: Record<string, unknown> = {}) {
+  return {
+    enabled: true,
+    day_start: 1795104000,
+    turn_budget: 24,
+    token_budget: 500000,
+    turns_used: 3,
+    tokens_used: 123456,
+    turns_remaining: 21,
+    tokens_remaining: 376544,
+    turns_over: 0,
+    tokens_over: 0,
+    long_run_tokens_today: 0,
+    ...overrides,
+  };
+}
 
 function usageJson(window: string) {
   const base = {
@@ -107,6 +150,9 @@ function installFetch() {
         const window = new URL(u).searchParams.get("window") ?? "7d";
         return reply(usageJson(window));
       }
+      if (u.includes("/api/bots/bot-1/goal-runner") && budgetFixture) {
+        return reply(runnerJson());
+      }
       throw new Error(`unexpected fetch ${u}`);
     }),
   );
@@ -142,6 +188,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   empty = false;
   unpriced = false;
+  budgetFixture = null;
 });
 
 describe("BotUsageSection", () => {
@@ -190,5 +237,72 @@ describe("BotUsageSection", () => {
     expect(text).toContain("botPanel.usage.priceUnknown");
     expect(text).not.toContain("$0.0000");
     expect(text).not.toContain("$0.0287");
+  });
+
+  it("shows today's remaining turns and tokens with used-share bars", async () => {
+    budgetFixture = budget();
+    installFetch();
+    await renderSection();
+    await waitForText("botPanel.usage.budgetTitle");
+
+    const text = container.textContent ?? "";
+    expect(text).toContain("21"); // turns remaining of 24
+    expect(text).toContain("376,544"); // tokens remaining of 500,000
+    expect(text).toContain("botPanel.usage.budgetOf");
+    expect(text).toContain("botPanel.usage.budgetLongRunNote");
+    // No long-run spend today → no long-run line.
+    expect(text).not.toContain("botPanel.usage.budgetLongRunToday");
+
+    const fills = container.querySelectorAll(
+      ".botpanel-usage-budget .botpanel-usage-bar-fill",
+    );
+    expect(fills.length).toBe(2);
+    // 3/24 turns used, 123456/500000 tokens used.
+    expect((fills[0] as HTMLElement).style.transform).toBe("scaleX(0.125)");
+    expect((fills[1] as HTMLElement).style.transform).toBe("scaleX(0.246912)");
+  });
+
+  it("shows 0 tokens remaining plus the overage line when a long run pushed past the cap", async () => {
+    budgetFixture = budget({
+      tokens_used: 542000,
+      tokens_remaining: 0,
+      tokens_over: 42000,
+      long_run_tokens_today: 42000,
+    });
+    installFetch();
+    await renderSection();
+    await waitForText("botPanel.usage.budgetOverTokens");
+
+    const text = container.textContent ?? "";
+    expect(text).not.toContain("botPanel.usage.budgetOverTurns");
+    const values = container.querySelectorAll(".botpanel-usage-budget-value");
+    expect(values[1].textContent ?? "").toContain("0");
+    // The token bar clamps to full instead of overflowing.
+    const fills = container.querySelectorAll(
+      ".botpanel-usage-budget .botpanel-usage-bar-fill",
+    );
+    expect((fills[1] as HTMLElement).style.transform).toBe("scaleX(1)");
+  });
+
+  it("shows the quiet no-cap line and no remaining figures when auto-run is off", async () => {
+    budgetFixture = budget({ enabled: false });
+    installFetch();
+    await renderSection();
+    await waitForText("botPanel.usage.budgetDisabled");
+
+    const text = container.textContent ?? "";
+    expect(text).not.toContain("botPanel.usage.budgetTitle");
+    expect(text).not.toContain("376,544");
+    expect(container.querySelector(".botpanel-usage-budget")).toBeNull();
+  });
+
+  it("shows the long-run line only when long runs spent tokens today", async () => {
+    budgetFixture = budget({ long_run_tokens_today: 5000 });
+    installFetch();
+    await renderSection();
+    await waitForText("botPanel.usage.budgetLongRunToday");
+    expect(container.textContent ?? "").toContain(
+      "botPanel.usage.budgetLongRunToday",
+    );
   });
 });

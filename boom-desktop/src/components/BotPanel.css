@@ -1993,3 +1993,59 @@
   font-size: var(--text-micro-size);
   color: var(--text-2);
 }
+
+/* Remaining-budget block (credits left): today's Goal Runner caps
+   in the usage card foot. Bars reuse .botpanel-usage-bar (identity
+   colour); an overage line takes the theme's warning tone, never
+   a bespoke red. Motion is transform-only via the shared bar. */
+.botpanel-usage-budget {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.botpanel-usage-budget-title {
+  margin-bottom: 8px;
+  font-size: var(--text-caption-size);
+  color: var(--text);
+}
+
+.botpanel-usage-budget-row {
+  margin-top: 8px;
+}
+
+.botpanel-usage-budget-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.botpanel-usage-budget-value {
+  font-size: var(--text-subhead-size);
+  color: var(--text);
+}
+
+.botpanel-usage-budget-of {
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+}
+
+.botpanel-usage-budget-over {
+  margin: 4px 0 0;
+  font-size: var(--text-micro-size);
+  color: var(--warning);
+}
+
+.botpanel-usage-budget-longrun {
+  margin: 8px 0 0;
+  font-size: var(--text-caption-size);
+  color: var(--text);
+}
+
+.botpanel-usage-budget-disabled {
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+}
