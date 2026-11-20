@@ -1,14 +1,22 @@
-/* ---- First-run welcome: entrance sequence + quiet paths line ----
-   The sequence is staged on the theme.css motion scale and settles
-   in ~640ms: mesh (reveal) → mascot spring (spring-panel) → card,
-   headline, description, CTA, quiet line, later-button (enter,
-   staggered). Any pointer/key interaction adds .is-settled, which
-   collapses every stage to its end state at once. Reduced motion
-   (OS media query or the in-app setting, mirrored onto
-   :root[data-reduce-motion]) collapses the sequence to the plain
+/* ---- First-run welcome: entrance scene + ambient rest state ----
+   One staged scene of ~1.4s on the theme.css motion scale:
+   mesh (reveal) → card rise → mascot on the hero spring (with a
+   one-shot halo pulse as it lands) → headline, description and the
+   three highlight points (rise, staggered) → the CTA lands as the
+   final beat (its own settle keyframe) → the quiet line and the
+   later-button whisper in. After the scene, only ambient motion
+   remains: the stepped mesh drift (effects.css) and the mascot
+   glow's slow opacity breath — transform/opacity only throughout,
+   and no filter ever touches an animated layer here (the mesh
+   invariant in effects.css is the measured reason).
+
+   Any pointer/key interaction adds .is-settled, which collapses
+   every stage to its end state at once. Reduced motion (OS media
+   query or the in-app setting, mirrored onto
+   :root[data-reduce-motion]) collapses the scene to the plain
    fade: durations are already zeroed by the global guard in
    animations.css; the delays are zeroed here so nothing waits
-   off-screen. */
+   off-screen, and the halo/glow do not run. */
 
 .setup-wizard .wizard-mesh {
   animation: wizard-mesh-in var(--motion-reveal) both;
@@ -25,17 +33,16 @@
   }
 }
 
-/* The mascot sits directly on the mesh (no tile behind it) and
-   springs in just after the mesh settles. */
-.wizard-mascot {
-  animation: wizard-mascot-in var(--motion-spring-panel) both;
-  animation-delay: 60ms;
+/* The card rises as one piece under everything it carries. */
+.wizard-card {
+  animation: wizard-card-in var(--motion-panel) both;
+  animation-delay: 40ms;
 }
 
-@keyframes wizard-mascot-in {
+@keyframes wizard-card-in {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.85);
+    transform: translateY(14px) scale(0.98);
   }
   to {
     opacity: 1;
@@ -43,22 +50,168 @@
   }
 }
 
-.wizard-stage {
-  animation: anim-msg-appear var(--motion-enter) both;
+/* The mascot sits directly on the mesh (no tile behind it) and
+   springs in on the hero spring — the overshoot in that token is
+   what makes the landing feel alive rather than slid. */
+.wizard-mascot {
+  animation: wizard-mascot-in var(--motion-spring-hero) both;
+  animation-delay: 130ms;
 }
 
-.wizard-stage-1 { animation-delay: 140ms; }
-.wizard-stage-2 { animation-delay: 200ms; }
-.wizard-stage-3 { animation-delay: 260ms; }
-.wizard-stage-4 { animation-delay: 330ms; }
-.wizard-stage-5 { animation-delay: 390ms; }
+@keyframes wizard-mascot-in {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.72);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
 
-/* Fast-forward: the first interaction settles the whole sequence. */
+/* One expanding ring the moment the mascot lands, then gone. */
+.wizard-mascot-halo {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 136px;
+  height: 136px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--text) 55%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  animation: wizard-halo-pulse var(--motion-spring-hero) both;
+  animation-delay: 320ms;
+}
+
+@keyframes wizard-halo-pulse {
+  from {
+    opacity: 0.5;
+    transform: translate(-50%, -50%) scale(0.72);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.3);
+  }
+}
+
+/* Ambient rest state: a soft wash behind the mascot breathing on
+   opacity alone. Starts only once the scene has settled. The
+   breath is STEPPED (steps(28) ≈ 4 steps/s, ~0.008 opacity per
+   step — below perception for a wash) for the same measured
+   reason the mesh drift is stepped: this element lives inside the
+   card, whose backdrop-blur makes any continuous repaint inside
+   it re-filter the card's whole backdrop every frame — a
+   continuous breath measured a median frame time of 83ms on the
+   software-rendered QA rig vs 16.7ms stepped (intro wave,
+   2026-11). Ambient loops do not ride the entrance tokens (the
+   mesh drift's literal durations in effects.css are the
+   precedent). */
+.wizard-mascot-glow {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 250px;
+  height: 250px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--text) 13%, transparent) 0%,
+    transparent 65%
+  );
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  opacity: 0;
+  animation: wizard-glow-breath 7s steps(28) 1000ms infinite alternate;
+}
+
+@keyframes wizard-glow-breath {
+  from {
+    opacity: 0.22;
+  }
+  to {
+    opacity: 0.45;
+  }
+}
+
+/* Text and content stages: a deeper rise than the shared message
+   appear (12px), on the panel token, staggered so the eye walks
+   down the card in reading order. */
+.wizard-stage {
+  animation: wizard-rise var(--motion-panel) both;
+}
+
+@keyframes wizard-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.wizard-stage-1 { animation-delay: 360ms; }
+.wizard-stage-2 { animation-delay: 460ms; }
+.wizard-stage-3 { animation-delay: 580ms; }
+.wizard-stage-4 { animation-delay: 660ms; }
+.wizard-stage-5 { animation-delay: 740ms; }
+.wizard-stage-6 { animation-delay: 860ms; }
+.wizard-stage-7 { animation-delay: 990ms; }
+.wizard-stage-8 { animation-delay: 1060ms; }
+
+/* The CTA is the scene's final beat: it rises AND settles its
+   scale, so it reads as placed, not slid in like the text. */
+.wizard-stage-6 {
+  animation-name: wizard-cta-in;
+}
+
+@keyframes wizard-cta-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* The three proof points: icon over one quiet line each. */
+.wizard-highlight {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 148px;
+  text-align: center;
+  font-size: var(--text-caption-size);
+  line-height: var(--text-caption-lh);
+  color: var(--muted);
+}
+
+.wizard-highlight-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--text-2);
+}
+
+/* Fast-forward: the first interaction settles the whole scene.
+   The glow is excluded from the 1ms rule (it loops) — it jumps
+   straight to its resting breath value instead. */
 .setup-wizard.is-settled .wizard-mesh,
+.setup-wizard.is-settled .wizard-card,
 .setup-wizard.is-settled .wizard-mascot,
+.setup-wizard.is-settled .wizard-mascot-halo,
 .setup-wizard.is-settled .wizard-stage {
   animation-delay: 0ms;
   animation-duration: 1ms;
+}
+
+.setup-wizard.is-settled .wizard-mascot-glow {
+  animation: none;
+  opacity: 0.35;
 }
 
 /* The other connection paths, as one quiet line under the CTA —
@@ -71,14 +224,36 @@
 
 @media (prefers-reduced-motion: reduce) {
   .setup-wizard .wizard-mesh,
+  .setup-wizard .wizard-card,
   .setup-wizard .wizard-mascot,
+  .setup-wizard .wizard-mascot-halo,
   .setup-wizard .wizard-stage {
     animation-delay: 0ms;
+  }
+
+  .setup-wizard .wizard-mascot-halo {
+    display: none;
+  }
+
+  .setup-wizard .wizard-mascot-glow {
+    animation: none;
+    opacity: 0.3;
   }
 }
 
 :root[data-reduce-motion="true"] .setup-wizard .wizard-mesh,
+:root[data-reduce-motion="true"] .setup-wizard .wizard-card,
 :root[data-reduce-motion="true"] .setup-wizard .wizard-mascot,
+:root[data-reduce-motion="true"] .setup-wizard .wizard-mascot-halo,
 :root[data-reduce-motion="true"] .setup-wizard .wizard-stage {
   animation-delay: 0ms;
+}
+
+:root[data-reduce-motion="true"] .setup-wizard .wizard-mascot-halo {
+  display: none;
+}
+
+:root[data-reduce-motion="true"] .setup-wizard .wizard-mascot-glow {
+  animation: none;
+  opacity: 0.3;
 }

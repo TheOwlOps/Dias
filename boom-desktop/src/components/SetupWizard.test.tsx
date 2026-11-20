@@ -50,6 +50,9 @@ describe("SetupWizard (one welcome screen)", () => {
     });
     const text = container.textContent ?? "";
     expect(text).toContain("setup.title");
+    expect(text).toContain("setup.highlights.bots");
+    expect(text).toContain("setup.highlights.groups");
+    expect(text).toContain("setup.highlights.routines");
     expect(text).toContain("setup.connectAi");
     expect(text).toContain("setup.otherWays");
     expect(text).toContain("setup.setUpLater");

@@ -146,6 +146,11 @@
   /* JS spring: response 0.30, dampingFraction 0.80 — ONLY after a real
      flick/drag with velocity. This CSS value is the no-JS fallback. */
   --motion-spring-momentum: 300ms cubic-bezier(0.23, 1, 0.32, 1);
+  /* Hero spring with a slight overshoot (easeOutBack family), reserved
+     for the first-run welcome mascot — the one moment the app
+     introduces itself. Interactive UI never uses it: those durations
+     stay on the ≤300ms tokens above. */
+  --motion-spring-hero: 620ms cubic-bezier(0.34, 1.45, 0.4, 1);
   /* 1ms, not 0ms: code that awaits animationend/transitionend must
      still fire under reduced motion. */
   --motion-reduced: 1ms linear;
@@ -342,6 +347,7 @@ body {
     --motion-move: var(--motion-reduced);
     --motion-spring-panel: var(--motion-reduced);
     --motion-spring-momentum: var(--motion-reduced);
+    --motion-spring-hero: var(--motion-reduced);
   }
 }
 

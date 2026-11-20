@@ -13,19 +13,22 @@
  *     needed: a fresh profile reaches the app in one click, and the
  *     in-chat no-provider gate picks up from there.
  *
- * Presentation: the entrance plays a short staged sequence on the
- * motion-token scale (mesh settles, the mascot springs in on the
- * mesh with no tile behind it, then headline, description, CTA,
- * the quiet line and the later-button stagger in —
- * SetupWizard.css). Any click or keypress settles the sequence
- * instantly; reduced motion collapses it to the plain fade. The
- * exit is WelcomeGate's crossfade, not this component's concern.
+ * Presentation: the entrance is one staged scene of ~1.4s on the
+ * motion-token scale (SetupWizard.css): the mesh reveals, the card
+ * rises, the mascot springs in on the hero spring with a one-shot
+ * halo pulse and then rests on a slow breathing glow, headline,
+ * description and the three highlight points stagger up, and the
+ * CTA lands as the scene's final beat before the quiet line and
+ * the later-button whisper in. Any click or keypress settles the
+ * sequence instantly; reduced motion collapses it to the plain
+ * fade. The exit is WelcomeGate's crossfade, not this component's
+ * concern.
  *
  * Dark theme, animations from ../styles/effects.css (mesh-bg,
  * glow-hover) and ./SetupWizard.css (entrance sequence).
  */
 import { useState } from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Bot, CalendarClock, Users } from "lucide-react";
 import { stashOpenSettingsSection, useSetupWizard } from "../hooks/useSetupWizard";
 import { useLanguage } from "../lib/language";
 import { BoomiAvatar } from "./BoomiAvatar";
@@ -66,19 +69,42 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
         <span className="mesh-blob mesh-blob--c"></span>
       </div>
 
-      <div className="wizard-stage relative z-10 w-full max-w-xl rounded-[var(--radius-modal)] border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_90%,transparent)] p-8 text-center shadow-2xl shadow-black/50 backdrop-blur">
-        {/* The mascot sits directly on the mesh backdrop — no tile. */}
-        <div className="wizard-mascot mx-auto mb-6 flex justify-center">
-          <BoomiAvatar size={112} alt="Boomi" />
+      <div className="wizard-card relative z-10 w-full max-w-xl rounded-[var(--radius-modal)] border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_90%,transparent)] p-8 text-center shadow-2xl shadow-black/50 backdrop-blur">
+        {/* The mascot sits directly on the mesh backdrop — no tile.
+            The glow breathes slowly behind it once the scene settles;
+            the halo fires a single expanding ring as it springs in. */}
+        <div className="relative mx-auto mb-6 flex justify-center">
+          <span className="wizard-mascot-glow" aria-hidden="true" />
+          <span className="wizard-mascot-halo" aria-hidden="true" />
+          <div className="wizard-mascot flex justify-center">
+            <BoomiAvatar size={112} alt="Boomi" />
+          </div>
         </div>
         <h1 className="wizard-stage wizard-stage-1 mb-2 text-4xl font-extrabold text-[var(--text)]">
           {t("setup.title")}
         </h1>
-        <p className="wizard-stage wizard-stage-2 mx-auto mb-8 max-w-sm text-sm text-[var(--muted)]">
+        <p className="wizard-stage wizard-stage-2 mx-auto mb-6 max-w-sm text-sm text-[var(--muted)]">
           {t("setup.welcomeDesc")}
         </p>
 
-        <div className="wizard-stage wizard-stage-3">
+        {/* Three quiet proof points, in the same single screen — what
+            Boom is, in one glance each, before the one action. */}
+        <ul className="mx-auto mb-8 flex w-full max-w-lg flex-wrap items-start justify-center gap-x-6 gap-y-3">
+          <li className="wizard-stage wizard-stage-3 wizard-highlight">
+            <Bot className="wizard-highlight-icon" aria-hidden="true" />
+            <span>{t("setup.highlights.bots")}</span>
+          </li>
+          <li className="wizard-stage wizard-stage-4 wizard-highlight">
+            <Users className="wizard-highlight-icon" aria-hidden="true" />
+            <span>{t("setup.highlights.groups")}</span>
+          </li>
+          <li className="wizard-stage wizard-stage-5 wizard-highlight">
+            <CalendarClock className="wizard-highlight-icon" aria-hidden="true" />
+            <span>{t("setup.highlights.routines")}</span>
+          </li>
+        </ul>
+
+        <div className="wizard-stage wizard-stage-6">
           <button
             type="button"
             onClick={() => void handleConnect()}
@@ -90,11 +116,11 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
           </button>
         </div>
 
-        <p className="wizard-stage wizard-stage-4 wizard-quiet-line mx-auto mt-6 max-w-sm">
+        <p className="wizard-stage wizard-stage-7 wizard-quiet-line mx-auto mt-6 max-w-sm">
           {t("setup.otherWaysDesc")}
         </p>
 
-        <div className="wizard-stage wizard-stage-5 mt-6">
+        <div className="wizard-stage wizard-stage-8 mt-6">
           <button
             type="button"
             onClick={() => void handleLater()}
