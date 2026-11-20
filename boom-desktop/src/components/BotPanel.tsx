@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft, RotateCw, ChevronRight, FileText, Users, Activity, KeyRound, ClipboardList, Newspaper } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
-import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, listPages, deletePage, getBotSubagentJobs, getSessionMessages, getBotDms, getApprovals, getBotTickets, type BrowserBotStatus, type BotSubagentJob, type SessionMessage, type BotDmView, type ParkQuestionView, type TicketSummary } from "../lib/api";
+import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, listPages, deletePage, getBotSubagentJobs, getSessionMessages, getBotDms, getApprovals, getBotTickets, getOsLocation, type BrowserBotStatus, type BotSubagentJob, type SessionMessage, type BotDmView, type ParkQuestionView, type TicketSummary } from "../lib/api";
 import {
   clampPanelWidth,
   groupResults,
@@ -122,7 +122,10 @@ function Chip({ label }: { label: string }) {
  *  EITHER a schedule OR a trigger. Triggered jobs have `schedule: null`
  *  and `next_run_at: 0`. The one exception is `web_change`: its job
  *  carries a schedule TOO — the schedule is the page-check interval
- *  and `next_run_at` is the next check, never a timed prompt fire. */
+ *  and `next_run_at` is the next check, never a timed prompt fire.
+ *  A `location` job carries no schedule either: the core watches the
+ *  owner's reported position against the geofence (place + radius)
+ *  and fires on the arrive/leave edge. */
 export type RoutineTrigger =
   | {
       kind: "channel_message";
@@ -140,7 +143,15 @@ export type RoutineTrigger =
       subject_contains?: string;
       allow_bot_messages: boolean;
     }
-  | { kind: "web_change"; url: string; only_main_content: boolean };
+  | { kind: "web_change"; url: string; only_main_content: boolean }
+  | {
+      kind: "location";
+      place_name: string;
+      lat: number;
+      lon: number;
+      radius_m: number;
+      on: "arrive" | "leave";
+    };
 
 export interface RoutineRateLimit {
   min_interval_secs: number;
@@ -264,6 +275,7 @@ export function routineHistorySourceLabel(
   if (src === "webhook") return t("botPanel.routine.sourceWebhook");
   if (src === "email") return t("botPanel.routine.sourceEmail");
   if (src === "web_change") return t("botPanel.routine.sourceWebChange");
+  if (src === "location") return t("botPanel.routine.sourceLocation");
   if (src === "test") return t("botPanel.routine.sourceTest");
   if (src.startsWith("channel_message:")) {
     return t("botPanel.routine.sourceChannel", {
@@ -366,7 +378,38 @@ type RoutineSchedule =
   | { kind: "every_minutes"; minutes: number }
   | { kind: "weekly_at"; weekdays: number[]; time: string };
 
-export type RoutineTriggerKind = "schedule" | "channel" | "webhook" | "email" | "web_change";
+export type RoutineTriggerKind = "schedule" | "channel" | "webhook" | "email" | "web_change" | "location";
+
+/** Direction a location trigger fires on. */
+export type LocationOn = "arrive" | "leave";
+
+/**
+ * Client-side mirror of the core's location-trigger validation:
+ * place name non-empty and at most 120 chars, lat in [-90, 90],
+ * lon in [-180, 180], radius in [50, 50000] metres, all coordinates
+ * finite. Exported for tests.
+ */
+export function isValidLocationTrigger(input: {
+  placeName: string;
+  lat: number;
+  lon: number;
+  radiusM: number;
+}): boolean {
+  const name = input.placeName.trim();
+  return (
+    name.length > 0 &&
+    name.length <= 120 &&
+    Number.isFinite(input.lat) &&
+    input.lat >= -90 &&
+    input.lat <= 90 &&
+    Number.isFinite(input.lon) &&
+    input.lon >= -180 &&
+    input.lon <= 180 &&
+    Number.isFinite(input.radiusM) &&
+    input.radiusM >= 50 &&
+    input.radiusM <= 50000
+  );
+}
 
 /** Admission accept mode for triggered routines (IDEA 2). */
 export type AcceptMode = "auto" | "observe" | "off";
@@ -394,6 +437,14 @@ export interface RoutineCreateInput {
    *  rides the schedule fields above (preset/time/weekdays/minutes). */
   webUrl: string;
   webOnlyMain: boolean;
+  /** Location trigger (kind=location): the geofence the core watches.
+   *  Numbers here are already parsed from the form's text fields;
+   *  `isValidLocationTrigger` gates the submit. */
+  locationPlaceName: string;
+  locationLat: number;
+  locationLon: number;
+  locationRadiusM: number;
+  locationOn: LocationOn;
   allowBotMessages: boolean;
   /** Admission accept mode (IDEA 2); only sent when not the "auto" default. */
   acceptMode?: AcceptMode;
@@ -405,6 +456,7 @@ export type RoutineCreateTrigger =
   | Extract<RoutineTrigger, { kind: "channel_message" }>
   | Extract<RoutineTrigger, { kind: "email" }>
   | Extract<RoutineTrigger, { kind: "web_change" }>
+  | Extract<RoutineTrigger, { kind: "location" }>
   | { kind: "webhook" };
 
 /** Build the POST /api/bots/{id}/crons body. Schedule jobs send
@@ -457,6 +509,17 @@ export function buildRoutineCreateBody(input: RoutineCreateInput): {
       url: input.webUrl.trim(),
       only_main_content: input.webOnlyMain,
     };
+  } else if (input.triggerKind === "location") {
+    // Location jobs send ONLY the trigger — no schedule key (the
+    // withSchedule check below stays schedule/web_change only).
+    body.trigger = {
+      kind: "location",
+      place_name: input.locationPlaceName.trim(),
+      lat: input.locationLat,
+      lon: input.locationLon,
+      radius_m: input.locationRadiusM,
+      on: input.locationOn,
+    };
   }
   // IDEA 2: accept mode rides along for triggered kinds only, and
   // only when it differs from the "auto" default (the core defaults
@@ -504,6 +567,13 @@ export interface RoutineDraftFormState {
   emailSubject: string;
   webUrl: string;
   webOnlyMain: boolean;
+  /** Location fields as form text (parsed on submit), mirroring the
+   *  create form's string state for the numeric inputs. */
+  locationPlaceName: string;
+  locationLat: string;
+  locationLon: string;
+  locationRadiusM: string;
+  locationOn: LocationOn;
   allowBotMessages: boolean;
   acceptMode: AcceptMode;
   unmapped: boolean;
@@ -533,6 +603,11 @@ export function routineDraftToForm(draft: RoutineDraft): RoutineDraftFormState {
     emailSubject: "",
     webUrl: "",
     webOnlyMain: true,
+    locationPlaceName: "",
+    locationLat: "",
+    locationLon: "",
+    locationRadiusM: "200",
+    locationOn: "arrive",
     allowBotMessages: false,
     acceptMode: "auto",
     unmapped: false,
@@ -594,6 +669,15 @@ export function routineDraftToForm(draft: RoutineDraft): RoutineDraftFormState {
       out.webOnlyMain = wc.only_main_content !== false;
       // The draft's schedule (its check interval) is mapped by the
       // schedule block above, like any scheduled draft.
+    } else if (trigger.kind === "location") {
+      const loc = trigger as Extract<RoutineTrigger, { kind: "location" }>;
+      out.triggerKind = "location";
+      out.locationPlaceName = loc.place_name ?? "";
+      out.locationLat = loc.lat != null ? String(loc.lat) : "";
+      out.locationLon = loc.lon != null ? String(loc.lon) : "";
+      out.locationRadiusM = loc.radius_m != null ? String(loc.radius_m) : "200";
+      out.locationOn = loc.on === "leave" ? "leave" : "arrive";
+      // Location jobs carry no schedule — nothing else to map.
     } else {
       out.unmapped = true;
     }
@@ -619,6 +703,17 @@ export function routineTriggerSummary(job: CronJobView, t: TranslateFn): string 
   }
   if (trigger.kind === "web_change") {
     return [t("botPanel.routine.badgeWebChange"), trigger.url].join(" · ");
+  }
+  if (trigger.kind === "location") {
+    return t("botPanel.routine.badgeLocation", {
+      place: trigger.place_name,
+      direction: t(
+        trigger.on === "leave"
+          ? "botPanel.routine.locationOnLeave"
+          : "botPanel.routine.locationOnArrive",
+      ),
+      radius: trigger.radius_m,
+    });
   }
   const parts = [t("botPanel.routine.badgeChannel", { channel: trigger.channel })];
   if (trigger.chat_id) parts.push(t("botPanel.routine.badgeChat", { id: trigger.chat_id }));
@@ -1119,6 +1214,15 @@ export function BotRoutines({
   const [emailSubject, setEmailSubject] = useState("");
   const [webUrl, setWebUrl] = useState("");
   const [webOnlyMain, setWebOnlyMain] = useState(true);
+  const [locationPlaceName, setLocationPlaceName] = useState("");
+  const [locationLat, setLocationLat] = useState("");
+  const [locationLon, setLocationLon] = useState("");
+  const [locationRadiusM, setLocationRadiusM] = useState("200");
+  const [locationOn, setLocationOn] = useState<LocationOn>("arrive");
+  /** Set when "Use current location" found no OS fix (outside Tauri
+   *  or the OS refused): the form shows the honest unavailable note
+   *  instead of inventing coordinates. */
+  const [locationFixUnavailable, setLocationFixUnavailable] = useState(false);
   const [allowBotMessages, setAllowBotMessages] = useState(false);
   const [acceptMode, setAcceptMode] = useState<AcceptMode>("auto");
   /** One-time webhook reveal from the CREATE response (URL + plaintext
@@ -1245,6 +1349,12 @@ export function BotRoutines({
     setEmailSubject("");
     setWebUrl("");
     setWebOnlyMain(true);
+    setLocationPlaceName("");
+    setLocationLat("");
+    setLocationLon("");
+    setLocationRadiusM("200");
+    setLocationOn("arrive");
+    setLocationFixUnavailable(false);
     setAllowBotMessages(false);
     setAcceptMode("auto");
     setFormError(null);
@@ -1278,6 +1388,12 @@ export function BotRoutines({
       setEmailSubject(form.emailSubject);
       setWebUrl(form.webUrl);
       setWebOnlyMain(form.webOnlyMain);
+      setLocationPlaceName(form.locationPlaceName);
+      setLocationLat(form.locationLat);
+      setLocationLon(form.locationLon);
+      setLocationRadiusM(form.locationRadiusM);
+      setLocationOn(form.locationOn);
+      setLocationFixUnavailable(false);
       setAllowBotMessages(form.allowBotMessages);
       setAcceptMode(form.acceptMode);
       setLoadedDraft(draft);
@@ -1350,6 +1466,12 @@ export function BotRoutines({
     setEmailSubject("");
     setWebUrl("");
     setWebOnlyMain(true);
+    setLocationPlaceName("");
+    setLocationLat("");
+    setLocationLon("");
+    setLocationRadiusM("200");
+    setLocationOn("arrive");
+    setLocationFixUnavailable(false);
     setAllowBotMessages(false);
     setAcceptMode("auto");
     setLoadedDraft(null);
@@ -1370,6 +1492,27 @@ export function BotRoutines({
     preset === "every"
       ? Number.isFinite(minutesNum) && minutesNum >= 5
       : time !== "" && (preset !== "weekly" || weekdaySel.length > 0);
+  // Location fields stay text in the form; parse here for both the
+  // validity gate and the create body (blank text parses to NaN,
+  // which the validator rejects — an untouched form cannot submit).
+  const locationLatNum = locationLat.trim() === "" ? NaN : Number(locationLat);
+  const locationLonNum = locationLon.trim() === "" ? NaN : Number(locationLon);
+  const locationRadiusNum =
+    locationRadiusM.trim() === "" ? NaN : Number(locationRadiusM);
+  const locationValid = isValidLocationTrigger({
+    placeName: locationPlaceName,
+    lat: locationLatNum,
+    lon: locationLonNum,
+    radiusM: locationRadiusNum,
+  });
+  // Inline hint only once the owner has started filling the location
+  // fields in — a pristine form stays quiet, like the other kinds.
+  const locationTouched =
+    locationPlaceName.trim().length > 0 ||
+    locationLat.trim().length > 0 ||
+    locationLon.trim().length > 0;
+  const showLocationInvalid =
+    triggerKind === "location" && locationTouched && !locationValid;
   const canSubmit =
     !busy &&
     prompt.trim().length > 0 &&
@@ -1379,7 +1522,23 @@ export function BotRoutines({
         ? true
         : triggerKind === "web_change"
           ? webUrl.trim().length > 0 && scheduleValid
-          : scheduleValid);
+          : triggerKind === "location"
+            ? locationValid
+            : scheduleValid);
+
+  /** Fill lat/lon from the OS fix (Tauri shell). No fix — outside
+   *  Tauri or the OS refused — shows the honest unavailable note;
+   *  coordinates are never invented and never derived from IP. */
+  const useCurrentLocation = async () => {
+    const fix = await getOsLocation();
+    if (!fix) {
+      setLocationFixUnavailable(true);
+      return;
+    }
+    setLocationFixUnavailable(false);
+    setLocationLat(String(Math.round(fix.lat * 1e6) / 1e6));
+    setLocationLon(String(Math.round(fix.lon * 1e6) / 1e6));
+  };
 
   const toggleDay = (d: number) =>
     setWeekdaySel((prev) =>
@@ -1404,6 +1563,11 @@ export function BotRoutines({
       emailSubject,
       webUrl,
       webOnlyMain,
+      locationPlaceName,
+      locationLat: locationLatNum,
+      locationLon: locationLonNum,
+      locationRadiusM: locationRadiusNum,
+      locationOn,
       allowBotMessages,
       acceptMode,
     });
@@ -2026,6 +2190,7 @@ export function BotRoutines({
                   ["webhook", "botPanel.routine.triggerWebhook"],
                   ["email", "botPanel.routine.triggerEmail"],
                   ["web_change", "botPanel.routine.triggerWebChange"],
+                  ["location", "botPanel.routine.triggerLocation"],
                 ] as Array<[RoutineTriggerKind, string]>
               ).map(([kind, key]) => (
                 <button
@@ -2182,6 +2347,103 @@ export function BotRoutines({
                 />
                 <span>{t("botPanel.routine.webOnlyMainLabel")}</span>
               </label>
+            </>
+          )}
+
+          {triggerKind === "location" && (
+            <>
+              <p className="botpanel-note">{t("botPanel.routine.locationExplainer")}</p>
+              <label className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.locationPlaceLabel")}</span>
+                <input
+                  className="botpanel-routine-input"
+                  value={locationPlaceName}
+                  onChange={(e) => setLocationPlaceName(e.target.value)}
+                  placeholder={t("botPanel.routine.locationPlacePlaceholder")}
+                  disabled={busy}
+                />
+              </label>
+              <label className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.locationLatLabel")}</span>
+                <input
+                  className="botpanel-routine-input"
+                  type="number"
+                  step="any"
+                  min={-90}
+                  max={90}
+                  value={locationLat}
+                  onChange={(e) => setLocationLat(e.target.value)}
+                  disabled={busy}
+                />
+              </label>
+              <label className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.locationLonLabel")}</span>
+                <input
+                  className="botpanel-routine-input"
+                  type="number"
+                  step="any"
+                  min={-180}
+                  max={180}
+                  value={locationLon}
+                  onChange={(e) => setLocationLon(e.target.value)}
+                  disabled={busy}
+                />
+              </label>
+              <label className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.locationRadiusLabel")}</span>
+                <input
+                  className="botpanel-routine-input"
+                  type="number"
+                  min={50}
+                  max={50000}
+                  step={10}
+                  value={locationRadiusM}
+                  onChange={(e) => setLocationRadiusM(e.target.value)}
+                  disabled={busy}
+                />
+              </label>
+              <div className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.locationOnLabel")}</span>
+                <div className="botpanel-preset-row" role="group" aria-label={t("botPanel.routine.locationOnLabel")}>
+                  {(
+                    [
+                      ["arrive", "botPanel.routine.locationOnArrive"],
+                      ["leave", "botPanel.routine.locationOnLeave"],
+                    ] as Array<[LocationOn, string]>
+                  ).map(([on, key]) => (
+                    <button
+                      key={on}
+                      type="button"
+                      className={`botpanel-preset-chip${locationOn === on ? " is-active" : ""}`}
+                      aria-pressed={locationOn === on}
+                      disabled={busy}
+                      onClick={() => setLocationOn(on)}
+                    >
+                      {t(key)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="botpanel-field">
+                <button
+                  type="button"
+                  className="botpanel-ghost-btn"
+                  disabled={busy}
+                  onClick={() => void useCurrentLocation()}
+                >
+                  {t("botPanel.routine.locationUseCurrent")}
+                </button>
+                {locationFixUnavailable && (
+                  <span className="botpanel-field-hint">
+                    {t("botPanel.routine.locationUseCurrentUnavailable")}
+                  </span>
+                )}
+              </div>
+              {showLocationInvalid && (
+                <p className="botpanel-form-error" role="alert">
+                  {t("botPanel.routine.locationInvalid")}
+                </p>
+              )}
             </>
           )}
 

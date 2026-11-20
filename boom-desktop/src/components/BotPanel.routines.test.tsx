@@ -26,6 +26,7 @@ import { interpolate } from "../lib/language";
 import {
   BotRoutines,
   buildRoutineCreateBody,
+  isValidLocationTrigger,
   routineDisplayState,
   routineDraftToForm,
   routineHistorySourceLabel,
@@ -36,6 +37,15 @@ import {
   type RoutineCreateInput,
   type RoutineDraft,
 } from "./BotPanel";
+
+/* getOsLocation is the one api function the location form calls
+ * directly; keep every other api export real (getApiToken warm-up
+ * below relies on the real module). */
+const apiMocks = vi.hoisted(() => ({ getOsLocation: vi.fn() }));
+vi.mock("../lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/api")>();
+  return { ...actual, getOsLocation: apiMocks.getOsLocation };
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
@@ -114,6 +124,11 @@ const baseInput = (over: Partial<RoutineCreateInput>): RoutineCreateInput => ({
   emailSubject: "",
   webUrl: "",
   webOnlyMain: true,
+  locationPlaceName: "",
+  locationLat: 0,
+  locationLon: 0,
+  locationRadiusM: 200,
+  locationOn: "arrive",
   allowBotMessages: false,
   ...over,
 });
@@ -327,6 +342,121 @@ describe("trigger view helpers", () => {
   });
 });
 
+describe("location trigger (geofence routines)", () => {
+  it("RT-12: location body carries the geofence trigger and NO schedule key", () => {
+    const body = buildRoutineCreateBody(
+      baseInput({
+        triggerKind: "location",
+        locationPlaceName: " Office ",
+        locationLat: 21.027763,
+        locationLon: 105.83416,
+        locationRadiusM: 200,
+        locationOn: "arrive",
+      }),
+    );
+    expect(body.trigger).toEqual({
+      kind: "location",
+      place_name: "Office",
+      lat: 21.027763,
+      lon: 105.83416,
+      radius_m: 200,
+      on: "arrive",
+    });
+    expect(body).not.toHaveProperty("schedule");
+    // Leave direction + accept mode compose like other triggered kinds.
+    const leave = buildRoutineCreateBody(
+      baseInput({
+        triggerKind: "location",
+        locationPlaceName: "Home",
+        locationLat: 10.762622,
+        locationLon: 106.660172,
+        locationRadiusM: 500,
+        locationOn: "leave",
+        acceptMode: "observe",
+      }),
+    );
+    expect(leave.trigger).toMatchObject({ kind: "location", on: "leave", radius_m: 500 });
+    expect(leave).toMatchObject({ accept_mode: "observe" });
+    expect(leave).not.toHaveProperty("schedule");
+  });
+
+  it("RT-13: client validation mirrors the core ranges", () => {
+    const ok = { placeName: "Office", lat: 21.02, lon: 105.83, radiusM: 200 };
+    expect(isValidLocationTrigger(ok)).toBe(true);
+    // Range edges are valid.
+    expect(isValidLocationTrigger({ ...ok, lat: -90, lon: 180, radiusM: 50 })).toBe(true);
+    expect(isValidLocationTrigger({ ...ok, lat: 90, lon: -180, radiusM: 50000 })).toBe(true);
+    // Out-of-range / non-finite / blank values are not.
+    expect(isValidLocationTrigger({ ...ok, lat: 90.000001 })).toBe(false);
+    expect(isValidLocationTrigger({ ...ok, lat: -91 })).toBe(false);
+    expect(isValidLocationTrigger({ ...ok, lon: 181 })).toBe(false);
+    expect(isValidLocationTrigger({ ...ok, lon: -180.5 })).toBe(false);
+    expect(isValidLocationTrigger({ ...ok, lat: NaN })).toBe(false);
+    expect(isValidLocationTrigger({ ...ok, lon: Infinity })).toBe(false);
+    expect(isValidLocationTrigger({ ...ok, radiusM: 10 })).toBe(false);
+    expect(isValidLocationTrigger({ ...ok, radiusM: 49 })).toBe(false);
+    expect(isValidLocationTrigger({ ...ok, radiusM: 50001 })).toBe(false);
+    expect(isValidLocationTrigger({ ...ok, placeName: "" })).toBe(false);
+    expect(isValidLocationTrigger({ ...ok, placeName: "   " })).toBe(false);
+    expect(isValidLocationTrigger({ ...ok, placeName: "x".repeat(121) })).toBe(false);
+    expect(isValidLocationTrigger({ ...ok, placeName: "x".repeat(120) })).toBe(true);
+  });
+
+  it("RT-14: location summary + history source label", () => {
+    const job: CronJobView = {
+      ...CHANNEL_JOB,
+      trigger: {
+        kind: "location",
+        place_name: "Office",
+        lat: 21.027763,
+        lon: 105.83416,
+        radius_m: 200,
+        on: "arrive",
+      },
+    };
+    expect(routineTriggerSummary(job, enT)).toBe("Office — Arriving · 200 m");
+    const leave: CronJobView = {
+      ...job,
+      trigger: {
+        kind: "location",
+        place_name: "Home",
+        lat: 10.762622,
+        lon: 106.660172,
+        radius_m: 500,
+        on: "leave",
+      },
+    };
+    expect(routineTriggerSummary(leave, enT)).toBe("Home — Leaving · 500 m");
+    expect(
+      routineHistorySourceLabel({ at: 1, status: "ok", trigger_source: "location" }, enT),
+    ).toBe("Location");
+  });
+
+  it("RT-15: a location draft hydrates the form fields exactly", () => {
+    const base: RoutineDraft = { id: "d", bot_id: "bot-1", prompt: "P" };
+    const form = routineDraftToForm({
+      ...base,
+      trigger: {
+        kind: "location",
+        place_name: "Office",
+        lat: 21.027763,
+        lon: 105.83416,
+        radius_m: 350,
+        on: "leave",
+      },
+    });
+    expect(form).toMatchObject({
+      triggerKind: "location",
+      locationPlaceName: "Office",
+      locationLat: "21.027763",
+      locationLon: "105.83416",
+      locationRadiusM: "350",
+      locationOn: "leave",
+      unmapped: false,
+    });
+  });
+});
+
 /* ---------------- DOM rendering with a contract-shaped fetch ------- */
 
 interface PostedBody {
@@ -479,6 +609,8 @@ beforeEach(async () => {
   createResponseJob = null;
   draftsFixture = [];
   ticketsFixture = [];
+  apiMocks.getOsLocation.mockReset();
+  apiMocks.getOsLocation.mockResolvedValue(null);
   installFetch();
   // The routine-create POST now attaches the API token (IDEA 2
   // review F1: admission-config writes are token-mandatory), which
@@ -1047,5 +1179,188 @@ describe("BotRoutines Primary Bot P3 (tier-B team digest prefill)", () => {
     expect(posted).toHaveLength(0);
     // The offer is still there afterwards (nothing was consumed).
     expect(container.textContent).toContain("botPanel.routine.digestButton");
+  });
+});
+
+/* ================= Location trigger: form behaviour ================= */
+
+const LOCATION_JOB: CronJobView = {
+  id: "job-loc",
+  name: "Office arrival",
+  prompt: "Start the standup notes",
+  schedule: null,
+  trigger: {
+    kind: "location",
+    place_name: "Office",
+    lat: 21.027763,
+    lon: 105.83416,
+    radius_m: 200,
+    on: "arrive",
+  },
+  rate_limit: RATE,
+  enabled: true,
+  next_run_at: 0,
+  last_run_at: null,
+};
+
+async function flushAsync() {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+}
+
+function numberInputs(): HTMLInputElement[] {
+  return [...container.querySelectorAll<HTMLInputElement>('input[type="number"]')];
+}
+
+async function openLocationForm() {
+  await click(buttonByText("botPanel.routine.createButton"));
+  await click(buttonByText("botPanel.routine.triggerLocation"));
+}
+
+describe("BotRoutines location form", () => {
+  it("LOC-01: Use current location fills the fix (6dp); Save posts the location body with no schedule", async () => {
+    createResponseJob = LOCATION_JOB;
+    apiMocks.getOsLocation.mockResolvedValue({
+      lat: 21.0277634,
+      lon: 105.8341601,
+      accuracy_m: 18,
+    });
+    await renderRoutines();
+    await openLocationForm();
+    const place = container.querySelector<HTMLInputElement>(
+      'input[placeholder="botPanel.routine.locationPlacePlaceholder"]',
+    );
+    expect(place).not.toBeNull();
+    setValue(place!, "Office");
+    await click(buttonByText("botPanel.routine.locationUseCurrent"));
+    await flushAsync();
+    const [lat, lon, radius] = numberInputs();
+    expect(lat.value).toBe("21.027763");
+    expect(lon.value).toBe("105.83416");
+    expect(radius.value).toBe("200");
+    expect(container.textContent).not.toContain(
+      "botPanel.routine.locationUseCurrentUnavailable",
+    );
+    const prompt = container.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="botPanel.routine.promptPlaceholder"]',
+    );
+    setValue(prompt!, "Start the standup notes");
+    await click(buttonByText("common.save"));
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toEqual({
+      prompt: "Start the standup notes",
+      trigger: {
+        kind: "location",
+        place_name: "Office",
+        lat: 21.027763,
+        lon: 105.83416,
+        radius_m: 200,
+        on: "arrive",
+      },
+    });
+    expect(posted[0]).not.toHaveProperty("schedule");
+  });
+
+  it("LOC-02: no OS fix shows the honest unavailable note and fills nothing", async () => {
+    // beforeEach default: getOsLocation resolves null (outside
+    // Tauri / OS refused).
+    await renderRoutines();
+    await openLocationForm();
+    await click(buttonByText("botPanel.routine.locationUseCurrent"));
+    await flushAsync();
+    expect(container.textContent).toContain(
+      "botPanel.routine.locationUseCurrentUnavailable",
+    );
+    const [lat, lon] = numberInputs();
+    expect(lat.value).toBe("");
+    expect(lon.value).toBe("");
+  });
+
+  it("LOC-03: invalid location values block Save and show the inline error", async () => {
+    await renderRoutines();
+    await openLocationForm();
+    const place = container.querySelector<HTMLInputElement>(
+      'input[placeholder="botPanel.routine.locationPlacePlaceholder"]',
+    );
+    setValue(place!, "Office");
+    const prompt = container.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="botPanel.routine.promptPlaceholder"]',
+    );
+    setValue(prompt!, "Start the standup notes");
+    const [lat, lon, radius] = numberInputs();
+    // Latitude out of range.
+    setValue(lat, "91");
+    setValue(lon, "105.83416");
+    expect(buttonByText("common.save").disabled).toBe(true);
+    expect(container.textContent).toContain("botPanel.routine.locationInvalid");
+    // Radius below the 50 m floor.
+    setValue(lat, "21.027763");
+    setValue(radius, "10");
+    expect(buttonByText("common.save").disabled).toBe(true);
+    expect(container.textContent).toContain("botPanel.routine.locationInvalid");
+    // Blank place name.
+    setValue(radius, "200");
+    setValue(place!, "");
+    expect(buttonByText("common.save").disabled).toBe(true);
+    // Fixing everything re-enables Save and clears the error.
+    setValue(place!, "Office");
+    expect(buttonByText("common.save").disabled).toBe(false);
+    expect(container.textContent).not.toContain("botPanel.routine.locationInvalid");
+  });
+
+  it("LOC-04: the leave direction posts on: leave", async () => {
+    createResponseJob = LOCATION_JOB;
+    await renderRoutines();
+    await openLocationForm();
+    const place = container.querySelector<HTMLInputElement>(
+      'input[placeholder="botPanel.routine.locationPlacePlaceholder"]',
+    );
+    setValue(place!, "Office");
+    const [lat, lon] = numberInputs();
+    setValue(lat, "21.027763");
+    setValue(lon, "105.83416");
+    await click(buttonByText("botPanel.routine.locationOnLeave"));
+    const prompt = container.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="botPanel.routine.promptPlaceholder"]',
+    );
+    setValue(prompt!, "Wrap up the day");
+    await click(buttonByText("common.save"));
+    expect(posted).toHaveLength(1);
+    expect(posted[0].trigger).toMatchObject({ kind: "location", on: "leave" });
+    expect(posted[0]).not.toHaveProperty("schedule");
+  });
+
+  it("LOC-05: a location draft review hydrates the form fields", async () => {
+    draftsFixture = [
+      {
+        id: "draft-loc", bot_id: "bot-1", name: "Office arrival",
+        prompt: "Start the standup notes",
+        trigger: {
+          kind: "location", place_name: "Office", lat: 21.027763,
+          lon: 105.83416, radius_m: 350, on: "leave",
+        },
+        created_at: NOW_S - 60,
+      },
+    ];
+    await renderRoutines();
+    await click(buttonByText("botPanel.routine.draftReview"));
+    const place = container.querySelector<HTMLInputElement>(
+      'input[placeholder="botPanel.routine.locationPlacePlaceholder"]',
+    );
+    expect(place?.value).toBe("Office");
+    const [lat, lon, radius] = numberInputs();
+    expect(lat.value).toBe("21.027763");
+    expect(lon.value).toBe("105.83416");
+    expect(radius.value).toBe("350");
+    const leaveChip = buttonByText("botPanel.routine.locationOnLeave");
+    expect(leaveChip.className).toContain("is-active");
+    expect(container.textContent).not.toContain("botPanel.routine.draftUnmapped");
+  });
+
+  it("LOC-06: the job list renders the location summary badge", async () => {
+    listFixture = [LOCATION_JOB];
+    await renderRoutines();
+    expect(container.textContent).toContain("botPanel.routine.badgeLocation");
   });
 });

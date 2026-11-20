@@ -1971,7 +1971,22 @@
       "deferredReasonAcceptOff": "대기 중 — 수락 모드가 꺼져 있습니다",
       "deferredReasonInactive": "대기 중 — 루틴이 일시 중지되었거나 비활성화되었습니다",
       "deferredReasonRetry": "실패 후 재시도 대기 중",
-      "deferredNext": "다음 시도: {when}"
+      "deferredNext": "다음 시도: {when}",
+      "triggerLocation": "위치",
+      "locationExplainer": "아래 장소에 도착하거나 그곳을 떠날 때 실행됩니다. Boom은 위치 루틴이 활성화된 동안에만 위치를 확인합니다.",
+      "locationPlaceLabel": "장소 이름",
+      "locationPlacePlaceholder": "예: 사무실",
+      "locationLatLabel": "위도",
+      "locationLonLabel": "경도",
+      "locationRadiusLabel": "반경 (m)",
+      "locationOnLabel": "실행 조건",
+      "locationOnArrive": "도착할 때",
+      "locationOnLeave": "떠날 때",
+      "locationUseCurrent": "현재 위치 사용",
+      "locationUseCurrentUnavailable": "현재 위치를 지금 사용할 수 없습니다 — 위도와 경도를 직접 입력하세요.",
+      "locationInvalid": "위치를 확인하세요: 장소 이름은 필수이며, 위도는 -90~90, 경도는 -180~180, 반경은 50~50,000미터여야 합니다.",
+      "sourceLocation": "위치",
+      "badgeLocation": "{place} — {direction} · {radius} m"
     },
     "parks": {
       "title": "사용자를 기다리는 중",

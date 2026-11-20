@@ -34,6 +34,7 @@ import {
   isProviderNotConfiguredError,
   parseBrowserStatus,
   parseTurnStatus,
+  parseUserLocationAuto,
   postChat,
 } from "./api";
 
@@ -533,5 +534,30 @@ describe("shift reports", () => {
     expect(reports).toEqual([report]);
     const url = String(fetchMock.mock.calls[0]?.[0] ?? "");
     expect(url).toContain("/api/bots/bot-1/shift-reports");
+  });
+});
+
+describe("parseUserLocationAuto — location_watch_active", () => {
+  it("reads location_watch_active when the core sends it", () => {
+    expect(
+      parseUserLocationAuto({ enabled: true, auto: null, location_watch_active: true }),
+    ).toEqual({ enabled: true, auto: null, location_watch_active: true });
+    expect(
+      parseUserLocationAuto({ enabled: false, auto: null, location_watch_active: false }),
+    ).toEqual({ enabled: false, auto: null, location_watch_active: false });
+  });
+
+  it("defaults to false when the field is absent (older core) or not a boolean", () => {
+    expect(parseUserLocationAuto({ enabled: true, auto: null }).location_watch_active).toBe(
+      false,
+    );
+    expect(
+      parseUserLocationAuto({ enabled: true, auto: null, location_watch_active: "yes" })
+        .location_watch_active,
+    ).toBe(false);
+    expect(
+      parseUserLocationAuto({ enabled: true, auto: null, location_watch_active: 1 })
+        .location_watch_active,
+    ).toBe(false);
   });
 });

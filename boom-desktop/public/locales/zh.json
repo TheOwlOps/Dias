@@ -1971,7 +1971,22 @@
       "deferredReasonAcceptOff": "等待中 — 接受模式已关闭",
       "deferredReasonInactive": "等待中 — 例程已暂停或禁用",
       "deferredReasonRetry": "失败后等待重试",
-      "deferredNext": "下次尝试：{when}"
+      "deferredNext": "下次尝试：{when}",
+      "triggerLocation": "位置",
+      "locationExplainer": "当您到达或离开下方地点时运行。Boom 仅在位置例程处于启用状态时检查您的位置。",
+      "locationPlaceLabel": "地点名称",
+      "locationPlacePlaceholder": "例如：办公室",
+      "locationLatLabel": "纬度",
+      "locationLonLabel": "经度",
+      "locationRadiusLabel": "半径（米）",
+      "locationOnLabel": "触发时机",
+      "locationOnArrive": "到达时",
+      "locationOnLeave": "离开时",
+      "locationUseCurrent": "使用当前位置",
+      "locationUseCurrentUnavailable": "当前无法获取位置 — 请手动输入纬度和经度。",
+      "locationInvalid": "请检查位置：地点名称为必填项，纬度必须在 -90 到 90 之间，经度在 -180 到 180 之间，半径在 50 到 50,000 米之间。",
+      "sourceLocation": "位置",
+      "badgeLocation": "{place} — {direction} · {radius} m"
     },
     "parks": {
       "title": "等待你处理",

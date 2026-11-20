@@ -1971,7 +1971,22 @@
       "deferredReasonAcceptOff": "Waiting — accept mode is off",
       "deferredReasonInactive": "Waiting — routine is paused or disabled",
       "deferredReasonRetry": "Waiting to retry after a failure",
-      "deferredNext": "Next try: {when}"
+      "deferredNext": "Next try: {when}",
+      "triggerLocation": "Location",
+      "locationExplainer": "Runs when you arrive at or leave the place below. Boom only checks your location while a location routine is active.",
+      "locationPlaceLabel": "Place name",
+      "locationPlacePlaceholder": "e.g. Office",
+      "locationLatLabel": "Latitude",
+      "locationLonLabel": "Longitude",
+      "locationRadiusLabel": "Radius (m)",
+      "locationOnLabel": "Run when",
+      "locationOnArrive": "Arriving",
+      "locationOnLeave": "Leaving",
+      "locationUseCurrent": "Use current location",
+      "locationUseCurrentUnavailable": "Current location isn't available right now — enter the latitude and longitude manually.",
+      "locationInvalid": "Check the location: the place name is required, latitude must be between -90 and 90, longitude between -180 and 180, and the radius between 50 and 50,000 metres.",
+      "sourceLocation": "Location",
+      "badgeLocation": "{place} — {direction} · {radius} m"
     },
     "parks": {
       "title": "Waiting for you",

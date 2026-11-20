@@ -1971,7 +1971,22 @@
       "deferredReasonAcceptOff": "待機中 — 受付モードがオフです",
       "deferredReasonInactive": "待機中 — ルーチンは一時停止または無効です",
       "deferredReasonRetry": "失敗後の再試行を待機中",
-      "deferredNext": "次の試行: {when}"
+      "deferredNext": "次の試行: {when}",
+      "triggerLocation": "場所",
+      "locationExplainer": "下の場所に到着したとき、またはそこを離れたときに実行します。Boom は場所ルーティンが有効な間だけ現在地を確認します。",
+      "locationPlaceLabel": "場所の名前",
+      "locationPlacePlaceholder": "例：オフィス",
+      "locationLatLabel": "緯度",
+      "locationLonLabel": "経度",
+      "locationRadiusLabel": "半径（m）",
+      "locationOnLabel": "実行タイミング",
+      "locationOnArrive": "到着時",
+      "locationOnLeave": "出発時",
+      "locationUseCurrent": "現在地を使う",
+      "locationUseCurrentUnavailable": "現在地を今は取得できません — 緯度と経度を手動で入力してください。",
+      "locationInvalid": "場所を確認してください：場所の名前は必須で、緯度は -90〜90、経度は -180〜180、半径は 50〜50,000 メートルでなければなりません。",
+      "sourceLocation": "場所",
+      "badgeLocation": "{place} — {direction} · {radius} m"
     },
     "parks": {
       "title": "あなたを待っています",

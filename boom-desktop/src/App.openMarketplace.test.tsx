@@ -85,6 +85,7 @@ vi.mock("./lib/api", () => ({
   setProviderModel: vi.fn(async () => ({})),
   previewMcpImport: vi.fn(async () => { throw new Error("no tauri in test"); }),
   refreshAutoLocation: vi.fn(async () => {}),
+  getUserLocationAuto: vi.fn(async () => ({ enabled: false, auto: null, location_watch_active: false })),
   // Sidebar's own lib/api surface.
   updateBot: vi.fn(async () => ({})),
   deleteBot: vi.fn(async () => ({})),

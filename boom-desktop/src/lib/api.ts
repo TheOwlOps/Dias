@@ -1482,6 +1482,11 @@ export interface AutoLocationRecord {
 export interface UserLocationAutoState {
   enabled: boolean;
   auto: AutoLocationRecord | null;
+  /** True while the core has at least one active location-triggered
+   *  routine watching (geofence). Added by the core with location
+   *  routines; older cores omit it, which parses as false. The App
+   *  shell only polls the OS location while this is true. */
+  location_watch_active: boolean;
 }
 
 function optFiniteNumber(v: unknown): number | null {
@@ -1492,11 +1497,16 @@ function optNonEmptyString(v: unknown): string | null {
   return typeof v === 'string' && v.trim() ? v : null;
 }
 
-function parseUserLocationAuto(v: unknown): UserLocationAutoState {
+export function parseUserLocationAuto(v: unknown): UserLocationAutoState {
   if (!isRecord(v)) throw new Error('malformed response: /api/settings/user-location-auto');
   // Absent `enabled` defaults to true: no stored preference = enabled,
   // matching the contract's "absent record = enabled" rule.
   const enabled = typeof v.enabled === 'boolean' ? v.enabled : true;
+  // Absent / non-boolean `location_watch_active` defaults to false:
+  // an older core without location routines must never make the
+  // shell poll the OS location.
+  const location_watch_active =
+    typeof v.location_watch_active === 'boolean' ? v.location_watch_active : false;
   let auto: AutoLocationRecord | null = null;
   if (isRecord(v.auto)) {
     auto = {
@@ -1509,7 +1519,7 @@ function parseUserLocationAuto(v: unknown): UserLocationAutoState {
       detected_at: optFiniteNumber(v.auto.detected_at),
     };
   }
-  return { enabled, auto };
+  return { enabled, auto, location_watch_active };
 }
 
 /** GET /api/settings/user-location-auto — auto-detection toggle + last auto record. */

@@ -175,7 +175,12 @@ describe("whisper locale guard", () => {
     // the BotPanel section: title, note, this-bot/global labels,
     // override note/reset, daily cap + save, Super Agent note).
     // Count re-anchored by measurement at 1953.
-    expect(sets[0].length).toBe(1953);
+    // +15 in the location-reminders wave (botPanel.routine
+    // triggerLocation / location* / sourceLocation / badgeLocation —
+    // the geofence routine trigger editor).
+    // Count re-anchored by measurement at 1968 on the merged tree
+    // (1953 + the location wave's 15, rebased over Proactive).
+    expect(sets[0].length).toBe(1968);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

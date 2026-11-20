@@ -1971,7 +1971,22 @@
       "deferredReasonAcceptOff": "En attente — le mode d'acceptation est désactivé",
       "deferredReasonInactive": "En attente — la routine est en pause ou désactivée",
       "deferredReasonRetry": "En attente d'un nouvel essai après un échec",
-      "deferredNext": "Prochain essai : {when}"
+      "deferredNext": "Prochain essai : {when}",
+      "triggerLocation": "Lieu",
+      "locationExplainer": "S'exécute lorsque vous arrivez au lieu ci-dessous ou que vous le quittez. Boom ne vérifie votre position que lorsqu'une routine de lieu est active.",
+      "locationPlaceLabel": "Nom du lieu",
+      "locationPlacePlaceholder": "ex. Bureau",
+      "locationLatLabel": "Latitude",
+      "locationLonLabel": "Longitude",
+      "locationRadiusLabel": "Rayon (m)",
+      "locationOnLabel": "Exécuter lors de",
+      "locationOnArrive": "Arrivée",
+      "locationOnLeave": "Départ",
+      "locationUseCurrent": "Utiliser ma position actuelle",
+      "locationUseCurrentUnavailable": "La position actuelle n'est pas disponible pour le moment — saisissez la latitude et la longitude manuellement.",
+      "locationInvalid": "Vérifiez le lieu : le nom du lieu est requis, la latitude doit être entre -90 et 90, la longitude entre -180 et 180, et le rayon entre 50 et 50 000 mètres.",
+      "sourceLocation": "Lieu",
+      "badgeLocation": "{place} — {direction} · {radius} m"
     },
     "parks": {
       "title": "En attente de vous",

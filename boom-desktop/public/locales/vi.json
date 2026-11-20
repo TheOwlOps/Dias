@@ -1971,7 +1971,22 @@
       "deferredReasonAcceptOff": "Đang chờ — chế độ tiếp nhận đang tắt",
       "deferredReasonInactive": "Đang chờ — routine đang tạm dừng hoặc đã tắt",
       "deferredReasonRetry": "Đang chờ thử lại sau lỗi",
-      "deferredNext": "Lần thử kế: {when}"
+      "deferredNext": "Lần thử kế: {when}",
+      "triggerLocation": "Vị trí",
+      "locationExplainer": "Chạy khi bạn tới hoặc rời địa điểm bên dưới. Boom chỉ kiểm tra vị trí của bạn khi có một routine theo vị trí đang bật.",
+      "locationPlaceLabel": "Tên địa điểm",
+      "locationPlacePlaceholder": "vd. Văn phòng",
+      "locationLatLabel": "Vĩ độ",
+      "locationLonLabel": "Kinh độ",
+      "locationRadiusLabel": "Bán kính (m)",
+      "locationOnLabel": "Chạy khi",
+      "locationOnArrive": "Tới nơi",
+      "locationOnLeave": "Rời khỏi",
+      "locationUseCurrent": "Dùng vị trí hiện tại",
+      "locationUseCurrentUnavailable": "Hiện không lấy được vị trí hiện tại — hãy nhập vĩ độ và kinh độ thủ công.",
+      "locationInvalid": "Kiểm tra lại vị trí: tên địa điểm là bắt buộc, vĩ độ phải trong khoảng -90 đến 90, kinh độ từ -180 đến 180, và bán kính từ 50 đến 50.000 mét.",
+      "sourceLocation": "Vị trí",
+      "badgeLocation": "{place} — {direction} · {radius} m"
     },
     "parks": {
       "title": "Đang chờ bạn",

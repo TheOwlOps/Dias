@@ -1971,7 +1971,22 @@
       "deferredReasonAcceptOff": "Wartet — Annahmemodus ist aus",
       "deferredReasonInactive": "Wartet — Routine ist pausiert oder deaktiviert",
       "deferredReasonRetry": "Wartet auf Wiederholung nach einem Fehler",
-      "deferredNext": "Nächster Versuch: {when}"
+      "deferredNext": "Nächster Versuch: {when}",
+      "triggerLocation": "Standort",
+      "locationExplainer": "Wird ausgeführt, wenn Sie den unten angegebenen Ort erreichen oder verlassen. Boom prüft Ihren Standort nur, solange eine Standort-Routine aktiv ist.",
+      "locationPlaceLabel": "Ortsname",
+      "locationPlacePlaceholder": "z. B. Büro",
+      "locationLatLabel": "Breitengrad",
+      "locationLonLabel": "Längengrad",
+      "locationRadiusLabel": "Radius (m)",
+      "locationOnLabel": "Ausführen bei",
+      "locationOnArrive": "Ankunft",
+      "locationOnLeave": "Verlassen",
+      "locationUseCurrent": "Aktuellen Standort verwenden",
+      "locationUseCurrentUnavailable": "Der aktuelle Standort ist gerade nicht verfügbar — geben Sie Breiten- und Längengrad manuell ein.",
+      "locationInvalid": "Prüfen Sie den Standort: Der Ortsname ist erforderlich, der Breitengrad muss zwischen -90 und 90 liegen, der Längengrad zwischen -180 und 180 und der Radius zwischen 50 und 50.000 Metern.",
+      "sourceLocation": "Standort",
+      "badgeLocation": "{place} — {direction} · {radius} m"
     },
     "parks": {
       "title": "Wartet auf dich",

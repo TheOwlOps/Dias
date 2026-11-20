@@ -1971,7 +1971,22 @@
       "deferredReasonAcceptOff": "En espera — el modo de aceptación está desactivado",
       "deferredReasonInactive": "En espera — la rutina está en pausa o desactivada",
       "deferredReasonRetry": "En espera de reintento tras un error",
-      "deferredNext": "Siguiente intento: {when}"
+      "deferredNext": "Siguiente intento: {when}",
+      "triggerLocation": "Ubicación",
+      "locationExplainer": "Se ejecuta cuando llegas al lugar indicado o sales de él. Boom solo comprueba tu ubicación mientras una rutina de ubicación esté activa.",
+      "locationPlaceLabel": "Nombre del lugar",
+      "locationPlacePlaceholder": "ej. Oficina",
+      "locationLatLabel": "Latitud",
+      "locationLonLabel": "Longitud",
+      "locationRadiusLabel": "Radio (m)",
+      "locationOnLabel": "Ejecutar al",
+      "locationOnArrive": "Llegar",
+      "locationOnLeave": "Salir",
+      "locationUseCurrent": "Usar ubicación actual",
+      "locationUseCurrentUnavailable": "La ubicación actual no está disponible ahora — introduce la latitud y la longitud manualmente.",
+      "locationInvalid": "Revisa la ubicación: el nombre del lugar es obligatorio, la latitud debe estar entre -90 y 90, la longitud entre -180 y 180, y el radio entre 50 y 50.000 metros.",
+      "sourceLocation": "Ubicación",
+      "badgeLocation": "{place} — {direction} · {radius} m"
     },
     "parks": {
       "title": "Esperándote",

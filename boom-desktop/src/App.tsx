@@ -40,6 +40,7 @@ import {
   listSessions,
   previewMcpImport,
   refreshAutoLocation,
+  getUserLocationAuto,
   setActiveBot,
 } from "./lib/api";
 import { buildCommands, type CommandDef } from "./lib/commands";
@@ -139,6 +140,28 @@ function AppContent() {
   // a denied OS prompt must not affect startup. No polling.
   useEffect(() => {
     void refreshAutoLocation();
+  }, []);
+
+  // Geofence feeder for location routines: every 120s, ask the core
+  // whether a location watch is active, and only then supply a fresh
+  // OS fix. Privacy discipline: the shell must NOT read the OS
+  // location on a timer unless the owner actually has a location
+  // routine running (core reports `location_watch_active`) and
+  // auto-detection is enabled. Fail-soft: any error skips the tick.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void (async () => {
+        try {
+          const state = await getUserLocationAuto();
+          if (state.enabled && state.location_watch_active) {
+            await refreshAutoLocation();
+          }
+        } catch {
+          /* fail-soft — the next tick retries */
+        }
+      })();
+    }, 120_000);
+    return () => clearInterval(timer);
   }, []);
 
   const [activeSession, setActiveSession] = useState<string | null>(null);
