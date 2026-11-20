@@ -180,6 +180,15 @@ pub fn routine_web_change_ticket_id(job_id: &str, content_hash: &str) -> String 
     ticket_id(&format!("rweb|{job_id}|{content_hash}"))
 }
 
+/// Deterministic id for a location-triggered routine fire: one
+/// ticket per (job, transition) — the transition key carries the
+/// direction and the transition instant, so re-delivering the
+/// same geofence crossing intakes the same ticket and never
+/// double-fires.
+pub fn routine_location_ticket_id(job_id: &str, transition_key: &str) -> String {
+    ticket_id(&format!("rloc|{job_id}|{transition_key}"))
+}
+
 /// Id for an owner test-run fire (Wave 3). The `unique_key` is
 /// random per click, so a test-run ticket NEVER dedupes against a
 /// real fire (or another test-run).
@@ -196,6 +205,7 @@ pub enum TicketKind {
     RoutineWebhook,
     RoutineEmail,
     RoutineWebChange,
+    RoutineLocation,
     /// Owner-initiated test-run of a routine (Wave 3): same fire
     /// path and outcome recording as a real fire, keyed by a
     /// per-click unique key so it never dedupes.
@@ -510,6 +520,31 @@ impl NewTicket {
             sender: host,
             job_id: Some(job_id.to_string()),
             trigger_source: Some("web_change".to_string()),
+            msg: None,
+            prompt: Some(prompt),
+        }
+    }
+
+    /// Location fire: the geofence engine confirmed a transition
+    /// for the job's place. The ticket id keys on the transition
+    /// key (direction + instant), so the same crossing dedupes
+    /// instead of double-firing.
+    pub fn routine_location(
+        bot_id: &str,
+        job_id: &str,
+        transition_key: &str,
+        prompt: String,
+    ) -> Self {
+        Self {
+            id: routine_location_ticket_id(job_id, transition_key),
+            kind: TicketKind::RoutineLocation,
+            bot_id: bot_id.to_string(),
+            session_id: format!("cron_{job_id}"),
+            channel: Some("location".to_string()),
+            chat_id: None,
+            sender: None,
+            job_id: Some(job_id.to_string()),
+            trigger_source: Some("location".to_string()),
             msg: None,
             prompt: Some(prompt),
         }
@@ -1471,6 +1506,7 @@ async fn redrive(state: &super::state::AppState, ticket: Ticket) {
         | TicketKind::RoutineWebhook
         | TicketKind::RoutineEmail
         | TicketKind::RoutineWebChange
+        | TicketKind::RoutineLocation
         | TicketKind::RoutineTest => {
             // Send-retry for a routine whose turn already produced
             // the reply but whose delivery failed.
@@ -1540,6 +1576,7 @@ async fn redrive(state: &super::state::AppState, ticket: Ticket) {
                     | TicketKind::RoutineWebhook
                     | TicketKind::RoutineEmail
                     | TicketKind::RoutineWebChange
+                    | TicketKind::RoutineLocation
             ) && job.accept_mode == crate::tools::cron::AcceptMode::Off
             {
                 let now = now_epoch();

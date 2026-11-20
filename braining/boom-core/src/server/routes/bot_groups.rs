@@ -3837,17 +3837,36 @@ fn set_messaging_between_bots_kv(state: &AppState, enabled: bool) -> Result<(), 
 }
 
 /// The shared GET/PUT response shape for the auto-location routes:
-/// `{ok: true, enabled: bool, auto: <record> | null}`.
+/// `{ok: true, enabled: bool, auto: <record> | null,
+/// location_watch_active: bool}`. `location_watch_active` tells
+/// the desktop shell whether any location routine is currently
+/// watching (an enabled, unpaused `location` job exists), so the
+/// shell only feeds position reports while a routine needs them.
 fn user_location_auto_payload(state: &AppState) -> Value {
+    let location_watch_active = crate::tools::cron::list_jobs_at(
+        &crate::server::state::boom_home_dir(),
+        None,
+    )
+    .iter()
+    .any(|j| {
+        j.enabled
+            && !j.paused
+            && matches!(
+                j.trigger,
+                Some(crate::tools::cron::CronTrigger::Location { .. })
+            )
+    });
     json!({
         "ok": true,
         "enabled": state.storage.user_location_auto_enabled(),
         "auto": state.storage.user_location_auto(),
+        "location_watch_active": location_watch_active,
     })
 }
 
 /// `GET /api/settings/user-location-auto` → 200
-/// `{ok: true, enabled: bool, auto: <record> | null}`. The
+/// `{ok: true, enabled: bool, auto: <record> | null,
+/// location_watch_active: bool}`. The
 /// AUTO-detected location record (kv `settings.user_location_auto`)
 /// plus the detection on/off flag (absent flag = enabled).
 pub async fn get_user_location_auto(State(state): State<AppState>) -> Json<Value> {

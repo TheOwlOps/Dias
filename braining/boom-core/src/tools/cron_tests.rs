@@ -2043,6 +2043,191 @@ fn is_auth_failure_classifies_connector_sign_in_loss() {
     assert!(is_auth_failure("the session expired, please sign in again"));
 }
 
+// -- location trigger ---------------------------------------------------------
+
+#[test]
+fn parse_location_trigger_valid_round_trips_through_serde() {
+    let t = parse_location_trigger(&serde_json::json!({
+        "kind": "location",
+        "place_name": "  Office  ",
+        "lat": 10.762622,
+        "lon": 106.660172,
+        "radius_m": 200,
+        "on": "arrive",
+    }))
+    .unwrap();
+    assert_eq!(
+        t,
+        CronTrigger::Location {
+            place_name: "Office".to_string(),
+            lat: 10.762622,
+            lon: 106.660172,
+            radius_m: 200,
+            on: LocationEdge::Arrive,
+        }
+    );
+    // Serde shape: kind "location", on "arrive" (snake_case).
+    let v = serde_json::to_value(&t).unwrap();
+    assert_eq!(v["kind"], "location");
+    assert_eq!(v["on"], "arrive");
+    assert_eq!(v["place_name"], "Office");
+    let back: CronTrigger = serde_json::from_value(v).unwrap();
+    assert_eq!(back, t);
+    // Leave edge + boundary values are accepted.
+    let t = parse_location_trigger(&serde_json::json!({
+        "kind": "location",
+        "place_name": "Home",
+        "lat": -90.0,
+        "lon": 180.0,
+        "radius_m": 50,
+        "on": "leave",
+    }))
+    .unwrap();
+    assert!(matches!(
+        t,
+        CronTrigger::Location {
+            on: LocationEdge::Leave,
+            radius_m: 50,
+            ..
+        }
+    ));
+    let t = parse_location_trigger(&serde_json::json!({
+        "kind": "location",
+        "place_name": "Far",
+        "lat": 90.0,
+        "lon": -180.0,
+        "radius_m": 50000,
+        "on": "arrive",
+    }))
+    .unwrap();
+    assert!(matches!(
+        t,
+        CronTrigger::Location { radius_m: 50000, .. }
+    ));
+}
+
+#[test]
+fn parse_location_trigger_rejects_each_invalid_field() {
+    let base = serde_json::json!({
+        "kind": "location",
+        "place_name": "Office",
+        "lat": 10.0,
+        "lon": 106.0,
+        "radius_m": 200,
+        "on": "arrive",
+    });
+    let mut with = |patch: serde_json::Value| {
+        let mut v = base.clone();
+        for (k, val) in patch.as_object().unwrap() {
+            v[k] = val.clone();
+        }
+        parse_location_trigger(&v)
+    };
+    // lat out of range, both sides.
+    assert!(with(serde_json::json!({"lat": 91.0})).is_err());
+    assert!(with(serde_json::json!({"lat": -90.1})).is_err());
+    // lon out of range, both sides.
+    assert!(with(serde_json::json!({"lon": -181.0})).is_err());
+    assert!(with(serde_json::json!({"lon": 180.5})).is_err());
+    // NaN / infinity cannot arrive through JSON (serde_json parses
+    // them as null), so a non-number lat is the reachable shape —
+    // it must still be an error, never a silent default.
+    assert!(with(serde_json::json!({"lat": null})).is_err());
+    assert!(with(serde_json::json!({"lon": "east"})).is_err());
+    // Radius just outside both bounds.
+    assert!(with(serde_json::json!({"radius_m": 49})).is_err());
+    assert!(with(serde_json::json!({"radius_m": 50001})).is_err());
+    assert!(with(serde_json::json!({"radius_m": 0})).is_err());
+    // Empty / blank / over-long place names.
+    assert!(with(serde_json::json!({"place_name": ""})).is_err());
+    assert!(with(serde_json::json!({"place_name": "   "})).is_err());
+    assert!(with(serde_json::json!({"place_name": "x".repeat(121)})).is_err());
+    // Unknown edge + missing fields + wrong kind.
+    assert!(with(serde_json::json!({"on": "enter"})).is_err());
+    assert!(with(serde_json::json!({"on": ""})).is_err());
+    assert!(parse_location_trigger(&serde_json::json!({"kind": "location"})).is_err());
+    assert!(parse_location_trigger(&serde_json::json!({"kind": "email"})).is_err());
+    assert!(parse_location_trigger(&serde_json::json!("location")).is_err());
+}
+
+#[test]
+fn parse_location_trigger_rejects_non_finite_coordinates() {
+    // serde_json has no NaN/Infinity representation: `json!` maps a
+    // non-finite f64 to Null, which the parser must reject as a
+    // missing/invalid coordinate — never default it. (The parser's
+    // explicit `is_finite` guard covers the same values when a
+    // Value is built programmatically in-process.)
+    for bad_lat in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let v = serde_json::json!({
+            "kind": "location",
+            "place_name": "Office",
+            "lat": bad_lat,
+            "lon": 106.0,
+            "radius_m": 200,
+            "on": "arrive",
+        });
+        assert!(
+            parse_location_trigger(&v).is_err(),
+            "non-finite lat {bad_lat} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn parse_trigger_refuses_location_for_the_desktop_panel() {
+    let err = parse_trigger(&serde_json::json!({
+        "kind": "location",
+        "place_name": "Office",
+        "lat": 10.0,
+        "lon": 106.0,
+        "radius_m": 200,
+        "on": "arrive",
+    }))
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("desktop"),
+        "location via parse_trigger must point at the desktop panel, got: {err}"
+    );
+}
+
+#[test]
+fn location_triggered_job_round_trips_and_is_never_claimed() {
+    let home = tmp_home("loctrig");
+    seed_bot(&home, "bot_loc");
+    let now = 1_700_000_000;
+    let job = add_triggered_job_at(
+        &home,
+        "bot_loc",
+        Some("Office arrival"),
+        "start the workday",
+        CronTrigger::Location {
+            place_name: "Office".to_string(),
+            lat: 10.762622,
+            lon: 106.660172,
+            radius_m: 200,
+            on: LocationEdge::Arrive,
+        },
+        None,
+        now,
+    )
+    .unwrap();
+    assert_eq!(job.schedule, None);
+    assert_eq!(job.next_run_at, 0);
+    let raw = std::fs::read_to_string(home.join("crons.json")).unwrap();
+    assert!(raw.contains("\"kind\": \"location\""), "file: {raw}");
+    let stored = list_jobs_at(&home, None);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].trigger, job.trigger);
+    // Never claimed as a timed fire, however late `now` is.
+    let due = take_due_jobs_at(&home.join("crons.json"), now + 10_000_000).unwrap();
+    assert!(due.is_empty(), "location jobs must never be claimed: {due:?}");
+    let view = job_view(&stored[0]);
+    assert_eq!(view["trigger"]["kind"], "location");
+    assert_eq!(view["trigger"]["on"], "arrive");
+    assert_eq!(view["rate_limit"]["max_per_hour"], 20);
+    std::fs::remove_dir_all(&home).ok();
+}
+
 #[test]
 fn is_auth_failure_rejects_generic_and_forbidden_errors() {
     // Generic failures stay generic — they must not card as reconnect.

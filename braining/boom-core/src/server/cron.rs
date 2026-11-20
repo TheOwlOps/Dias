@@ -90,6 +90,13 @@ async fn tick(state: &AppState) {
     tokio::spawn(async move {
         super::routine_triggers::poll_web_change_triggers(&web_state).await;
     });
+    // Location routines poll on the same tick too (spawned: a
+    // position probe must not delay schedule claims; the poll
+    // itself throttles to 60 s and refuses to overlap).
+    let location_state = state.clone();
+    tokio::spawn(async move {
+        super::routine_triggers::poll_location_triggers(&location_state).await;
+    });
     // Goal Runner (P1): per-bot goal continuation polls on the
     // same tick (spawned; the poll refuses to overlap itself, and
     // continuation turns run detached under the per-bot turn lock).
@@ -651,6 +658,7 @@ pub(crate) fn sweep_unrecorded_outcomes(state: &AppState) {
                 | super::tickets::TicketKind::RoutineWebhook
                 | super::tickets::TicketKind::RoutineEmail
                 | super::tickets::TicketKind::RoutineWebChange
+                | super::tickets::TicketKind::RoutineLocation
                 | super::tickets::TicketKind::RoutineTest
         ) {
             continue;

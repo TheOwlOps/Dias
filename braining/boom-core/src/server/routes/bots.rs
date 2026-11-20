@@ -2258,7 +2258,10 @@ pub async fn get_bot_crons(
 /// hash, and returns the plaintext once as `webhook_secret` in the
 /// job object. A `{"kind":"web_change"}` trigger is the one shape
 /// that takes BOTH: the `schedule` alongside it is the page-check
-/// interval.
+/// interval. A `{"kind":"location"}` trigger is validated by
+/// `tools::cron::parse_location_trigger` (the shared parser
+/// refuses it — location routines are owner-created only) and
+/// takes no schedule.
 pub async fn create_bot_cron(
     Path(bot_id): Path<String>,
     JsonBody(body): JsonBody,
@@ -2342,6 +2345,23 @@ pub async fn create_bot_cron(
                 obj.insert("webhook_secret".to_string(), json!(secret));
             }
             return Ok(Json(json!({ "bot_id": bot_id, "cron": view })));
+        }
+        if kind == "location" {
+            // Owner-only creation: the shared `parse_trigger`
+            // refuses this kind (places are the owner's, set by
+            // the owner), so the route validates through the
+            // dedicated parser before the shared call below.
+            let trigger =
+                crate::tools::cron::parse_location_trigger(&trigger_v).map_err(map_err)?;
+            let job = crate::tools::cron::add_triggered_job_at(
+                &home, &bot_id, name, prompt, trigger, None, now,
+            )
+            .map_err(map_err)?;
+            let job = apply_accept_mode(&home, job, accept_mode).map_err(map_err)?;
+            return Ok(Json(json!({
+                "bot_id": bot_id,
+                "cron": crate::tools::cron::job_view(&job),
+            })));
         }
         let trigger =
             crate::tools::cron::parse_trigger(&trigger_v).map_err(map_err)?;

@@ -9,11 +9,14 @@
 //! consecutive_failures, disabled_reason?, history}] }` (times are
 //! epoch seconds). A job may instead carry a `trigger`
 //! ([`CronTrigger`]) and NO schedule (`next_run_at` 0): it fires on
-//! channel messages / webhook calls / new matching mail, handled in
+//! channel messages / webhook calls / new matching mail /
+//! geofence transitions, handled in
 //! `crate::server::routine_triggers`. The ONE exception is the
 //! `web_change` trigger, which carries BOTH a trigger and a
 //! schedule — the schedule is its page-check interval, and the
 //! scheduler still never claims the job as a timed prompt fire.
+//! A `location` trigger, like the other event triggers, carries
+//! NO schedule: its engine polls the owner's position itself.
 //! API/tool surfaces must render
 //! jobs through [`job_view`] so a webhook trigger's stored
 //! `secret_hash` never leaves the file.
@@ -191,8 +194,9 @@ pub struct CronOutcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<String>,
     /// What fired this run: `"schedule"`, `"channel_message:<channel>"`,
-    /// `"webhook"`, `"email"` or `"web_change"` (event-triggered
-    /// routines). Absent on outcomes recorded before triggers existed.
+    /// `"webhook"`, `"email"`, `"web_change"` or `"location"`
+    /// (event-triggered routines). Absent on outcomes recorded
+    /// before triggers existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_source: Option<String>,
     /// The durable ticket that drove this run (IDEA 1,
@@ -221,10 +225,38 @@ pub const TRIGGER_MIN_INTERVAL_SECS: i64 = 60;
 /// See [`TRIGGER_MIN_INTERVAL_SECS`].
 pub const TRIGGER_MAX_PER_HOUR: usize = 20;
 
+/// Which side of a geofence a location routine fires on.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LocationEdge {
+    Arrive,
+    Leave,
+}
+
+impl LocationEdge {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            LocationEdge::Arrive => "arrive",
+            LocationEdge::Leave => "leave",
+        }
+    }
+}
+
+/// Smallest geofence radius a location routine may use, in metres.
+/// Below this a consumer GPS fix is rarely accurate enough to tell
+/// inside from outside honestly.
+pub const LOCATION_MIN_RADIUS_M: u32 = 50;
+/// Largest geofence radius a location routine may use, in metres.
+pub const LOCATION_MAX_RADIUS_M: u32 = 50_000;
+/// Longest place name a location routine may carry, in chars.
+pub const LOCATION_MAX_PLACE_NAME_CHARS: usize = 120;
+
 /// What fires an event-triggered job instead of a schedule. A job
 /// carries EITHER a `schedule` OR a `trigger`, never both — except
 /// [`CronTrigger::WebChange`], whose job carries a schedule AS WELL:
 /// the schedule is the check interval, not a prompt-fire clock.
+/// A [`CronTrigger::Location`] job carries NO schedule: the
+/// location engine polls on its own cadence, like email.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CronTrigger {
@@ -298,6 +330,26 @@ pub enum CronTrigger {
         #[serde(default = "default_true")]
         only_main_content: bool,
     },
+    /// Fire when the owner arrives at or leaves a place. The job
+    /// carries NO schedule: the location engine polls the owner's
+    /// position on its own cadence (`server::routine_triggers::
+    /// poll_location_triggers`), the same shape as email. Created
+    /// ONLY from the desktop Routines panel — the places are the
+    /// owner's, set by the owner — so `parse_trigger` refuses this
+    /// kind and [`parse_location_trigger`] is the only parser.
+    Location {
+        /// Human name of the place, as the owner labelled it.
+        place_name: String,
+        /// WGS84 latitude of the geofence centre.
+        lat: f64,
+        /// WGS84 longitude of the geofence centre.
+        lon: f64,
+        /// Geofence radius in metres
+        /// ([`LOCATION_MIN_RADIUS_M`]..=[`LOCATION_MAX_RADIUS_M`]).
+        radius_m: u32,
+        /// Which transition fires: entering or leaving the fence.
+        on: LocationEdge,
+    },
 }
 
 fn default_true() -> bool {
@@ -354,7 +406,9 @@ pub struct CronJob {
     /// Absent for event-triggered jobs (they carry `trigger`
     /// instead) — EXCEPT `web_change` jobs, where the schedule is
     /// the page-check interval (the job is still never claimed as
-    /// a timed prompt fire; see [`take_due_jobs_at`]).
+    /// a timed prompt fire; see [`take_due_jobs_at`]). A
+    /// `location` job is event-triggered with no schedule: the
+    /// location engine polls the owner's position itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<CronSchedule>,
     /// Event trigger; absent for plain scheduled jobs.
@@ -669,12 +723,99 @@ pub fn validate_watch_url(raw: &str) -> Result<String, ToolError> {
     Ok(url.to_string())
 }
 
+/// Validate a `location` trigger object (desktop REST body only).
+/// Every field is checked against the geofence bounds: the place
+/// name must be non-empty after trim and at most
+/// [`LOCATION_MAX_PLACE_NAME_CHARS`] chars, coordinates must be
+/// finite and in range, and the radius must sit inside
+/// [`LOCATION_MIN_RADIUS_M`]..=[`LOCATION_MAX_RADIUS_M`]. The
+/// shared [`parse_trigger`] refuses this kind on purpose — see
+/// there — so this parser is the ONLY way a location trigger is
+/// built, and only the owner route calls it.
+pub fn parse_location_trigger(v: &Value) -> Result<CronTrigger, ToolError> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| ToolError::InvalidArgs("trigger must be an object".into()))?;
+    match obj.get("kind").and_then(Value::as_str) {
+        Some("location") => {}
+        _ => {
+            return Err(ToolError::InvalidArgs(
+                "trigger.kind must be 'location'".into(),
+            ))
+        }
+    }
+    let place_name = obj
+        .get("place_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::InvalidArgs("trigger.place_name is required".into())
+        })?;
+    if place_name.chars().count() > LOCATION_MAX_PLACE_NAME_CHARS {
+        return Err(ToolError::InvalidArgs(format!(
+            "trigger.place_name must be at most {LOCATION_MAX_PLACE_NAME_CHARS} characters"
+        )));
+    }
+    let lat = obj
+        .get("lat")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| ToolError::InvalidArgs("trigger.lat is required".into()))?;
+    if !lat.is_finite() || !(-90.0..=90.0).contains(&lat) {
+        return Err(ToolError::InvalidArgs(format!(
+            "trigger.lat must be a finite number in [-90, 90], got {lat}"
+        )));
+    }
+    let lon = obj
+        .get("lon")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| ToolError::InvalidArgs("trigger.lon is required".into()))?;
+    if !lon.is_finite() || !(-180.0..=180.0).contains(&lon) {
+        return Err(ToolError::InvalidArgs(format!(
+            "trigger.lon must be a finite number in [-180, 180], got {lon}"
+        )));
+    }
+    let radius_m = obj
+        .get("radius_m")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ToolError::InvalidArgs("trigger.radius_m is required".into()))?;
+    if radius_m < u64::from(LOCATION_MIN_RADIUS_M)
+        || radius_m > u64::from(LOCATION_MAX_RADIUS_M)
+    {
+        return Err(ToolError::InvalidArgs(format!(
+            "trigger.radius_m must be between {LOCATION_MIN_RADIUS_M} and {LOCATION_MAX_RADIUS_M} metres, got {radius_m}"
+        )));
+    }
+    let radius_m = u32::try_from(radius_m).map_err(|_| {
+        ToolError::InvalidArgs("trigger.radius_m is too large".into())
+    })?;
+    let on = match obj.get("on").and_then(Value::as_str) {
+        Some("arrive") => LocationEdge::Arrive,
+        Some("leave") => LocationEdge::Leave,
+        _ => {
+            return Err(ToolError::InvalidArgs(
+                "trigger.on must be 'arrive' or 'leave'".into(),
+            ))
+        }
+    };
+    Ok(CronTrigger::Location {
+        place_name: place_name.to_string(),
+        lat,
+        lon,
+        radius_m,
+        on,
+    })
+}
+
 /// Validate a `trigger` object (REST body / tool args) for the
 /// `channel_message`, `email` and `web_change` kinds. The `webhook` kind is
 /// rejected here on purpose: webhook routines are created only
 /// through the desktop REST route, which generates the token +
 /// secret server-side — the secret must never travel through a
-/// tool call / model context.
+/// tool call / model context. The `location` kind is rejected
+/// here for the same shape of reason: the places are the owner's,
+/// set by the owner in the desktop panel — see
+/// [`parse_location_trigger`], the owner-route-only parser.
 ///
 /// IDEA 2 invariant H: an `accept_mode` key in this object is
 /// deliberately NOT read — admission modes are owner-set through
@@ -750,8 +891,13 @@ pub fn parse_trigger(v: &Value) -> Result<CronTrigger, ToolError> {
             "webhook triggers are created from the desktop Routines panel only              (the server generates the webhook secret there, so it never passes              through a tool call)"
                 .into(),
         )),
+        Some("location") => Err(ToolError::InvalidArgs(
+            "location triggers are created from the desktop Routines panel only \
+             (the places are the owner's, set by the owner)"
+                .into(),
+        )),
         _ => Err(ToolError::InvalidArgs(
-            "trigger.kind must be 'channel_message', 'email', 'webhook' or 'web_change'".into(),
+            "trigger.kind must be 'channel_message', 'email', 'webhook', 'web_change' or 'location'".into(),
         )),
     }
 }

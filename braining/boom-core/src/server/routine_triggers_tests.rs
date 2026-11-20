@@ -1867,3 +1867,667 @@ fn trigger_state_forget_job_drops_watermark_and_watch() {
     assert!(store2.email_watermark("job_b").is_some());
     std::fs::remove_dir_all(&home).ok();
 }
+
+// -- location trigger -----------------------------------------------------------
+
+/// Fence centre for the location tests (a point in Ho Chi Minh City).
+const LOC_LAT: f64 = 10.0;
+const LOC_LON: f64 = 106.0;
+/// Fence radius for the location tests: band = clamp(200*0.15) = 30 m,
+/// so a candidate inside is ≤ 170 m and a candidate outside ≥ 230 m.
+const LOC_RADIUS: u32 = 200;
+
+fn loc_fix(lat: f64, lon: f64) -> PositionFix {
+    PositionFix {
+        lat,
+        lon,
+        accuracy_m: Some(10.0),
+        source: "auto-os".to_string(),
+        detected_at: 1_700_000_000,
+    }
+}
+
+/// A fix at the fence centre (distance 0 — clearly inside).
+fn fix_inside() -> PositionFix {
+    loc_fix(LOC_LAT, LOC_LON)
+}
+
+/// A fix ~1.1 km north of the centre (clearly outside).
+fn fix_outside() -> PositionFix {
+    loc_fix(LOC_LAT + 0.01, LOC_LON)
+}
+
+/// A fix ~200 m north of the centre — inside the hysteresis band
+/// (170..230 m), so it must never count as either side.
+fn fix_in_band() -> PositionFix {
+    loc_fix(LOC_LAT + 0.0018, LOC_LON)
+}
+
+#[test]
+fn haversine_matches_the_known_latitude_scale() {
+    // 0.001° of latitude ≈ 111.19 m anywhere on earth.
+    let d = haversine_m(10.0, 106.0, 10.001, 106.0);
+    assert!((d - 111.19).abs() < 1.0, "0.001° lat should be ~111.19 m, got {d}");
+    assert_eq!(haversine_m(10.0, 106.0, 10.0, 106.0), 0.0);
+}
+
+#[test]
+fn location_baseline_never_fires_even_when_already_inside() {
+    // First evaluation in the process, owner already inside the
+    // fence: the side is recorded and NOTHING fires — the crossing
+    // (if any) predates the watch.
+    let state = LocationState::default();
+    let (next, transition) = evaluate_location(
+        &state,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Arrive,
+        &fix_inside(),
+        1_000,
+        false,
+    );
+    assert!(transition.is_none());
+    assert_eq!(next.inside, Some(true));
+    assert_eq!(next.changed_at, 1_000);
+    assert_eq!(next.pending_side, None);
+    // Same outside: baselined outside, no leave fire.
+    let (next, transition) = evaluate_location(
+        &state,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Leave,
+        &fix_outside(),
+        1_000,
+        false,
+    );
+    assert!(transition.is_none());
+    assert_eq!(next.inside, Some(false));
+}
+
+#[test]
+fn location_arrive_needs_two_confirming_fixes() {
+    // Baselined outside.
+    let (state, _) = evaluate_location(
+        &LocationState::default(),
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Arrive,
+        &fix_outside(),
+        1_000,
+        false,
+    );
+    assert_eq!(state.inside, Some(false));
+    // One inside fix: candidate only, no transition yet.
+    let (state, transition) = evaluate_location(
+        &state,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Arrive,
+        &fix_inside(),
+        1_060,
+        true,
+    );
+    assert!(transition.is_none(), "a single fix must not fire");
+    assert_eq!(state.inside, Some(false));
+    assert_eq!(state.pending_side, Some(true));
+    assert_eq!(state.pending_count, 1);
+    // Second consecutive inside fix: confirmed — Arrive fires.
+    let (state, transition) = evaluate_location(
+        &state,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Arrive,
+        &fix_inside(),
+        1_120,
+        true,
+    );
+    let transition = transition.expect("second confirming fix must fire Arrive");
+    assert_eq!(transition.direction, LocationEdge::Arrive);
+    assert_eq!(transition.at, 1_120);
+    assert_eq!(state.inside, Some(true));
+    assert_eq!(state.changed_at, 1_120);
+    assert_eq!(state.pending_side, None);
+    // Standing still inside: no further transition.
+    let (state, transition) = evaluate_location(
+        &state,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Arrive,
+        &fix_inside(),
+        1_180,
+        true,
+    );
+    assert!(transition.is_none());
+    assert_eq!(state.inside, Some(true));
+    // The same confirmed crossing on a LEAVE job records state only.
+    let (state2, _) = evaluate_location(
+        &LocationState::default(),
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Leave,
+        &fix_outside(),
+        1_000,
+        false,
+    );
+    let (state2, t) = evaluate_location(
+        &state2,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Leave,
+        &fix_inside(),
+        1_060,
+        true,
+    );
+    assert!(t.is_none());
+    let (state2, t) = evaluate_location(
+        &state2,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Leave,
+        &fix_inside(),
+        1_120,
+        true,
+    );
+    assert!(t.is_none(), "an arrival must not fire a leave job");
+    assert_eq!(state2.inside, Some(true));
+}
+
+#[test]
+fn location_leave_needs_two_confirming_fixes() {
+    let (state, _) = evaluate_location(
+        &LocationState::default(),
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Leave,
+        &fix_inside(),
+        1_000,
+        false,
+    );
+    let (state, t) = evaluate_location(
+        &state,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Leave,
+        &fix_outside(),
+        1_060,
+        true,
+    );
+    assert!(t.is_none());
+    assert_eq!(state.pending_side, Some(false));
+    let (state, t) = evaluate_location(
+        &state,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Leave,
+        &fix_outside(),
+        1_120,
+        true,
+    );
+    let t = t.expect("second confirming fix must fire Leave");
+    assert_eq!(t.direction, LocationEdge::Leave);
+    assert_eq!(state.inside, Some(false));
+}
+
+#[test]
+fn location_fix_inside_the_band_never_flips_the_state() {
+    let (state, _) = evaluate_location(
+        &LocationState::default(),
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Arrive,
+        &fix_outside(),
+        1_000,
+        false,
+    );
+    // Repeated band fixes: no pending, no transition, side stands.
+    let mut state = state;
+    for now in [1_060, 1_120, 1_180] {
+        let (next, t) = evaluate_location(
+            &state,
+            LOC_LAT,
+            LOC_LON,
+            LOC_RADIUS,
+            &LocationEdge::Arrive,
+            &fix_in_band(),
+            now,
+            true,
+        );
+        assert!(t.is_none(), "band fix at {now} must not fire");
+        assert_eq!(next.inside, Some(false));
+        assert_eq!(next.pending_side, None);
+        state = next;
+    }
+}
+
+#[test]
+fn location_pending_resets_when_the_fix_returns_to_the_confirmed_side() {
+    let (state, _) = evaluate_location(
+        &LocationState::default(),
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Arrive,
+        &fix_outside(),
+        1_000,
+        false,
+    );
+    // One inside candidate…
+    let (state, _) = evaluate_location(
+        &state,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Arrive,
+        &fix_inside(),
+        1_060,
+        true,
+    );
+    assert_eq!(state.pending_count, 1);
+    // …then back outside: the candidate is discarded, so the next
+    // inside fix starts the confirmation count from 1 again.
+    let (state, t) = evaluate_location(
+        &state,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Arrive,
+        &fix_outside(),
+        1_120,
+        true,
+    );
+    assert!(t.is_none());
+    assert_eq!(state.pending_side, None);
+    assert_eq!(state.pending_count, 0);
+    let (state, t) = evaluate_location(
+        &state,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Arrive,
+        &fix_inside(),
+        1_180,
+        true,
+    );
+    assert!(t.is_none(), "the count restarted — one fix is not enough");
+    assert_eq!(state.pending_count, 1);
+}
+
+#[test]
+fn location_fix_worse_than_the_radius_is_not_evaluated() {
+    let (state, _) = evaluate_location(
+        &LocationState::default(),
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Arrive,
+        &fix_outside(),
+        1_000,
+        false,
+    );
+    // Accuracy 500 m against a 200 m fence: the fix cannot place
+    // the owner on either side — state returns untouched.
+    let mut coarse = fix_inside();
+    coarse.accuracy_m = Some(500.0);
+    let (next, t) = evaluate_location(
+        &state,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Arrive,
+        &coarse,
+        1_060,
+        true,
+    );
+    assert!(t.is_none());
+    assert_eq!(next, state, "an unevaluated fix must not move the state");
+    // Accuracy exactly AT the radius still evaluates.
+    let mut exact = fix_inside();
+    exact.accuracy_m = Some(200.0);
+    let (next, _) = evaluate_location(
+        &state,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Arrive,
+        &exact,
+        1_060,
+        true,
+    );
+    assert_eq!(next.pending_count, 1);
+    // No accuracy reported: evaluates too.
+    let mut unknown = fix_inside();
+    unknown.accuracy_m = None;
+    let (next, _) = evaluate_location(
+        &state,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Arrive,
+        &unknown,
+        1_060,
+        true,
+    );
+    assert_eq!(next.pending_count, 1);
+}
+
+#[test]
+fn location_restart_rebaselines_instead_of_replaying_a_crossing() {
+    // Persisted state says OUTSIDE (from before the restart)…
+    let stored = LocationState {
+        inside: Some(false),
+        changed_at: 900,
+        pending_side: None,
+        pending_count: 0,
+    };
+    // …but the new process has not baselined this job yet, and the
+    // owner is now inside: the first evaluation re-baselines to
+    // the CURRENT side and does not fire the crossing that
+    // happened while Boom was down.
+    let (next, t) = evaluate_location(
+        &stored,
+        LOC_LAT,
+        LOC_LON,
+        LOC_RADIUS,
+        &LocationEdge::Arrive,
+        &fix_inside(),
+        1_000,
+        false,
+    );
+    assert!(t.is_none(), "a restart must not replay a crossing");
+    assert_eq!(next.inside, Some(true));
+    assert_eq!(next.changed_at, 1_000);
+}
+
+#[test]
+fn location_state_survives_store_reload_and_forget_and_reconcile_drop_it() {
+    let home = tmp_home("loc-persist");
+    let path = home.join("routine_trigger_state.json");
+    let t0 = 1_700_000_000;
+    let loc = LocationState {
+        inside: Some(true),
+        changed_at: t0,
+        pending_side: Some(false),
+        pending_count: 1,
+    };
+    let store = TriggerStateStore::load(path.clone(), t0);
+    store.set_location_state("job_loc", loc.clone());
+    store.set_location_state(
+        "job_loc_other",
+        LocationState {
+            inside: Some(false),
+            changed_at: t0,
+            pending_side: None,
+            pending_count: 0,
+        },
+    );
+    drop(store);
+    // "Restart": a fresh store over the same file sees the state —
+    // and the file holds ONLY the inside/outside record (no
+    // coordinates anywhere: the state type has no such field).
+    let store2 = TriggerStateStore::load(path.clone(), t0);
+    assert_eq!(store2.location_state("job_loc"), Some(loc));
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("location_states"), "file: {raw}");
+    assert!(!raw.contains("lat"), "no coordinates may persist: {raw}");
+    // Reconcile drops the state of a deleted job, keeps the other.
+    store2.reconcile_jobs(&HashSet::from(["job_loc_other".to_string()]));
+    assert!(store2.location_state("job_loc").is_none());
+    assert!(store2.location_state("job_loc_other").is_some());
+    // Forgetting drops it immediately too.
+    store2.forget_job("job_loc_other");
+    assert!(store2.location_state("job_loc_other").is_none());
+    drop(store2);
+    let store3 = TriggerStateStore::load(path.clone(), t0);
+    assert!(store3.location_state("job_loc_other").is_none());
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// Scripted position source for the poll test: one queued fix per
+/// poll (per bot), plus a call counter proving the poll resolves
+/// each bot's position at most once.
+struct FakePositionSource {
+    fixes: std::sync::Mutex<std::collections::VecDeque<Option<PositionFix>>>,
+    calls: std::sync::Mutex<usize>,
+}
+
+impl PositionSource for FakePositionSource {
+    fn current_fix(
+        &self,
+        _bot_id: &str,
+    ) -> Pin<Box<dyn Future<Output = Option<PositionFix>> + Send + '_>> {
+        *self.calls.lock().unwrap() += 1;
+        let fix = self.fixes.lock().unwrap().pop_front().unwrap_or(None);
+        Box::pin(async move { fix })
+    }
+}
+
+fn location_poll_state() -> AppState {
+    use std::sync::{Arc, Mutex as StdMutex};
+    AppState {
+        harness: Arc::new(crate::server::defaults::NoHarness),
+        tools: Arc::new(crate::server::defaults::EmptyToolRegistry),
+        providers: Arc::new(crate::server::defaults::StaticProviderRegistry::default()),
+        storage: Arc::new(crate::server::defaults::MemoryStorage::new()),
+        updater: Arc::new(crate::server::defaults::GithubUpdater::new("test")),
+        channels: Arc::new(crate::server::channels::FileChannelRegistry::new()),
+        channel_adapters: Arc::new(
+            crate::server::channels::adapter::AdapterRegistry::default(),
+        ),
+        version: "test".to_string(),
+        start: std::time::Instant::now(),
+        skills_dir: None,
+        log: Arc::new(StdMutex::new(std::collections::VecDeque::new())),
+        turn: Arc::new(crate::server::state::TurnLocks::new()),
+        daemon_wired: false,
+        api_port: 18081,
+        instance_id: "test-instance".to_string(),
+        mcp: boom_mcp::McpManager::new(),
+        tickets: Arc::new(crate::server::tickets::TicketStore::in_memory()),
+    }
+}
+
+#[tokio::test]
+async fn location_poll_fires_arrive_and_leave_jobs_once_each() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tmp_home("locpoll");
+    let state = location_poll_state();
+    let bot = state
+        .storage
+        .create_bot(crate::server::state::NewBot {
+            name: "LocBot".to_string(),
+            description: String::new(),
+            system_prompt: "You are LocBot.".to_string(),
+            avatar_emoji: "🤖".to_string(),
+            avatar_variant: None,
+            avatar_color: None,
+            allowed_tools: None,
+            denied_tools: None,
+            channel_bindings: None,
+            skill_names: Vec::new(),
+            provider_id: None,
+            model: None,
+            template_key: None,
+        })
+        .expect("create bot");
+    // The job store validates bots against the on-disk store.
+    seed_bot(&home, &bot.id);
+    let _home = set_home(&home);
+    let fence = |on: LocationEdge| CronTrigger::Location {
+        place_name: "Office".to_string(),
+        lat: LOC_LAT,
+        lon: LOC_LON,
+        radius_m: LOC_RADIUS,
+        on,
+    };
+    let arrive_job = cron_tools::add_triggered_job_at(
+        &home,
+        &bot.id,
+        Some("Arrive office"),
+        "start the workday",
+        fence(LocationEdge::Arrive),
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    let leave_job = cron_tools::add_triggered_job_at(
+        &home,
+        &bot.id,
+        Some("Leave office"),
+        "wrap up the workday",
+        fence(LocationEdge::Leave),
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+
+    // Fix script: outside (baseline) → inside → inside (arrive
+    // confirms) → outside → outside (leave confirms).
+    let source = FakePositionSource {
+        fixes: std::sync::Mutex::new(
+            vec![
+                Some(fix_outside()),
+                Some(fix_inside()),
+                Some(fix_inside()),
+                Some(fix_outside()),
+                Some(fix_outside()),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        calls: std::sync::Mutex::new(0),
+    };
+    let store = TriggerStateStore::load(
+        home.join("routine_trigger_state.json"),
+        1_700_000_000,
+    );
+    let baselined: std::sync::Mutex<HashSet<String>> =
+        std::sync::Mutex::new(HashSet::new());
+    for (i, now) in [1_000, 1_060, 1_120, 1_180, 1_240].iter().enumerate() {
+        poll_location_triggers_inner_with(&state, &source, *now, &store, &baselined)
+            .await;
+        // The arrive fire lands after poll 3, the leave fire after
+        // poll 5 — and each poll resolves the bot's position ONCE
+        // for both jobs.
+        assert_eq!(
+            *source.calls.lock().unwrap(),
+            i + 1,
+            "poll {} must resolve the position once per bot",
+            i + 1
+        );
+    }
+    // Both jobs end confirmed outside.
+    assert_eq!(
+        store.location_state(&arrive_job.id).map(|s| s.inside),
+        Some(Some(false))
+    );
+    assert_eq!(
+        store.location_state(&leave_job.id).map(|s| s.inside),
+        Some(Some(false))
+    );
+    // Exactly two location tickets were intaked: one per job, on
+    // its own edge (fires are spawned, so wait for the intakes).
+    let mut tickets: Vec<crate::server::tickets::Ticket> = Vec::new();
+    for _ in 0..50 {
+        tickets = state.tickets.list(&crate::server::tickets::TicketFilter {
+            kind: Some(crate::server::tickets::TicketKind::RoutineLocation),
+            ..Default::default()
+        });
+        if tickets.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        tickets.len(),
+        2,
+        "arrive + leave must fire exactly once each: {tickets:?}"
+    );
+    let fired_jobs: HashSet<Option<String>> =
+        tickets.iter().map(|t| t.job_id.clone()).collect();
+    assert!(fired_jobs.contains(&Some(arrive_job.id.clone())));
+    assert!(fired_jobs.contains(&Some(leave_job.id.clone())));
+    for t in &tickets {
+        assert_eq!(t.trigger_source.as_deref(), Some("location"));
+        let prompt = t.prompt.clone().unwrap_or_default();
+        if t.job_id.as_deref() == Some(arrive_job.id.as_str()) {
+            assert!(
+                prompt.contains("Arrived at \"Office\""),
+                "arrive prompt: {prompt}"
+            );
+        } else {
+            assert!(
+                prompt.contains("Left \"Office\""),
+                "leave prompt: {prompt}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn rest_create_location_routine_via_owner_route() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tmp_home("rest-location");
+    seed_bot(&home, "bot_loc_rest");
+    let _home = set_home(&home);
+    let origin: &[(&str, &str)] = &[
+        ("origin", "tauri://localhost"),
+        ("content-type", "application/json"),
+        ("authorization", "Bearer test-token-routines"),
+    ];
+    // Owner route creates a location routine with no schedule.
+    let (status, body) = call(
+        test_router(),
+        "POST",
+        "/api/bots/bot_loc_rest/crons",
+        origin,
+        r#"{"name":"Office arrival","prompt":"start the workday","trigger":{"kind":"location","place_name":"Office","lat":10.762622,"lon":106.660172,"radius_m":200,"on":"arrive"}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["cron"]["trigger"]["kind"], "location");
+    assert_eq!(v["cron"]["trigger"]["place_name"], "Office");
+    assert_eq!(v["cron"]["trigger"]["on"], "arrive");
+    assert_eq!(v["cron"]["trigger"]["radius_m"], 200);
+    assert!(v["cron"].get("schedule").is_none(), "no schedule key: {v}");
+    assert_eq!(v["cron"]["rate_limit"]["max_per_hour"], 20);
+    // An out-of-range fence is a 400, creating nothing.
+    let (status, _) = call(
+        test_router(),
+        "POST",
+        "/api/bots/bot_loc_rest/crons",
+        origin,
+        r#"{"prompt":"x","trigger":{"kind":"location","place_name":"Office","lat":91.0,"lon":106.0,"radius_m":200,"on":"arrive"}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // A location trigger WITH a schedule is rejected (no-schedule
+    // shape, like every other event trigger except web_change).
+    let (status, _) = call(
+        test_router(),
+        "POST",
+        "/api/bots/bot_loc_rest/crons",
+        origin,
+        r#"{"prompt":"x","schedule":{"kind":"every_minutes","minutes":30},"trigger":{"kind":"location","place_name":"Office","lat":10.0,"lon":106.0,"radius_m":200,"on":"arrive"}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(cron_tools::list_jobs_at(&home, None).len(), 1);
+    std::fs::remove_dir_all(&home).ok();
+}

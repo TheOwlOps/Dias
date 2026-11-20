@@ -1,8 +1,8 @@
 //! Authorization at intake: ONE shared admission evaluator
 //! for every proactive / externally-triggered source of bot work —
 //! routine channel-message triggers, routine webhooks, routine
-//! email triggers, routine web-change triggers, and direct
-//! channel messages to a bound bot.
+//! email triggers, routine web-change triggers, routine location
+//! triggers, and direct channel messages to a bound bot.
 //!
 //! The evaluator is pure: it takes the event, the effective config
 //! (per-bot sender allowlist, per-channel-binding sender allowlist,
@@ -118,6 +118,7 @@ pub enum AdmissionSource {
     RoutineWebhook,
     RoutineEmail,
     RoutineWebChange,
+    RoutineLocation,
     ChannelMessage,
 }
 
@@ -128,6 +129,7 @@ impl AdmissionSource {
             AdmissionSource::RoutineWebhook => "routine_webhook",
             AdmissionSource::RoutineEmail => "routine_email",
             AdmissionSource::RoutineWebChange => "routine_web_change",
+            AdmissionSource::RoutineLocation => "routine_location",
             AdmissionSource::ChannelMessage => "channel_message",
         }
     }

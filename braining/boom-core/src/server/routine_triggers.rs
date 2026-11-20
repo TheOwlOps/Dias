@@ -25,6 +25,13 @@
 //!   a real content change fires, with a compact diff as payload.
 //!   Fetch failures and bot walls are recorded as the watch's
 //!   status and never fire.
+//! * **Location** — [`poll_location_triggers`] runs on the same
+//!   tick (throttled to a 60 s cadence): for each `location` job
+//!   it resolves the owner's current position and evaluates the
+//!   job's geofence. The first fix after a process start baselines
+//!   silently; only a confirmed inside/outside transition on the
+//!   job's edge fires. Only the inside/outside state is persisted
+//!   — never coordinates or a position history.
 //!
 //! All sources pass the per-job rate guard first: at most one fire
 //! per [`TRIGGER_MIN_INTERVAL_SECS`] and at most
@@ -41,8 +48,10 @@
 //! [`TRIGGER_MAX_PER_HOUR`]: crate::tools::cron::TRIGGER_MAX_PER_HOUR
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::{
@@ -60,7 +69,8 @@ use super::state::{boom_home_dir, now_epoch, AppState, InboundMessage};
 use crate::connectors::gmail::{GmailConnector, RecentMail};
 use crate::connectors::Connector as _;
 use crate::tools::cron::{
-    self as cron_tools, CronJob, CronTrigger, TRIGGER_MAX_PER_HOUR, TRIGGER_MIN_INTERVAL_SECS,
+    self as cron_tools, CronJob, CronTrigger, LocationEdge, TRIGGER_MAX_PER_HOUR,
+    TRIGGER_MIN_INTERVAL_SECS,
 };
 
 /// Webhook request bodies are capped at 64 KiB; larger → 413.
@@ -130,6 +140,40 @@ impl WebWatchState {
     }
 }
 
+/// Per-job geofence state: ONLY which side of the fence the owner
+/// was last confirmed on, plus the pending candidate that may flip
+/// it. Privacy boundary: coordinates and position history are
+/// never stored here — a fix is evaluated in memory and discarded,
+/// and this record is all that survives it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocationState {
+    /// Last confirmed side: `Some(true)` = inside, `Some(false)` =
+    /// outside, `None` = not yet baselined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside: Option<bool>,
+    /// Epoch seconds of the last confirmed transition (or baseline).
+    #[serde(default)]
+    pub changed_at: i64,
+    /// Candidate side awaiting confirmation, when a fix landed on
+    /// the opposite side of `inside` but has not repeated yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_side: Option<bool>,
+    /// Consecutive fixes seen on `pending_side`.
+    #[serde(default)]
+    pub pending_count: u32,
+}
+
+impl Default for LocationState {
+    fn default() -> Self {
+        Self {
+            inside: None,
+            changed_at: 0,
+            pending_side: None,
+            pending_count: 0,
+        }
+    }
+}
+
 /// The on-disk shape of `routine_trigger_state.json`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct TriggerStateFile {
@@ -143,6 +187,10 @@ struct TriggerStateFile {
     /// job_id → web-change watch state.
     #[serde(default)]
     web_watches: HashMap<String, WebWatchState>,
+    /// job_id → geofence state (inside/outside only — see
+    /// [`LocationState`] for the privacy boundary).
+    #[serde(default)]
+    location_states: HashMap<String, LocationState>,
 }
 
 /// Store for the trigger runtime state that must survive restarts:
@@ -192,12 +240,16 @@ impl TriggerStateStore {
         }
         let mut file = self.lock();
         let total = |f: &TriggerStateFile| {
-            f.rate_windows.len() + f.email_watermarks.len() + f.web_watches.len()
+            f.rate_windows.len()
+                + f.email_watermarks.len()
+                + f.web_watches.len()
+                + f.location_states.len()
         };
         let before = total(&file);
         file.rate_windows.retain(|id, _| job_ids.contains(id));
         file.email_watermarks.retain(|id, _| job_ids.contains(id));
         file.web_watches.retain(|id, _| job_ids.contains(id));
+        file.location_states.retain(|id, _| job_ids.contains(id));
         if total(&file) != before {
             let _ = self.save(&file);
         }
@@ -249,13 +301,15 @@ impl TriggerStateStore {
     }
 
     /// Drop ALL persisted state for one job (rate window, email
-    /// watermark, web watch) — the job was deleted, so nothing of
-    /// it may linger in the file until the next boot reconcile.
+    /// watermark, web watch, geofence state) — the job was deleted,
+    /// so nothing of it may linger in the file until the next boot
+    /// reconcile.
     fn forget_job(&self, job_id: &str) {
         let mut file = self.lock();
         let had = file.rate_windows.remove(job_id).is_some()
             | file.email_watermarks.remove(job_id).is_some()
-            | file.web_watches.remove(job_id).is_some();
+            | file.web_watches.remove(job_id).is_some()
+            | file.location_states.remove(job_id).is_some();
         if had {
             let _ = self.save(&file);
         }
@@ -278,6 +332,16 @@ impl TriggerStateStore {
     fn set_web_watch(&self, job_id: &str, watch: WebWatchState) {
         let mut file = self.lock();
         file.web_watches.insert(job_id.to_string(), watch);
+        let _ = self.save(&file);
+    }
+
+    fn location_state(&self, job_id: &str) -> Option<LocationState> {
+        self.lock().location_states.get(job_id).cloned()
+    }
+
+    fn set_location_state(&self, job_id: &str, state: LocationState) {
+        let mut file = self.lock();
+        file.location_states.insert(job_id.to_string(), state);
         let _ = self.save(&file);
     }
 }
@@ -376,10 +440,18 @@ impl RateGuard {
 
 /// Forget ALL runtime state for a deleted job (called by the
 /// DELETE cron route and the cron_remove tool): the rate guard's
-/// window plus the persisted email watermark / web watch.
+/// window plus the persisted email watermark / web watch /
+/// geofence state. A deleted location job also leaves the
+/// in-process baselined set, so a re-created job re-baselines.
 pub fn forget_job_state(job_id: &str) {
     global_guard().forget(job_id);
     trigger_state_store().forget_job(job_id);
+    // Defined below with the location engine; the set is
+    // process-wide, so a deleted job's baseline goes with it.
+    location_baselined_set()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(job_id);
 }
 
 fn global_guard() -> &'static RateGuard {
@@ -548,7 +620,8 @@ pub fn on_channel_message(
                 } => (sender.as_deref(), *allow_bot_messages),
                 CronTrigger::Webhook { .. }
                 | CronTrigger::Email { .. }
-                | CronTrigger::WebChange { .. } => {
+                | CronTrigger::WebChange { .. }
+                | CronTrigger::Location { .. } => {
                     unreachable!("matcher only matches channel")
                 }
             };
@@ -1628,6 +1701,448 @@ async fn fire_web_change(
     let job = job.clone();
     tokio::spawn(async move {
         super::cron::fire_event(&state, &job, prompt, "web_change".to_string(), ticket).await;
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Location trigger
+// ---------------------------------------------------------------------------
+
+/// How long a stored auto-detected record counts as a usable
+/// geofence fix, in seconds. Older than this the engine asks the
+/// bot's browser for a fresh fix instead of fencing on stale
+/// coordinates.
+const LOCATION_FIX_MAX_AGE_SECS: i64 = 600;
+/// Minimum seconds between two location polls (the scheduler tick
+/// is 30 s, so every other tick is skipped).
+const LOCATION_POLL_INTERVAL_SECS: i64 = 60;
+/// Consecutive fixes on the new side required to confirm a
+/// transition — one stray fix at a fence boundary must not fire.
+const LOCATION_CONFIRM_FIXES: u32 = 2;
+
+/// One position fix, resolved in memory and discarded after the
+/// evaluation — fixes are never persisted (see [`LocationState`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PositionFix {
+    pub lat: f64,
+    pub lon: f64,
+    pub accuracy_m: Option<f64>,
+    pub source: String,
+    pub detected_at: i64,
+}
+
+/// The position seam for the location engine, abstracted so the
+/// poll is unit-testable with scripted fixes — tests must never
+/// touch the desktop shell or spawn the browser sidecar. Async
+/// returns a boxed future so implementors need no attribute macro
+/// (the `LocationSources` shape in `tools::memory`).
+pub trait PositionSource: Send + Sync {
+    fn current_fix(
+        &self,
+        bot_id: &str,
+    ) -> Pin<Box<dyn Future<Output = Option<PositionFix>> + Send + '_>>;
+}
+
+/// Production position source:
+///
+/// 1. The stored auto-detected record, when it carries coordinates,
+///    did NOT come from an IP lookup (an IP fix is city-level — far
+///    too coarse to fence on, and Boom does not guess the owner's
+///    position from their IP), and is at most
+///    [`LOCATION_FIX_MAX_AGE_SECS`] old.
+/// 2. Otherwise a live geolocation probe of the job bot's own
+///    browser. The probe never hydrates a cold browser — no live
+///    page means no fix, and the job simply waits for the next poll.
+pub struct StoredPositionSource {
+    state: AppState,
+}
+
+impl PositionSource for StoredPositionSource {
+    fn current_fix(
+        &self,
+        bot_id: &str,
+    ) -> Pin<Box<dyn Future<Output = Option<PositionFix>> + Send + '_>> {
+        let state = self.state.clone();
+        let bot_id = bot_id.to_string();
+        Box::pin(async move {
+            let now = now_epoch();
+            if let Some(record) = state.storage.user_location_auto() {
+                if let (Some(lat), Some(lon)) = (record.lat, record.lon) {
+                    // An IP-derived fix is excluded on purpose:
+                    // its accuracy is a city, not a fence.
+                    if record.source != "auto-ip"
+                        && now - record.detected_at <= LOCATION_FIX_MAX_AGE_SECS
+                    {
+                        return Some(PositionFix {
+                            lat,
+                            lon,
+                            accuracy_m: record.accuracy_m,
+                            source: record.source.clone(),
+                            detected_at: record.detected_at,
+                        });
+                    }
+                }
+            }
+            let probe = crate::tools::browser::probe_geolocation(&bot_id)
+                .await
+                .ok()?;
+            if !probe.ok {
+                return None;
+            }
+            Some(PositionFix {
+                lat: probe.lat?,
+                lon: probe.lon?,
+                accuracy_m: probe.accuracy_m,
+                source: "auto-browser".to_string(),
+                detected_at: now_epoch(),
+            })
+        })
+    }
+}
+
+/// Great-circle distance in metres between two WGS84 points.
+pub fn haversine_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    const EARTH_RADIUS_M: f64 = 6_371_000.0;
+    let d_lat = (lat2 - lat1).to_radians();
+    let d_lon = (lon2 - lon1).to_radians();
+    let a = (d_lat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (d_lon / 2.0).sin().powi(2);
+    2.0 * EARTH_RADIUS_M * a.sqrt().asin()
+}
+
+/// A confirmed geofence transition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocationTransition {
+    pub direction: LocationEdge,
+    pub at: i64,
+}
+
+/// The pure geofence step: given the persisted state and one fix,
+/// decide the new state and whether a transition fires.
+///
+/// * Accuracy gate: a fix whose reported accuracy is worse than
+///   the fence radius cannot honestly place the owner on either
+///   side — it is not evaluated at all.
+/// * Baseline (`baselined == false`, the first evaluation of this
+///   job in this process): the current side is recorded and
+///   NOTHING fires — the owner was already there before the watch
+///   started, and a restart must not replay a crossing that
+///   happened while Boom was down.
+/// * Hysteresis: a candidate side must clear the fence by a band
+///   (15% of the radius, clamped to 20–100 m) so GPS jitter at the
+///   boundary does not flap the state, and the candidate must
+///   repeat on [`LOCATION_CONFIRM_FIXES`] consecutive fixes before
+///   the transition confirms. A fix inside the band, or back on
+///   the confirmed side, clears the pending candidate.
+/// * Only a confirmed transition ON the job's `edge` returns
+///   `Some` — a confirmed transition the other way is recorded as
+///   state and nothing more.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_location(
+    state: &LocationState,
+    lat0: f64,
+    lon0: f64,
+    radius_m: u32,
+    edge: &LocationEdge,
+    fix: &PositionFix,
+    now: i64,
+    baselined: bool,
+) -> (LocationState, Option<LocationTransition>) {
+    if let Some(accuracy) = fix.accuracy_m {
+        if accuracy > f64::from(radius_m) {
+            return (state.clone(), None);
+        }
+    }
+    let dist = haversine_m(lat0, lon0, fix.lat, fix.lon);
+    if !baselined || state.inside.is_none() {
+        let mut next = state.clone();
+        next.inside = Some(dist <= f64::from(radius_m));
+        next.changed_at = now;
+        next.pending_side = None;
+        next.pending_count = 0;
+        return (next, None);
+    }
+    let radius = f64::from(radius_m);
+    // The band keeps boundary jitter from flapping the state: a
+    // fix must be clearly inside or clearly outside to count.
+    let band = (radius * 0.15).clamp(20.0, 100.0);
+    let candidate = if dist <= radius - band {
+        Some(true)
+    } else if dist >= radius + band {
+        Some(false)
+    } else {
+        None
+    };
+    let mut next = state.clone();
+    let Some(candidate_inside) = candidate else {
+        next.pending_side = None;
+        next.pending_count = 0;
+        return (next, None);
+    };
+    if state.inside == Some(candidate_inside) {
+        next.pending_side = None;
+        next.pending_count = 0;
+        return (next, None);
+    }
+    if next.pending_side == Some(candidate_inside) {
+        next.pending_count += 1;
+    } else {
+        next.pending_side = Some(candidate_inside);
+        next.pending_count = 1;
+    }
+    if next.pending_count < LOCATION_CONFIRM_FIXES {
+        return (next, None);
+    }
+    next.inside = Some(candidate_inside);
+    next.changed_at = now;
+    next.pending_side = None;
+    next.pending_count = 0;
+    let direction = if candidate_inside {
+        LocationEdge::Arrive
+    } else {
+        LocationEdge::Leave
+    };
+    if &direction == edge {
+        (
+            next,
+            Some(LocationTransition {
+                direction,
+                at: now,
+            }),
+        )
+    } else {
+        (next, None)
+    }
+}
+
+/// Jobs whose first evaluation in THIS process has completed.
+/// In-process on purpose: a restart re-baselines every job, so a
+/// crossing that happened while Boom was down never fires.
+fn location_baselined_set() -> &'static Mutex<HashSet<String>> {
+    static SET: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+static LOCATION_POLL_RUNNING: AtomicBool = AtomicBool::new(false);
+static LOCATION_LAST_POLL: AtomicI64 = AtomicI64::new(0);
+
+/// One location poll, run on the cron scheduler's tick (see
+/// `server::cron`). Throttled to a 60 s cadence and refuses to
+/// overlap a still-running previous poll.
+pub async fn poll_location_triggers(state: &AppState) {
+    if LOCATION_POLL_RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let now = now_epoch();
+    let last = LOCATION_LAST_POLL.load(Ordering::SeqCst);
+    if last != 0 && now - last < LOCATION_POLL_INTERVAL_SECS {
+        LOCATION_POLL_RUNNING.store(false, Ordering::SeqCst);
+        return;
+    }
+    LOCATION_LAST_POLL.store(now, Ordering::SeqCst);
+    let source = StoredPositionSource {
+        state: state.clone(),
+    };
+    poll_location_triggers_inner(state, &source, now).await;
+    LOCATION_POLL_RUNNING.store(false, Ordering::SeqCst);
+}
+
+/// The poll body, with the position source injected (tests drive
+/// it with scripted fixes). Jobs are grouped by bot so each bot's
+/// position is resolved at most once per poll, however many
+/// fences that bot watches.
+pub async fn poll_location_triggers_inner(
+    state: &AppState,
+    source: &dyn PositionSource,
+    now: i64,
+) {
+    poll_location_triggers_inner_with(
+        state,
+        source,
+        now,
+        &trigger_state_store(),
+        location_baselined_set(),
+    )
+    .await;
+}
+
+/// [`poll_location_triggers_inner`] with the state store and the
+/// baselined set supplied — the test seam for hermetic polls.
+async fn poll_location_triggers_inner_with(
+    state: &AppState,
+    source: &dyn PositionSource,
+    now: i64,
+    store: &Arc<TriggerStateStore>,
+    baselined: &Mutex<HashSet<String>>,
+) {
+    let jobs: Vec<CronJob> = cron_tools::list_jobs_at(&boom_home_dir(), None)
+        .into_iter()
+        .filter(|j| {
+            j.enabled
+                && !j.paused
+                && matches!(j.trigger, Some(CronTrigger::Location { .. }))
+        })
+        .collect();
+    if jobs.is_empty() {
+        // No location routine → the position sources are never
+        // touched: Boom does not resolve the owner's position
+        // unless a location routine is actually watching.
+        return;
+    }
+    // Group by bot, preserving first-seen order.
+    let mut order: Vec<String> = Vec::new();
+    let mut by_bot: HashMap<String, Vec<CronJob>> = HashMap::new();
+    for job in jobs {
+        if !by_bot.contains_key(&job.bot_id) {
+            order.push(job.bot_id.clone());
+        }
+        by_bot.entry(job.bot_id.clone()).or_default().push(job);
+    }
+    for bot_id in order {
+        let bot_jobs = by_bot.remove(&bot_id).unwrap_or_default();
+        let Some(fix) = source.current_fix(&bot_id).await else {
+            // No honest fix for this bot right now: every fence of
+            // the bot keeps its confirmed state untouched.
+            continue;
+        };
+        for job in &bot_jobs {
+            let Some(CronTrigger::Location {
+                place_name,
+                lat,
+                lon,
+                radius_m,
+                on,
+            }) = &job.trigger
+            else {
+                continue;
+            };
+            let stored = store.location_state(&job.id).unwrap_or_default();
+            let is_baselined = baselined
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains(&job.id);
+            let (new_state, transition) = evaluate_location(
+                &stored, *lat, *lon, *radius_m, on, &fix, now, is_baselined,
+            );
+            store.set_location_state(&job.id, new_state);
+            if !is_baselined {
+                baselined
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(job.id.clone());
+            }
+            let Some(transition) = transition else {
+                continue;
+            };
+            let Some(bot) = state.storage.get_bot(&job.bot_id) else {
+                continue;
+            };
+            fire_location(state, job, &bot, place_name, *radius_m, &transition).await;
+        }
+    }
+}
+
+/// Admission → rate guard → fire for ONE confirmed transition. The
+/// geofence state has already advanced past the transition
+/// (consumed, never queued — the other sources' semantics), so
+/// every exit here is final for this crossing.
+async fn fire_location(
+    state: &AppState,
+    job: &CronJob,
+    bot: &crate::server::state::Bot,
+    place_name: &str,
+    radius_m: u32,
+    transition: &LocationTransition,
+) {
+    let transition_key = format!(
+        "{}:{}",
+        transition.direction.as_str(),
+        transition.at
+    );
+    {
+        use super::admission::{
+            evaluate, make_record, record_decision, AdmissionInput, AdmissionSource, Decision,
+            SenderKind,
+        };
+        let v = evaluate(&AdmissionInput {
+            source: AdmissionSource::RoutineLocation,
+            channel: "location",
+            sender: Some(place_name),
+            // A geofence crossing is not a person and not a bot
+            // message: no sender-kind rule applies; the accept
+            // mode and any owner allowlist for the place decide.
+            sender_kind: SenderKind::Unknown,
+            accept_mode: job.accept_mode,
+            bot_allowlist: &bot.sender_allowlist,
+            channel_allowlist: &[],
+            exact_sender_filter: None,
+            allow_bot_messages: false,
+        });
+        record_decision(&make_record(
+            AdmissionSource::RoutineLocation,
+            &job.bot_id,
+            "location",
+            None,
+            Some(place_name),
+            SenderKind::Unknown,
+            &v,
+            Some(&job.id),
+            super::tickets::routine_location_ticket_id(&job.id, &transition_key),
+        ));
+        if v.decision != Decision::Admit {
+            state.api_log(format!(
+                "routine trigger: job {} {} by admission ({})",
+                job.id,
+                v.decision.as_str(),
+                v.reason
+            ));
+            return;
+        }
+    }
+    if !global_guard().try_record(&job.id, now_epoch()) {
+        super::admission::record_rate_drop(
+            super::admission::AdmissionSource::RoutineLocation,
+            &job.bot_id,
+            "location",
+            None,
+            Some(place_name),
+            super::admission::SenderKind::Unknown,
+            Some(&job.id),
+            super::tickets::routine_location_ticket_id(&job.id, &transition_key),
+        );
+        state.api_log(format!(
+            "routine trigger: job {} location fire dropped — rate limit \
+             (min {TRIGGER_MIN_INTERVAL_SECS}s between fires, \
+             max {TRIGGER_MAX_PER_HOUR}/hour)",
+            job.id
+        ));
+        return;
+    }
+    state.api_log(format!(
+        "routine trigger: job {} fired by location {} at \"{}\"",
+        job.id,
+        transition.direction.as_str(),
+        place_name
+    ));
+    let payload = match transition.direction {
+        LocationEdge::Arrive => format!(
+            "[Location trigger] Arrived at \"{place_name}\" — inside the {radius_m} m geofence."
+        ),
+        LocationEdge::Leave => format!(
+            "[Location trigger] Left \"{place_name}\" — outside the {radius_m} m geofence."
+        ),
+    };
+    let prompt = format!("{}\n\n{}", job.prompt, payload);
+    let ticket = super::tickets::NewTicket::routine_location(
+        &job.bot_id,
+        &job.id,
+        &transition_key,
+        prompt.clone(),
+    );
+    let state = state.clone();
+    let job = job.clone();
+    tokio::spawn(async move {
+        super::cron::fire_event(&state, &job, prompt, "location".to_string(), ticket).await;
     });
 }
 
