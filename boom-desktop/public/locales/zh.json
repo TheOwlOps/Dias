@@ -829,6 +829,10 @@
         "label": "Google Search Console",
         "description": "查看搜索查询、点击量和排名"
       },
+      "ganalytics": {
+        "label": "Google Analytics",
+        "description": "查看会话、用户和关键事件"
+      },
       "github": {
         "label": "GitHub",
         "description": "查看仓库、议题和搜索代码"

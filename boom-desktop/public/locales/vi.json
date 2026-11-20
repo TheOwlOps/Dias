@@ -829,6 +829,10 @@
         "label": "Google Search Console",
         "description": "Xem truy vấn tìm kiếm, lượt nhấp và thứ hạng"
       },
+      "ganalytics": {
+        "label": "Google Analytics",
+        "description": "Xem phiên, người dùng và sự kiện chính"
+      },
       "github": {
         "label": "GitHub",
         "description": "Xem repo, issue và tìm kiếm code"

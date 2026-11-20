@@ -829,6 +829,10 @@
         "label": "Google Search Console",
         "description": "検索クエリ、クリック数、順位を確認"
       },
+      "ganalytics": {
+        "label": "Google Analytics",
+        "description": "セッション、ユーザー、キーイベントを確認"
+      },
       "github": {
         "label": "GitHub",
         "description": "リポジトリや Issue の表示、コード検索"

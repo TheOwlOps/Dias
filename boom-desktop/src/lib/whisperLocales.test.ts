@@ -188,7 +188,10 @@ describe("whisper locale guard", () => {
     // +2 in the Google Search Console connector wave
     // (connectors.items.gsearchconsole.label / description).
     // Count re-anchored by measurement at 1978.
-    expect(sets[0].length).toBe(1978);
+    // +2 in the Google Analytics connector wave
+    // (connectors.items.ganalytics.label / description).
+    // Count re-anchored by measurement at 1980.
+    expect(sets[0].length).toBe(1980);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

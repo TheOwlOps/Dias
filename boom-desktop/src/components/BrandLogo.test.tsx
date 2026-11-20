@@ -3,7 +3,7 @@
  *  - every one of the 11 channel ids renders its official mark
  *    (never the null fallback), personal channels carry the shared
  *    person badge, and no mark is a hand-drawn <text> wordmark;
- *  - every one of the 19 catalog connector ids resolves to a real
+ *  - every one of the 20 catalog connector ids resolves to a real
  *    brand mark or a declared generic icon — a brand-named connector
  *    falling back to a letter tile fails here;
  *  - the marks that were wrong/fake before the unification (Canva
@@ -129,7 +129,7 @@ describe("ChannelLogo (via BrandLogo)", () => {
 
 describe("ConnectorLogo (via BrandLogo)", () => {
   it("every catalog connector id resolves to a real mark or a declared generic icon", () => {
-    expect(CONNECTOR_IDS).toHaveLength(19);
+    expect(CONNECTOR_IDS).toHaveLength(20);
     for (const id of CONNECTOR_IDS) {
       const branded = hasConnectorLogo(id);
       const generic = id in GENERIC_CONNECTOR_ICONS;

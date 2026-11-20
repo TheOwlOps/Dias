@@ -829,6 +829,10 @@
         "label": "Google Search Console",
         "description": "Ver consultas de búsqueda, clics y posiciones"
       },
+      "ganalytics": {
+        "label": "Google Analytics",
+        "description": "Ver sesiones, usuarios y eventos clave"
+      },
       "github": {
         "label": "GitHub",
         "description": "Ver repositorios, incidencias y buscar código"
