@@ -40,6 +40,7 @@ import { formatSmartTime, formatFullTime } from "../lib/formatTime";
 import { formatReadableUrl, tierLocaleKey } from "../lib/browserDisplay";
 import BotMarketplaceCard from "./BotMarketplaceCard";
 import { BotInitiative } from "./BotInitiative";
+import { BotProactive } from "./BotProactive";
 import BotPrimary from "./BotPrimary";
 import BotSuperAgent from "./BotSuperAgent";
 import { BotGoalPanel } from "./BotGoalPanel";
@@ -3595,6 +3596,10 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
                 default + this bot's override), next to the job record
                 whose failures feed the suggestions. */}
             <BotInitiative botId={bot.id} initialOverride={bot.initiative_enabled ?? null} />
+
+            {/* Proactive Messages: bot-initiated DM notes (global
+                default + this bot's override + the daily cap). */}
+            <BotProactive botId={bot.id} initialOverride={bot.proactive_enabled ?? null} superAgent={bot.super_agent ?? false} />
 
             {/* Primary Bot (design §3.1): the roster's main point of
                 contact — designated here, by the owner, only. */}

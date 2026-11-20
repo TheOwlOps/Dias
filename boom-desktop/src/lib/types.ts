@@ -55,6 +55,10 @@ export interface Bot {
   /** Initiative-lite per-bot override: true/false = explicit opt-in/out;
    * null/absent = follow the global default (itself default off). */
   initiative_enabled?: boolean | null;
+  /** Proactive Messages per-bot override: true/false = explicit
+   * opt-in/out; null/absent = follow the effective default (Super
+   * Agent package → on, else the global proactive setting). */
+  proactive_enabled?: boolean | null;
   /** Super Agent package flag: true/false = the full autonomy package
    * (Goal Runner + initiative + external-agent dispatch) is on/off for
    * this bot; null = legacy bot not yet migrated (the server upgrades

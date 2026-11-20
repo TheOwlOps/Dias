@@ -797,6 +797,7 @@ export function parseBot(v: unknown): Bot {
     model: typeof v.model === 'string' ? v.model : null,
     sender_allowlist: parseAllowedSenders(v.sender_allowlist),
     initiative_enabled: typeof v.initiative_enabled === 'boolean' ? v.initiative_enabled : null,
+    proactive_enabled: typeof v.proactive_enabled === 'boolean' ? v.proactive_enabled : null,
     super_agent: typeof v.super_agent === 'boolean' ? v.super_agent : null,
     is_primary: v.is_primary === true,
     is_active: v.is_active === true,
@@ -2225,6 +2226,71 @@ export function setBotInitiativeOverride(
     `/api/bots/${encodeURIComponent(botId)}`,
     (v) => parseBotBody(v, 'PUT /api/bots/:id (initiative)'),
     { initiative_enabled: enabled },
+    { auth: true },
+  );
+}
+
+/** The global Proactive Messages config (core `ProactiveConfig`). */
+export interface ProactiveSettings {
+  enabled: boolean;
+  /** Per-bot daily cap for proactive messages (server clamps 1..=50). */
+  daily_cap: number;
+}
+
+function parseProactiveSettings(v: unknown, path: string): ProactiveSettings {
+  if (!isRecord(v) || !isRecord(v.config)) {
+    throw new Error(`malformed response: ${path}`);
+  }
+  return {
+    enabled: v.config.enabled === true,
+    daily_cap:
+      typeof v.config.daily_cap === 'number' && Number.isFinite(v.config.daily_cap)
+        ? v.config.daily_cap
+        : 5,
+  };
+}
+
+/** GET /api/settings/proactive — the global default (default off) + daily cap. */
+export function getProactiveSettings(): Promise<ProactiveSettings> {
+  return getJson('/api/settings/proactive', (v) =>
+    parseProactiveSettings(v, '/settings/proactive'),
+  );
+}
+
+/**
+ * PUT /api/settings/proactive — REPLACES the whole config, so the
+ * caller always sends both fields (the settings body is flat
+ * `{enabled, daily_cap}`; the response nests it under `config`).
+ * The server clamps `daily_cap` to 1..=50.
+ */
+export function setProactiveSettings(
+  enabled: boolean,
+  dailyCap: number,
+): Promise<ProactiveSettings> {
+  return sendJson(
+    'PUT',
+    '/api/settings/proactive',
+    (v) => parseProactiveSettings(v, 'PUT /settings/proactive'),
+    { enabled, daily_cap: dailyCap },
+    { auth: true },
+  );
+}
+
+/**
+ * PUT /api/bots/{id} with ONLY the proactive override — true/false
+ * sets an explicit per-bot choice, null clears back to "follow the
+ * effective default" (Super Agent package, else the global setting).
+ * Same single-field patch mechanism as setBotInitiativeOverride.
+ */
+export function setBotProactiveOverride(
+  botId: string,
+  enabled: boolean | null,
+): Promise<Bot> {
+  return sendJson(
+    'PUT',
+    `/api/bots/${encodeURIComponent(botId)}`,
+    (v) => parseBotBody(v, 'PUT /api/bots/:id (proactive)'),
+    { proactive_enabled: enabled },
     { auth: true },
   );
 }
