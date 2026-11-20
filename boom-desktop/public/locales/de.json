@@ -1830,6 +1830,17 @@
       "overrideNote": "Dieser Bot nutzt eine eigene Einstellung, abweichend vom Standard.",
       "resetDefault": "Standard verwenden"
     },
+    "proactive": {
+      "title": "Proaktive Nachrichten",
+      "note": "Dieser Bot kann Ihnen zuerst in Ihrem direkten Chat schreiben — wenn ein Ziel abgeschlossen ist, ein Lauf auf Sie wartet, eine Routine wiederholt fehlschlägt, ein beobachteter Preis fällt oder er eine Nachricht für Sie hat. Nachrichten sind pro Tag begrenzt, werden während der Ruhezeiten des Bots zurückgehalten und jede wird protokolliert.",
+      "thisBot": "Proaktive Nachrichten für diesen Bot senden",
+      "allBots": "Standard für alle Bots",
+      "overrideNote": "Dieser Bot nutzt eine eigene Einstellung, abweichend vom Standard.",
+      "resetDefault": "Standard verwenden",
+      "dailyCap": "Tageslimit pro Bot",
+      "superNote": "Für diesen Bot aktiv, weil er ein Super Agent ist.",
+      "saveCap": "Speichern"
+    },
     "superAgent": {
       "title": "Super Agent",
       "note": "Super Agent aktiviert das vollständige Autonomie-Paket dieses Bots: Der Goal Runner arbeitet selbstständig an seinen Zielen weiter (innerhalb seiner Tagesbudgets), proaktive Vorschläge sind aktiviert, und der Bot kann Arbeit an die von Ihnen registrierten externen Agents delegieren. Beim Deaktivieren wird das gesamte Paket entfernt.",

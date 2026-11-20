@@ -1830,6 +1830,17 @@
       "overrideNote": "Este bot usa un ajuste propio, distinto del predeterminado.",
       "resetDefault": "Usar predeterminado"
     },
+    "proactive": {
+      "title": "Mensajes proactivos",
+      "note": "Este bot puede escribirte primero en tu chat directo: cuando un objetivo termina, una ejecución te está esperando, una rutina sigue fallando, baja un precio vigilado o tiene una nota que vale la pena enviar. Los mensajes tienen un límite diario, se retienen durante las horas de silencio del bot y todos quedan registrados.",
+      "thisBot": "Enviar mensajes proactivos para este bot",
+      "allBots": "Predeterminado para todos los bots",
+      "overrideNote": "Este bot usa un ajuste propio, distinto del predeterminado.",
+      "resetDefault": "Usar predeterminado",
+      "dailyCap": "Límite diario por bot",
+      "superNote": "Activado para este bot porque es un Super Agent.",
+      "saveCap": "Guardar"
+    },
     "superAgent": {
       "title": "Super Agent",
       "note": "Super Agent activa el paquete completo de autonomía de este bot: el Goal Runner sigue trabajando en sus objetivos por su cuenta (dentro de sus presupuestos diarios), las sugerencias proactivas están activadas y el bot puede delegar trabajo a los agentes externos que hayas registrado. Al desactivarlo se elimina todo el paquete.",

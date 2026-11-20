@@ -1830,6 +1830,17 @@
       "overrideNote": "此 Bot 使用了与默认设置不同的单独设置。",
       "resetDefault": "使用默认设置"
     },
+    "proactive": {
+      "title": "主动消息",
+      "note": "此 Bot 可以在您的直接聊天中先发消息——当目标完成、某次运行正在等您、例程持续失败、关注的价格下降，或它有一条值得发送的备注时。消息有每日上限，在 Bot 的安静时段会被暂缓，并且每条都会被记录。",
+      "thisBot": "为这个 Bot 发送主动消息",
+      "allBots": "所有 Bot 的默认设置",
+      "overrideNote": "此 Bot 使用了与默认设置不同的单独设置。",
+      "resetDefault": "使用默认设置",
+      "dailyCap": "每个 Bot 的每日上限",
+      "superNote": "此 Bot 是 Super Agent，因此已开启。",
+      "saveCap": "保存"
+    },
     "superAgent": {
       "title": "Super Agent",
       "note": "Super Agent 会开启此机器人的完整自主套餐：Goal Runner 会（在其每日预算内）自主持续推进自己的目标，主动建议已开启，并且机器人可以将工作分派给你已注册的外部 agent。关闭后将移除整个套餐。",

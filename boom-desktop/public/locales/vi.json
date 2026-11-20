@@ -1830,6 +1830,17 @@
       "overrideNote": "Bot này đang dùng cài đặt riêng, khác với mặc định.",
       "resetDefault": "Dùng mặc định"
     },
+    "proactive": {
+      "title": "Tin nhắn chủ động",
+      "note": "Bot có thể nhắn cho bạn trước trong cuộc trò chuyện trực tiếp — khi một mục tiêu hoàn thành, một lượt chạy đang chờ bạn, một routine liên tục thất bại, giá đang theo dõi giảm, hoặc bot có ghi chú đáng gửi. Tin nhắn bị giới hạn mỗi ngày, tạm giữ trong giờ yên lặng của bot, và mọi tin đều được ghi sổ.",
+      "thisBot": "Cho bot này gửi tin nhắn chủ động",
+      "allBots": "Mặc định cho mọi bot",
+      "overrideNote": "Bot này đang dùng cài đặt riêng, khác với mặc định.",
+      "resetDefault": "Dùng mặc định",
+      "dailyCap": "Giới hạn mỗi ngày cho mỗi bot",
+      "superNote": "Đang bật cho bot này vì nó là Super Agent.",
+      "saveCap": "Lưu"
+    },
     "superAgent": {
       "title": "Super Agent",
       "note": "Super Agent bật trọn gói tự chủ của bot này: Goal Runner tự tiếp tục làm các mục tiêu của nó (trong ngân sách hằng ngày), gợi ý chủ động được bật, và bot có thể giao việc cho các agent ngoài mà bạn đã đăng ký. Tắt đi sẽ gỡ toàn bộ gói.",

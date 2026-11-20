@@ -1830,6 +1830,17 @@
       "overrideNote": "Ce bot utilise un réglage propre, différent du réglage par défaut.",
       "resetDefault": "Utiliser le défaut"
     },
+    "proactive": {
+      "title": "Messages proactifs",
+      "note": "Ce bot peut vous écrire en premier dans votre discussion directe — quand un objectif se termine, qu'une exécution vous attend, qu'une routine échoue sans cesse, qu'un prix surveillé baisse ou qu'il a une note à vous transmettre. Les messages sont limités par jour, retenus pendant les heures calmes du bot, et chacun est consigné.",
+      "thisBot": "Envoyer des messages proactifs pour ce bot",
+      "allBots": "Par défaut pour tous les bots",
+      "overrideNote": "Ce bot utilise un réglage propre, différent du réglage par défaut.",
+      "resetDefault": "Utiliser le défaut",
+      "dailyCap": "Limite quotidienne par bot",
+      "superNote": "Activé pour ce bot car c'est un Super Agent.",
+      "saveCap": "Enregistrer"
+    },
     "superAgent": {
       "title": "Super Agent",
       "note": "Super Agent active le pack d'autonomie complet de ce bot : le Goal Runner continue de travailler sur ses objectifs de manière autonome (dans la limite de ses budgets quotidiens), les suggestions proactives sont activées, et le bot peut déléguer du travail aux agents externes que vous avez enregistrés. Le désactiver supprime l'ensemble du pack.",
