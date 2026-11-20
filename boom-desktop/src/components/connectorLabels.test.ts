@@ -46,7 +46,7 @@ describe("connectorLabel", () => {
   });
 
   it("every known connector id has a real en label and description (not the raw key)", () => {
-    expect(CONNECTOR_IDS).toHaveLength(18);
+    expect(CONNECTOR_IDS).toHaveLength(19);
     for (const id of CONNECTOR_IDS) {
       const { label, description } = connectorLabel(id, tEn);
       expect(label, id).not.toBe(`connectors.items.${id}.label`);

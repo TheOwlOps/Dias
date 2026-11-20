@@ -825,6 +825,10 @@
         "label": "Google Drive",
         "description": "Rechercher, téléverser et télécharger des fichiers"
       },
+      "gsearchconsole": {
+        "label": "Google Search Console",
+        "description": "Voir les requêtes, les clics et le classement"
+      },
       "github": {
         "label": "GitHub",
         "description": "Voir les dépôts, les tickets et rechercher du code"

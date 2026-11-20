@@ -26,6 +26,7 @@ export const GOOGLE_OAUTH_CONNECTOR_IDS = new Set([
   "gdrive",
   "gcalendar",
   "health",
+  "gsearchconsole",
 ]);
 
 /** True for the six connectors whose connect flow is a dialog form. */

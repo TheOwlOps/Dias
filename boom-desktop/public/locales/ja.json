@@ -825,6 +825,10 @@
         "label": "Google Drive",
         "description": "ファイルの検索、アップロード、ダウンロード"
       },
+      "gsearchconsole": {
+        "label": "Google Search Console",
+        "description": "検索クエリ、クリック数、順位を確認"
+      },
       "github": {
         "label": "GitHub",
         "description": "リポジトリや Issue の表示、コード検索"

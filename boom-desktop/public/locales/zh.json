@@ -825,6 +825,10 @@
         "label": "Google Drive",
         "description": "查找、上传和下载文件"
       },
+      "gsearchconsole": {
+        "label": "Google Search Console",
+        "description": "查看搜索查询、点击量和排名"
+      },
       "github": {
         "label": "GitHub",
         "description": "查看仓库、议题和搜索代码"

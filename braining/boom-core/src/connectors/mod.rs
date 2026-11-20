@@ -45,6 +45,7 @@ pub mod gcalendar;
 pub mod gdrive;
 pub mod github;
 pub mod gmail;
+pub mod gsearchconsole;
 pub mod health;
 pub mod meta_ads;
 pub mod places;
@@ -518,10 +519,10 @@ pub struct ConnectorSummary {
 // Registry
 // ---------------------------------------------------------------------------
 
-/// Canonical connector ids — exactly the 18 modules constructed by
+/// Canonical connector ids — exactly the 19 modules constructed by
 /// [`ConnectorRegistry::new`]. Keep in sync with the `pub mod` list above
 /// and the constructor calls in `new()`.
-pub const ALL_CONNECTOR_IDS: [&str; 18] = [
+pub const ALL_CONNECTOR_IDS: [&str; 19] = [
     "gmail",
     "gcalendar",
     "gdrive",
@@ -533,6 +534,7 @@ pub const ALL_CONNECTOR_IDS: [&str; 18] = [
     "duffel",
     "ticketmaster",
     "health",
+    "gsearchconsole",
     "canva",
     "finances",
     "meta_ads",
@@ -549,7 +551,7 @@ pub struct ConnectorRegistry {
 }
 
 impl ConnectorRegistry {
-    /// Registry with all 18 connectors (each module's `<Id>Connector::new()`).
+    /// Registry with all 19 connectors (each module's `<Id>Connector::new()`).
     pub fn new() -> Self {
         let mut reg = Self::empty();
         reg.register(Box::new(gmail::GmailConnector::new()));
@@ -563,6 +565,7 @@ impl ConnectorRegistry {
         reg.register(Box::new(flights::DuffelConnector::new()));
         reg.register(Box::new(tickets::TicketmasterConnector::new()));
         reg.register(Box::new(health::HealthConnector::new()));
+        reg.register(Box::new(gsearchconsole::GSearchConsoleConnector::new()));
         reg.register(Box::new(canva::CanvaConnector::new()));
         reg.register(Box::new(finances::FinancesConnector::new()));
         reg.register(Box::new(meta_ads::MetaAdsConnector::new()));

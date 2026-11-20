@@ -825,6 +825,10 @@
         "label": "Google Drive",
         "description": "Tìm, tải lên và tải xuống file"
       },
+      "gsearchconsole": {
+        "label": "Google Search Console",
+        "description": "Xem truy vấn tìm kiếm, lượt nhấp và thứ hạng"
+      },
       "github": {
         "label": "GitHub",
         "description": "Xem repo, issue và tìm kiếm code"

@@ -185,7 +185,10 @@ describe("whisper locale guard", () => {
     // label, of-budget suffix, over-turns / over-tokens lines,
     // disabled note, long-run today line and long-run note).
     // Count re-anchored by measurement at 1976.
-    expect(sets[0].length).toBe(1976);
+    // +2 in the Google Search Console connector wave
+    // (connectors.items.gsearchconsole.label / description).
+    // Count re-anchored by measurement at 1978.
+    expect(sets[0].length).toBe(1978);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }
