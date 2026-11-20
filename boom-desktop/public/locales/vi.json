@@ -833,6 +833,10 @@
         "label": "Google Analytics",
         "description": "Xem phiên, người dùng và sự kiện chính"
       },
+      "gads": {
+        "label": "Google Ads",
+        "description": "Xem chiến dịch, chi tiêu và chuyển đổi"
+      },
       "github": {
         "label": "GitHub",
         "description": "Xem repo, issue và tìm kiếm code"

@@ -52,11 +52,11 @@ How a server flows through Boom:
 
 Connectors are first-party integrations compiled into the core. Each lives in `braining/boom-core/src/connectors/<id>.rs` and implements the shared connector trait in `braining/boom-core/src/connectors/mod.rs`: a stable `id()`, a display name, and an OAuth or token connect flow. Tokens are stored one JSON file per connector at `$BOOM_HOME/connectors/<id>.json`, written atomically with mode `0600`.
 
-The 20 connector ids in `ALL_CONNECTOR_IDS`:
+The 21 connector ids in `ALL_CONNECTOR_IDS`:
 
 | Group | Connector ids |
 |---|---|
-| Google | `gmail`, `gcalendar`, `gdrive`, `health`, `gsearchconsole`, `ganalytics` |
+| Google | `gmail`, `gcalendar`, `gdrive`, `health`, `gsearchconsole`, `ganalytics`, `gads` |
 | Work | `github`, `shopify`, `stripe`, `canva`, `meta_ads` |
 | Media and social | `spotify`, `social` |
 | Travel and local | `flightaware`, `duffel`, `ticketmaster`, `places` |

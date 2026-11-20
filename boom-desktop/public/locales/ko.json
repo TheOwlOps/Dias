@@ -833,6 +833,10 @@
         "label": "Google Analytics",
         "description": "세션, 사용자, 주요 이벤트 확인"
       },
+      "gads": {
+        "label": "Google Ads",
+        "description": "캠페인, 지출, 전환 확인"
+      },
       "github": {
         "label": "GitHub",
         "description": "레포·이슈 보기 및 코드 검색"

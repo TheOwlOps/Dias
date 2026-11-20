@@ -129,7 +129,7 @@ describe("ChannelLogo (via BrandLogo)", () => {
 
 describe("ConnectorLogo (via BrandLogo)", () => {
   it("every catalog connector id resolves to a real mark or a declared generic icon", () => {
-    expect(CONNECTOR_IDS).toHaveLength(20);
+    expect(CONNECTOR_IDS).toHaveLength(21);
     for (const id of CONNECTOR_IDS) {
       const branded = hasConnectorLogo(id);
       const generic = id in GENERIC_CONNECTOR_ICONS;

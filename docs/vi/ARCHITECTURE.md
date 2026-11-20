@@ -69,7 +69,7 @@ flowchart TB
     end
     subgraph L4["TẦNG 4 — TOOLS & CONNECTOR"]
         T[154 tool<br/>shell · web · file · git…]
-        C[20 connector<br/>Gmail · GitHub · Stripe…]
+        C[21 connector<br/>Gmail · GitHub · Stripe…]
     end
     L1 --> L2 --> L3 --> L4
     L4 --> LLM[LLM Provider<br/>OpenAI · Anthropic · Gemini · xAI · DeepSeek · Ollama]
@@ -112,7 +112,7 @@ Vòng lặp agent là đường chạy chính của mọi lượt chat: mô hìn
 ### Tầng 4 — Tool & Connector
 
 - **154 tool** (`tools/`, registry tại `tools/mod.rs`): shell, file, tìm kiếm/cào/crawl web, git, sửa code, HTTP (có chặn SSRF), routine, giọng nói…
-- **20 connector** (`connectors/`): mỗi cái mở thêm tool (ví dụ `gmail_send`, `github_create_issue`) sau khi đăng nhập. Token mã hóa: ưu tiên OS keychain, dự phòng file AES-256-GCM.
+- **21 connector** (`connectors/`): mỗi cái mở thêm tool (ví dụ `gmail_send`, `github_create_issue`) sau khi đăng nhập. Token mã hóa: ưu tiên OS keychain, dự phòng file AES-256-GCM.
 
 ---
 

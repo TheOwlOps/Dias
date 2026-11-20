@@ -45,7 +45,7 @@ function toolToConnectorId(toolName: string): string | null {
   // Default: <connectorId>_rest — check against known connector ids.
   const KNOWN_IDS = [
     "gmail", "gcalendar", "gdrive", "github", "spotify", "social",
-    "places", "health", "gsearchconsole", "ganalytics", "canva", "meta_ads", "shopify", "stripe", "tailscale",
+    "places", "health", "gsearchconsole", "ganalytics", "gads", "canva", "meta_ads", "shopify", "stripe", "tailscale",
   ];
   for (const id of KNOWN_IDS) {
     if (n === id || n.startsWith(id + "_")) return id;

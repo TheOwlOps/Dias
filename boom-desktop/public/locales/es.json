@@ -833,6 +833,10 @@
         "label": "Google Analytics",
         "description": "Ver sesiones, usuarios y eventos clave"
       },
+      "gads": {
+        "label": "Google Ads",
+        "description": "Ver campañas, gasto y conversiones"
+      },
       "github": {
         "label": "GitHub",
         "description": "Ver repositorios, incidencias y buscar código"

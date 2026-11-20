@@ -833,6 +833,10 @@
         "label": "Google Analytics",
         "description": "See sessions, users and key events"
       },
+      "gads": {
+        "label": "Google Ads",
+        "description": "See campaigns, spend and conversions"
+      },
       "github": {
         "label": "GitHub",
         "description": "View repos, issues and search code"

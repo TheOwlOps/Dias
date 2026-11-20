@@ -833,6 +833,10 @@
         "label": "Google Analytics",
         "description": "查看会话、用户和关键事件"
       },
+      "gads": {
+        "label": "Google Ads",
+        "description": "查看广告系列、支出和转化"
+      },
       "github": {
         "label": "GitHub",
         "description": "查看仓库、议题和搜索代码"
