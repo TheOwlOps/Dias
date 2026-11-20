@@ -564,7 +564,7 @@ fn server_registry_lists_real_tools_with_groups() {
     let reg = Arc::new(tools::ToolRegistry::with_builtins());
     let srv = ServerToolRegistry::new(reg);
     let infos = srv.list_tools();
-    assert_eq!(infos.len(), 155); // +2 learning-loop tools, +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18), +1 work_submit (work contracts, 2026-11-18)
+    assert_eq!(infos.len(), 156); // +2 learning-loop tools, +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18), +1 work_submit (work contracts, 2026-11-18), +1 notify_owner (Proactive Messages, 2026-11-20)
     let by_name: std::collections::HashMap<_, _> =
         infos.iter().map(|i| (i.name.as_str(), i)).collect();
     // Every tool registered via with_builtins() must resolve to its
@@ -696,7 +696,7 @@ async fn wired_harness_honors_bot_tool_filter() {
         &tools::ToolRegistry::with_builtins(),
         &req.tools,
     );
-    assert_eq!(schemas.len(), 154); // 155 builtins - date_now (+2 learning-loop tools, +1 my_usage, +6 data/archive/download tools 2026-11-15, +1 primary_note 2026-11-16, +1 price_watch 2026-11-18, +1 agent_run (external agent orchestration), +1 link_inspect 2026-11-18, +1 browser_scroll 2026-11-18, +1 work_submit 2026-11-18)
+    assert_eq!(schemas.len(), 155); // 156 builtins - date_now (+2 learning-loop tools, +1 my_usage, +6 data/archive/download tools 2026-11-15, +1 primary_note 2026-11-16, +1 price_watch 2026-11-18, +1 agent_run (external agent orchestration), +1 link_inspect 2026-11-18, +1 browser_scroll 2026-11-18, +1 work_submit 2026-11-18, +1 notify_owner (Proactive Messages, 2026-11-20))
     assert!(!schemas.iter().any(|s| s.name == "date_now"));
 }
 
