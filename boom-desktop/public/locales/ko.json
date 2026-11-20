@@ -700,6 +700,11 @@
   "setup": {
     "title": "Boom에 오신 것을 환영합니다",
     "welcomeDesc": "모든 채널에서 일할 준비가 된 AI 봇들입니다. AI를 연결해 생명을 불어넣거나, 먼저 둘러보셔도 됩니다.",
+    "highlights": {
+      "bots": "각자 전용 컴퓨터를 가진 나만의 봇들",
+      "groups": "그룹에서 협업하고 서로 메시지를 주고받습니다",
+      "routines": "자리를 비워도 루틴이 일정대로 실행됩니다"
+    },
     "connectAi": "AI 연결하기",
     "otherWays": "다른 연결 방법",
     "otherWaysDesc": "구독으로 로그인(Google, ChatGPT 또는 Claude), API 키 붙여넣기, 또는 로컬 모델 실행 — 모든 방법은 설정 → 제공업체에 있으며 언제든 바꿀 수 있습니다.",

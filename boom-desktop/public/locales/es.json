@@ -700,6 +700,11 @@
   "setup": {
     "title": "Bienvenido a Boom",
     "welcomeDesc": "Tus bots de IA, listos para trabajar en todos los canales. Conecta una IA para darles vida, o echa un vistazo primero.",
+    "highlights": {
+      "bots": "Tus propios bots, cada uno con su ordenador",
+      "groups": "Los bots colaboran en grupo y se escriben entre sí",
+      "routines": "Las rutinas se ejecutan aunque no estés"
+    },
     "connectAi": "Conectar una IA",
     "otherWays": "Otras formas de conectar",
     "otherWaysDesc": "Inicia sesión con una suscripción (Google, ChatGPT o Claude), pega una clave API o ejecuta un modelo local: todas las vías están en Ajustes → Proveedores, y puedes cambiar cuando quieras.",

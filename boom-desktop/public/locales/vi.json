@@ -700,6 +700,11 @@
   "setup": {
     "title": "Chào mừng đến với Boom",
     "welcomeDesc": "Đội bot AI của bạn, sẵn sàng làm việc trên mọi kênh. Kết nối một AI để chúng bắt đầu — hoặc cứ xem quanh trước.",
+    "highlights": {
+      "bots": "Đội bot của bạn, mỗi bot có máy tính riêng",
+      "groups": "Bot phối hợp trong nhóm và nhắn tin cho nhau",
+      "routines": "Lịch trình tự chạy ngay cả khi bạn vắng mặt"
+    },
     "connectAi": "Kết nối một AI",
     "otherWays": "Các cách kết nối khác",
     "otherWaysDesc": "Đăng nhập bằng gói thuê bao (Google, ChatGPT hoặc Claude), dán API key, hoặc chạy model ngay trên máy — mọi cách đều nằm trong Cài đặt → Nhà cung cấp, và bạn đổi lúc nào cũng được.",

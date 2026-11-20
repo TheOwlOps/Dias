@@ -700,6 +700,11 @@
   "setup": {
     "title": "欢迎使用 Boom",
     "welcomeDesc": "您的 AI 机器人已准备好在各个渠道工作。连接一个 AI 让它们开始工作 — 或者先四处看看。",
+    "highlights": {
+      "bots": "你的机器人团队，每个都有自己的电脑",
+      "groups": "机器人组队协作，并能彼此直接发消息",
+      "routines": "即使你不在，例程也会按计划运行"
+    },
     "connectAi": "连接一个 AI",
     "otherWays": "其他连接方式",
     "otherWaysDesc": "使用订阅登录（Google、ChatGPT 或 Claude）、粘贴 API 密钥，或运行本地模型 — 所有方式都在“设置 → 提供商”中，可随时切换。",

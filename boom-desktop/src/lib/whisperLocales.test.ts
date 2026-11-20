@@ -168,7 +168,10 @@ describe("whisper locale guard", () => {
     // Goal panel's per-shift report section: title, empty state,
     // summary parts, detail headings).
     // Count re-anchored by measurement at 1941.
-    expect(sets[0].length).toBe(1941);
+    // +3 in the first-run intro wave (setup.highlights.bots /
+    // groups / routines — the welcome screen's three proof points).
+    // Count re-anchored by measurement at 1944.
+    expect(sets[0].length).toBe(1944);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

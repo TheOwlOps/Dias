@@ -700,6 +700,11 @@
   "setup": {
     "title": "Welcome to Boom",
     "welcomeDesc": "Your AI bots, ready to work across every channel. Connect an AI to bring them to life — or take a look around first.",
+    "highlights": {
+      "bots": "A roster of bots, each with its own computer",
+      "groups": "Bots team up in groups and message each other",
+      "routines": "Routines run on schedule while you're away"
+    },
     "connectAi": "Connect an AI",
     "otherWays": "Other ways to connect",
     "otherWaysDesc": "Sign in with a subscription (Google, ChatGPT or Claude), paste an API key, or run a local model — every path lives in Settings → Providers, and you can switch any time.",

@@ -700,6 +700,11 @@
   "setup": {
     "title": "Willkommen bei Boom",
     "welcomeDesc": "Ihre KI-Bots, bereit für jeden Kanal. Verbinden Sie eine KI, um sie zum Leben zu erwecken — oder sehen Sie sich erst einmal um.",
+    "highlights": {
+      "bots": "Ihre eigenen Bots, jeder mit eigenem Computer",
+      "groups": "Bots arbeiten im Team und schreiben sich direkt",
+      "routines": "Routinen laufen planmäßig, auch wenn Sie weg sind"
+    },
     "connectAi": "Eine KI verbinden",
     "otherWays": "Andere Verbindungsmöglichkeiten",
     "otherWaysDesc": "Melden Sie sich mit einem Abo an (Google, ChatGPT oder Claude), fügen Sie einen API-Schlüssel ein oder lassen Sie ein lokales Modell laufen — jeder Weg liegt in Einstellungen → Anbieter, und Sie können jederzeit wechseln.",
