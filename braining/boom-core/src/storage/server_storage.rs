@@ -99,6 +99,11 @@ struct BotMeta {
     /// as `None` = legacy bot, upgraded by the boot migration.
     #[serde(default)]
     super_agent: Option<bool>,
+    /// Proactive Messages per-bot override (see
+    /// `server::proactive`). Additive exactly like
+    /// `initiative_enabled`: old blobs load as `None`.
+    #[serde(default)]
+    proactive_enabled: Option<bool>,
     #[serde(default)]
     created_at: String,
     #[serde(default)]
@@ -207,6 +212,7 @@ impl SqliteStorage {
             template_key: meta.template_key,
             initiative_enabled: meta.initiative_enabled,
             super_agent: meta.super_agent,
+            proactive_enabled: meta.proactive_enabled,
             created_at: meta.created_at,
             updated_at: meta.updated_at,
             is_active: row.active,
@@ -477,6 +483,7 @@ impl ApiStorage for SqliteStorage {
             // the package (Goal Runner + agent dispatch grants).
             initiative_enabled: Some(true),
             super_agent: Some(true),
+            proactive_enabled: Some(true),
             created_at: now.clone(),
             updated_at: now,
         };
@@ -649,6 +656,23 @@ impl ApiStorage for SqliteStorage {
                                 Some(value.as_bool().ok_or_else(|| {
                                     ApiError::Invalid(
                                         "super_agent must be a boolean".to_string(),
+                                    )
+                                })?);
+                        }
+                        touched = true;
+                    }
+                    "proactive_enabled" => {
+                        // Proactive Messages per-bot override: JSON
+                        // null clears back to "follow the Super
+                        // fallback / global default"; same rule as
+                        // MemoryStorage.
+                        if value.is_null() {
+                            meta.proactive_enabled = None;
+                        } else {
+                            meta.proactive_enabled =
+                                Some(value.as_bool().ok_or_else(|| {
+                                    ApiError::Invalid(
+                                        "proactive_enabled must be a boolean".to_string(),
                                     )
                                 })?);
                         }
@@ -1315,6 +1339,33 @@ impl ApiStorage for SqliteStorage {
                 .db
                 .kv()
                 .delete(crate::storage::INITIATIVE_KEY)
+                .map(|_| ())
+                .map_err(api_error),
+        }
+    }
+
+    fn proactive_config_raw(&self) -> Option<String> {
+        // kv key `settings.proactive`: JSON ProactiveConfig, kept
+        // raw here — `server::proactive` owns parsing.
+        self.db
+            .kv()
+            .get(crate::storage::PROACTIVE_KEY)
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty())
+    }
+
+    fn set_proactive_config_raw(&self, raw: Option<&str>) -> Result<(), ApiError> {
+        match raw.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(value) => self
+                .db
+                .kv()
+                .set(crate::storage::PROACTIVE_KEY, value)
+                .map_err(api_error),
+            None => self
+                .db
+                .kv()
+                .delete(crate::storage::PROACTIVE_KEY)
                 .map(|_| ())
                 .map_err(api_error),
         }

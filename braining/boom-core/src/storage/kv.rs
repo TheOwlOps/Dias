@@ -38,6 +38,9 @@ pub const ATTENTION_ECONOMY_KEY: &str = "settings.attention_economy";
 /// kv key of the Initiative-lite global default (JSON
 /// `server::initiative::InitiativeConfig`).
 pub const INITIATIVE_KEY: &str = "settings.initiative";
+/// kv key of the Proactive Messages global config (JSON
+/// `server::proactive::ProactiveConfig`).
+pub const PROACTIVE_KEY: &str = "settings.proactive";
 
 /// kv key holding the roster's Primary Bot designation: the bot id
 /// of the one bot the owner picked as the team's main point of

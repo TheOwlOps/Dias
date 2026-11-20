@@ -404,6 +404,16 @@ pub struct Bot {
     /// unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub super_agent: Option<bool>,
+    /// Proactive Messages per-bot override (see
+    /// `server::proactive`): `Some(true/false)` = this bot
+    /// explicitly opted in/out; `None` = follow the Super Agent
+    /// fallback (Super bots default ON) and then the global
+    /// default (kv `settings.proactive`, itself default OFF).
+    /// Owner-set via the desktop API only. Omitted from the
+    /// serialized form when unset, like `initiative_enabled`, so
+    /// legacy bots load and re-serialize unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proactive_enabled: Option<bool>,
     pub created_at: String,
     pub updated_at: String,
     pub is_active: bool,
@@ -1113,6 +1123,21 @@ pub trait Storage: Send + Sync {
     /// config. Default no-op for backends that don't persist
     /// settings.
     fn set_initiative_config_raw(&self, _raw: Option<&str>) -> Result<(), StorageError> {
+        Ok(())
+    }
+    /// The raw stored Proactive Messages config (kv key
+    /// `settings.proactive`, JSON — see `server::proactive`), or
+    /// `None` when the owner has never set one. Raw string, parsed
+    /// by the proactive module, mirroring `initiative_config_raw`.
+    /// Default `None` (backends that don't persist settings serve
+    /// the defaults).
+    fn proactive_config_raw(&self) -> Option<String> {
+        None
+    }
+    /// Persist (or, with `None`, clear) the raw Proactive Messages
+    /// config. Default no-op for backends that don't persist
+    /// settings.
+    fn set_proactive_config_raw(&self, _raw: Option<&str>) -> Result<(), StorageError> {
         Ok(())
     }
 

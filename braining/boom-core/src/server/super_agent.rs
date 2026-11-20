@@ -11,6 +11,10 @@
 //! touched again, so an owner's `Some(false)` survives every boot.
 //!
 //! Applying Super ON sets, as one package:
+//! - the bot record's `proactive_enabled` override to `true`
+//!   (Proactive Messages ride the profile; the owner's per-bot
+//!   override still wins afterwards — see
+//!   `server::proactive::effective_enabled`);
 //! - the bot record's `initiative_enabled` override to `true`
 //!   (Initiative-lite stays suggestion-only — the override only
 //!   lets its cards surface for this bot);
@@ -23,7 +27,8 @@
 //!
 //! Applying Super OFF removes the same package consistently: Goal
 //! Runner `enabled = false` (budgets and quiet hours kept),
-//! `initiative_enabled = Some(false)`, `external_agent_ids = []`.
+//! `initiative_enabled = Some(false)`,
+//! `proactive_enabled = Some(false)`, `external_agent_ids = []`.
 //!
 //! The bot record is the profile's source of truth: the bot patch
 //! lands first, the Goal Runner config second.
@@ -42,6 +47,9 @@ use super::state::{boom_home_dir, AppState, Bot, Storage, StorageError};
 pub struct SuperAgentView {
     /// The profile flag itself (`Bot::super_agent`).
     pub enabled: bool,
+    /// The bot's Proactive Messages override after the package
+    /// landed (`Bot::proactive_enabled`).
+    pub proactive_enabled: bool,
     /// The Goal Runner's live `enabled` for this bot.
     pub goal_runner_enabled: bool,
     /// The bot's effective Initiative override (`false` when unset).
@@ -96,6 +104,7 @@ pub fn apply_super_agent_at(
     let patch_value = json!({
         "super_agent": enabled,
         "initiative_enabled": enabled,
+        "proactive_enabled": enabled,
         "external_agent_ids": granted,
     });
     let Value::Object(patch) = patch_value else {
@@ -114,6 +123,7 @@ pub fn apply_super_agent_at(
     );
     let view = SuperAgentView {
         enabled: bot.super_agent.unwrap_or(enabled),
+        proactive_enabled: bot.proactive_enabled.unwrap_or(enabled),
         goal_runner_enabled: goal_runner::load_store_at(home)
             .config_for(bot_id)
             .enabled,

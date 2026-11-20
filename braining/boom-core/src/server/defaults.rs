@@ -221,6 +221,8 @@ struct MemoryInner {
     attention_config_raw: Option<String>,
     /// Raw Initiative-lite config JSON (see `Storage::initiative_config_raw`).
     initiative_config_raw: Option<String>,
+    /// Raw Proactive Messages config JSON (see `Storage::proactive_config_raw`).
+    proactive_config_raw: Option<String>,
     /// Per-session auto-compact watermarks (newest message id covered
     /// by the last compaction attempt).
     compact_watermarks: HashMap<String, i64>,
@@ -342,6 +344,7 @@ impl Storage for MemoryStorage {
             // same rule as SqliteStorage.
             initiative_enabled: Some(true),
             super_agent: Some(true),
+            proactive_enabled: Some(true),
             created_at: now.clone(),
             updated_at: now,
             is_active: true,
@@ -471,6 +474,21 @@ impl Storage for MemoryStorage {
                         bot.super_agent = Some(value.as_bool().ok_or_else(|| {
                             StorageError::Invalid(
                                 "super_agent must be a boolean".to_string(),
+                            )
+                        })?);
+                    }
+                    touched = true;
+                }
+                "proactive_enabled" => {
+                    // Proactive Messages per-bot override: JSON
+                    // null clears back to "follow the Super
+                    // fallback / global default".
+                    if value.is_null() {
+                        bot.proactive_enabled = None;
+                    } else {
+                        bot.proactive_enabled = Some(value.as_bool().ok_or_else(|| {
+                            StorageError::Invalid(
+                                "proactive_enabled must be a boolean".to_string(),
                             )
                         })?);
                     }
@@ -1222,6 +1240,22 @@ impl Storage for MemoryStorage {
             .lock()
             .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
         inner.initiative_config_raw = raw.map(str::to_string);
+        Ok(())
+    }
+
+    fn proactive_config_raw(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .map(|inner| inner.proactive_config_raw.clone())
+            .unwrap_or_default()
+    }
+
+    fn set_proactive_config_raw(&self, raw: Option<&str>) -> Result<(), StorageError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
+        inner.proactive_config_raw = raw.map(str::to_string);
         Ok(())
     }
 
@@ -2104,7 +2138,7 @@ mod tests {
         let by_name: HashMap<_, _> = tools.iter().map(|t| (t.name.as_str(), t)).collect();
         // with_defaults attaches an MCP manager, so the dynamic
         // introspection tool must be listed (it is not a builtin —
-        // the registry census stays at 155 without a manager).
+        // the registry census stays at 156 without a manager).
         assert!(
             by_name.contains_key("list_mcp_servers"),
             "list_mcp_servers must be served under with_defaults"

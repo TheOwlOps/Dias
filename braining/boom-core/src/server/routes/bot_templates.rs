@@ -1701,6 +1701,7 @@ mod publish_use_tests {
             template_key: None,
             initiative_enabled: None,
             super_agent: None,
+            proactive_enabled: None,
             created_at: "t".to_string(),
             updated_at: "t".to_string(),
             is_active: true,

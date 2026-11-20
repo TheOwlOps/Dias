@@ -27,6 +27,7 @@ pub use bot_memories::{BotMemory, BotMemoryStore};
 pub use bots::{Bot, BotPatch, BotStore, NewBot};
 pub use kv::{
     KvStore, UserLocationAuto, ATTENTION_ECONOMY_KEY, INITIATIVE_KEY, PRIMARY_BOT_ID_KEY,
+    PROACTIVE_KEY,
     USER_LOCATION_AUTO_ENABLED_KEY, USER_LOCATION_AUTO_KEY, USER_LOCATION_AUTO_SOURCES,
     USER_LOCATION_KEY,
 };

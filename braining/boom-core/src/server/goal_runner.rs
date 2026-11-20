@@ -282,6 +282,13 @@ pub fn load_store() -> GoalRunnerStore {
     load_store_at(&boom_home_dir())
 }
 
+/// One bot's config at `home` (defaults when unset) — the thin
+/// getter other modules (Proactive Messages' quiet hours) use
+/// instead of loading the whole store themselves.
+pub fn config_for_at(home: &Path, bot_id: &str) -> RunnerConfig {
+    load_store_at(home).config_for(bot_id)
+}
+
 /// Serializes every load→mutate→save cycle on the goal-runner
 /// store (store-race audit V6). `goal_runner.json` has three
 /// concurrent writers — the cron tick's run-start records,
