@@ -180,7 +180,12 @@ describe("whisper locale guard", () => {
     // the geofence routine trigger editor).
     // Count re-anchored by measurement at 1968 on the merged tree
     // (1953 + the location wave's 15, rebased over Proactive).
-    expect(sets[0].length).toBe(1968);
+    // +8 in the credits-left wave (botPanel.usage.budget* — the
+    // usage section's remaining-today budget block: title, tokens
+    // label, of-budget suffix, over-turns / over-tokens lines,
+    // disabled note, long-run today line and long-run note).
+    // Count re-anchored by measurement at 1976.
+    expect(sets[0].length).toBe(1976);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }
