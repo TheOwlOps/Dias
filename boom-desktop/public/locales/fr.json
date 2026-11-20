@@ -2205,7 +2205,15 @@
       "priceUnknown": "prix inconnu",
       "empty": "Aucun usage enregistré pour ce bot sur cette période.",
       "perModel": "Par modèle",
-      "live": "En cours de travail"
+      "live": "En cours de travail",
+      "budgetTitle": "Restant aujourd'hui",
+      "budgetTokens": "Tokens",
+      "budgetOf": "/ {budget}",
+      "budgetOverTurns": "{n} tours au-delà de la limite",
+      "budgetOverTokens": "{n} tokens au-delà de la limite",
+      "budgetDisabled": "L'exécution automatique est désactivée — aucun plafond quotidien n'est défini",
+      "budgetLongRunToday": "Exécution longue aujourd'hui : {n} tokens",
+      "budgetLongRunNote": "Les exécutions longues ont leur propre budget en minutes et en étapes ; le plafond quotidien de tokens ne les arrête donc pas."
     }
   },
   "onboarding": {

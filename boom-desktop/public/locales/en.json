@@ -2205,7 +2205,15 @@
       "priceUnknown": "no price",
       "empty": "No usage recorded for this bot in this window yet.",
       "perModel": "By model",
-      "live": "Working now"
+      "live": "Working now",
+      "budgetTitle": "Left today",
+      "budgetTokens": "Tokens",
+      "budgetOf": "/ {budget}",
+      "budgetOverTurns": "Over the cap by {n} turns",
+      "budgetOverTokens": "Over the cap by {n} tokens",
+      "budgetDisabled": "Auto-run is off — no daily cap is set",
+      "budgetLongRunToday": "Long-run today: {n} tokens",
+      "budgetLongRunNote": "Long-runs budget separately by minutes and steps, so the daily token cap does not stop them."
     }
   },
   "onboarding": {

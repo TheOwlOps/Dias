@@ -27,6 +27,7 @@ import {
   getSessionMessages,
   getTurnStatus,
   parseBotShiftReports,
+  parseGoalRunnerView,
   parseShiftReport,
   isAgentBusyError,
   isApiHttpError,
@@ -559,5 +560,65 @@ describe("parseUserLocationAuto — location_watch_active", () => {
       parseUserLocationAuto({ enabled: true, auto: null, location_watch_active: 1 })
         .location_watch_active,
     ).toBe(false);
+  });
+});
+
+describe("goal-runner budget", () => {
+  const budget = {
+    enabled: true,
+    day_start: 1795104000,
+    turn_budget: 24,
+    token_budget: 500000,
+    turns_used: 3,
+    tokens_used: 123456,
+    turns_remaining: 21,
+    tokens_remaining: 376544,
+    turns_over: 0,
+    tokens_over: 0,
+    long_run_tokens_today: 0,
+  };
+  const view = {
+    config: {
+      enabled: true,
+      daily_turn_budget: 24,
+      daily_token_budget: 500000,
+      quiet_start: null,
+      quiet_end: null,
+    },
+    turns_today: 3,
+    tokens_today: 123456,
+    pause: null,
+    last_run: null,
+    budget,
+  };
+
+  it("parses the budget block verbatim, including an over-cap excess", () => {
+    expect(parseGoalRunnerView(view).budget).toEqual(budget);
+    const over = {
+      ...view,
+      budget: { ...budget, tokens_remaining: 0, tokens_over: 42000 },
+    };
+    expect(parseGoalRunnerView(over).budget.tokens_over).toBe(42000);
+  });
+
+  it("rejects a missing or malformed budget block instead of defaulting it", () => {
+    const { budget: _dropped, ...noBudget } = view;
+    expect(() => parseGoalRunnerView(noBudget)).toThrow(/malformed/);
+    expect(() => parseGoalRunnerView({ ...view, budget: null })).toThrow(
+      /malformed/,
+    );
+    expect(() =>
+      parseGoalRunnerView({
+        ...view,
+        budget: { ...budget, tokens_remaining: "376544" },
+      }),
+    ).toThrow(/malformed/);
+    expect(() =>
+      parseGoalRunnerView({ ...view, budget: { ...budget, enabled: "yes" } }),
+    ).toThrow(/malformed/);
+    const { long_run_tokens_today: _omit, ...budgetMissingField } = budget;
+    expect(() =>
+      parseGoalRunnerView({ ...view, budget: budgetMissingField }),
+    ).toThrow(/malformed/);
   });
 });

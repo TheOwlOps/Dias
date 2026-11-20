@@ -2205,7 +2205,15 @@
       "priceUnknown": "无价格",
       "empty": "该时段内尚无此机器人的用量记录。",
       "perModel": "按模型",
-      "live": "正在工作"
+      "live": "正在工作",
+      "budgetTitle": "今日剩余",
+      "budgetTokens": "Token",
+      "budgetOf": "/ {budget}",
+      "budgetOverTurns": "已超出 {n} 轮",
+      "budgetOverTokens": "已超出 {n} Token",
+      "budgetDisabled": "尚未开启自动运行 — 未设置每日上限",
+      "budgetLongRunToday": "今日长时运行：{n} Token",
+      "budgetLongRunNote": "长时运行按分钟和步数单独计算预算，不受每日 Token 上限限制。"
     }
   },
   "onboarding": {

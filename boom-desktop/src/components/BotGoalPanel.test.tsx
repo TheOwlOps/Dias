@@ -109,6 +109,19 @@ function runnerJson() {
     tokens_today: 12000,
     pause: null,
     last_run: null,
+    budget: {
+      enabled: runnerEnabled,
+      day_start: 1795104000,
+      turn_budget: 24,
+      token_budget: 500000,
+      turns_used: 3,
+      tokens_used: 12000,
+      turns_remaining: 21,
+      tokens_remaining: 488000,
+      turns_over: 0,
+      tokens_over: 0,
+      long_run_tokens_today: 0,
+    },
   };
 }
 

@@ -3950,6 +3950,35 @@ export interface GoalRunnerPause {
   goal_title: string;
 }
 
+/**
+ * Today's remaining-budget accounting for one bot, as served in the
+ * `budget` block of GET /api/bots/{id}/goal-runner.
+ *
+ * Honest semantics the UI must keep: the daily budgets gate Goal
+ * Runner self-runs only. `tokens_used` is the bot's whole token
+ * total for today from the usage ledger, and work-until-done long
+ * runs budget separately (minutes/steps) — the daily token budget
+ * does NOT stop them, so a long run can push today's tokens past
+ * the cap; then `tokens_remaining` is 0 and `tokens_over` carries
+ * the excess. `enabled: false` means the bot has no self-running,
+ * so no daily cap is in force at all.
+ */
+export interface GoalRunnerBudget {
+  enabled: boolean;
+  /** Epoch seconds of the start of the accounting day. */
+  day_start: number;
+  turn_budget: number;
+  token_budget: number;
+  turns_used: number;
+  tokens_used: number;
+  turns_remaining: number;
+  tokens_remaining: number;
+  turns_over: number;
+  tokens_over: number;
+  /** Tokens spent today by long runs, which the daily cap never gates. */
+  long_run_tokens_today: number;
+}
+
 /** GET /api/bots/{id}/goal-runner — config + today's accounting + last run. */
 export interface GoalRunnerView {
   config: GoalRunnerConfig;
@@ -3957,6 +3986,33 @@ export interface GoalRunnerView {
   tokens_today: number;
   pause: GoalRunnerPause | null;
   last_run: GoalRunnerRun | null;
+  budget: GoalRunnerBudget;
+}
+
+function parseGoalRunnerBudget(v: unknown): GoalRunnerBudget {
+  // Strict like the shift-report parsers: the budget block is new
+  // and the server always sends all of it, so a missing or mistyped
+  // field is a malformed response — never a silent default, which
+  // would render invented "remaining" figures.
+  if (!isRecord(v)) {
+    throw new Error("malformed response: goalRunner.budget must be an object");
+  }
+  return {
+    enabled: reqBoolean(v.enabled, "goalRunner.budget.enabled"),
+    day_start: reqNumber(v.day_start, "goalRunner.budget.day_start"),
+    turn_budget: reqNumber(v.turn_budget, "goalRunner.budget.turn_budget"),
+    token_budget: reqNumber(v.token_budget, "goalRunner.budget.token_budget"),
+    turns_used: reqNumber(v.turns_used, "goalRunner.budget.turns_used"),
+    tokens_used: reqNumber(v.tokens_used, "goalRunner.budget.tokens_used"),
+    turns_remaining: reqNumber(v.turns_remaining, "goalRunner.budget.turns_remaining"),
+    tokens_remaining: reqNumber(v.tokens_remaining, "goalRunner.budget.tokens_remaining"),
+    turns_over: reqNumber(v.turns_over, "goalRunner.budget.turns_over"),
+    tokens_over: reqNumber(v.tokens_over, "goalRunner.budget.tokens_over"),
+    long_run_tokens_today: reqNumber(
+      v.long_run_tokens_today,
+      "goalRunner.budget.long_run_tokens_today",
+    ),
+  };
 }
 
 export function parseGoalRunnerView(v: unknown): GoalRunnerView {
@@ -3976,6 +4032,7 @@ export function parseGoalRunnerView(v: unknown): GoalRunnerView {
     },
     turns_today: typeof v.turns_today === "number" ? v.turns_today : 0,
     tokens_today: typeof v.tokens_today === "number" ? v.tokens_today : 0,
+    budget: parseGoalRunnerBudget(v.budget),
     pause: pause
       ? {
           reason: typeof pause.reason === "string" ? pause.reason : "",

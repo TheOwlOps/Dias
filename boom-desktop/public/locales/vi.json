@@ -2205,7 +2205,15 @@
       "priceUnknown": "chưa có giá",
       "empty": "Bot này chưa có lượt dùng nào được ghi trong khoảng này.",
       "perModel": "Theo model",
-      "live": "Đang làm việc"
+      "live": "Đang làm việc",
+      "budgetTitle": "Còn lại hôm nay",
+      "budgetTokens": "Token",
+      "budgetOf": "/ {budget}",
+      "budgetOverTurns": "Đã vượt {n} lượt",
+      "budgetOverTokens": "Đã vượt {n} token",
+      "budgetDisabled": "Chưa bật tự chạy — không đặt trần ngày",
+      "budgetLongRunToday": "Long-run hôm nay: {n} token",
+      "budgetLongRunNote": "Long-run tính ngân sách riêng theo phút và số bước nên không bị trần token ngày chặn."
     }
   },
   "onboarding": {

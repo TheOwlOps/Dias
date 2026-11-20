@@ -2205,7 +2205,15 @@
       "priceUnknown": "価格不明",
       "empty": "この期間にこのボットの使用記録はまだありません。",
       "perModel": "モデル別",
-      "live": "作業中"
+      "live": "作業中",
+      "budgetTitle": "今日の残り",
+      "budgetTokens": "トークン",
+      "budgetOf": "/ {budget}",
+      "budgetOverTurns": "{n} ターン超過",
+      "budgetOverTokens": "{n} トークン超過",
+      "budgetDisabled": "自動実行はオフです — 1日の上限は設定されていません",
+      "budgetLongRunToday": "今日のロングラン：{n} トークン",
+      "budgetLongRunNote": "ロングランは分とステップで別途予算が組まれるため、1日のトークン上限では止まりません。"
     }
   },
   "onboarding": {

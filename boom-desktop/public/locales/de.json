@@ -2205,7 +2205,15 @@
       "priceUnknown": "kein Preis",
       "empty": "Für diesen Bot wurde in diesem Zeitraum noch keine Nutzung aufgezeichnet.",
       "perModel": "Nach Modell",
-      "live": "Arbeitet gerade"
+      "live": "Arbeitet gerade",
+      "budgetTitle": "Heute übrig",
+      "budgetTokens": "Token",
+      "budgetOf": "/ {budget}",
+      "budgetOverTurns": "{n} Durchläufe über dem Limit",
+      "budgetOverTokens": "{n} Token über dem Limit",
+      "budgetDisabled": "Automatischer Lauf ist aus — kein Tageslimit gesetzt",
+      "budgetLongRunToday": "Langlauf heute: {n} Token",
+      "budgetLongRunNote": "Langläufe werden separat nach Minuten und Schritten budgetiert, daher stoppt das tägliche Token-Limit sie nicht."
     }
   },
   "onboarding": {
