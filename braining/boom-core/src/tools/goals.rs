@@ -752,7 +752,10 @@ impl Tool for GoalGet {
          notes) plus your finished goals, newest first. Also returns your Goal Runner \
          journal summary (whether the continuation engine is enabled for you, its \
          most recent run, and any live pause) so you can report what the engine has \
-         been doing on your goal, and your most recent shift reports — the durable \
+         been doing on your goal, your Goal Runner budget for today (the \
+         configured daily turn/token budgets, what was used, what remains, \
+         and how much of today's spend fell inside a long run), and your \
+         most recent shift reports — the durable \
          per-run summaries of your autonomous runs (Goal Runner continuations and \
          work-until-done runs): tokens spent, steps closed with their evidence, \
          steps still open, anything parked waiting for the owner, and approvals \
@@ -782,8 +785,13 @@ impl Tool for GoalGet {
         // bot could report its goal's steps but never what the
         // engine itself did between conversations.
         let runner_store = crate::server::goal_runner::load_store();
+        // Today's budget, computed by the Goal Runner's one
+        // budget path — the same view the owner route returns,
+        // for THIS bot (identity from the turn context above).
+        let budget = crate::server::goal_runner::budget_view(&bot_id);
         let goal_runner = serde_json::json!({
             "enabled": runner_store.config_for(&bot_id).enabled,
+            "budget": budget.clone(),
             "last_run": runner_store.last_run(&bot_id).map(|r| serde_json::json!({
                 "goal_title": r.goal_title,
                 "status": r.status,
@@ -807,6 +815,7 @@ impl Tool for GoalGet {
             "history": history,
             "history_count": history.len(),
             "goal_runner": goal_runner,
+            "budget": budget,
             "shift_reports": shift_reports,
         }))
     }

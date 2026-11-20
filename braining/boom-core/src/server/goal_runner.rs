@@ -903,15 +903,173 @@ fn local_minutes_now() -> u32 {
     now.hour() * 60 + now.minute()
 }
 
+/// Read the usage ledger at `home` (`usage.jsonl`), skipping
+/// corrupt lines exactly as the global reader does. The budget
+/// view and its tests read through here so a view built for a
+/// given home never mixes another home's ledger in.
+fn read_usage_records_at(home: &Path) -> Vec<super::usage::UsageRecord> {
+    let Ok(content) = std::fs::read_to_string(home.join("usage.jsonl")) else {
+        return Vec::new();
+    };
+    content
+        .lines()
+        .filter_map(|l| serde_json::from_str::<super::usage::UsageRecord>(l.trim()).ok())
+        .collect()
+}
+
 /// Usage-ledger tokens spent by this bot since `day_start`
 /// (input + output), from the same append-only ledger the usage
 /// views read.
 pub fn tokens_today_for_bot(bot_id: &str, day_start: i64) -> u64 {
-    super::usage::read_records()
+    tokens_today_for_bot_at(&boom_home_dir(), bot_id, day_start)
+}
+
+/// [`tokens_today_for_bot`] against the ledger at `home`. This
+/// is the exact total the budget gate in [`evaluate`] compares
+/// against `daily_token_budget`: every ledger row of the bot
+/// from `day_start` on, whatever kind of turn wrote it.
+pub fn tokens_today_for_bot_at(home: &Path, bot_id: &str, day_start: i64) -> u64 {
+    read_usage_records_at(home)
         .iter()
         .filter(|r| r.bot_id.as_deref() == Some(bot_id) && r.ts >= day_start)
         .map(|r| r.input_tokens + r.output_tokens)
         .sum()
+}
+
+// ---------------------------------------------------------------------------
+// Budget view: how much of today's autonomous budget is left
+// ---------------------------------------------------------------------------
+
+/// Today's Goal Runner budget for one bot, pre-computed for the
+/// owner route and the bot's own `goal_get`: the configured
+/// budgets, what the same accounting the budget gate uses says
+/// was spent, and the remaining / over amounts derived from
+/// them. No field is ever omitted on serialize — a missing key
+/// once broke a consumer that read the shape strictly, so this
+/// struct carries no `skip_serializing_if`.
+///
+/// `long_run_tokens_today` is an annotation, NOT a second
+/// budget: long-run spend already sits inside `tokens_used`
+/// (the ledger total the gate uses), and this field only says
+/// how much of that total fell inside a long run's window. It
+/// is never subtracted anywhere.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct BudgetView {
+    pub enabled: bool,
+    pub day_start: i64,
+    pub turn_budget: u32,
+    pub token_budget: u64,
+    pub turns_used: u32,
+    pub tokens_used: u64,
+    pub turns_remaining: u32,
+    pub tokens_remaining: u64,
+    pub turns_over: u32,
+    pub tokens_over: u64,
+    pub long_run_tokens_today: u64,
+}
+
+/// The pure budget arithmetic: remaining is the budget minus
+/// what was used, floored at zero; over is the mirror image.
+/// Split from the store reads so the arithmetic is testable
+/// without any ledger on disk.
+pub fn budget_view_from(
+    config: &RunnerConfig,
+    day_start: i64,
+    turns_used: u32,
+    tokens_used: u64,
+    long_run_tokens_today: u64,
+) -> BudgetView {
+    BudgetView {
+        enabled: config.enabled,
+        day_start,
+        turn_budget: config.daily_turn_budget,
+        token_budget: config.daily_token_budget,
+        turns_used,
+        tokens_used,
+        turns_remaining: config.daily_turn_budget.saturating_sub(turns_used),
+        tokens_remaining: config.daily_token_budget.saturating_sub(tokens_used),
+        turns_over: turns_used.saturating_sub(config.daily_turn_budget),
+        tokens_over: tokens_used.saturating_sub(config.daily_token_budget),
+        long_run_tokens_today,
+    }
+}
+
+/// Long-run tokens for one bot today, from in-memory rows: the
+/// sum over the bot's usage records at/after `day_start` whose
+/// session matches one of the bot's OWN long runs and whose
+/// timestamp falls in that run's window for today,
+/// `[max(started_at, day_start), ended_at or now]`. Records are
+/// scanned ONCE and tested against every window, so a record
+/// covered by two overlapping runs of the same session still
+/// counts exactly once. The window discipline mirrors
+/// `usage_window_at` in `server::shift_reports` (bot + session
+/// + inclusive time window over the same ledger).
+pub fn long_run_tokens_from_records(
+    records: &[super::usage::UsageRecord],
+    runs: &[super::long_runs::LongRun],
+    bot_id: &str,
+    day_start: i64,
+    now: i64,
+) -> u64 {
+    let windows: Vec<(&str, i64, i64)> = runs
+        .iter()
+        .filter(|r| r.bot_id == bot_id)
+        .map(|r| {
+            (
+                r.session_id.as_str(),
+                r.started_at.max(day_start),
+                r.ended_at.unwrap_or(now),
+            )
+        })
+        .collect();
+    if windows.is_empty() {
+        return 0;
+    }
+    let mut total: u64 = 0;
+    for record in records {
+        if record.bot_id.as_deref() != Some(bot_id) || record.ts < day_start {
+            continue;
+        }
+        let Some(session_id) = record.session_id.as_deref() else {
+            continue;
+        };
+        let in_any_window = windows.iter().any(|(session, start, end)| {
+            *session == session_id && record.ts >= *start && record.ts <= *end
+        });
+        if in_any_window {
+            total = total.saturating_add(record.input_tokens + record.output_tokens);
+        }
+    }
+    total
+}
+
+/// [`long_run_tokens_from_records`] against the stores at
+/// `home`: the usage ledger and the long-run journal there.
+pub fn long_run_tokens_today_at(home: &Path, bot_id: &str, day_start: i64, now: i64) -> u64 {
+    let records = read_usage_records_at(home);
+    let runs = super::long_runs::load_store_at(home).runs;
+    long_run_tokens_from_records(&records, &runs, bot_id, day_start, now)
+}
+
+/// The bot's budget view against the stores at `home`, as of
+/// `now`. `day_start` is the runner's own local-midnight
+/// boundary ([`local_day_start`]), so the view's day is exactly
+/// the gate's day. A disabled runner still reports its config
+/// budgets and today's usage in full — how a disabled budget is
+/// presented is the display's decision, not the view's.
+pub fn budget_view_at(home: &Path, bot_id: &str, now: i64) -> BudgetView {
+    let day_start = local_day_start(now);
+    let store = load_store_at(home);
+    let config = store.config_for(bot_id);
+    let turns_used = store.turns_today(bot_id, day_start);
+    let tokens_used = tokens_today_for_bot_at(home, bot_id, day_start);
+    let long_run_tokens = long_run_tokens_today_at(home, bot_id, day_start, now);
+    budget_view_from(&config, day_start, turns_used, tokens_used, long_run_tokens)
+}
+
+/// [`budget_view_at`] against the real Boom home, as of now.
+pub fn budget_view(bot_id: &str) -> BudgetView {
+    budget_view_at(&boom_home_dir(), bot_id, now_epoch())
 }
 
 /// The quota hard stop applies only to a bot with its OWN

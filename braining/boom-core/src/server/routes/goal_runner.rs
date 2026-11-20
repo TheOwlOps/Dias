@@ -28,7 +28,8 @@ fn runner_view(state: &AppState, bot_id: &str) -> Result<Value, ApiError> {
     let home = boom_home_dir();
     let store = gr::load_store_at(&home);
     let config = store.config_for(bot_id);
-    let day_start = gr::local_day_start(now_epoch());
+    let now = now_epoch();
+    let day_start = gr::local_day_start(now);
     let pause = store.pauses.get(bot_id);
     let last_run = store.last_run(bot_id);
     Ok(json!({
@@ -36,6 +37,7 @@ fn runner_view(state: &AppState, bot_id: &str) -> Result<Value, ApiError> {
         "config": config,
         "turns_today": store.turns_today(bot_id, day_start),
         "tokens_today": gr::tokens_today_for_bot(bot_id, day_start),
+        "budget": gr::budget_view_at(&home, bot_id, now),
         "pause": pause,
         "last_run": last_run,
         "blocks": gr::runner_blocks_view_at(&home, bot_id),

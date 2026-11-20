@@ -272,6 +272,17 @@ async fn tools_refuse_outside_a_bot_turn_and_roundtrip_inside_one() {
             assert_eq!(out["goal_runner"]["enabled"], false);
             assert!(out["goal_runner"]["last_run"].is_null());
             assert!(out["goal_runner"]["pause"].is_null());
+            // The budget view rides along in both places, from
+            // the one computation: this bot has no config and no
+            // spend, so it reads as the defaults, untouched.
+            assert_eq!(out["budget"]["enabled"], false);
+            assert_eq!(out["budget"]["turn_budget"], 24);
+            assert_eq!(out["budget"]["token_budget"], 500_000);
+            assert_eq!(out["budget"]["turns_used"], 0);
+            assert_eq!(out["budget"]["tokens_used"], 0);
+            assert_eq!(out["budget"]["turns_remaining"], 24);
+            assert_eq!(out["budget"]["long_run_tokens_today"], 0);
+            assert_eq!(out["goal_runner"]["budget"], out["budget"]);
 
             let out = GoalProgress
                 .execute(serde_json::json!({"status": "done"}))

@@ -1115,3 +1115,331 @@ fn store_file_without_guard_fields_still_loads() {
     assert!(loaded.progress_tracks.is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// -- Budget view ---------------------------------------------------------
+
+fn budget_usage_record(
+    ts: i64,
+    bot_id: Option<&str>,
+    session_id: Option<&str>,
+    input: u64,
+    output: u64,
+) -> crate::server::usage::UsageRecord {
+    crate::server::usage::UsageRecord {
+        ts,
+        provider: "test".to_string(),
+        model: "m".to_string(),
+        input_tokens: input,
+        output_tokens: output,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        bot_id: bot_id.map(str::to_string),
+        session_id: session_id.map(str::to_string),
+    }
+}
+
+fn budget_long_run(
+    id: &str,
+    bot_id: &str,
+    session_id: &str,
+    started_at: i64,
+    ended_at: Option<i64>,
+) -> crate::server::long_runs::LongRun {
+    crate::server::long_runs::LongRun {
+        id: id.to_string(),
+        bot_id: bot_id.to_string(),
+        session_id: session_id.to_string(),
+        task: "long task".to_string(),
+        budget_mins: 60,
+        status: if ended_at.is_some() {
+            "done".to_string()
+        } else {
+            "running".to_string()
+        },
+        started_at,
+        ended_at,
+        report: None,
+        blocked_on_challenge: false,
+    }
+}
+
+fn write_usage_ledger(home: &Path, records: &[crate::server::usage::UsageRecord]) {
+    let body: Vec<String> = records
+        .iter()
+        .map(|r| serde_json::to_string(r).unwrap())
+        .collect();
+    std::fs::write(home.join("usage.jsonl"), body.join("\n") + "\n").unwrap();
+}
+
+const BUDGET_KEYS: [&str; 11] = [
+    "enabled",
+    "day_start",
+    "turn_budget",
+    "token_budget",
+    "turns_used",
+    "tokens_used",
+    "turns_remaining",
+    "tokens_remaining",
+    "turns_over",
+    "tokens_over",
+    "long_run_tokens_today",
+];
+
+#[test]
+fn budget_view_at_resets_at_day_start() {
+    // Test 1 (day reset): journal runs, ledger rows and long
+    // runs from BEFORE local midnight count for nothing; the
+    // same facts after midnight count in full.
+    let home = temp_home("budget-day");
+    let day_start = local_day_start(1_700_000_000);
+    let now = day_start + 3_600;
+    let mut store = GoalRunnerStore::default();
+    store.configs.insert("bot_a".to_string(), enabled_config());
+    for (id, started) in [
+        ("grun_before", day_start - 100),
+        ("grun_today_1", day_start + 10),
+        ("grun_today_2", day_start + 20),
+    ] {
+        store.runs.push(RunnerRun {
+            id: id.to_string(),
+            bot_id: "bot_a".to_string(),
+            goal_id: "g1".to_string(),
+            goal_title: "G".to_string(),
+            session_id: "botmsg_bot_a".to_string(),
+            status: "done".to_string(),
+            started_at: started,
+            ended_at: Some(started + 5),
+            outcome: None,
+            steps_done_start: None,
+            steps_done_at_start: None,
+        });
+    }
+    store.runs.push(RunnerRun {
+        id: "grun_other_bot".to_string(),
+        bot_id: "bot_b".to_string(),
+        goal_id: "g2".to_string(),
+        goal_title: "H".to_string(),
+        session_id: "botmsg_bot_b".to_string(),
+        status: "done".to_string(),
+        started_at: day_start + 10,
+        ended_at: None,
+        outcome: None,
+        steps_done_start: None,
+        steps_done_at_start: None,
+    });
+    save_store_at(&home, &store).unwrap();
+    write_usage_ledger(
+        &home,
+        &[
+            budget_usage_record(day_start - 100, Some("bot_a"), Some("s1"), 9_000, 999),
+            budget_usage_record(day_start + 10, Some("bot_a"), Some("s1"), 100, 50),
+            budget_usage_record(day_start + 20, Some("bot_a"), Some("s1"), 200, 0),
+            budget_usage_record(day_start + 10, Some("bot_b"), Some("s1"), 8_888, 0),
+            budget_usage_record(day_start + 10, None, Some("s1"), 7_777, 0),
+        ],
+    );
+    let view = budget_view_at(&home, "bot_a", now);
+    assert_eq!(view.day_start, day_start);
+    assert!(view.enabled);
+    assert_eq!(view.turns_used, 2, "only today's continuation runs count");
+    assert_eq!(
+        view.tokens_used, 350,
+        "only today's ledger rows of this bot count"
+    );
+    assert_eq!(view.turns_remaining, 22);
+    assert_eq!(view.tokens_remaining, 500_000 - 350);
+    assert_eq!(view.turns_over, 0);
+    assert_eq!(view.tokens_over, 0);
+    assert_eq!(view.long_run_tokens_today, 0, "no long runs journaled");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn budget_view_remaining_follows_a_custom_config() {
+    // Test 2 (custom budgets): remaining/over derive from the
+    // bot's OWN config, not the defaults.
+    let config = RunnerConfig {
+        enabled: true,
+        daily_turn_budget: 5,
+        daily_token_budget: 1_000,
+        quiet_start: None,
+        quiet_end: None,
+    };
+    let view = budget_view_from(&config, 42_000, 2, 300, 120);
+    assert_eq!(view.turn_budget, 5);
+    assert_eq!(view.token_budget, 1_000);
+    assert_eq!(view.day_start, 42_000);
+    assert_eq!(view.turns_used, 2);
+    assert_eq!(view.tokens_used, 300);
+    assert_eq!(view.turns_remaining, 3);
+    assert_eq!(view.tokens_remaining, 700);
+    assert_eq!(view.turns_over, 0);
+    assert_eq!(view.tokens_over, 0);
+    // The long-run figure is an annotation carried through
+    // untouched — it is not subtracted from anything.
+    assert_eq!(view.long_run_tokens_today, 120);
+    assert_eq!(view.tokens_remaining, 700);
+}
+
+#[test]
+fn budget_view_over_budget_reports_zero_remaining_and_the_overage() {
+    // Test 3 (over budget): remaining floors at zero (never
+    // negative) and `over` carries exactly the excess, for
+    // turns and tokens alike.
+    let config = RunnerConfig::default();
+    let view = budget_view_from(&config, 1_000, 30, 600_000, 0);
+    assert_eq!(view.turns_remaining, 0);
+    assert_eq!(view.tokens_remaining, 0);
+    assert_eq!(view.turns_over, 6);
+    assert_eq!(view.tokens_over, 100_000);
+    // Exactly AT the budget: nothing remaining, nothing over.
+    let view = budget_view_from(&config, 1_000, 24, 500_000, 0);
+    assert_eq!(view.turns_remaining, 0);
+    assert_eq!(view.tokens_remaining, 0);
+    assert_eq!(view.turns_over, 0);
+    assert_eq!(view.tokens_over, 0);
+}
+
+#[test]
+fn budget_view_disabled_runner_still_reports_every_field() {
+    // Test 4 (runner off): the view is complete even with the
+    // engine disabled — defaults for the budgets, real usage,
+    // and every key present on serialize.
+    let home = temp_home("budget-disabled");
+    let day_start = local_day_start(1_700_000_000);
+    let now = day_start + 60;
+    write_usage_ledger(
+        &home,
+        &[budget_usage_record(
+            day_start + 10,
+            Some("bot_off"),
+            Some("s1"),
+            40,
+            2,
+        )],
+    );
+    let view = budget_view_at(&home, "bot_off", now);
+    assert!(!view.enabled, "no config at all reads as the default: off");
+    assert_eq!(view.turn_budget, 24);
+    assert_eq!(view.token_budget, 500_000);
+    assert_eq!(view.turns_used, 0);
+    assert_eq!(view.tokens_used, 42);
+    assert_eq!(view.turns_remaining, 24);
+    assert_eq!(view.tokens_remaining, 500_000 - 42);
+    let value = serde_json::to_value(&view).unwrap();
+    let object = value.as_object().unwrap();
+    for key in BUDGET_KEYS {
+        assert!(
+            object.contains_key(key),
+            "disabled view is missing key {key}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn budget_view_serializes_exactly_the_contract_keys() {
+    // Test 6 (serialize contract): exactly the 11 keys, with
+    // exactly the contract's names and value shapes.
+    let config = RunnerConfig {
+        enabled: true,
+        ..RunnerConfig::default()
+    };
+    let view = budget_view_from(&config, 1_795_104_000, 3, 123_456, 0);
+    let value = serde_json::to_value(&view).unwrap();
+    let object = value.as_object().unwrap();
+    assert_eq!(object.len(), 11, "budget view keys: {object:?}");
+    for key in BUDGET_KEYS {
+        assert!(object.contains_key(key), "missing contract key {key}");
+    }
+    assert_eq!(value["enabled"], true);
+    assert_eq!(value["day_start"], 1_795_104_000);
+    assert_eq!(value["turn_budget"], 24);
+    assert_eq!(value["token_budget"], 500_000);
+    assert_eq!(value["turns_used"], 3);
+    assert_eq!(value["tokens_used"], 123_456);
+    assert_eq!(value["turns_remaining"], 21);
+    assert_eq!(value["tokens_remaining"], 376_544);
+    assert_eq!(value["turns_over"], 0);
+    assert_eq!(value["tokens_over"], 0);
+    assert_eq!(value["long_run_tokens_today"], 0);
+}
+
+#[test]
+fn long_run_tokens_match_session_and_window_and_never_double_count() {
+    // Test 5 (long runs): a record counts only when it is this
+    // bot's, at/after day_start, on a long run's own session,
+    // and inside that run's window for today. Two overlapping
+    // runs on the same session never count one record twice.
+    let day_start = 1_000;
+    let now = 5_000;
+    let runs = vec![
+        // Started yesterday: today's window opens at day_start.
+        budget_long_run("lrun_a", "bot_a", "sess_a", 900, Some(3_000)),
+        // Same session, overlapping window (2000..4000).
+        budget_long_run("lrun_c", "bot_a", "sess_a", 2_000, Some(4_000)),
+        // Still running: its window closes at `now`.
+        budget_long_run("lrun_d", "bot_a", "sess_d", 4_000, None),
+        // Another bot's run on the same session name: not bot_a's.
+        budget_long_run("lrun_b", "bot_b", "sess_a", 1_000, Some(4_000)),
+    ];
+    let rec = |ts: i64, bot: &str, session: &str, tokens: u64| {
+        budget_usage_record(ts, Some(bot), Some(session), tokens, 0)
+    };
+    let records = vec![
+        rec(500, "bot_a", "sess_a", 10_000),      // before day_start: no
+        rec(1_500, "bot_a", "sess_a", 100),       // in lrun_a only
+        rec(2_500, "bot_a", "sess_a", 200),       // in BOTH overlapping runs: once
+        rec(3_500, "bot_a", "sess_a", 400),       // in lrun_c only (a ended)
+        rec(4_500, "bot_a", "sess_a", 800),       // after both sess_a runs: no
+        rec(1_500, "bot_a", "sess_other", 1_600), // unknown session: no
+        rec(1_500, "bot_b", "sess_a", 3_200),     // another bot: no
+        rec(4_500, "bot_a", "sess_d", 50),        // running run, before now
+        rec(5_500, "bot_a", "sess_d", 60),        // after now: no
+        budget_usage_record(1_500, Some("bot_a"), None, 70, 0), // no session: no
+    ];
+    let total = long_run_tokens_from_records(&records, &runs, "bot_a", day_start, now);
+    assert_eq!(total, 100 + 200 + 400 + 50);
+    // Bot B's own view sees only its own run's window.
+    let total_b = long_run_tokens_from_records(&records, &runs, "bot_b", day_start, now);
+    assert_eq!(total_b, 3_200);
+
+    // The same facts through the on-disk stores: the budget
+    // view's annotation matches, and the tokens stay a subset
+    // of (here: part of) the day's total ledger spend.
+    let home = temp_home("budget-longrun");
+    let real_day_start = local_day_start(1_700_000_000);
+    let real_now = real_day_start + 3_600;
+    let mut lr_store = crate::server::long_runs::LongRunStore::default();
+    lr_store.runs.push(budget_long_run(
+        "lrun_live",
+        "bot_a",
+        "sess_live",
+        real_day_start - 100,
+        Some(real_day_start + 7_200),
+    ));
+    crate::server::long_runs::save_store_at(&home, &lr_store).unwrap();
+    write_usage_ledger(
+        &home,
+        &[
+            budget_usage_record(
+                real_day_start + 10,
+                Some("bot_a"),
+                Some("sess_live"),
+                300,
+                0,
+            ),
+            budget_usage_record(
+                real_day_start + 20,
+                Some("bot_a"),
+                Some("botmsg_bot_a"),
+                700,
+                0,
+            ),
+        ],
+    );
+    let view = budget_view_at(&home, "bot_a", real_now);
+    assert_eq!(view.tokens_used, 1_000);
+    assert_eq!(view.long_run_tokens_today, 300);
+    let _ = std::fs::remove_dir_all(&home);
+}
