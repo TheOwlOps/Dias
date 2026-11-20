@@ -104,6 +104,14 @@ async fn tick(state: &AppState) {
     tokio::spawn(async move {
         super::price_watcher::poll_price_watches(&price_state).await;
     });
+    // Proactive Messages: due deferred deliveries + new durable
+    // signals are appended to bots' DMs on the same tick (spawned;
+    // the poll refuses to overlap itself, and delivery is a ledger
+    // write + session append, never a turn).
+    let proactive_state = state.clone();
+    tokio::spawn(async move {
+        super::proactive::poll_proactive(&proactive_state).await;
+    });
 }
 
 /// Run one claimed (scheduled) job: the shared fire path with the

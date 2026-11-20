@@ -50,6 +50,7 @@ pub mod long_runs;
 pub mod plan_gate;
 pub mod park_questions;
 pub mod price_watcher;
+pub mod proactive;
 pub mod landing_page;
 pub mod language;
 pub mod oauth_state;
@@ -554,6 +555,13 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/bots/{id}/price-watches/alerts/{alert_id}/seen",
             post(routes::price_watches::mark_price_alert_seen),
         )
+        // Proactive Messages: the bot's proactive ledger
+        // (owner read; sending is the cron tick's job — see
+        // routes::proactive).
+        .route(
+            "/api/bots/{id}/proactive-messages",
+            get(routes::proactive::list_bot_proactive_messages),
+        )
         // Goal Runner (P1): per-bot continuation-engine config +
         // today's accounting; run cancellation rides the existing
         // turn-cancel signal (see routes::goal_runner).
@@ -853,6 +861,13 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route(
             "/api/settings/initiative",
             get(misc::get_initiative_settings).put(misc::put_initiative_settings),
+        )
+        // Proactive Messages: the global default + daily cap
+        // (per-bot overrides ride the bot record's
+        // `proactive_enabled` field via PUT /api/bots/{id}).
+        .route(
+            "/api/settings/proactive",
+            get(misc::get_proactive_settings).put(misc::put_proactive_settings),
         )
         .route(
             "/api/settings/user-location-auto",

@@ -166,6 +166,18 @@ pub async fn get_bot_initiative(
                 &dm_facts, &bot_id, &session_id, now,
             ));
         }
+        // Proactive Messages cross-check: an event this bot's
+        // proactive ledger already SENT or DEFERRED must not also
+        // materialize as a suggestion card (the proactive message
+        // owns the event). The ledger is read through the
+        // proactive module's pure loader — a missing file is an
+        // empty ledger, so this is a no-op until the first
+        // proactive message exists.
+        let proactive_owned =
+            crate::server::proactive::sent_or_deferred_dedupe_keys_at(&home);
+        if !proactive_owned.is_empty() {
+            signals.retain(|sig| !proactive_owned.contains(&sig.dedupe_key));
+        }
         match ini::plan(&data, &bot_id, &session_id, &signals, now) {
             ini::Plan::Existing(existing) => Some(existing.view()),
             ini::Plan::Create(created, mark) => {

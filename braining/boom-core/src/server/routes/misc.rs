@@ -1435,6 +1435,54 @@ pub async fn put_initiative_settings(
     Ok(Json(initiative_payload(&state)))
 }
 
+// ---------------------------------------------------------------------------
+// Proactive Messages settings — kv `settings.proactive`
+// ---------------------------------------------------------------------------
+
+fn proactive_payload(state: &AppState) -> Value {
+    let (config, _bad) = crate::server::proactive::config_from_raw(
+        state.storage.proactive_config_raw().as_deref(),
+    );
+    json!({
+        "ok": true,
+        "config": serde_json::to_value(&config).unwrap_or(Value::Null),
+    })
+}
+
+/// `GET /api/settings/proactive` → `{ok: true, config}` — the
+/// global default (OFF until the owner opts in) and the per-bot
+/// daily cap for proactive messages.
+pub async fn get_proactive_settings(State(state): State<AppState>) -> Json<Value> {
+    Json(proactive_payload(&state))
+}
+
+/// `PUT /api/settings/proactive` — body `{enabled, daily_cap}`
+/// REPLACES the config; `daily_cap` is clamped to 1..=50.
+/// Responds with the GET shape.
+pub async fn put_proactive_settings(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let mut config: crate::server::proactive::ProactiveConfig =
+        serde_json::from_value(Value::Object(body))
+            .map_err(|e| ApiError::bad_request(format!("invalid proactive config: {e}")))?;
+    config.daily_cap = config.daily_cap.clamp(1, 50);
+    let raw = serde_json::to_string(&config)
+        .map_err(|e| ApiError::bad_request(format!("invalid proactive config: {e}")))?;
+    state
+        .storage
+        .set_proactive_config_raw(Some(&raw))
+        .map_err(|e| {
+            let msg = match e {
+                super::super::state::StorageError::NotFound(m)
+                | super::super::state::StorageError::Invalid(m)
+                | super::super::state::StorageError::Internal(m) => m,
+            };
+            ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, msg)
+        })?;
+    Ok(Json(proactive_payload(&state)))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::server::channels::FileChannelRegistry;
