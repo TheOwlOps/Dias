@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft, RotateCw, ChevronRight, FileText, Users, Activity, KeyRound, ClipboardList, Newspaper } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
-import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, listPages, deletePage, getBotSubagentJobs, getSessionMessages, getBotDms, getApprovals, getBotTickets, getOsLocation, type BrowserBotStatus, type BotSubagentJob, type SessionMessage, type BotDmView, type ParkQuestionView, type TicketSummary } from "../lib/api";
+import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, listPages, deletePage, getBotSubagentJobs, getSessionMessages, getBotDms, getApprovals, getBotTickets, getOsLocation, getBotPriceWatches, markPriceAlertSeen, type BrowserBotStatus, type BotSubagentJob, type SessionMessage, type BotDmView, type ParkQuestionView, type TicketSummary, type PriceAlertView, type PriceWatchView } from "../lib/api";
 import {
   clampPanelWidth,
   groupResults,
@@ -2937,6 +2937,111 @@ export function BotWaitingParks({ botId }: { botId: string }) {
 }
 
 /**
+ * Deal Watcher owner surface: this bot's price watches and its
+ * price-drop alerts (GET /api/bots/{id}/price-watches). Read-only
+ * apart from marking an alert seen — checks run on the core's own
+ * schedule; there is deliberately no "check now" here because the
+ * core offers no such route.
+ */
+export function BotPriceWatches({ botId }: { botId: string }) {
+  const { t } = useLanguage();
+  const [watches, setWatches] = useState<PriceWatchView[] | null>(null);
+  const [alerts, setAlerts] = useState<PriceAlertView[]>([]);
+
+  useEffect(() => {
+    let live = true;
+    getBotPriceWatches(botId)
+      .then((body) => {
+        if (!live) return;
+        setWatches(body.watches);
+        setAlerts(body.alerts);
+      })
+      .catch(() => {
+        if (live) setWatches([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [botId]);
+
+  if (watches === null) return null;
+  const unseen = alerts.filter((a) => !a.seen);
+  const priceText = (price: number | null, currency: string | null) =>
+    price === null ? "—" : currency ? `${price} ${currency}` : `${price}`;
+  return (
+    <div className="botpanel-section">
+      <h3 className="botpanel-section-title">{t("botPanel.priceWatches.title")}</h3>
+      {watches.length === 0 && alerts.length === 0 ? (
+        <p className="botpanel-note">{t("botPanel.priceWatches.empty")}</p>
+      ) : (
+        <div className="botpanel-parks">
+          {unseen.map((a) => (
+            <div key={a.id} className="botpanel-park-row">
+              <div className="botpanel-park-head">
+                <span className="botpanel-park-kind">
+                  {t("botPanel.priceWatches.dropped", {
+                    old: priceText(a.old_price, a.currency),
+                    new: priceText(a.new_price, a.currency),
+                  })}
+                </span>
+                <span className="botpanel-history-time" title={formatFullTime(routineEpochMs(a.created_at))}>
+                  {formatSmartTime(routineEpochMs(a.created_at)) || formatFullTime(routineEpochMs(a.created_at))}
+                </span>
+              </div>
+              <p className="botpanel-park-text">{a.note || a.url}</p>
+              <button
+                type="button"
+                className="botpanel-link-btn"
+                onClick={() => {
+                  setAlerts((prev) => prev.map((x) => (x.id === a.id ? { ...x, seen: true } : x)));
+                  void markPriceAlertSeen(botId, a.id).catch(() => {
+                    setAlerts((prev) => prev.map((x) => (x.id === a.id ? { ...x, seen: false } : x)));
+                  });
+                }}
+              >
+                {t("botPanel.priceWatches.markSeen")}
+              </button>
+            </div>
+          ))}
+          {watches.map((w) => (
+            <div key={w.id} className="botpanel-park-row">
+              <div className="botpanel-park-head">
+                <span className="botpanel-park-kind">
+                  {t("botPanel.priceWatches.lastPrice", {
+                    price: priceText(w.last_price, w.last_currency),
+                  })}
+                </span>
+                {w.target_price !== null && (
+                  <span className="botpanel-history-time">
+                    {t("botPanel.priceWatches.target", {
+                      price: priceText(w.target_price, w.last_currency),
+                    })}
+                  </span>
+                )}
+              </div>
+              <p className="botpanel-park-text">{w.note || w.url}</p>
+              {w.last_error ? (
+                <p className="botpanel-park-meta">{w.last_error}</p>
+              ) : (
+                w.last_checked_at !== null && (
+                  <p className="botpanel-park-meta">
+                    {t("botPanel.priceWatches.lastChecked", {
+                      when:
+                        formatSmartTime(routineEpochMs(w.last_checked_at)) ||
+                        formatFullTime(routineEpochMs(w.last_checked_at)),
+                    })}
+                  </p>
+                )
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
  * Q3 UI — the cold-DM inbox for one bot: bot-to-bot direct messages
  * this bot sent or received outside any group, from the durable
  * `bot_dms` ledger. Read-only — the owner observes; bots talk to
@@ -3884,6 +3989,10 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
             {/* Q3 UI: this bot's cold bot-to-bot DMs — read-only
                 inbox over the durable bot_dms ledger. */}
             <BotColdDms botId={bot.id} />
+
+            {/* Deal Watcher: this bot's price watches + drop
+                alerts — the owner surface for the price_watch tool. */}
+            <BotPriceWatches botId={bot.id} />
 
             {editing && (
               <>

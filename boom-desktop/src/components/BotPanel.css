@@ -1293,6 +1293,8 @@
   overflow-wrap: anywhere;
 }
 .botpanel-park-meta { margin: 4px 0 0; font-size: var(--text-micro-size); color: var(--text-3); }
+.botpanel-link-btn { margin-top: 6px; padding: 0; border: none; background: transparent; color: var(--text-2); font: inherit; font-size: var(--text-micro-size); font-weight: 600; cursor: pointer; }
+.botpanel-link-btn:hover { color: var(--text); text-decoration: underline; }
 
 /* Cold-DM inbox: full-width quiet rows; the detail opens in the
    panel dialog. */
