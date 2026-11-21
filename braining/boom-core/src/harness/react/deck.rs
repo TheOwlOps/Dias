@@ -600,6 +600,55 @@ mod tests {
     }
 
     #[test]
+    fn seeded_browser_tools_are_presented() {
+        // A catalog carrying the browser tools plus enough filler to
+        // engage the deck: browser tools start deferred (not core),
+        // and seeding their names (the wiring layer's computer
+        // signal) presents them without a `search_tools` round-trip.
+        let mut schemas = big_catalog();
+        for name in crate::tools::browser::BROWSER_TOOL_NAMES {
+            schemas.push(ts(name, "Browser capability"));
+        }
+        let deck = ToolDeck::build(&schemas);
+        assert!(deck.enabled());
+        let before = deck.presented(&schemas);
+        assert!(!before.iter().any(|s| s.name == "browser_open"));
+        let seed: Vec<String> = crate::tools::browser::BROWSER_TOOL_NAMES
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        deck.seed(&seed);
+        let presented = deck.presented(&schemas);
+        for name in crate::tools::browser::BROWSER_TOOL_NAMES {
+            assert!(
+                presented.iter().any(|s| s.name == *name),
+                "seeded browser tool {name} must be presented"
+            );
+        }
+    }
+
+    #[test]
+    fn seeded_browser_tools_stay_hidden_when_out_of_scope() {
+        // A bot denied every browser tool has a scoped catalog with
+        // no browser tools in it at all: seeding their names must
+        // present nothing (the seed can never widen reach).
+        let schemas = big_catalog();
+        let deck = ToolDeck::build(&schemas);
+        let seed: Vec<String> = crate::tools::browser::BROWSER_TOOL_NAMES
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        deck.seed(&seed);
+        let presented = deck.presented(&schemas);
+        assert!(
+            !presented
+                .iter()
+                .any(|s| crate::tools::browser::BROWSER_TOOL_NAMES.contains(&s.name.as_str()))
+        );
+        assert!(deck.discovered_names().is_empty());
+    }
+
+    #[test]
     fn index_lists_non_core_tools_only() {
         let schemas = big_catalog();
         let deck = ToolDeck::build(&schemas);

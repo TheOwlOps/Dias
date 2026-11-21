@@ -1826,6 +1826,52 @@ async fn computer_enrichment_appends_off_addendum_for_bot_turns_only() {
     assert_eq!(req.system_prompt.as_deref(), Some("You are Alpha."));
 }
 
+#[tokio::test]
+async fn computer_signal_follows_the_enrichment_gates() {
+    // Bot turn with browser tools allowed → signal on.
+    let mut req = turn_request();
+    req.bot_id = Some("wiring-test-bot".into());
+    assert!(enrich_with_computer_state(&mut req).await);
+
+    // No bot id (the user's main chat) → signal off.
+    let mut req = turn_request();
+    assert!(!enrich_with_computer_state(&mut req).await);
+
+    // Bot denied every browser tool → signal off.
+    let mut req = turn_request();
+    req.bot_id = Some("wiring-test-bot".into());
+    req.tools = sstate::BotTools::DenyOnly(
+        crate::tools::browser::BROWSER_TOOL_NAMES
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    );
+    assert!(!enrich_with_computer_state(&mut req).await);
+}
+
+#[test]
+fn turn_seed_names_adds_browser_tools_only_on_signal() {
+    let discovered = vec!["some_tool".to_string()];
+    // No signal: the seed is exactly what the session discovered.
+    assert_eq!(
+        turn_seed_names(discovered.clone(), false),
+        vec!["some_tool".to_string()]
+    );
+    // Signal: every browser tool joins the seed, discoveries kept,
+    // no duplicates when a browser tool was already discovered.
+    let mut discovered_with_browser = discovered.clone();
+    discovered_with_browser.push("browser_open".to_string());
+    let seeded = turn_seed_names(discovered_with_browser, true);
+    for name in crate::tools::browser::BROWSER_TOOL_NAMES {
+        assert_eq!(
+            seeded.iter().filter(|n| n.as_str() == *name).count(),
+            1,
+            "browser tool {name} seeded exactly once"
+        );
+    }
+    assert!(seeded.iter().any(|n| n == "some_tool"));
+}
+
 #[test]
 fn react_system_prompt_appends_evidence_rules() {
     let mut req = turn_request();

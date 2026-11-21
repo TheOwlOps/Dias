@@ -1073,7 +1073,7 @@ impl WiredHarness {
         // so BOTH paths see it. This seam is async and runs once per
         // turn with `req.bot_id` in hand — `resolve_bot_context`
         // (sync, ~10 call sites) can only contribute disk truth.
-        enrich_with_computer_state(&mut req).await;
+        let computer_signal = enrich_with_computer_state(&mut req).await;
         // Per-bot provider/model override: this bot calls its own provider.
         let active = match (&req.provider_override, &self.make_client_for) {
             (Some(ov), Some(factory)) => factory(&ov.provider_id, ov.model.as_deref())
@@ -1273,7 +1273,10 @@ impl WiredHarness {
         // conversation instead of being re-searched every turn.
         // Seeding can never widen reach — the deck filters the seed
         // against this turn's scoped schema list.
-        react_loop.seed_discovered_tools(&self.discovered_for_session(&req.session_id));
+        react_loop.seed_discovered_tools(&turn_seed_names(
+            self.discovered_for_session(&req.session_id),
+            computer_signal,
+        ));
         let outcome = react_loop.run_turn(&req.prompt).await;
         // Harvest this turn's discoveries back into the session
         // store (best-effort cache; see record_discovered_tools).
@@ -1949,18 +1952,43 @@ pub(crate) fn gate_research_tools(
 /// a dead sidecar means "computer off" at zero cost, and a failed
 /// or unparseable status means NO addendum — unknown state is
 /// never invented.
-async fn enrich_with_computer_state(req: &mut sstate::TurnRequest) {
+/// The seed names for a turn's ToolDeck: what earlier turns of the
+/// conversation discovered, plus — when the turn carries the
+/// computer signal — the browser tools. A computer-capable bot
+/// otherwise pays a `search_tools` round-trip before its first
+/// browser call of every session (and again for each browser tool
+/// cluster not yet discovered). The deck filters the seed against
+/// the turn's scoped schema list, so a bot denied browser tools
+/// gains nothing from the extra names.
+fn turn_seed_names(discovered: Vec<String>, computer_signal: bool) -> Vec<String> {
+    if !computer_signal {
+        return discovered;
+    }
+    let mut names = discovered;
+    for name in crate::tools::browser::BROWSER_TOOL_NAMES {
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
+/// Returns the turn's computer signal: true when the gates below
+/// passed (a bot turn whose tool shape leaves it a browser tool),
+/// which the caller uses to seed the browser tools into the deck.
+async fn enrich_with_computer_state(req: &mut sstate::TurnRequest) -> bool {
     let Some(bot_id) = req.bot_id.as_deref().filter(|s| !s.trim().is_empty()) else {
-        return;
+        return false;
     };
     if !crate::tools::browser::bot_tools_allow_any_browser(&req.tools) {
-        return;
+        return false;
     }
+    let computer_signal = true;
     let Some(addendum) = crate::tools::browser::manager()
         .live_computer_addendum(bot_id)
         .await
     else {
-        return;
+        return computer_signal;
     };
     req.system_prompt = Some(match req.system_prompt.take() {
         Some(base) if !base.trim().is_empty() => format!("{base}\n\n{addendum}"),
@@ -1978,6 +2006,7 @@ async fn enrich_with_computer_state(req: &mut sstate::TurnRequest) {
     tokio::spawn(async move {
         crate::tools::browser::manager().warm_up(&warm_bot_id).await;
     });
+    computer_signal
 }
 
 /// The system prompt for a ReAct (agent) turn: the caller's prompt
