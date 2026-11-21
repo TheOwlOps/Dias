@@ -413,6 +413,7 @@
 /* Input wrapper: plain CSS (not Tailwind) so the composer layout never
    depends on utility classes loading. Mirrors .tc-input-wrap. */
 .gc-input-wrap {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1388,6 +1389,7 @@
 .approval-prompt-amount { font-size: var(--text-subhead-size); font-weight: 700; letter-spacing: -0.01em; display: flex; align-items: baseline; gap: 6px; margin-top: 2px; }
 .approval-prompt-currency { font-size: var(--text-caption-size); font-weight: 600; color: var(--text-2); }
 .approval-prompt-desc { font-size: var(--text-body-compact-size); color: var(--text-2); overflow-wrap: anywhere; }
+.approval-prompt-hiddenwarn { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: var(--text-caption-size); color: var(--warning, #fbbf24); }
 .approval-prompt-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 .approval-prompt-hint-inline { font-size: var(--text-caption-size); color: var(--text-3); }
 .approval-prompt-expchip { font-size: var(--text-micro-size); color: var(--text-2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }

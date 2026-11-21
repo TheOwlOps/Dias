@@ -17,6 +17,12 @@ export interface ChatRequest {
   session_id?: string;
   strategy?: Strategy;
   bot_id?: string;
+  /**
+   * Connector id the owner picked with @ in the composer: steer this
+   * turn to that connected app (the core adds a focus note to the
+   * turn's context). Steering only — never changes tool scope.
+   */
+  app_hint?: string;
   /** Images attached to this message (vision input). */
   images?: { mime: string; data_base64: string }[];
 }

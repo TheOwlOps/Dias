@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SendHorizonal, RotateCcw, Copy, Check, ChevronDown, ChevronLeft, ChevronRight, Mic, Monitor, Pencil, Square } from "lucide-react";
+import { SendHorizonal, RotateCcw, Copy, Check, ChevronDown, ChevronLeft, ChevronRight, Mic, Monitor, Pencil, Square, AtSign } from "lucide-react";
 import { listBots, listBotTemplates, postChat, setActiveBot, isProviderNotConfiguredError, isAgentBusyError, isApiHttpError, isBackendUnreachableError, getTurnStatus, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus, cancelTurn, apiAuthHeaders } from "../lib/api";
 import { humanizeTurnError } from "../lib/turnErrors";
 import { TurnRevalidator, reconcilePolledMessages } from "../lib/turnRevalidation";
@@ -74,6 +74,9 @@ import "../styles/effects.css";
 import "../styles/teamchat.css"; // tc-header only; messages use grokchat.css
 import "../styles/grokchat.css";
 import { uid, animatedSegmentIndex, closePartialMarkdown, splitRevealedSegments } from "./chatHelpers";
+import { clampMentionIndex, getMentionQuery } from "./GroupMessageParts";
+import { connectorLabel } from "./connectorLabels";
+import { filterAppChoices, type AppChoice } from "../lib/appMention";
 
 // TEXT REVEAL (Grok-style block reveal): the client does NOT render
 // text character-by-character. Both paths buffer the reply and reveal
@@ -206,6 +209,56 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const [botBrowsing, setBotBrowsing] = useState(false);
   /** Brief "sent" bounce on the composer (see .gc-sent in micro-interactions.css). */
   const [sentPulse, setSentPulse] = useState(false);
+  // @-app picker: typing "@" in the composer offers the CONNECTED
+  // apps; picking one sets `appFocus`, which rides the next send as
+  // `app_hint` (a steering note for that turn — never a tool gate).
+  // The chip above the composer is the focus's source of truth.
+  const [appSummaries, setAppSummaries] = useState<{ id: string; name: string }[]>([]);
+  const [appMention, setAppMention] = useState<{ query: string; start: number; index: number } | null>(null);
+  const [appFocus, setAppFocus] = useState<AppChoice | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/connectors`, {
+          headers: { ...(await apiAuthHeaders()) },
+        });
+        if (!res.ok) return;
+        const body = (await res.json()) as {
+          connectors?: { id?: unknown; name?: unknown; connected?: unknown }[];
+        };
+        if (cancelled || !Array.isArray(body.connectors)) return;
+        setAppSummaries(
+          body.connectors
+            .filter((c) => c.connected === true && typeof c.id === "string")
+            .map((c) => ({
+              id: c.id as string,
+              name: typeof c.name === "string" ? c.name : (c.id as string),
+            })),
+        );
+      } catch {
+        // No picker without a connector list — typing "@" stays plain text.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const appChoices = useMemo<AppChoice[]>(
+    () =>
+      appSummaries.map((c) => {
+        const label = connectorLabel(c.id, t).label;
+        return { id: c.id, label: label !== c.id ? label : c.name };
+      }),
+    [appSummaries, t],
+  );
+  const appFiltered = appMention ? filterAppChoices(appChoices, appMention.query) : [];
+  const activeAppChoice =
+    appMention && appFiltered.length > 0
+      ? appFiltered[clampMentionIndex(appMention.index, appFiltered.length)]
+      : undefined;
   const placeholderIdeas = [
     t("chat.ph1"),
     t("chat.ph2"),
@@ -931,6 +984,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       }[],
     ) => {
       const prompt = (promptText ?? input).trim();
+      // The @-app focus applies only to composer sends (no promptText
+      // override): regenerate and voice-memo sends never carry it.
+      const focusAtSend = promptText === undefined ? appFocus : null;
       // Attachments travelling with this message: an explicit
       // override (a voice memo sends its clip directly, without
       // staging it in the composer first) wins; a promptText send
@@ -1087,6 +1143,11 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       setSentPulse(true);
       window.setTimeout(() => setSentPulse(false), 320);
       clearDraft();
+      // The focus is spent with this send — the chip clears with the draft.
+      if (focusAtSend) {
+        setAppFocus(null);
+        setAppMention(null);
+      }
       if (inputRef.current) autoresize(inputRef.current);
       // Pre-flight: don't show the thinking avatar if no provider is
       // actually configured — that was showing a fake "working" state.
@@ -1262,6 +1323,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
 
       try {
         const req: ChatRequest = { prompt };
+        if (focusAtSend) req.app_hint = focusAtSend.id;
         if (sentImages.length > 0) {
           req.images = sentImages.map((a) => ({
             mime: a.mime,
@@ -1513,7 +1575,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         }
       }
     },
-    [input, sending, attachments, sessionId, sessionIdForBot, activeBot, activeBotId, autoresize, clearDraft, t, dispatchPlan, forcePinOnSend]
+    [input, sending, attachments, sessionId, sessionIdForBot, activeBot, activeBotId, autoresize, clearDraft, t, dispatchPlan, forcePinOnSend, appFocus]
   );
 
   // Mirrors of the latest send / translator / sending flag for the
@@ -1696,7 +1758,86 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     copyTimer.current = window.setTimeout(() => setCopiedId(null), COPY_FEEDBACK_MS);
   }, []);
 
+  // Sync the @-app picker with the text before the caret. Mirrors
+  // the group composer's mention sync, including the completed-token
+  // guard: once an app is picked, the restored caret sits behind
+  // "@Label " and must not reopen the picker.
+  const syncAppMention = (value: string, caret: number) => {
+    const found = getMentionQuery(value, caret);
+    if (found && appChoices.length > 0) {
+      const trimmed = found.query.trim().toLowerCase();
+      if (
+        /\s$/.test(found.query) &&
+        appFocus &&
+        appFocus.label.toLowerCase() === trimmed
+      ) {
+        setAppMention(null);
+        return;
+      }
+      setAppMention((prev) => ({
+        query: found.query,
+        start: found.start,
+        index: prev && prev.query === found.query ? prev.index : 0,
+      }));
+    } else {
+      setAppMention(null);
+    }
+  };
+
+  /** Insert the chosen app's @label and set it as the turn's focus. */
+  const pickApp = (choice: AppChoice) => {
+    setAppMention((prev) => {
+      if (!prev) return prev;
+      const el = inputRef.current;
+      const caret = el?.selectionStart ?? input.length;
+      const before = input.slice(0, prev.start);
+      const after = input.slice(caret);
+      const next = `${before}@${choice.label} ${after}`;
+      setInput(next);
+      requestAnimationFrame(() => {
+        if (inputRef.current) {
+          const pos = before.length + choice.label.length + 2;
+          inputRef.current.setSelectionRange(pos, pos);
+          inputRef.current.focus();
+          autoresize(inputRef.current);
+        }
+      });
+      return null;
+    });
+    setAppFocus(choice);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // The @-app picker takes over Enter/Tab/Escape/Arrows while open.
+    if (appMention) {
+      const len = appFiltered.length;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (len > 0) {
+          const cur = clampMentionIndex(appMention.index, len);
+          const next =
+            e.key === "ArrowDown" ? (cur + 1) % len : (cur - 1 + len) % len;
+          setAppMention({ ...appMention, index: next });
+        }
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        if (activeAppChoice) {
+          pickApp(activeAppChoice);
+        } else {
+          // Open but nothing matches: dismiss — never send the
+          // unfinished "@…" text.
+          setAppMention(null);
+        }
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setAppMention(null);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void send();
@@ -1706,6 +1847,12 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setInput(e.target.value);
     autoresize(e.target);
+    syncAppMention(e.target.value, e.target.selectionStart ?? e.target.value.length);
+  };
+
+  const handleSelect = (e: React.SyntheticEvent<HTMLTextAreaElement>) => {
+    const el = e.currentTarget;
+    syncAppMention(el.value, el.selectionStart ?? el.value.length);
   };
 
   // `lastStrategy` is still tracked (set in `send`) but the team-chat
@@ -2334,6 +2481,24 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               ))}
             </div>
           )}
+          {appFocus && (
+            <div className="gc-attachments">
+              <span className="gc-attachment" data-testid="app-focus-chip">
+                <AtSign size={13} aria-hidden="true" className="gc-attachment-thumb" />
+                <span className="gc-attachment-name">
+                  {t("chat.appFocusUsing", { name: appFocus.label })}
+                </span>
+                <button
+                  type="button"
+                  className="gc-attachment-remove"
+                  aria-label={t("chat.appFocusRemove", { name: appFocus.label })}
+                  onClick={() => setAppFocus(null)}
+                >
+                  {"×"}
+                </button>
+              </span>
+            </div>
+          )}
           <form
             className={`gc-composer${sentPulse ? " gc-sent" : ""}`}
             onSubmit={(e) => {
@@ -2349,11 +2514,47 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               rows={1}
               value={input}
               onChange={handleInput}
+              onSelect={handleSelect}
               onKeyDown={handleKeyDown}
               placeholder={sending ? t("chat.replying") : remoteBusy ? t("chat.agentBusy") : specialtyText ?? (rotatingPh.text || t("chat.placeholder"))}
               disabled={busy}
               aria-label={t("chat.messageInput")}
+              role="combobox"
+              aria-expanded={appMention !== null && appFiltered.length > 0}
+              aria-autocomplete="list"
+              aria-controls={appMention ? "dm-app-listbox" : undefined}
+              aria-activedescendant={
+                appMention && activeAppChoice
+                  ? `dm-app-listbox-option-${activeAppChoice.id}`
+                  : undefined
+              }
             />
+            {appMention && appFiltered.length > 0 && (
+              <div className="tc-mention-dropdown" role="listbox" id="dm-app-listbox" aria-label={t("chat.appPickerTitle")}>
+                <div className="tc-mention-dropdown-title">{t("chat.appPickerTitle")}</div>
+                <div className="tc-mention-dropdown-list">
+                  {appFiltered.map((choice, i) => (
+                    <button
+                      key={choice.id}
+                      type="button"
+                      id={`dm-app-listbox-option-${choice.id}`}
+                      role="option"
+                      aria-selected={activeAppChoice?.id === choice.id}
+                      className={`tc-mention-item${activeAppChoice?.id === choice.id ? " active" : ""}`}
+                      onMouseEnter={() => setAppMention({ ...appMention, index: i })}
+                      onMouseDown={(e) => {
+                        // mousedown, not click: pick before the
+                        // textarea loses focus / caret state.
+                        e.preventDefault();
+                        pickApp(choice);
+                      }}
+                    >
+                      <span className="tc-mention-item-name">{choice.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             </div>
             <ComposerVoiceButton />
             <ComposerVoiceMemoButton />
