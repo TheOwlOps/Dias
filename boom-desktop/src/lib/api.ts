@@ -1461,6 +1461,52 @@ export async function setSidebarOrder(order: string[]): Promise<void> {
   });
 }
 
+export async function getSidebarPins(): Promise<string[]> {
+  const res = await fetch(`${API_BASE}/api/sidebar/pins`, {
+    headers: { ...(await apiAuthHeaders()) },
+  });
+  if (!res.ok) return [];
+  const body = (await res.json()) as { pins?: string[] };
+  return Array.isArray(body.pins) ? body.pins : [];
+}
+
+export async function setSidebarPins(pins: string[]): Promise<void> {
+  await fetch(`${API_BASE}/api/sidebar/pins`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+    body: JSON.stringify({ pins }),
+  });
+}
+
+/**
+ * Save a connector credential via POST /api/connectors/{id}/token.
+ * `access_token` is the manual-entry path (API-key connectors store
+ * it directly); `code` runs the connector's verifying exchange step.
+ * Throws an Error carrying the server's message on failure. The
+ * credential itself is never logged or included in errors.
+ */
+export async function saveConnectorToken(
+  id: string,
+  payload: { access_token?: string; code?: string },
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/connectors/${encodeURIComponent(id)}/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let message = `HTTP ${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: string; message?: string };
+      if (body.error) message = body.error;
+      else if (body.message) message = body.message;
+    } catch {
+      // Keep the status-based message.
+    }
+    throw new Error(message);
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Automatic user location (core contract:                          */
 /* GET|PUT|DELETE /api/settings/user-location-auto)                  */
@@ -3290,6 +3336,98 @@ export function parseBotDms(v: unknown): BotDmView[] {
 /** GET /api/bot-dms — the global cold-DM inbox, oldest first. */
 export function getBotDms(): Promise<BotDmView[]> {
   return getJson("/api/bot-dms", parseBotDms);
+}
+
+/* ---------------- Price watches (Deal Watcher owner surface) ------------- */
+
+export interface PriceWatchView {
+  id: string;
+  url: string;
+  note: string;
+  created_at: number;
+  last_checked_at: number | null;
+  last_price: number | null;
+  last_currency: string | null;
+  last_status: string | null;
+  last_error: string | null;
+  target_price: number | null;
+}
+
+export interface PriceAlertView {
+  id: string;
+  watch_id: string;
+  url: string;
+  note: string;
+  old_price: number | null;
+  new_price: number | null;
+  target_price: number | null;
+  currency: string | null;
+  created_at: number;
+  seen: boolean;
+}
+
+function parsePriceWatch(v: unknown): PriceWatchView | null {
+  if (!isRecord(v) || typeof v.id !== "string" || typeof v.url !== "string") return null;
+  const num = (x: unknown): number | null => (typeof x === "number" ? x : null);
+  const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
+  return {
+    id: v.id,
+    url: v.url,
+    note: str(v.note) ?? "",
+    created_at: num(v.created_at) ?? 0,
+    last_checked_at: num(v.last_checked_at),
+    last_price: num(v.last_price),
+    last_currency: str(v.last_currency),
+    last_status: str(v.last_status),
+    last_error: str(v.last_error),
+    target_price: num(v.target_price),
+  };
+}
+
+function parsePriceAlert(v: unknown): PriceAlertView | null {
+  if (!isRecord(v) || typeof v.id !== "string") return null;
+  const num = (x: unknown): number | null => (typeof x === "number" ? x : null);
+  const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
+  return {
+    id: v.id,
+    watch_id: str(v.watch_id) ?? "",
+    url: str(v.url) ?? "",
+    note: str(v.note) ?? "",
+    old_price: num(v.old_price),
+    new_price: num(v.new_price),
+    target_price: num(v.target_price),
+    currency: str(v.currency),
+    created_at: num(v.created_at) ?? 0,
+    seen: v.seen === true,
+  };
+}
+
+function parsePriceWatchesBody(v: unknown): { watches: PriceWatchView[]; alerts: PriceAlertView[] } {
+  if (!isRecord(v)) throw new Error("malformed response: /api/bots/:id/price-watches");
+  const watches = Array.isArray(v.watches)
+    ? v.watches.map(parsePriceWatch).filter((w): w is PriceWatchView => w !== null)
+    : [];
+  const alerts = Array.isArray(v.alerts)
+    ? v.alerts.map(parsePriceAlert).filter((a): a is PriceAlertView => a !== null)
+    : [];
+  return { watches, alerts };
+}
+
+/** GET /api/bots/{id}/price-watches — the bot's deal watches + alerts. */
+export function getBotPriceWatches(
+  botId: string,
+): Promise<{ watches: PriceWatchView[]; alerts: PriceAlertView[] }> {
+  return getJson(`/api/bots/${encodeURIComponent(botId)}/price-watches`, parsePriceWatchesBody);
+}
+
+/** POST …/price-watches/alerts/{alertId}/seen — recording only. */
+export function markPriceAlertSeen(botId: string, alertId: string): Promise<void> {
+  return sendJson(
+    "POST",
+    `/api/bots/${encodeURIComponent(botId)}/price-watches/alerts/${encodeURIComponent(alertId)}/seen`,
+    () => undefined,
+    {},
+  );
 }
 
 /* ---------------- Approvals: permission broker + consent ---------------- */
