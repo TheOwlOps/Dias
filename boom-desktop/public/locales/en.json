@@ -606,6 +606,7 @@
     "voice": "Voice",
     "voiceStop": "Stop recording",
     "voiceTranscribing": "Transcribing…",
+    "voiceTranscribingCold": "Loading the speech model…",
     "voiceUnavailable": "Voice is off — the active provider has no audio endpoints. Switch to an OpenAI-compatible API-key provider in Settings → Providers.",
     "voiceMicDenied": "Microphone access was denied — check the browser/OS permission.",
     "voiceUnsupported": "This browser or device cannot record audio.",

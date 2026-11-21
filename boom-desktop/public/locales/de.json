@@ -606,6 +606,7 @@
     "voice": "Sprache",
     "voiceStop": "Aufnahme stoppen",
     "voiceTranscribing": "Transkribieren…",
+    "voiceTranscribingCold": "Sprachmodell wird geladen…",
     "voiceUnavailable": "Sprache ist aus — der aktive Anbieter hat keine Audio-Endpunkte. Wechseln Sie in Einstellungen → Anbieter zu einem OpenAI-kompatiblen API-Schlüssel-Anbieter.",
     "voiceMicDenied": "Der Mikrofonzugriff wurde verweigert — prüfen Sie die Berechtigung in Browser/Betriebssystem.",
     "voiceUnsupported": "Dieser Browser oder dieses Gerät kann kein Audio aufnehmen.",

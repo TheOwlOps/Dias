@@ -606,6 +606,7 @@
     "voice": "음성",
     "voiceStop": "녹음 중지",
     "voiceTranscribing": "받아쓰는 중…",
+    "voiceTranscribingCold": "음성 모델을 불러오는 중…",
     "voiceUnavailable": "음성이 꺼져 있습니다 — 현재 제공업체에는 오디오 엔드포인트가 없습니다. 설정 → 제공업체에서 OpenAI 호환 API 키 제공업체로 전환하세요.",
     "voiceMicDenied": "마이크 접근이 거부되었습니다 — 브라우저/OS 권한을 확인하세요.",
     "voiceUnsupported": "이 브라우저나 기기에서는 오디오를 녹음할 수 없습니다.",

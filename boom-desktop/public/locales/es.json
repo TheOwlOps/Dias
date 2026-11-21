@@ -606,6 +606,7 @@
     "voice": "Voz",
     "voiceStop": "Detener grabación",
     "voiceTranscribing": "Transcribiendo…",
+    "voiceTranscribingCold": "Cargando el modelo de voz…",
     "voiceUnavailable": "La voz está desactivada — el proveedor activo no tiene endpoints de audio. Cambia a un proveedor con clave API compatible con OpenAI en Ajustes → Proveedores.",
     "voiceMicDenied": "Se denegó el acceso al micrófono — comprueba el permiso en el navegador o el sistema operativo.",
     "voiceUnsupported": "Este navegador o dispositivo no puede grabar audio.",

@@ -606,6 +606,7 @@
     "voice": "语音",
     "voiceStop": "停止录音",
     "voiceTranscribing": "正在转录…",
+    "voiceTranscribingCold": "正在加载语音模型…",
     "voiceUnavailable": "语音已关闭 — 当前提供商没有音频端点。请在“设置 → 提供商”中切换到兼容 OpenAI 的 API 密钥提供商。",
     "voiceMicDenied": "麦克风访问被拒绝 — 请检查浏览器/操作系统权限。",
     "voiceUnsupported": "此浏览器或设备无法录制音频。",

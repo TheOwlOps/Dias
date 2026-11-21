@@ -200,7 +200,12 @@ describe("whisper locale guard", () => {
     // api-key connect form x3, price watches x7, task statuses /
     // buckets / kinds x22, hidden-character warning x4).
     // Count re-anchored by measurement at 2026.
-    expect(sets[0].length).toBe(2026);
+    // +1 in the voice warm-model wave (composer.voiceTranscribingCold —
+    // the dictation/memo button's transcribing label when the local
+    // speech model is still cold and the wait includes its load),
+    // rebased over the QuickBooks + UI niceties waves.
+    // Count re-anchored by measurement at 2027.
+    expect(sets[0].length).toBe(2027);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

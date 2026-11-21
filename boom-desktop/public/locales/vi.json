@@ -606,6 +606,7 @@
     "voice": "Voice",
     "voiceStop": "Dừng ghi âm",
     "voiceTranscribing": "Đang chuyển thành chữ…",
+    "voiceTranscribingCold": "Đang nạp model giọng nói…",
     "voiceUnavailable": "Giọng nói đang tắt — provider hiện tại không có endpoint audio. Hãy chuyển sang provider API-key tương thích OpenAI trong Cài đặt → Providers.",
     "voiceMicDenied": "Quyền truy cập micro bị từ chối — hãy kiểm tra quyền trong trình duyệt/hệ điều hành.",
     "voiceUnsupported": "Trình duyệt hoặc thiết bị này không ghi âm được.",

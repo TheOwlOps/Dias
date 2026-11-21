@@ -606,6 +606,7 @@
     "voice": "Voix",
     "voiceStop": "Arrêter l'enregistrement",
     "voiceTranscribing": "Transcription…",
+    "voiceTranscribingCold": "Chargement du modèle vocal…",
     "voiceUnavailable": "La voix est désactivée — le fournisseur actif n'a pas d'endpoints audio. Basculez vers un fournisseur à clé API compatible OpenAI dans Paramètres → Fournisseurs.",
     "voiceMicDenied": "L'accès au microphone a été refusé — vérifiez l'autorisation dans le navigateur ou le système.",
     "voiceUnsupported": "Ce navigateur ou cet appareil ne peut pas enregistrer d'audio.",

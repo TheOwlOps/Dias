@@ -606,6 +606,7 @@
     "voice": "音声",
     "voiceStop": "録音を停止",
     "voiceTranscribing": "文字起こし中…",
+    "voiceTranscribingCold": "音声モデルを読み込み中…",
     "voiceUnavailable": "音声はオフです — 現在のプロバイダーには音声エンドポイントがありません。設定 → プロバイダーで OpenAI 互換の API キープロバイダーに切り替えてください。",
     "voiceMicDenied": "マイクへのアクセスが拒否されました — ブラウザ/OS の権限を確認してください。",
     "voiceUnsupported": "このブラウザまたはデバイスでは音声を録音できません。",
