@@ -892,6 +892,10 @@
       "tailscale": {
         "label": "Tailscale",
         "description": "사설 네트워크의 기기 관리"
+      },
+      "qbooks": {
+        "label": "QuickBooks",
+        "description": "현금 흐름, 이익, 미수금 확인"
       }
     }
   },

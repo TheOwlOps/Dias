@@ -30,7 +30,7 @@
 
 import { useId } from "react";
 import type { ReactNode } from "react";
-import { Mail, type LucideIcon } from "lucide-react";
+import { Calculator, Mail, type LucideIcon } from "lucide-react";
 
 interface ChannelLogoProps {
   channelId: string;
@@ -472,12 +472,17 @@ export function hasConnectorLogo(connectorId: string): boolean {
  * Connector ids that are genuinely generic — no brand exists to show.
  * `email` is a plain IMAP account/password sign-in (see
  * braining/boom-core/src/connectors/email.rs), so its cards get a clean
- * generic icon instead of a letter tile. Any OTHER connector id
- * missing from the mark set is a bug — BrandLogo.test pins every
- * catalog id to a real mark or this registry.
+ * generic icon instead of a letter tile. `qbooks` joins it: no verified
+ * QuickBooks brand mark could be obtained for this wave (the Simple
+ * Icons sources were unreachable from the build environment, and the
+ * path must never be invented) — a calculator stands in until a
+ * verified mark lands. Any OTHER connector id missing from the mark
+ * set is a bug — BrandLogo.test pins every catalog id to a real mark
+ * or this registry.
  */
 export const GENERIC_CONNECTOR_ICONS: Record<string, LucideIcon> = {
   email: Mail,
+  qbooks: Calculator,
 };
 
 export function ConnectorLogo({

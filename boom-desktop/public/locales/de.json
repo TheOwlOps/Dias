@@ -892,6 +892,10 @@
       "tailscale": {
         "label": "Tailscale",
         "description": "Geräte in einem privaten Netzwerk verwalten"
+      },
+      "qbooks": {
+        "label": "QuickBooks",
+        "description": "Cashflow, Gewinn und offene Posten sehen"
       }
     }
   },

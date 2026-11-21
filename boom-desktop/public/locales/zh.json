@@ -892,6 +892,10 @@
       "tailscale": {
         "label": "Tailscale",
         "description": "管理专用网络中的设备"
+      },
+      "qbooks": {
+        "label": "QuickBooks",
+        "description": "查看现金流、利润和应收账款"
       }
     }
   },

@@ -892,6 +892,10 @@
       "tailscale": {
         "label": "Tailscale",
         "description": "Quản lý thiết bị trong mạng riêng"
+      },
+      "qbooks": {
+        "label": "QuickBooks",
+        "description": "Xem dòng tiền, lợi nhuận và ai đang nợ bạn"
       }
     }
   },

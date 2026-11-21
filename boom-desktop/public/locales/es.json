@@ -892,6 +892,10 @@
       "tailscale": {
         "label": "Tailscale",
         "description": "Gestionar dispositivos en una red privada"
+      },
+      "qbooks": {
+        "label": "QuickBooks",
+        "description": "Ver el flujo de caja, el beneficio y quién te debe"
       }
     }
   },

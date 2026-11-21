@@ -23,7 +23,7 @@ export interface ConnectorLabel {
 
 type Translate = (key: string, params?: TranslateParams) => string;
 
-/** Connector ids with localized labels. Covers all 21 backend connectors. */
+/** Connector ids with localized labels. Covers all 22 backend connectors. */
 export const CONNECTOR_IDS: readonly string[] = [
   "gmail",
   "email",
@@ -46,6 +46,7 @@ export const CONNECTOR_IDS: readonly string[] = [
   "shopify",
   "stripe",
   "tailscale",
+  "qbooks",
 ];
 
 /** Display label for a connector id, resolved through `t`. */

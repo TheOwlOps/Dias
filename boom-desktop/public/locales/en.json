@@ -892,6 +892,10 @@
       "tailscale": {
         "label": "Tailscale",
         "description": "Manage devices in a private network"
+      },
+      "qbooks": {
+        "label": "QuickBooks",
+        "description": "See cash flow, profit and who owes you"
       }
     }
   },

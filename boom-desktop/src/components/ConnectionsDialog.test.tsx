@@ -2,7 +2,7 @@
 /**
  * ConnectionsDialog (Connections Wave 1) — the one home for every
  * connection. Contract pinned here:
- *  - the dialog lists ALL connectors (21/21 from GET /api/connectors)
+ *  - the dialog lists ALL connectors (22/22 from GET /api/connectors)
  *    as full-width rows and ALL channels (11/11) as channel cards;
  *  - the category chips filter the sections (services / channels);
  *  - the "Connected" chip (and the summary line, which jumps to it)
@@ -60,7 +60,7 @@ import { ConnectionsDialog } from "./ConnectionsDialog";
 const CONNECTOR_IDS = [
   "gmail", "gcalendar", "gdrive", "github", "spotify", "social",
   "places", "flightaware", "duffel", "ticketmaster", "health", "canva",
-  "finances", "meta_ads", "shopify", "stripe", "tailscale", "email", "gsearchconsole", "ganalytics", "gads",
+  "finances", "meta_ads", "shopify", "stripe", "tailscale", "email", "gsearchconsole", "ganalytics", "gads", "qbooks",
 ];
 
 const CHANNEL_IDS = [
@@ -202,9 +202,9 @@ function chipByLabel(label: string): HTMLButtonElement {
 }
 
 describe("ConnectionsDialog", () => {
-  it("lists all 21 connectors as rows and all 11 channels", async () => {
+  it("lists all 22 connectors as rows and all 11 channels", async () => {
     await renderDialog();
-    expect(connectorRows().length).toBe(21);
+    expect(connectorRows().length).toBe(22);
     expect(channelCards().length).toBe(11);
     // The summary line is present and reports through the keys.
     const summary = [...container.querySelectorAll("button")].find((b) =>
@@ -219,7 +219,7 @@ describe("ConnectionsDialog", () => {
       chipByLabel("connections.chipServices").click();
     });
     expect(channelCards().length).toBe(0);
-    expect(connectorRows().length).toBe(21);
+    expect(connectorRows().length).toBe(22);
     await act(async () => {
       chipByLabel("channels.header").click();
     });
@@ -277,7 +277,7 @@ describe("ConnectionsDialog", () => {
 describe("ConnectionsDialog — MCP & SSH sections (Wave 2)", () => {
   it("all mode composes channels + services + MCP catalog + SSH", async () => {
     await renderDialog();
-    expect(connectorRows().length).toBe(21);
+    expect(connectorRows().length).toBe(22);
     expect(channelCards().length).toBe(11);
     // The MCP catalog card renders under the services.
     expect(container.textContent).toContain("Demo MCP");

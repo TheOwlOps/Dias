@@ -129,7 +129,7 @@ describe("ChannelLogo (via BrandLogo)", () => {
 
 describe("ConnectorLogo (via BrandLogo)", () => {
   it("every catalog connector id resolves to a real mark or a declared generic icon", () => {
-    expect(CONNECTOR_IDS).toHaveLength(21);
+    expect(CONNECTOR_IDS).toHaveLength(22);
     for (const id of CONNECTOR_IDS) {
       const branded = hasConnectorLogo(id);
       const generic = id in GENERIC_CONNECTOR_ICONS;
@@ -143,9 +143,10 @@ describe("ConnectorLogo (via BrandLogo)", () => {
     }
   });
 
-  it("the only generic-by-design connector is email (generic IMAP sign-in)", () => {
-    expect(Object.keys(GENERIC_CONNECTOR_ICONS)).toEqual(["email"]);
+  it("the only generic-by-design connectors are email (generic IMAP sign-in) and qbooks (no verified QuickBooks mark yet — see BrandLogo)", () => {
+    expect(Object.keys(GENERIC_CONNECTOR_ICONS)).toEqual(["email", "qbooks"]);
     expect(hasConnectorLogo("email")).toBe(false);
+    expect(hasConnectorLogo("qbooks")).toBe(false);
   });
 
   it("brand-named connectors that were tile-only now render marks", () => {

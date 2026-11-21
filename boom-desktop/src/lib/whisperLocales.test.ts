@@ -193,8 +193,10 @@ describe("whisper locale guard", () => {
     // Count re-anchored by measurement at 1980.
     // +2 in the Google Ads connector wave
     // (connectors.items.gads.label / description).
-    // Count re-anchored by measurement at 1982.
-    expect(sets[0].length).toBe(1982);
+    // +2 in the QuickBooks connector wave
+    // (connectors.items.qbooks.label / description).
+    // Count re-anchored by measurement at 1984.
+    expect(sets[0].length).toBe(1984);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }
