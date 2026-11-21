@@ -35,6 +35,17 @@
 //! output (`transcription`/`segments` text + detected language),
 //! falling back to the plain `.txt` output. Empty or unparseable
 //! output is an error — a transcript is never invented.
+//!
+//! Each transcription first tries the warm path
+//! ([`super::whisper_server`]): when a `whisper-server` binary
+//! is discovered, a resident server keeps the model loaded
+//! between requests. Any warm failure falls back to spawning
+//! `whisper-cli` for that request, exactly as before the warm
+//! path existed. Both paths decode greedily (`-bs 1 -bo 1` on
+//! the CLI; the server's own default strategy): beam search
+//! measured 4–5× slower with no accuracy gain on dictation-style
+//! clips, and one strategy keeps the two paths' transcripts in
+//! agreement.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -74,7 +85,7 @@ impl WhisperInstall {
 /// override is authoritative — a typo must surface as "not
 /// found", not silently fall through to some other binary);
 /// absent/empty → `None` here and the caller keeps searching.
-fn env_override_path(key: &str) -> Option<Option<PathBuf>> {
+pub(super) fn env_override_path(key: &str) -> Option<Option<PathBuf>> {
     let raw = std::env::var(key).ok()?;
     let raw = raw.trim();
     if raw.is_empty() {
@@ -320,7 +331,7 @@ pub struct WhisperOutcome {
 
 /// Language code for `whisper-cli -l`: the hint's primary subtag
 /// (`vi-VN` → `vi`), or `auto` when there is no hint.
-fn whisper_lang(hint: Option<&str>) -> String {
+pub(super) fn whisper_lang(hint: Option<&str>) -> String {
     match hint.map(str::trim).filter(|s| !s.is_empty()) {
         Some(h) => h.split(['-', '_']).next().unwrap_or(h).to_ascii_lowercase(),
         None => "auto".to_string(),
@@ -439,6 +450,21 @@ async fn transcribe_inner(
         converted
     };
 
+    // Warm path first: a resident whisper-server (when one is
+    // discovered) already holds the model, so the request skips
+    // the per-call load. Any warm failure falls back to the cold
+    // spawn below; a definitive warm answer — including "no
+    // speech in this clip" — returns here and is never re-run.
+    if !super::whisper_server::warm_disabled()
+        && super::whisper_server::discover_server_binary(install).is_some()
+    {
+        match super::whisper_server::transcribe_warm(install, &wav_path, language).await {
+            Ok(outcome) => return Ok(outcome),
+            Err(super::whisper_server::WarmFailure::Fatal(e)) => return Err(e),
+            Err(super::whisper_server::WarmFailure::Fallback(_)) => {}
+        }
+    }
+
     let prefix = tmp.join("out");
     let args: Vec<String> = vec![
         "-m".to_string(),
@@ -447,6 +473,13 @@ async fn transcribe_inner(
         wav_path.to_string_lossy().into_owned(),
         "-l".to_string(),
         whisper_lang(language),
+        // Greedy decoding, matching the warm server's default
+        // strategy: beam search measured 4–5× slower with no
+        // accuracy gain on dictation-style clips.
+        "-bs".to_string(),
+        "1".to_string(),
+        "-bo".to_string(),
+        "1".to_string(),
         "-oj".to_string(),
         "-of".to_string(),
         prefix.to_string_lossy().into_owned(),

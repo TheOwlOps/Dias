@@ -4,7 +4,8 @@
 //! provider gating or their OpenAI-compatible audio calls.
 //!
 //! * `GET  /api/speech/status` → `{available, provider, reason,
-//!   stt: {available, engine, reason}}` — the UI's honest gate:
+//!   stt: {available, engine, reason, warm, warm_available}}` —
+//!   the UI's honest gate:
 //!   voice buttons disable themselves with this reason instead of
 //!   faking a recording. The top-level fields describe the
 //!   provider route (unchanged); `stt` describes transcription
@@ -81,10 +82,14 @@ fn scratch_clip_name(ts_millis: u128, ext: &str) -> String {
 }
 
 /// `GET /api/speech/status` → `{available, provider, reason,
-/// stt: {available, engine, reason}}`.
+/// stt: {available, engine, reason, warm, warm_available}}`.
+/// `warm` says a resident whisper server currently holds the
+/// model (later transcriptions skip the load); `warm_available`
+/// says the warm path exists for the discovered install.
 pub async fn status(State(_state): State<AppState>) -> Json<Value> {
     let (available, provider, reason) = speech::speech_availability();
     let (stt_available, stt_engine, stt_reason) = speech::transcribe_availability();
+    let (warm_available, warm) = speech::transcribe_warm_state();
     Json(json!({
         "available": available,
         "provider": provider,
@@ -93,6 +98,8 @@ pub async fn status(State(_state): State<AppState>) -> Json<Value> {
             "available": stt_available,
             "engine": stt_engine,
             "reason": stt_reason,
+            "warm": warm,
+            "warm_available": warm_available,
         },
     }))
 }
@@ -286,6 +293,10 @@ mod tests {
         let reason = stt["reason"].as_str().expect("an stt reason is given");
         assert!(reason.contains("providers.json"), "stt reason: {reason}");
         assert!(reason.contains("whisper"), "stt reason names the local tier: {reason}");
+        // No whisper install on this machine image → no warm path
+        // and nothing resident.
+        assert_eq!(stt["warm"], false, "body: {body}");
+        assert_eq!(stt["warm_available"], false, "body: {body}");
     }
 
     #[tokio::test]

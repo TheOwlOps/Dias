@@ -45,7 +45,10 @@
 //! - **whisper** (primary): local whisper.cpp ([`whisper`]) —
 //!   keyless and offline, used only when a `whisper-cli` binary
 //!   and a `ggml-*.bin` model are discovered on the machine;
-//!   nothing is ever downloaded.
+//!   nothing is ever downloaded. When a `whisper-server` binary
+//!   is discovered too, a resident server keeps the model
+//!   loaded between requests ([`whisper_server`]); warm
+//!   failures fall back to spawning the CLI per request.
 //! - **provider**: the active provider's OpenAI-compatible
 //!   `POST {base_url}/audio/transcriptions` (the original route).
 //!
@@ -82,6 +85,7 @@ pub mod edge;
 pub mod native;
 pub mod piper;
 pub mod whisper;
+pub mod whisper_server;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -227,6 +231,21 @@ pub fn transcribe_availability() -> (bool, Option<String>, Option<String>) {
             )),
         ),
     }
+}
+
+/// Warm-state snapshot for `speech_transcribe` (the `warm` /
+/// `warm_available` fields of the status route's `stt` block):
+/// whether the warm whisper path exists for the discovered
+/// install (a `whisper-server` binary is discovered and the
+/// kill switch is off) and whether a resident server currently
+/// holds the model. Lets a surface say honestly that a first
+/// transcription pays the model load while later ones do not.
+pub fn transcribe_warm_state() -> (bool, bool) {
+    let available = match whisper::discover() {
+        Some(install) => whisper_server::warm_available(&install),
+        None => false,
+    };
+    (available, whisper_server::is_resident())
 }
 
 fn http_client() -> Result<reqwest::Client, ToolError> {

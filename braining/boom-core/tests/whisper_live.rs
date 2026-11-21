@@ -60,3 +60,49 @@ async fn speech_transcribe_live_whisper_jfk() {
         "model: {model}"
     );
 }
+
+/// Warm-path acceptance: with `BOOM_WHISPER_SERVER_BIN` pointing
+/// at a real `whisper-server`, two transcriptions of the same
+/// clip both succeed with identical text, and a resident server
+/// is up afterwards (spawned once, reused — the second call did
+/// not pay the model load again). Gated on the same env as the
+/// cold test plus the server binary; skips cleanly without them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn speech_transcribe_live_whisper_warm_server() {
+    let Ok(wav) = std::env::var("BOOM_WHISPER_LIVE_WAV") else {
+        eprintln!("BOOM_WHISPER_LIVE_WAV not set — skipping warm whisper acceptance");
+        return;
+    };
+    if std::env::var_os("BOOM_WHISPER_SERVER_BIN").is_none() {
+        eprintln!("BOOM_WHISPER_SERVER_BIN not set — skipping warm whisper acceptance");
+        return;
+    }
+    let home = tempfile::tempdir().expect("temp home");
+    std::env::set_var("BOOM_HOME", home.path());
+
+    let run = || {
+        SpeechTranscribe.execute(serde_json::json!({
+            "path": wav,
+            "engine": "whisper",
+        }))
+    };
+    let first = run().await.expect("first warm transcription should succeed");
+    assert_eq!(first["engine"], "whisper");
+    assert!(
+        boom_core::tools::speech::whisper_server::is_resident(),
+        "a resident whisper-server should be up after the first call"
+    );
+    let second = run().await.expect("second warm transcription should succeed");
+    assert_eq!(
+        first["text"], second["text"],
+        "warm transcripts of the same clip must agree"
+    );
+    let text = second["text"]
+        .as_str()
+        .expect("transcript text")
+        .to_lowercase();
+    assert!(
+        text.contains("ask not what your country can do for you"),
+        "JFK transcript mismatch via the warm path: {text}"
+    );
+}
