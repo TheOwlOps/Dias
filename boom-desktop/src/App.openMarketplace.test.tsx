@@ -91,6 +91,8 @@ vi.mock("./lib/api", () => ({
   deleteBot: vi.fn(async () => ({})),
   getSidebarOrder: vi.fn(async () => []),
   setSidebarOrder: vi.fn(async () => ({})),
+  getSidebarPins: vi.fn(async () => []),
+  setSidebarPins: vi.fn(async () => ({})),
   // lib/connectionStatus's surface (Sidebar's connection-status
   // strip polls it on mount). These two were missing: vitest's mock
   // proxy throws on access, the throw rejected fetchConnectionStatus
