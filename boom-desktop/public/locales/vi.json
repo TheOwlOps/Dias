@@ -184,7 +184,10 @@
     "feedbackError": "Không lưu được đánh giá của bạn",
     "narration_search": "Đang tìm trên {object}…",
     "narration_fetch": "Đang đọc {object}…",
-    "narration_browse": "Đang mở {object}…"
+    "narration_browse": "Đang mở {object}…",
+    "appFocusUsing": "Đang dùng {name}",
+    "appFocusRemove": "Ngừng dùng {name}",
+    "appPickerTitle": "Ứng dụng đã kết nối"
   },
   "tplph": {
     "coder": "Sửa test đang fail trong src/… và giải thích nguyên nhân giúp mình…",
@@ -413,7 +416,10 @@
     "photoPreview": "📷 Ảnh",
     "working": "Đang làm việc…",
     "waitingForYou": "Đang chờ bạn",
-    "moreUnread": "Còn tin chưa đọc"
+    "moreUnread": "Còn tin chưa đọc",
+    "pinBot": "Ghim lên đầu",
+    "unpinBot": "Bỏ ghim",
+    "pinned": "Đã ghim"
   },
   "group": {
     "active": "đang hoạt động",
@@ -897,7 +903,10 @@
         "label": "QuickBooks",
         "description": "Xem dòng tiền, lợi nhuận và ai đang nợ bạn"
       }
-    }
+    },
+    "apiKeyLabel": "Khóa API",
+    "apiKeyHint": "Dán khóa API của dịch vụ này. Khóa chỉ lưu trên máy này và không hiển thị lại.",
+    "apiKeyStoreLabel": "Cửa hàng (your-store hoặc your-store.myshopify.com)"
   },
   "connections": {
     "title": "Kết nối",
@@ -1215,7 +1224,29 @@
     "kindShell": "Shell job",
     "kindMeeting": "Cuộc họp",
     "refresh": "Làm mới",
-    "readOnlyNote": "Chỉ xem. Muốn dừng hay đổi gì, dùng đúng bề mặt sở hữu việc đó — chat cho subagent, panel Routines của bot cho routine."
+    "readOnlyNote": "Chỉ xem. Muốn dừng hay đổi gì, dùng đúng bề mặt sở hữu việc đó — chat cho subagent, panel Routines của bot cho routine.",
+    "statusRunning": "Đang chạy",
+    "statusWatching": "Đang theo dõi",
+    "statusLive": "Đang trực tiếp",
+    "statusPausedPayment": "Đang chờ duyệt thanh toán",
+    "statusPaused": "Đã tạm dừng",
+    "statusScheduled": "Đã lên lịch",
+    "statusTriggered": "Đã kích hoạt",
+    "statusDisabled": "Đã tắt",
+    "statusPending": "Đang chờ",
+    "statusDone": "Đã xong",
+    "statusFailed": "Thất bại",
+    "statusCancelled": "Đã hủy",
+    "statusStopped": "Đã dừng",
+    "statusDenied": "Đã từ chối",
+    "bucketWorking": "Đang làm",
+    "bucketWaiting": "Đang chờ",
+    "bucketDone": "Đã xong",
+    "bucketFailed": "Thất bại",
+    "bucketOther": "Khác",
+    "kindGoalRun": "Lượt chạy mục tiêu",
+    "kindLongRun": "Lượt chạy dài",
+    "kindExternalAgent": "Agent bên ngoài"
   },
   "activity": {
     "sectionLabel": "Hoạt động của bot",
@@ -1564,7 +1595,11 @@
     "planGateDecline": "Từ chối",
     "planGateSaveApprove": "Lưu & duyệt",
     "planGateBack": "Quay lại",
-    "planGateStep": "Bước {n}"
+    "planGateStep": "Bước {n}",
+    "hiddenCharsWarning": "Đoạn này chứa {count} ký tự ẩn ({kinds}) — hãy kiểm tra trước khi duyệt.",
+    "hiddenKindZeroWidth": "ký tự độ rộng bằng không",
+    "hiddenKindBidi": "ký tự điều khiển hướng chữ",
+    "hiddenKindFormat": "định dạng vô hình"
   },
   "initiative": {
     "cardLabel": "Bước tiếp theo gợi ý",
@@ -2230,6 +2265,15 @@
       "budgetDisabled": "Chưa bật tự chạy — không đặt trần ngày",
       "budgetLongRunToday": "Long-run hôm nay: {n} token",
       "budgetLongRunNote": "Long-run tính ngân sách riêng theo phút và số bước nên không bị trần token ngày chặn."
+    },
+    "priceWatches": {
+      "title": "Theo dõi giá",
+      "empty": "Chưa có mục theo dõi giá — hãy bảo bot này canh giá một sản phẩm.",
+      "dropped": "Giá đã giảm: {old} → {new}",
+      "markSeen": "Đánh dấu đã xem",
+      "lastPrice": "Giá gần nhất {price}",
+      "target": "Mục tiêu {price}",
+      "lastChecked": "Đã kiểm tra {when}"
     }
   },
   "onboarding": {

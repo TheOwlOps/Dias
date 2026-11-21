@@ -184,7 +184,10 @@
     "feedbackError": "Feedback konnte nicht gespeichert werden",
     "narration_search": "Suche auf {object}…",
     "narration_fetch": "Lese {object}…",
-    "narration_browse": "Öffne {object}…"
+    "narration_browse": "Öffne {object}…",
+    "appFocusUsing": "{name} wird verwendet",
+    "appFocusRemove": "{name} nicht mehr verwenden",
+    "appPickerTitle": "Verbundene Apps"
   },
   "tplph": {
     "coder": "Behebe den fehlschlagenden Test in src/… und erkläre die Ursache…",
@@ -413,7 +416,10 @@
     "photoPreview": "📷 Foto",
     "working": "Arbeitet…",
     "waitingForYou": "Wartet auf Sie",
-    "moreUnread": "Mehr ungelesen"
+    "moreUnread": "Mehr ungelesen",
+    "pinBot": "Oben anheften",
+    "unpinBot": "Anheftung lösen",
+    "pinned": "Angeheftet"
   },
   "group": {
     "active": "aktiv",
@@ -897,7 +903,10 @@
         "label": "QuickBooks",
         "description": "Cashflow, Gewinn und offene Posten sehen"
       }
-    }
+    },
+    "apiKeyLabel": "API-Schlüssel",
+    "apiKeyHint": "Fügen Sie den API-Schlüssel für diesen Dienst ein. Er wird nur auf diesem Gerät gespeichert und nicht erneut angezeigt.",
+    "apiKeyStoreLabel": "Shop (your-store oder your-store.myshopify.com)"
   },
   "connections": {
     "title": "Verbindungen",
@@ -1215,7 +1224,29 @@
     "kindShell": "Shell-Job",
     "kindMeeting": "Besprechung",
     "refresh": "Aktualisieren",
-    "readOnlyNote": "Nur-Lese-Ansicht. Zum Stoppen oder Ändern die jeweils zuständige Oberfläche nutzen — den Chat für Subagents, das Routinen-Panel des Bots für Routinen."
+    "readOnlyNote": "Nur-Lese-Ansicht. Zum Stoppen oder Ändern die jeweils zuständige Oberfläche nutzen — den Chat für Subagents, das Routinen-Panel des Bots für Routinen.",
+    "statusRunning": "Läuft",
+    "statusWatching": "Beobachtet",
+    "statusLive": "Live",
+    "statusPausedPayment": "Wartet auf Zahlungsfreigabe",
+    "statusPaused": "Pausiert",
+    "statusScheduled": "Geplant",
+    "statusTriggered": "Ausgelöst",
+    "statusDisabled": "Deaktiviert",
+    "statusPending": "Ausstehend",
+    "statusDone": "Fertig",
+    "statusFailed": "Fehlgeschlagen",
+    "statusCancelled": "Abgebrochen",
+    "statusStopped": "Gestoppt",
+    "statusDenied": "Abgelehnt",
+    "bucketWorking": "In Arbeit",
+    "bucketWaiting": "Wartend",
+    "bucketDone": "Fertig",
+    "bucketFailed": "Fehlgeschlagen",
+    "bucketOther": "Sonstige",
+    "kindGoalRun": "Ziel-Lauf",
+    "kindLongRun": "Langlauf",
+    "kindExternalAgent": "Externer Agent"
   },
   "activity": {
     "sectionLabel": "Bot-Aktivität",
@@ -1564,7 +1595,11 @@
     "planGateDecline": "Ablehnen",
     "planGateSaveApprove": "Speichern & genehmigen",
     "planGateBack": "Zurück",
-    "planGateStep": "Schritt {n}"
+    "planGateStep": "Schritt {n}",
+    "hiddenCharsWarning": "Dieser Text enthält {count} versteckte(s) Zeichen ({kinds}) — prüfen Sie ihn vor der Freigabe.",
+    "hiddenKindZeroWidth": "Nullbreiten-Zeichen",
+    "hiddenKindBidi": "Steuerzeichen für Textrichtung",
+    "hiddenKindFormat": "unsichtbare Formatierung"
   },
   "initiative": {
     "cardLabel": "Vorgeschlagener nächster Schritt",
@@ -2230,6 +2265,15 @@
       "budgetDisabled": "Automatischer Lauf ist aus — kein Tageslimit gesetzt",
       "budgetLongRunToday": "Langlauf heute: {n} Token",
       "budgetLongRunNote": "Langläufe werden separat nach Minuten und Schritten budgetiert, daher stoppt das tägliche Token-Limit sie nicht."
+    },
+    "priceWatches": {
+      "title": "Preisbeobachtungen",
+      "empty": "Noch keine Preisbeobachtungen — bitten Sie diesen Bot, den Preis eines Produkts zu beobachten.",
+      "dropped": "Preis gesunken: {old} → {new}",
+      "markSeen": "Als gesehen markieren",
+      "lastPrice": "Letzter Preis {price}",
+      "target": "Ziel {price}",
+      "lastChecked": "Geprüft {when}"
     }
   },
   "onboarding": {

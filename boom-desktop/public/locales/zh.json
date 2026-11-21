@@ -184,7 +184,10 @@
     "feedbackError": "无法保存你的反馈",
     "narration_search": "正在 {object} 上搜索…",
     "narration_fetch": "正在读取 {object}…",
-    "narration_browse": "正在打开 {object}…"
+    "narration_browse": "正在打开 {object}…",
+    "appFocusUsing": "正在使用 {name}",
+    "appFocusRemove": "停止使用 {name}",
+    "appPickerTitle": "已连接的应用"
   },
   "tplph": {
     "coder": "修复 src/… 中失败的测试并解释原因…",
@@ -413,7 +416,10 @@
     "photoPreview": "📷 照片",
     "working": "工作中…",
     "waitingForYou": "正在等你",
-    "moreUnread": "更多未读"
+    "moreUnread": "更多未读",
+    "pinBot": "置顶",
+    "unpinBot": "取消置顶",
+    "pinned": "已置顶"
   },
   "group": {
     "active": "活跃",
@@ -897,7 +903,10 @@
         "label": "QuickBooks",
         "description": "查看现金流、利润和应收账款"
       }
-    }
+    },
+    "apiKeyLabel": "API 密钥",
+    "apiKeyHint": "粘贴此服务的 API 密钥。它仅存储在本机上，之后不会再显示。",
+    "apiKeyStoreLabel": "商店（your-store 或 your-store.myshopify.com）"
   },
   "connections": {
     "title": "连接",
@@ -1215,7 +1224,29 @@
     "kindShell": "Shell 任务",
     "kindMeeting": "会议",
     "refresh": "刷新",
-    "readOnlyNote": "只读视图。如需停止或更改，请使用对应的管理界面——子代理在聊天中，例程在机器人的例程面板中。"
+    "readOnlyNote": "只读视图。如需停止或更改，请使用对应的管理界面——子代理在聊天中，例程在机器人的例程面板中。",
+    "statusRunning": "运行中",
+    "statusWatching": "监控中",
+    "statusLive": "进行中",
+    "statusPausedPayment": "等待付款批准",
+    "statusPaused": "已暂停",
+    "statusScheduled": "已计划",
+    "statusTriggered": "已触发",
+    "statusDisabled": "已禁用",
+    "statusPending": "待处理",
+    "statusDone": "已完成",
+    "statusFailed": "失败",
+    "statusCancelled": "已取消",
+    "statusStopped": "已停止",
+    "statusDenied": "已拒绝",
+    "bucketWorking": "进行中",
+    "bucketWaiting": "等待中",
+    "bucketDone": "已完成",
+    "bucketFailed": "失败",
+    "bucketOther": "其他",
+    "kindGoalRun": "目标运行",
+    "kindLongRun": "长时运行",
+    "kindExternalAgent": "外部代理"
   },
   "activity": {
     "sectionLabel": "机器人活动",
@@ -1564,7 +1595,11 @@
     "planGateDecline": "拒绝",
     "planGateSaveApprove": "保存并批准",
     "planGateBack": "返回",
-    "planGateStep": "步骤 {n}"
+    "planGateStep": "步骤 {n}",
+    "hiddenCharsWarning": "此文本包含 {count} 个隐藏字符（{kinds}）——批准前请仔细检查。",
+    "hiddenKindZeroWidth": "零宽字符",
+    "hiddenKindBidi": "文字方向控制符",
+    "hiddenKindFormat": "不可见格式符"
   },
   "initiative": {
     "cardLabel": "建议的下一步",
@@ -2230,6 +2265,15 @@
       "budgetDisabled": "尚未开启自动运行 — 未设置每日上限",
       "budgetLongRunToday": "今日长时运行：{n} Token",
       "budgetLongRunNote": "长时运行按分钟和步数单独计算预算，不受每日 Token 上限限制。"
+    },
+    "priceWatches": {
+      "title": "价格监控",
+      "empty": "尚无价格监控——让这个机器人监控某件商品的价格。",
+      "dropped": "价格下降：{old} → {new}",
+      "markSeen": "标记为已读",
+      "lastPrice": "最新价格 {price}",
+      "target": "目标 {price}",
+      "lastChecked": "检查于 {when}"
     }
   },
   "onboarding": {

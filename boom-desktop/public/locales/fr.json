@@ -184,7 +184,10 @@
     "feedbackError": "Impossible d'enregistrer votre avis",
     "narration_search": "Recherche sur {object}…",
     "narration_fetch": "Lecture de {object}…",
-    "narration_browse": "Ouverture de {object}…"
+    "narration_browse": "Ouverture de {object}…",
+    "appFocusUsing": "{name} utilisé",
+    "appFocusRemove": "Ne plus utiliser {name}",
+    "appPickerTitle": "Applications connectées"
   },
   "tplph": {
     "coder": "Corrige le test en échec dans src/… et explique la cause…",
@@ -413,7 +416,10 @@
     "photoPreview": "📷 Photo",
     "working": "En train de travailler…",
     "waitingForYou": "En attente de votre réponse",
-    "moreUnread": "Plus de non-lus"
+    "moreUnread": "Plus de non-lus",
+    "pinBot": "Épingler en haut",
+    "unpinBot": "Désépingler",
+    "pinned": "Épinglé"
   },
   "group": {
     "active": "actif",
@@ -897,7 +903,10 @@
         "label": "QuickBooks",
         "description": "Voir la trésorerie, le bénéfice et qui vous doit"
       }
-    }
+    },
+    "apiKeyLabel": "Clé API",
+    "apiKeyHint": "Collez la clé API de ce service. Elle est stockée uniquement sur cette machine et ne sera plus affichée.",
+    "apiKeyStoreLabel": "Boutique (your-store ou your-store.myshopify.com)"
   },
   "connections": {
     "title": "Connexions",
@@ -1215,7 +1224,29 @@
     "kindShell": "Tâche shell",
     "kindMeeting": "Réunion",
     "refresh": "Actualiser",
-    "readOnlyNote": "Vue en lecture seule. Pour arrêter ou modifier quelque chose, utilisez la surface qui le gère — le chat pour les sous-agents, le panneau Routines du bot pour les routines."
+    "readOnlyNote": "Vue en lecture seule. Pour arrêter ou modifier quelque chose, utilisez la surface qui le gère — le chat pour les sous-agents, le panneau Routines du bot pour les routines.",
+    "statusRunning": "En cours",
+    "statusWatching": "Surveillance",
+    "statusLive": "En direct",
+    "statusPausedPayment": "En attente d'approbation de paiement",
+    "statusPaused": "En pause",
+    "statusScheduled": "Planifié",
+    "statusTriggered": "Déclenché",
+    "statusDisabled": "Désactivé",
+    "statusPending": "En attente",
+    "statusDone": "Terminé",
+    "statusFailed": "Échoué",
+    "statusCancelled": "Annulé",
+    "statusStopped": "Arrêté",
+    "statusDenied": "Refusé",
+    "bucketWorking": "En cours",
+    "bucketWaiting": "En attente",
+    "bucketDone": "Terminé",
+    "bucketFailed": "Échoué",
+    "bucketOther": "Autre",
+    "kindGoalRun": "Exécution d'objectif",
+    "kindLongRun": "Exécution longue",
+    "kindExternalAgent": "Agent externe"
   },
   "activity": {
     "sectionLabel": "Activité du bot",
@@ -1564,7 +1595,11 @@
     "planGateDecline": "Refuser",
     "planGateSaveApprove": "Enregistrer et approuver",
     "planGateBack": "Retour",
-    "planGateStep": "Étape {n}"
+    "planGateStep": "Étape {n}",
+    "hiddenCharsWarning": "Ce texte contient {count} caractère(s) masqué(s) ({kinds}) — vérifiez-le avant d'approuver.",
+    "hiddenKindZeroWidth": "largeur nulle",
+    "hiddenKindBidi": "contrôles de direction du texte",
+    "hiddenKindFormat": "mise en forme invisible"
   },
   "initiative": {
     "cardLabel": "Prochaine étape suggérée",
@@ -2230,6 +2265,15 @@
       "budgetDisabled": "L'exécution automatique est désactivée — aucun plafond quotidien n'est défini",
       "budgetLongRunToday": "Exécution longue aujourd'hui : {n} tokens",
       "budgetLongRunNote": "Les exécutions longues ont leur propre budget en minutes et en étapes ; le plafond quotidien de tokens ne les arrête donc pas."
+    },
+    "priceWatches": {
+      "title": "Surveillance des prix",
+      "empty": "Aucune surveillance de prix pour le moment — demandez à ce bot de surveiller le prix d'un produit.",
+      "dropped": "Le prix a baissé : {old} → {new}",
+      "markSeen": "Marquer comme vu",
+      "lastPrice": "Dernier prix {price}",
+      "target": "Objectif {price}",
+      "lastChecked": "Vérifié {when}"
     }
   },
   "onboarding": {

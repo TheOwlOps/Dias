@@ -184,7 +184,10 @@
     "feedbackError": "No se pudo guardar tu valoración",
     "narration_search": "Buscando en {object}…",
     "narration_fetch": "Leyendo {object}…",
-    "narration_browse": "Abriendo {object}…"
+    "narration_browse": "Abriendo {object}…",
+    "appFocusUsing": "Usando {name}",
+    "appFocusRemove": "Dejar de usar {name}",
+    "appPickerTitle": "Aplicaciones conectadas"
   },
   "tplph": {
     "coder": "Corrige el test que falla en src/… y explica la causa…",
@@ -413,7 +416,10 @@
     "photoPreview": "📷 Foto",
     "working": "Trabajando…",
     "waitingForYou": "Esperando por ti",
-    "moreUnread": "Más sin leer"
+    "moreUnread": "Más sin leer",
+    "pinBot": "Fijar arriba",
+    "unpinBot": "Dejar de fijar",
+    "pinned": "Fijado"
   },
   "group": {
     "active": "activo",
@@ -897,7 +903,10 @@
         "label": "QuickBooks",
         "description": "Ver el flujo de caja, el beneficio y quién te debe"
       }
-    }
+    },
+    "apiKeyLabel": "Clave API",
+    "apiKeyHint": "Pega la clave API de este servicio. Solo se guarda en esta máquina y no se volverá a mostrar.",
+    "apiKeyStoreLabel": "Tienda (your-store o your-store.myshopify.com)"
   },
   "connections": {
     "title": "Conexiones",
@@ -1215,7 +1224,29 @@
     "kindShell": "Trabajo de shell",
     "kindMeeting": "Reunión",
     "refresh": "Actualizar",
-    "readOnlyNote": "Vista de solo lectura. Para detener o cambiar algo, usa la superficie que lo gestiona: el chat para subagentes, el panel de Rutinas del bot para rutinas."
+    "readOnlyNote": "Vista de solo lectura. Para detener o cambiar algo, usa la superficie que lo gestiona: el chat para subagentes, el panel de Rutinas del bot para rutinas.",
+    "statusRunning": "En curso",
+    "statusWatching": "Vigilando",
+    "statusLive": "En directo",
+    "statusPausedPayment": "Esperando aprobación de pago",
+    "statusPaused": "En pausa",
+    "statusScheduled": "Programado",
+    "statusTriggered": "Activado",
+    "statusDisabled": "Desactivado",
+    "statusPending": "Pendiente",
+    "statusDone": "Terminado",
+    "statusFailed": "Fallido",
+    "statusCancelled": "Cancelado",
+    "statusStopped": "Detenido",
+    "statusDenied": "Denegado",
+    "bucketWorking": "En curso",
+    "bucketWaiting": "En espera",
+    "bucketDone": "Terminado",
+    "bucketFailed": "Fallido",
+    "bucketOther": "Otro",
+    "kindGoalRun": "Ejecución de objetivo",
+    "kindLongRun": "Ejecución larga",
+    "kindExternalAgent": "Agente externo"
   },
   "activity": {
     "sectionLabel": "Actividad de los bots",
@@ -1564,7 +1595,11 @@
     "planGateDecline": "Rechazar",
     "planGateSaveApprove": "Guardar y aprobar",
     "planGateBack": "Atrás",
-    "planGateStep": "Paso {n}"
+    "planGateStep": "Paso {n}",
+    "hiddenCharsWarning": "Este texto contiene {count} carácter(es) oculto(s) ({kinds}): revísalo antes de aprobar.",
+    "hiddenKindZeroWidth": "ancho cero",
+    "hiddenKindBidi": "controles de dirección del texto",
+    "hiddenKindFormat": "formato invisible"
   },
   "initiative": {
     "cardLabel": "Siguiente paso sugerido",
@@ -2230,6 +2265,15 @@
       "budgetDisabled": "La ejecución automática está desactivada: no hay límite diario",
       "budgetLongRunToday": "Ejecución larga hoy: {n} tokens",
       "budgetLongRunNote": "Las ejecuciones largas se presupuestan por separado en minutos y pasos, así que el límite diario de tokens no las detiene."
+    },
+    "priceWatches": {
+      "title": "Vigilancia de precios",
+      "empty": "Aún no hay vigilancias de precio: pide a este bot que vigile el precio de un producto.",
+      "dropped": "El precio bajó: {old} → {new}",
+      "markSeen": "Marcar como visto",
+      "lastPrice": "Último precio {price}",
+      "target": "Objetivo {price}",
+      "lastChecked": "Comprobado {when}"
     }
   },
   "onboarding": {

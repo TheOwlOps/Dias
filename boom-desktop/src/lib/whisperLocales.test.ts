@@ -196,7 +196,11 @@ describe("whisper locale guard", () => {
     // +2 in the QuickBooks connector wave
     // (connectors.items.qbooks.label / description).
     // Count re-anchored by measurement at 1984.
-    expect(sets[0].length).toBe(1984);
+    // +42 in the UI niceties wave (sidebar pin x3, @-app focus x3,
+    // api-key connect form x3, price watches x7, task statuses /
+    // buckets / kinds x22, hidden-character warning x4).
+    // Count re-anchored by measurement at 2026.
+    expect(sets[0].length).toBe(2026);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

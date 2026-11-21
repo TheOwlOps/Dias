@@ -184,7 +184,10 @@
     "feedbackError": "피드백을 저장하지 못했습니다",
     "narration_search": "{object}에서 검색 중…",
     "narration_fetch": "{object} 읽는 중…",
-    "narration_browse": "{object} 여는 중…"
+    "narration_browse": "{object} 여는 중…",
+    "appFocusUsing": "{name} 사용 중",
+    "appFocusRemove": "{name} 사용 중지",
+    "appPickerTitle": "연결된 앱"
   },
   "tplph": {
     "coder": "src/…에서 실패하는 테스트를 고치고 원인을 설명해 줘…",
@@ -413,7 +416,10 @@
     "photoPreview": "📷 사진",
     "working": "작업 중…",
     "waitingForYou": "기다리고 있어요",
-    "moreUnread": "읽지 않은 메시지 더 보기"
+    "moreUnread": "읽지 않은 메시지 더 보기",
+    "pinBot": "상단에 고정",
+    "unpinBot": "고정 해제",
+    "pinned": "고정됨"
   },
   "group": {
     "active": "활동 중",
@@ -897,7 +903,10 @@
         "label": "QuickBooks",
         "description": "현금 흐름, 이익, 미수금 확인"
       }
-    }
+    },
+    "apiKeyLabel": "API 키",
+    "apiKeyHint": "이 서비스의 API 키를 붙여넣으세요. 이 기기에만 저장되며 다시 표시되지 않습니다.",
+    "apiKeyStoreLabel": "스토어(your-store 또는 your-store.myshopify.com)"
   },
   "connections": {
     "title": "연결",
@@ -1215,7 +1224,29 @@
     "kindShell": "셸 작업",
     "kindMeeting": "회의",
     "refresh": "새로고침",
-    "readOnlyNote": "읽기 전용 보기입니다. 중지하거나 변경하려면 해당 소유 화면을 사용하세요 — 서브에이전트는 채팅, 루틴은 봇의 루틴 패널입니다."
+    "readOnlyNote": "읽기 전용 보기입니다. 중지하거나 변경하려면 해당 소유 화면을 사용하세요 — 서브에이전트는 채팅, 루틴은 봇의 루틴 패널입니다.",
+    "statusRunning": "실행 중",
+    "statusWatching": "감시 중",
+    "statusLive": "진행 중",
+    "statusPausedPayment": "결제 승인 대기 중",
+    "statusPaused": "일시 중지됨",
+    "statusScheduled": "예약됨",
+    "statusTriggered": "트리거됨",
+    "statusDisabled": "비활성화됨",
+    "statusPending": "대기 중",
+    "statusDone": "완료",
+    "statusFailed": "실패",
+    "statusCancelled": "취소됨",
+    "statusStopped": "중지됨",
+    "statusDenied": "거부됨",
+    "bucketWorking": "작업 중",
+    "bucketWaiting": "대기 중",
+    "bucketDone": "완료",
+    "bucketFailed": "실패",
+    "bucketOther": "기타",
+    "kindGoalRun": "목표 실행",
+    "kindLongRun": "장시간 실행",
+    "kindExternalAgent": "외부 에이전트"
   },
   "activity": {
     "sectionLabel": "봇 활동",
@@ -1564,7 +1595,11 @@
     "planGateDecline": "거절",
     "planGateSaveApprove": "저장 및 승인",
     "planGateBack": "뒤로",
-    "planGateStep": "단계 {n}"
+    "planGateStep": "단계 {n}",
+    "hiddenCharsWarning": "이 텍스트에는 숨겨진 문자가 {count}개({kinds}) 포함되어 있습니다 — 승인 전에 확인하세요.",
+    "hiddenKindZeroWidth": "너비 없는 문자",
+    "hiddenKindBidi": "텍스트 방향 제어 문자",
+    "hiddenKindFormat": "보이지 않는 서식 문자"
   },
   "initiative": {
     "cardLabel": "제안하는 다음 단계",
@@ -2230,6 +2265,15 @@
       "budgetDisabled": "자동 실행이 꺼져 있어 일일 한도가 설정되지 않았습니다",
       "budgetLongRunToday": "오늘의 롱런: {n} 토큰",
       "budgetLongRunNote": "롱런은 분과 단계로 별도 예산을 적용하므로 일일 토큰 한도에 막히지 않습니다."
+    },
+    "priceWatches": {
+      "title": "가격 감시",
+      "empty": "아직 가격 감시가 없습니다 — 이 봇에게 상품 가격을 감시하게 해보세요.",
+      "dropped": "가격 하락: {old} → {new}",
+      "markSeen": "읽음으로 표시",
+      "lastPrice": "최근 가격 {price}",
+      "target": "목표 {price}",
+      "lastChecked": "{when} 확인함"
     }
   },
   "onboarding": {

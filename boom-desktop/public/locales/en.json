@@ -184,7 +184,10 @@
     "feedbackError": "Couldn't save your feedback",
     "narration_search": "Searching {object}…",
     "narration_fetch": "Reading {object}…",
-    "narration_browse": "Opening {object}…"
+    "narration_browse": "Opening {object}…",
+    "appFocusUsing": "Using {name}",
+    "appFocusRemove": "Stop using {name}",
+    "appPickerTitle": "Connected apps"
   },
   "tplph": {
     "coder": "Fix the failing test in src/… and explain what caused it…",
@@ -413,7 +416,10 @@
     "photoPreview": "📷 Photo",
     "working": "Working…",
     "waitingForYou": "Waiting for you",
-    "moreUnread": "More unread"
+    "moreUnread": "More unread",
+    "pinBot": "Pin to top",
+    "unpinBot": "Unpin",
+    "pinned": "Pinned"
   },
   "group": {
     "active": "active",
@@ -897,7 +903,10 @@
         "label": "QuickBooks",
         "description": "See cash flow, profit and who owes you"
       }
-    }
+    },
+    "apiKeyLabel": "API key",
+    "apiKeyHint": "Paste the API key for this service. It is stored only on this machine and is never shown again.",
+    "apiKeyStoreLabel": "Store (your-store or your-store.myshopify.com)"
   },
   "connections": {
     "title": "Connections",
@@ -1215,7 +1224,29 @@
     "kindShell": "Shell job",
     "kindMeeting": "Meeting",
     "refresh": "Refresh",
-    "readOnlyNote": "Read-only view. To stop or change something, use the surface that owns it — the chat for subagents, the bot's Routines panel for routines."
+    "readOnlyNote": "Read-only view. To stop or change something, use the surface that owns it — the chat for subagents, the bot's Routines panel for routines.",
+    "statusRunning": "Running",
+    "statusWatching": "Watching",
+    "statusLive": "Live",
+    "statusPausedPayment": "Waiting for payment approval",
+    "statusPaused": "Paused",
+    "statusScheduled": "Scheduled",
+    "statusTriggered": "Triggered",
+    "statusDisabled": "Disabled",
+    "statusPending": "Pending",
+    "statusDone": "Done",
+    "statusFailed": "Failed",
+    "statusCancelled": "Cancelled",
+    "statusStopped": "Stopped",
+    "statusDenied": "Denied",
+    "bucketWorking": "Working",
+    "bucketWaiting": "Waiting",
+    "bucketDone": "Done",
+    "bucketFailed": "Failed",
+    "bucketOther": "Other",
+    "kindGoalRun": "Goal run",
+    "kindLongRun": "Long run",
+    "kindExternalAgent": "External agent"
   },
   "activity": {
     "sectionLabel": "Bot activity",
@@ -1564,7 +1595,11 @@
     "planGateDecline": "Decline",
     "planGateSaveApprove": "Save & approve",
     "planGateBack": "Back",
-    "planGateStep": "Step {n}"
+    "planGateStep": "Step {n}",
+    "hiddenCharsWarning": "This text contains {count} hidden character(s) ({kinds}) — check it before approving.",
+    "hiddenKindZeroWidth": "zero-width",
+    "hiddenKindBidi": "text-direction controls",
+    "hiddenKindFormat": "invisible formatting"
   },
   "initiative": {
     "cardLabel": "Suggested next step",
@@ -2230,6 +2265,15 @@
       "budgetDisabled": "Auto-run is off — no daily cap is set",
       "budgetLongRunToday": "Long-run today: {n} tokens",
       "budgetLongRunNote": "Long-runs budget separately by minutes and steps, so the daily token cap does not stop them."
+    },
+    "priceWatches": {
+      "title": "Price watches",
+      "empty": "No price watches yet — ask this bot to watch a product's price.",
+      "dropped": "Price dropped: {old} → {new}",
+      "markSeen": "Mark as seen",
+      "lastPrice": "Last price {price}",
+      "target": "Target {price}",
+      "lastChecked": "Checked {when}"
     }
   },
   "onboarding": {

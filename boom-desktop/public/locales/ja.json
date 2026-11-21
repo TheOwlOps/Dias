@@ -184,7 +184,10 @@
     "feedbackError": "フィードバックを保存できませんでした",
     "narration_search": "{object} を検索中…",
     "narration_fetch": "{object} を読んでいます…",
-    "narration_browse": "{object} を開いています…"
+    "narration_browse": "{object} を開いています…",
+    "appFocusUsing": "{name} を使用中",
+    "appFocusRemove": "{name} の使用を停止",
+    "appPickerTitle": "接続済みアプリ"
   },
   "tplph": {
     "coder": "src/… で失敗しているテストを直して原因を説明して…",
@@ -413,7 +416,10 @@
     "photoPreview": "📷 写真",
     "working": "作業中…",
     "waitingForYou": "あなたを待っています",
-    "moreUnread": "未読がまだあります"
+    "moreUnread": "未読がまだあります",
+    "pinBot": "上部にピン留め",
+    "unpinBot": "ピン留めを外す",
+    "pinned": "ピン留め済み"
   },
   "group": {
     "active": "アクティブ",
@@ -897,7 +903,10 @@
         "label": "QuickBooks",
         "description": "キャッシュフロー、利益、未回収金を確認"
       }
-    }
+    },
+    "apiKeyLabel": "APIキー",
+    "apiKeyHint": "このサービスのAPIキーを貼り付けてください。このマシンにのみ保存され、再表示されることはありません。",
+    "apiKeyStoreLabel": "ストア（your-store または your-store.myshopify.com）"
   },
   "connections": {
     "title": "接続",
@@ -1215,7 +1224,29 @@
     "kindShell": "シェルジョブ",
     "kindMeeting": "会議",
     "refresh": "更新",
-    "readOnlyNote": "読み取り専用です。停止や変更は、それを管理する画面で行ってください（サブエージェントはチャット、ルーチンはボットのルーチンパネル）。"
+    "readOnlyNote": "読み取り専用です。停止や変更は、それを管理する画面で行ってください（サブエージェントはチャット、ルーチンはボットのルーチンパネル）。",
+    "statusRunning": "実行中",
+    "statusWatching": "監視中",
+    "statusLive": "ライブ",
+    "statusPausedPayment": "支払い承認待ち",
+    "statusPaused": "一時停止",
+    "statusScheduled": "予約済み",
+    "statusTriggered": "トリガー済み",
+    "statusDisabled": "無効",
+    "statusPending": "保留中",
+    "statusDone": "完了",
+    "statusFailed": "失敗",
+    "statusCancelled": "キャンセル済み",
+    "statusStopped": "停止済み",
+    "statusDenied": "却下済み",
+    "bucketWorking": "作業中",
+    "bucketWaiting": "待機中",
+    "bucketDone": "完了",
+    "bucketFailed": "失敗",
+    "bucketOther": "その他",
+    "kindGoalRun": "ゴール実行",
+    "kindLongRun": "長時間実行",
+    "kindExternalAgent": "外部エージェント"
   },
   "activity": {
     "sectionLabel": "ボットのアクティビティ",
@@ -1564,7 +1595,11 @@
     "planGateDecline": "却下",
     "planGateSaveApprove": "保存して承認",
     "planGateBack": "戻る",
-    "planGateStep": "ステップ {n}"
+    "planGateStep": "ステップ {n}",
+    "hiddenCharsWarning": "このテキストには非表示文字が {count} 件（{kinds}）含まれています — 承認前に確認してください。",
+    "hiddenKindZeroWidth": "ゼロ幅文字",
+    "hiddenKindBidi": "文字方向の制御文字",
+    "hiddenKindFormat": "不可視の書式文字"
   },
   "initiative": {
     "cardLabel": "おすすめの次のステップ",
@@ -2230,6 +2265,15 @@
       "budgetDisabled": "自動実行はオフです — 1日の上限は設定されていません",
       "budgetLongRunToday": "今日のロングラン：{n} トークン",
       "budgetLongRunNote": "ロングランは分とステップで別途予算が組まれるため、1日のトークン上限では止まりません。"
+    },
+    "priceWatches": {
+      "title": "価格ウォッチ",
+      "empty": "価格ウォッチはまだありません — このボットに商品の価格を見張らせてみましょう。",
+      "dropped": "値下がり：{old} → {new}",
+      "markSeen": "既読にする",
+      "lastPrice": "最新価格 {price}",
+      "target": "目標 {price}",
+      "lastChecked": "{when} に確認"
     }
   },
   "onboarding": {
