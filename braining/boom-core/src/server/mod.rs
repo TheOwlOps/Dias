@@ -344,6 +344,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/sidebar/order",
             get(misc::sidebar_order).put(misc::set_sidebar_order),
         )
+        .route(
+            "/api/sidebar/pins",
+            get(misc::sidebar_pins).put(misc::set_sidebar_pins),
+        )
         .route("/api/skills", get(misc::list_skills))
         .route("/api/skills/marketplace", get(misc::skill_marketplace))
         .route("/api/skills/install", post(misc::skill_install))

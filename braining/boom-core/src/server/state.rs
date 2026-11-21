@@ -1053,6 +1053,17 @@ pub trait Storage: Send + Sync {
     fn set_sidebar_order(&self, _order: Vec<String>) -> Result<(), StorageError> {
         Ok(())
     }
+    /// Sidebar pins: `"bot:<id>"` entries, in pin order — the pinned
+    /// bots float to the top of the sidebar's one list. Backed by the
+    /// `ui.sidebar_pins` kv key (JSON array). Empty = nothing pinned.
+    fn sidebar_pins(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Persist the sidebar pins. Malformed entries are dropped by
+    /// the route handler, never stored.
+    fn set_sidebar_pins(&self, _pins: Vec<String>) -> Result<(), StorageError> {
+        Ok(())
+    }
     /// The USER's own stated location/address (kv key
     /// `settings.user_location`), or `None` when they have never
     /// stated one. User-level: the same value for every bot — it is

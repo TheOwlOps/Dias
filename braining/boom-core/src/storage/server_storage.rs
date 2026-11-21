@@ -1206,6 +1206,24 @@ impl ApiStorage for SqliteStorage {
         self.db.kv().set("ui.sidebar_order", &raw).map_err(api_error)
     }
 
+    fn sidebar_pins(&self) -> Vec<String> {
+        // kv key `ui.sidebar_pins`: JSON array of "bot:<id>".
+        // Missing or corrupt = nothing pinned (empty vec).
+        self.db
+            .kv()
+            .get("ui.sidebar_pins")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    fn set_sidebar_pins(&self, pins: Vec<String>) -> Result<(), ApiError> {
+        let raw = serde_json::to_string(&pins)
+            .map_err(|e| ApiError::Internal(format!("failed to serialize sidebar pins: {e}")))?;
+        self.db.kv().set("ui.sidebar_pins", &raw).map_err(api_error)
+    }
+
     fn user_location(&self) -> Option<String> {
         // kv key `settings.user_location`: the address text the user
         // stated as their own. Blank/missing = never stated.

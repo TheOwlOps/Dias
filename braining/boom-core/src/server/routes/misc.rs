@@ -1318,6 +1318,47 @@ pub async fn set_sidebar_order(
     Ok(Json(json!({ "ok": true, "order": order })))
 }
 
+/// `GET /api/sidebar/pins` → `{pins: ["bot:<id>", ...]}`, in pin
+/// order — the pinned bots float to the top of the sidebar's one
+/// list. Empty when nothing is pinned.
+pub async fn sidebar_pins(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({ "pins": state.storage.sidebar_pins() }))
+}
+
+/// `PUT /api/sidebar/pins` `{pins: [...]}` → `{ok: true, pins}`.
+/// Only `bot:` entries with a non-empty id are kept (pinning is a
+/// bot affordance); duplicates are removed, first occurrence wins,
+/// and the list is capped at 500 like the sidebar order.
+pub async fn set_sidebar_pins(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let raw = body
+        .get("pins")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ApiError::bad_request("pins must be an array"))?;
+    let mut pins: Vec<String> = Vec::new();
+    for item in raw {
+        let Some(entry) = item.as_str() else { continue };
+        let valid = entry.starts_with("bot:") && entry.len() > 4;
+        if valid && !pins.contains(&entry.to_string()) {
+            pins.push(entry.to_string());
+        }
+        if pins.len() >= 500 {
+            break;
+        }
+    }
+    state.storage.set_sidebar_pins(pins.clone()).map_err(|e| {
+        let msg = match e {
+            super::super::state::StorageError::NotFound(m)
+            | super::super::state::StorageError::Invalid(m)
+            | super::super::state::StorageError::Internal(m) => m,
+        };
+        ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, msg)
+    })?;
+    Ok(Json(json!({ "ok": true, "pins": pins })))
+}
+
 // ---------------------------------------------------------------------------
 // Attention economy settings (IDEA 3) — kv `settings.attention_economy`
 // ---------------------------------------------------------------------------

@@ -211,6 +211,7 @@ struct MemoryInner {
     /// `None` = no primary designated.
     primary_bot_id: Option<String>,
     sidebar_order: Vec<String>,
+    sidebar_pins: Vec<String>,
     /// The user's stated location (see `Storage::user_location`).
     user_location: Option<String>,
     /// The auto-detected location record (see `Storage::user_location_auto`).
@@ -1154,6 +1155,22 @@ impl Storage for MemoryStorage {
             .lock()
             .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
         inner.sidebar_order = order;
+        Ok(())
+    }
+
+    fn sidebar_pins(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .map(|inner| inner.sidebar_pins.clone())
+            .unwrap_or_default()
+    }
+
+    fn set_sidebar_pins(&self, pins: Vec<String>) -> Result<(), StorageError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
+        inner.sidebar_pins = pins;
         Ok(())
     }
 
