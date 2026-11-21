@@ -63,6 +63,38 @@ pub async fn list() -> Json<Value> {
     Json(json!({ "connectors": reg.list() }))
 }
 
+/// The steering block for an owner-picked app focus: the desktop
+/// composer sends `app_hint: <connector id>` when the owner picks a
+/// connected app with `@` for one turn, and the chat route appends
+/// this block to that turn's system prompt (route layer, after the
+/// composed prompt — the prompt-cache section order is untouched).
+/// Returns None for an unknown connector id, in which case the turn
+/// proceeds exactly as if no hint had been sent.
+pub async fn app_hint_block(id: &str) -> Option<String> {
+    let reg = REGISTRY.lock().await;
+    let connector = reg.get(id)?;
+    Some(app_hint_block_text(
+        connector.name(),
+        connector.id(),
+        connector.is_connected(),
+    ))
+}
+
+/// The app-focus block text (pure, unit-tested). A disconnected pick
+/// still steers: the bot must say plainly that the app needs
+/// connecting instead of silently substituting another tool.
+pub(crate) fn app_hint_block_text(name: &str, id: &str, connected: bool) -> String {
+    if connected {
+        format!(
+            "APP FOCUS (the owner's pick for this turn): the owner explicitly chose the connected app \"{name}\" ({id}) for this request. Prefer that app's tools for this task; if they are not loaded yet, load them with search_tools (keywords: {id}) before answering."
+        )
+    } else {
+        format!(
+            "APP FOCUS (the owner's pick for this turn): the owner chose the app \"{name}\" ({id}), but it is not connected right now. If this task needs that app, tell the owner plainly that {name} needs to be connected first (in the Connections dialog) instead of silently using something else."
+        )
+    }
+}
+
 /// `POST /api/connectors/{id}/connect` → `{connect_url, instructions}`.
 ///
 /// 404 when the id is unknown; 400 with a clear, actionable message when the
@@ -482,5 +514,38 @@ mod tests {
         assert!(!dbg.contains("shh-client-secret"), "secret leaked: {dbg}");
         assert!(dbg.contains("cid-9"), "non-secret field should print: {dbg}");
         assert!(dbg.contains("<redacted>"));
+    }
+
+    #[test]
+    fn app_hint_block_connected_prefers_the_picked_app() {
+        let block = app_hint_block_text("Gmail", "gmail", true);
+        assert!(block.contains("Gmail"), "names the app: {block}");
+        assert!(block.contains("gmail"), "carries the id: {block}");
+        assert!(
+            block.contains("search_tools"),
+            "tells the bot how to load the tools: {block}"
+        );
+        assert!(
+            !block.contains("not connected"),
+            "a connected pick must not read as disconnected: {block}"
+        );
+    }
+
+    #[test]
+    fn app_hint_block_disconnected_says_so_plainly() {
+        let block = app_hint_block_text("QuickBooks", "qbooks", false);
+        assert!(block.contains("not connected"), "states the gap: {block}");
+        assert!(
+            block.contains("instead of silently using something else"),
+            "forbids the silent substitution: {block}"
+        );
+    }
+
+    #[tokio::test]
+    async fn app_hint_block_unknown_connector_is_none() {
+        assert!(app_hint_block("no-such-connector").await.is_none());
+        let known = app_hint_block("gmail").await;
+        assert!(known.is_some(), "a registered connector resolves");
+        assert!(known.unwrap().contains("Gmail"));
     }
 }

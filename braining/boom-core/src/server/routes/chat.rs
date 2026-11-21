@@ -1,6 +1,6 @@
 //! `POST /api/chat` — one agent turn, JSON or SSE.
 //!
-//! Request body: `{prompt, strategy?, session_id?, bot_id?}`.
+//! Request body: `{prompt, strategy?, session_id?, bot_id?, app_hint?}`.
 //! Response (JSON): `{reply, session_id, strategy, errors}` — the exact shape
 //! the frontend's `parseChatReply` requires. The returned `session_id` is
 //! the conversation's canonical id: a plain client id combined with a
@@ -712,6 +712,16 @@ pub async fn chat(
         Some(Value::String(s)) => Some(s.clone()),
         Some(_) => return Err(ApiError::bad_request("bot_id must be a string")),
     };
+    // App focus: the composer's `@` pick of a connected app for this
+    // one turn. Steering only — it never widens or narrows the bot's
+    // tool scope, it tells the model which connected app the owner
+    // wants used (see connectors::app_hint_block).
+    let app_hint: Option<String> = match body.get("app_hint") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Some(Value::String(_)) => None,
+        Some(_) => return Err(ApiError::bad_request("app_hint must be a string")),
+    };
     // Session isolation (A2-W3-02): reject server-owned session ids
     // that do not belong to this bot BEFORE the session is used for
     // anything (image save/load, history/plan injection, persistence)
@@ -731,6 +741,17 @@ pub async fn chat(
         .and_then(|id| super::bots::primary_block_for_turn(&state, id));
     let force_agent = primary_block.is_some();
     let bot_system_prompt = match &primary_block {
+        Some(block) => super::bots::with_primary_block(bot_system_prompt, block),
+        None => bot_system_prompt,
+    };
+    // App focus block: appended at the same route layer as the
+    // primary block, after it — an unknown connector id resolves to
+    // no block and the turn is exactly as before.
+    let app_hint_block = match &app_hint {
+        Some(id) => super::connectors::app_hint_block(id).await,
+        None => None,
+    };
+    let bot_system_prompt = match &app_hint_block {
         Some(block) => super::bots::with_primary_block(bot_system_prompt, block),
         None => bot_system_prompt,
     };
