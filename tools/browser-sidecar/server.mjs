@@ -4482,6 +4482,14 @@ function collectInPage({ maxText, maxElements, maxOptions, refOffset, wantText }
       if (!label) label = el.getAttribute("aria-label") || "";
     }
     if (label) item.label = label;
+    // aria-label that DIFFERS from the visible label is real
+    // distinguishing data (three "Xoá" buttons whose aria-labels
+    // name different rows): keep it as its own field so the ref
+    // fingerprint can tell such elements apart. When it equals the
+    // label (or is absent) it adds nothing and is omitted, so
+    // snapshots do not grow for ordinary elements.
+    const ariaLabel = el.getAttribute("aria-label") || "";
+    if (ariaLabel && ariaLabel !== label) item.aria_label = ariaLabel.slice(0, 200);
     const href = el.getAttribute && el.getAttribute("href");
     if (href) item.href = href.slice(0, 300);
     if (el.disabled) item.disabled = true;
@@ -4566,12 +4574,14 @@ function countFingerprintMatchesInPage(fp) {
       if (!label) label = el.getAttribute("aria-label") || "";
     }
     if (label) out.label = label;
+    const ariaLabel = el.getAttribute("aria-label") || "";
+    if (ariaLabel && ariaLabel !== label) out.aria_label = ariaLabel.slice(0, 200);
     const href = el.getAttribute && el.getAttribute("href");
     if (href) out.href = href.slice(0, 300);
     return out;
   }
   function same(a, b) {
-    const keys = ["tag", "type", "role", "name", "label", "href"];
+    const keys = ["tag", "type", "role", "name", "label", "aria_label", "href"];
     return keys.every((k) => (a[k] || null) === (b[k] || null));
   }
   function* walk(root) {
@@ -4629,12 +4639,14 @@ function fetchFingerprintMatchInPage({ fp, ref }) {
       if (!label) label = el.getAttribute("aria-label") || "";
     }
     if (label) out.label = label;
+    const ariaLabel = el.getAttribute("aria-label") || "";
+    if (ariaLabel && ariaLabel !== label) out.aria_label = ariaLabel.slice(0, 200);
     const href = el.getAttribute && el.getAttribute("href");
     if (href) out.href = href.slice(0, 300);
     return out;
   }
   function same(a, b) {
-    const keys = ["tag", "type", "role", "name", "label", "href"];
+    const keys = ["tag", "type", "role", "name", "label", "aria_label", "href"];
     return keys.every((k) => (a[k] || null) === (b[k] || null));
   }
   function* walk(root) {
@@ -4724,6 +4736,7 @@ async function takeSnapshotInner(botId, page) {
       if (raw.role) fingerprint.role = raw.role;
       if (raw.name) fingerprint.name = raw.name;
       if (raw.label) fingerprint.label = raw.label;
+      if (raw.aria_label) fingerprint.aria_label = raw.aria_label;
       if (raw.href) fingerprint.href = raw.href;
       registry.set(raw.ref, { frame, fingerprint });
       const item = { ...raw };
@@ -5054,41 +5067,35 @@ async function assertTypeConsent(botId, el, ref, page) {
   }
 }
 
-// Derive a node's identity fingerprint in-page (the same fields
-// the collector captures — see countFingerprintMatchesInPage for
-// the full-page version of this derivation).
-function fingerprintOfNodeInPage(node) {
-  const tag = node.tagName.toLowerCase();
-  const out = { tag };
-  const type = node.getAttribute("type");
-  if (type) out.type = type;
-  const role = node.getAttribute("role");
-  if (role) out.role = role;
-  const name = node.getAttribute("name");
-  if (name) out.name = name;
-  let label = "";
-  if (tag === "input" || tag === "textarea" || tag === "select") {
-    label =
-      node.getAttribute("aria-label") ||
-      node.getAttribute("placeholder") ||
-      node.getAttribute("name") ||
-      "";
-  } else {
-    label = (node.innerText || node.textContent || "")
-      .trim()
-      .replace(/\s+/g, " ")
-      .slice(0, 120);
-    if (!label) label = node.getAttribute("aria-label") || "";
-  }
-  if (label) out.label = label;
-  const href = node.getAttribute && node.getAttribute("href");
-  if (href) out.href = href.slice(0, 300);
-  return out;
+// A node's identity fingerprint is derived IN-PAGE in three
+// self-contained copies that must stay field-for-field in step:
+// collectInPage (snapshot), countFingerprintMatchesInPage /
+// fetchFingerprintMatchInPage (re-grounding), and the fast-path
+// evaluate inside resolveRefInner below. (There used to be a
+// fourth copy here on the Node side, fingerprintOfNodeInPage; the
+// fast path called it from inside an el.evaluate callback, where
+// Playwright serializes only the callback's own source — the
+// reference was a ReferenceError in the page, silently swallowed,
+// so the fast path NEVER ran. The Node-side copy is deleted: the
+// fast path now carries its derivation inline, below.)
+function sameFingerprint(a, b) {
+  const keys = ["tag", "type", "role", "name", "label", "aria_label", "href"];
+  return keys.every((k) => (a[k] || null) === (b[k] || null));
 }
 
-function sameFingerprint(a, b) {
-  const keys = ["tag", "type", "role", "name", "label", "href"];
-  return keys.every((k) => (a[k] || null) === (b[k] || null));
+// Fast-path evaluate failures: a detached / navigated-away node is
+// a NORMAL outcome (the page re-rendered; re-grounding decides what
+// happens next) and is only noted under BOOM_BROWSER_TIMING. A
+// programming error (ReferenceError / TypeError from the in-page
+// code itself) must never be silent again — it is exactly how the
+// broken fast path hid for multiple rounds — so it always logs.
+function logFastPathFailure(ref, e) {
+  const msg = String((e && e.message) || e).split("\n")[0].slice(0, 200);
+  if (/ReferenceError|TypeError|is not defined|is not a function/i.test(msg)) {
+    console.error(`browser: resolveRef fast-path programming error for ref "${ref}": ${msg}`);
+  } else if (TIMING) {
+    console.error(`[timing] resolveRef.fastpath_miss ref=${ref} ${msg}`);
+  }
 }
 
 // Resolve a snapshot ref to a live element. Fast path: the node
@@ -5131,22 +5138,61 @@ async function resolveRefInner(botId, page, ref) {
     );
     const el = handle.asElement();
     if (el) {
-      const live = await el.evaluate((node) => ({
-        connected: node.isConnected,
-        fp: fingerprintOfNodeInPage(node),
-      }));
+      // SELF-CONTAINED fast-path check: Playwright serializes ONLY
+      // this callback's source into the page, so the fingerprint
+      // derivation is inlined here in full — it must stay
+      // field-for-field identical to collectInPage /
+      // countFingerprintMatchesInPage (tag, type, role, name,
+      // label, aria_label, href). Calling any Node-side helper
+      // from here is a ReferenceError in the page.
+      const live = await el.evaluate((node) => {
+        const tag = node.tagName.toLowerCase();
+        const fp = { tag };
+        const type = node.getAttribute("type");
+        if (type) fp.type = type;
+        const role = node.getAttribute("role");
+        if (role) fp.role = role;
+        const name = node.getAttribute("name");
+        if (name) fp.name = name;
+        let label = "";
+        if (tag === "input" || tag === "textarea" || tag === "select") {
+          label =
+            node.getAttribute("aria-label") ||
+            node.getAttribute("placeholder") ||
+            node.getAttribute("name") ||
+            "";
+        } else {
+          label = (node.innerText || node.textContent || "")
+            .trim()
+            .replace(/\s+/g, " ")
+            .slice(0, 120);
+          if (!label) label = node.getAttribute("aria-label") || "";
+        }
+        if (label) fp.label = label;
+        const ariaLabel = node.getAttribute("aria-label") || "";
+        if (ariaLabel && ariaLabel !== label) fp.aria_label = ariaLabel.slice(0, 200);
+        const href = node.getAttribute && node.getAttribute("href");
+        if (href) fp.href = href.slice(0, 300);
+        return { connected: node.isConnected, fp };
+      });
       if (live.connected && sameFingerprint(live.fp, fingerprint)) {
         return { el, regrounded: false };
       }
     }
-  } catch {
+  } catch (e) {
     // The stored node (or its frame context) is unusable — fall
-    // through to re-grounding.
+    // through to re-grounding, but never silently: detached nodes
+    // are noted under TIMING, programming errors always log.
+    logFastPathFailure(ref, e);
   }
   let count = 0;
   try {
     count = await frame.evaluate(countFingerprintMatchesInPage, fingerprint);
-  } catch {
+  } catch (e) {
+    // A failed count reads as "gone" below, but a programming
+    // error in the in-page derivation must leave a trace (same
+    // rule as the fast path above).
+    logFastPathFailure(ref, e);
     count = 0;
   }
   if (count === 0) {
