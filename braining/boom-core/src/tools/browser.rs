@@ -477,7 +477,13 @@ async fn spawn_sidecar(
         .take()
         .ok_or_else(|| ToolError::Other("browser sidecar: failed to open stdout".to_string()))?;
     // Drain stderr in the background so a chatty sidecar can never
-    // block on a full pipe (same as the MCP client).
+    // block on a full pipe (same as the MCP client), forwarding each
+    // line into the server log with the `browser-sidecar:` prefix —
+    // the sidecar's timing lines (`[timing] rpc.queue_wait …`, gated
+    // by BOOM_BROWSER_TIMING on its side) only exist on this stream,
+    // and discarding them leaves the core blind to where browser
+    // latency actually goes. Line-by-line forwarding adds no
+    // backpressure beyond the drain itself.
     if let Some(stderr) = child.stderr.take() {
         tokio::spawn(async move {
             let mut reader = BufReader::new(stderr);
@@ -486,7 +492,12 @@ async fn spawn_sidecar(
                 buf.clear();
                 match reader.read_line(&mut buf).await {
                     Ok(0) | Err(_) => break,
-                    Ok(_) => {}
+                    Ok(_) => {
+                        let line = buf.trim_end_matches(['\r', '\n']);
+                        if !line.is_empty() {
+                            eprintln!("browser-sidecar: {line}");
+                        }
+                    }
                 }
             }
         });
