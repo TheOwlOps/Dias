@@ -36,6 +36,8 @@ export interface ConnectorCardData {
   /** Backend description (fallback). */
   description: string;
   connected: boolean;
+  /** Backend auth kind ("oauth2" | "api_key" | …), when reported. */
+  authKind?: string;
 }
 
 interface ConnectorCardProps {
@@ -96,6 +98,11 @@ export default function ConnectorCard({
     if (connector.connected) {
       setDialogOpen(true);
     } else if (connectorUsesDialogForm(connector.id)) {
+      setDialogOpen(true);
+    } else if (connector.authKind === "api_key") {
+      // API-key connectors connect by pasting a key — the dialog
+      // hosts that form (it used to fire onConnect, which could only
+      // answer with instructions text and no way to enter the key).
       setDialogOpen(true);
     } else {
       onConnect?.(connector.id);

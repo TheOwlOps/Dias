@@ -5,20 +5,23 @@
  * email password) and the management face for an already-connected
  * connector (Disconnect + the dev "technical functions" list).
  *
- * The twelve no-form connectors (spotify, canva + the api_key set)
- * never open this dialog while disconnected — their row fires
- * `onConnect` directly. Nothing about the flows inside changes:
+ * The remaining no-form connectors (spotify, canva) never open
+ * this dialog while disconnected — their row fires `onConnect`
+ * directly. API-key connectors DO open it: the dialog hosts the
+ * paste-a-key form (ApiKeyConnectForm) that posts to the token
+ * route. Nothing about the flows inside changes:
  * same forms, same endpoints, same nested-overlay structure
  * (`.fixed.inset-0` backdrop, click closes, inner stopPropagation)
  * so the host dialog's Escape machinery dismisses this dialog first.
  */
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Loader2, Plug, Unplug, X } from "lucide-react";
 import GoogleOAuthConnect from "./GoogleOAuthConnect";
 import MetaOAuthConnect from "./MetaOAuthConnect";
 import EmailLoginForm from "./EmailLoginForm";
 import type { ConnectorCardData } from "./ConnectorCard";
 import { useLanguage } from "../lib/language";
+import { saveConnectorToken } from "../lib/api";
 
 /** Connector ids that use the one-click Google OAuth browser flow. */
 export const GOOGLE_OAUTH_CONNECTOR_IDS = new Set([
@@ -91,6 +94,113 @@ function DialogShell({
   );
 }
 
+/**
+ * Paste-a-key connect form for `api_key` connectors. The credential
+ * goes to POST /api/connectors/{id}/token and is stored by the core
+ * on this machine only; it is never rendered back. Two connectors
+ * verify through their exchange step instead of raw storage:
+ * Shopify (a `{store, access_token}` bundle) and Meta Ads (the raw
+ * token, verified before it is saved).
+ */
+function ApiKeyConnectForm({
+  connector,
+  onConnected,
+}: {
+  connector: ConnectorCardData;
+  onConnected?: (id: string) => void;
+}) {
+  const { t } = useLanguage();
+  const [key, setKey] = useState("");
+  const [store, setStore] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const needsStore = connector.id === "shopify";
+  const canSave =
+    key.trim().length > 0 && (!needsStore || store.trim().length > 0) && !saving;
+
+  const save = async () => {
+    if (!canSave) return;
+    setSaving(true);
+    setError(null);
+    try {
+      if (connector.id === "shopify") {
+        await saveConnectorToken(connector.id, {
+          code: JSON.stringify({ store: store.trim(), access_token: key.trim() }),
+        });
+      } else if (connector.id === "meta_ads") {
+        await saveConnectorToken(connector.id, { code: key.trim() });
+      } else {
+        await saveConnectorToken(connector.id, { access_token: key.trim() });
+      }
+      setKey("");
+      onConnected?.(connector.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const inputCls =
+    "w-full rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--border-strong)]";
+
+  return (
+    <div className="space-y-2.5">
+      <p className="text-xs leading-relaxed text-[var(--muted)]">
+        {t("connectors.apiKeyHint")}
+      </p>
+      {needsStore && (
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-[var(--text)]">
+            {t("connectors.apiKeyStoreLabel")}
+          </span>
+          <input
+            type="text"
+            value={store}
+            onChange={(e) => setStore(e.target.value)}
+            className={inputCls}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+      )}
+      <label className="block">
+        <span className="mb-1 block text-xs font-medium text-[var(--text)]">
+          {t("connectors.apiKeyLabel")}
+        </span>
+        <input
+          type="password"
+          value={key}
+          onChange={(e) => setKey(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void save();
+            }
+          }}
+          className={inputCls}
+          autoComplete="off"
+          spellCheck={false}
+        />
+      </label>
+      {error && (
+        <p className="text-xs text-[var(--danger,#f87171)]" role="alert">
+          {error}
+        </p>
+      )}
+      <button
+        type="button"
+        onClick={() => void save()}
+        disabled={!canSave}
+        className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-2 py-2 text-[13px] font-semibold text-[var(--accent-fg)] transition hover:opacity-90 disabled:opacity-50"
+      >
+        {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+        {t("connectors.save")}
+      </button>
+    </div>
+  );
+}
+
 export function ConnectorConnectDialog({
   connector,
   displayName,
@@ -107,6 +217,7 @@ export function ConnectorConnectDialog({
   const isGoogleOAuth = GOOGLE_OAUTH_CONNECTOR_IDS.has(connector.id);
   const isMetaOAuth = connector.id === "social";
   const isEmailPassword = connector.id === "email";
+  const isApiKey = connector.authKind === "api_key";
 
   return (
     <DialogShell title={displayName} onClose={onClose}>
@@ -116,6 +227,11 @@ export function ConnectorConnectDialog({
         {isEmailPassword && !connector.connected ? (
           <EmailLoginForm
             onConnected={() => onOAuthConnected?.(connector.id)}
+          />
+        ) : isApiKey && !connector.connected ? (
+          <ApiKeyConnectForm
+            connector={connector}
+            onConnected={onOAuthConnected}
           />
         ) : isGoogleOAuth && !connector.connected ? (
           <GoogleOAuthConnect

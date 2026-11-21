@@ -26,6 +26,8 @@ interface ConnectorSummary {
   name: string;
   description?: string;
   connected: boolean;
+  /** Backend auth kind ("oauth2" | "api_key" | …), when reported. */
+  auth_kind?: string;
 }
 
 interface ConnectorsResponse {
@@ -382,6 +384,7 @@ export default function ToolManager({
       name: cs?.name ?? cid,
       description: cs?.description ?? "",
       connected: cs?.connected ?? false,
+      authKind: cs?.auth_kind,
     };
   };
 
