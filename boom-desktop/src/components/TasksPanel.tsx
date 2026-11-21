@@ -8,10 +8,16 @@
  * Read-only on purpose — cancelling/pausing stays with the surface
  * that owns the work (chat tools, the bot's Routines panel).
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, X } from "lucide-react";
 import { useLanguage } from "../lib/language";
 import { getTasks, type TaskEntry } from "../lib/api";
+import {
+  TASK_BUCKET_KEYS,
+  TASK_BUCKET_ORDER,
+  taskStatusView,
+  type TaskBucket,
+} from "../lib/taskStatus";
 import type { Bot } from "../lib/types";
 
 interface Props {
@@ -25,6 +31,9 @@ const KIND_KEYS: Record<string, string> = {
   routine: "tasks.kindRoutine",
   shell: "tasks.kindShell",
   meeting: "tasks.kindMeeting",
+  goal_run: "tasks.kindGoalRun",
+  long_run: "tasks.kindLongRun",
+  external_agent: "tasks.kindExternalAgent",
 };
 
 export function TasksPanel({ onClose, bots }: Props) {
@@ -75,6 +84,21 @@ export function TasksPanel({ onClose, bots }: Props) {
   const botName = (id: string | null) =>
     id ? (bots.find((b) => b.id === id)?.name ?? id) : null;
 
+  // Board-lite grouping: Working / Waiting / Done / Failed / Other,
+  // in that order; empty buckets are not rendered.
+  const grouped = useMemo(() => {
+    const byBucket = new Map<TaskBucket, TaskEntry[]>();
+    for (const task of tasks ?? []) {
+      const bucket = taskStatusView(task.status).bucket;
+      const list = byBucket.get(bucket) ?? [];
+      list.push(task);
+      byBucket.set(bucket, list);
+    }
+    return TASK_BUCKET_ORDER.filter((b) => (byBucket.get(b)?.length ?? 0) > 0).map(
+      (b) => ({ bucket: b, items: byBucket.get(b) ?? [] }),
+    );
+  }, [tasks]);
+
   return (
     <div
       className={`fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-4 sm:items-center ${closing ? "fade-out" : "fade-in"}`}
@@ -111,26 +135,41 @@ export function TasksPanel({ onClose, bots }: Props) {
           {tasks !== null && tasks.length === 0 && !error && (
             <p className="text-[13px] text-[var(--muted)]">{t("tasks.empty")}</p>
           )}
-          {tasks?.map((task) => (
-            <div
-              key={`${task.kind}:${task.id}`}
-              className="flex flex-col gap-1 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3.5 text-left"
-            >
-              <div className="flex items-center gap-2">
-                <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--text)]">
-                  {KIND_KEYS[task.kind] ? t(KIND_KEYS[task.kind]) : task.kind}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-sm font-medium text-[var(--text)]">
-                  {task.title}
-                </span>
-                <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
-                  {task.status}
-                </span>
-              </div>
-              <span className="text-xs text-[var(--muted)]">
-                {botName(task.bot_id) && <>{botName(task.bot_id)} · </>}
-                {task.started_at > 0 && new Date(task.started_at * 1000).toLocaleString()}
-              </span>
+          {grouped.map(({ bucket, items }) => (
+            <div key={bucket} className="flex flex-col gap-2">
+              <h3 className="mt-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                {t(TASK_BUCKET_KEYS[bucket])} · {items.length}
+              </h3>
+              {items.map((task) => {
+                const view = taskStatusView(task.status);
+                return (
+                  <div
+                    key={`${task.kind}:${task.id}`}
+                    className="flex flex-col gap-1 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3.5 text-left"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--text)]">
+                        {KIND_KEYS[task.kind] ? t(KIND_KEYS[task.kind]) : task.kind}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-[var(--text)]">
+                        {task.title}
+                      </span>
+                      <span className="flex flex-none items-center gap-1.5 rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
+                        <span
+                          aria-hidden="true"
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ background: view.dot }}
+                        />
+                        {view.labelKey ? t(view.labelKey) : task.status}
+                      </span>
+                    </div>
+                    <span className="text-xs text-[var(--muted)]">
+                      {botName(task.bot_id) && <>{botName(task.bot_id)} · </>}
+                      {task.started_at > 0 && new Date(task.started_at * 1000).toLocaleString()}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           ))}
         </div>
