@@ -18,6 +18,12 @@ export interface SpeechSttStatus {
   engine: string | null;
   /** Why transcription is unavailable (server wording), when it is. */
   reason: string | null;
+  /**
+   * Whether the local engine's model is already resident (warm)
+   * — a first transcription on a cold engine pays the model
+   * load. Null on older servers that don't report it.
+   */
+  warm: boolean | null;
 }
 
 export interface SpeechStatus {
@@ -44,6 +50,7 @@ export function parseSttStatus(raw: unknown): SpeechSttStatus | null {
     available: stt.available === true,
     engine: typeof stt.engine === "string" ? stt.engine : null,
     reason: typeof stt.reason === "string" ? stt.reason : null,
+    warm: typeof stt.warm === "boolean" ? stt.warm : null,
   };
 }
 

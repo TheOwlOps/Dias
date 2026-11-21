@@ -87,7 +87,7 @@ async function mount() {
 
 function voiceButton(): HTMLButtonElement {
   const btn = host.querySelector<HTMLButtonElement>(
-    `button[aria-label="${en.composer.voice}"], button[aria-label="${en.composer.voiceStop}"], button[aria-label="${en.composer.voiceTranscribing}"], button[aria-label="${en.composer.voiceMicStarting}"]`,
+    `button[aria-label="${en.composer.voice}"], button[aria-label="${en.composer.voiceStop}"], button[aria-label="${en.composer.voiceTranscribing}"], button[aria-label="${en.composer.voiceTranscribingCold}"], button[aria-label="${en.composer.voiceMicStarting}"]`,
   );
   expect(btn, "dictation button mounted").not.toBeNull();
   return btn!;
@@ -145,7 +145,7 @@ beforeEach(() => {
     available: true,
     provider: "openai",
     reason: null,
-    stt: { available: true, engine: "whisper", reason: null },
+    stt: { available: true, engine: "whisper", reason: null, warm: null },
   };
   mocks.transcribeAudio.mockReset();
   mocks.transcribeAudio.mockResolvedValue("  xin chào  ");
@@ -168,6 +168,35 @@ describe("ComposerVoiceButton (dictation)", () => {
     await mount();
     await recordAndStop();
     expect(mocks.transcribeAudio).toHaveBeenCalledTimes(1);
+    // Auto-detect contract: no language hint is passed — the UI
+    // locale must never force the recognition language.
+    expect(mocks.transcribeAudio.mock.calls[0]).toHaveLength(1);
+    expect(transcripts).toEqual(["xin chào"]);
+  });
+
+  it("a cold local engine labels the wait as model loading", async () => {
+    mocks.status = {
+      available: true,
+      provider: "openai",
+      reason: null,
+      stt: { available: true, engine: "whisper", reason: null, warm: false },
+    };
+    let release!: (v: string) => void;
+    mocks.transcribeAudio.mockImplementation(
+      () =>
+        new Promise<string>((r) => {
+          release = r;
+        }),
+    );
+    await mount();
+    await recordAndStop();
+    expect(voiceButton().getAttribute("aria-label")).toBe(
+      en.composer.voiceTranscribingCold,
+    );
+    await act(async () => {
+      release("xin chào");
+    });
+    await flush();
     expect(transcripts).toEqual(["xin chào"]);
   });
 

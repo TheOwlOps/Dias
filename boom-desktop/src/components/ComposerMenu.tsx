@@ -385,7 +385,7 @@ function useAudioRecorder(finish: (blob: Blob) => Promise<void>) {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef<number | null>(null);
   // The recorder callbacks outlive a render; always call the latest
-  // finish (it closes over the current locale / speech status).
+  // finish (it closes over the current speech status).
   const finishRef = useRef(finish);
   finishRef.current = finish;
 
@@ -668,10 +668,14 @@ function VoiceRecordingCluster({
  * of recording.
  */
 export function ComposerVoiceButton() {
-  const { t, locale } = useLanguage();
+  const { t } = useLanguage();
   const status = useSpeechStatus();
   const rec = useAudioRecorder(async (blob) => {
-    const text = (await transcribeAudio(blob, locale)).trim();
+    // No language hint: the engine auto-detects what was actually
+    // spoken. Passing the UI locale here would force recognition
+    // into the interface's language even when the user dictated
+    // in another one.
+    const text = (await transcribeAudio(blob)).trim();
     if (!text) {
       // The take transcribed to nothing (silence, noise): say so
       // instead of leaving the user staring at an unchanged draft.
@@ -683,6 +687,14 @@ export function ComposerVoiceButton() {
   });
 
   const unavailable = isTranscriptionUnavailable(status);
+
+  // A cold local engine pays the model load inside this wait;
+  // name it instead of presenting the whole wait as recognition.
+  const stt = status?.stt;
+  const transcribingLabel =
+    stt && stt.engine === "whisper" && stt.warm === false
+      ? t("composer.voiceTranscribingCold")
+      : t("composer.voiceTranscribing");
 
   const onClick = () => {
     if (rec.phase === "transcribing") return;
@@ -699,7 +711,7 @@ export function ComposerVoiceButton() {
       : rec.phase === "starting"
         ? t("composer.voiceMicStarting")
         : rec.phase === "transcribing"
-          ? t("composer.voiceTranscribing")
+          ? transcribingLabel
           : unavailable
             ? t("composer.voiceUnavailable")
             : t("composer.voice");
@@ -759,7 +771,7 @@ export function ComposerVoiceButton() {
  * dot badge so it never reads as the dictation mic.
  */
 export function ComposerVoiceMemoButton() {
-  const { t, locale } = useLanguage();
+  const { t } = useLanguage();
   const status = useSpeechStatus();
   const rec = useAudioRecorder(async (blob) => {
     const file = voiceMemoFile(blob);
@@ -769,7 +781,8 @@ export function ComposerVoiceMemoButton() {
       transcriptError = t("composer.voiceMemoSttUnavailable");
     } else {
       try {
-        const result = await transcribeClip(blob, locale);
+        // No language hint — auto-detect, same as dictation.
+        const result = await transcribeClip(blob);
         const text = result.text.trim();
         if (text) {
           transcript = text;
@@ -789,13 +802,20 @@ export function ComposerVoiceMemoButton() {
     );
   });
 
+  // Same cold-engine honesty as the dictation button.
+  const stt = status?.stt;
+  const transcribingLabel =
+    stt && stt.engine === "whisper" && stt.warm === false
+      ? t("composer.voiceTranscribingCold")
+      : t("composer.voiceTranscribing");
+
   const label =
     rec.phase === "recording"
       ? t("composer.voiceStop")
       : rec.phase === "starting"
         ? t("composer.voiceMicStarting")
         : rec.phase === "transcribing"
-          ? t("composer.voiceTranscribing")
+          ? transcribingLabel
           : t("composer.voiceMemo");
 
   return (

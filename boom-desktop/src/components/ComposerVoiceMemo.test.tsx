@@ -153,7 +153,7 @@ beforeEach(() => {
     available: true,
     provider: "openai",
     reason: null,
-    stt: { available: true, engine: "whisper", reason: null },
+    stt: { available: true, engine: "whisper", reason: null, warm: null },
   };
   mocks.transcribeClip.mockReset();
   mocks.transcribeClip.mockResolvedValue({
@@ -211,7 +211,7 @@ describe("ComposerVoiceMemoButton", () => {
       available: false,
       provider: null,
       reason: "no speech provider",
-      stt: { available: false, engine: null, reason: "no model" },
+      stt: { available: false, engine: null, reason: "no model", warm: null },
     };
     await mount();
     await recordAndStop();

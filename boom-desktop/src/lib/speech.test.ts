@@ -36,7 +36,7 @@ describe("fetchSpeechStatus stt parsing", () => {
         available: false,
         provider: null,
         reason: "no speech provider",
-        stt: { available: true, engine: "whisper", reason: null },
+        stt: { available: true, engine: "whisper", reason: null, warm: null },
       }),
     );
     const status = await speech.fetchSpeechStatus();
@@ -45,6 +45,7 @@ describe("fetchSpeechStatus stt parsing", () => {
       available: true,
       engine: "whisper",
       reason: null,
+      warm: null,
     });
   });
 
@@ -73,6 +74,20 @@ describe("fetchSpeechStatus stt parsing", () => {
       available: false,
       engine: null,
       reason: null,
+      warm: null,
+    });
+    expect(
+      speech.parseSttStatus({
+        available: true,
+        engine: "whisper",
+        reason: null,
+        warm: false,
+      }),
+    ).toEqual({
+      available: true,
+      engine: "whisper",
+      reason: null,
+      warm: false,
     });
   });
 });
@@ -88,7 +103,7 @@ describe("isTranscriptionUnavailable gate", () => {
         available: false,
         provider: null,
         reason: null,
-        stt: { available: true, engine: "whisper", reason: null },
+        stt: { available: true, engine: "whisper", reason: null, warm: null },
       }),
     ).toBe(false);
     // STT down while speak is up: dictation is unavailable.
@@ -97,7 +112,7 @@ describe("isTranscriptionUnavailable gate", () => {
         available: true,
         provider: "openai",
         reason: null,
-        stt: { available: false, engine: null, reason: "no model" },
+        stt: { available: false, engine: null, reason: "no model", warm: null },
       }),
     ).toBe(true);
   });
