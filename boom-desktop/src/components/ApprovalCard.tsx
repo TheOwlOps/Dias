@@ -81,6 +81,7 @@ import {
   type TicketSummary,
 } from "../lib/api";
 import { pendingVisibleInDm } from "../lib/approvalPlacement";
+import { summarizeHiddenChars } from "../lib/hiddenChars";
 import { notifyTaskComplete } from "../lib/notifications";
 
 const POLL_MS = 2000;
@@ -438,6 +439,7 @@ function PaymentPendingCard({
         {description && (
           <div className="approval-prompt-desc">{description}</div>
         )}
+        {description && <HiddenCharsNote text={description} />}
         <ReviewNote p={p} />
         <div className="approval-prompt-foot">
           <span className="approval-prompt-hint-inline">
@@ -575,6 +577,33 @@ export function questionAnswerComplete(
   return true;
 }
 
+/**
+ * Quiet warning shown when model-influenced card text contains
+ * invisible Unicode (zero-width / bidi / format characters): the
+ * text itself renders exactly as provided — this note only tells
+ * the owner it is worth a second look before approving.
+ */
+export function HiddenCharsNote({ text }: { text: string }) {
+  const { t } = useLanguage();
+  const summary = summarizeHiddenChars(text);
+  if (!summary) return null;
+  const kinds: string[] = [];
+  if (summary.zeroWidth > 0) kinds.push(t("approvals.hiddenKindZeroWidth"));
+  if (summary.bidi > 0) kinds.push(t("approvals.hiddenKindBidi"));
+  if (summary.format > 0) kinds.push(t("approvals.hiddenKindFormat"));
+  return (
+    <div className="approval-prompt-hiddenwarn" role="note">
+      <TriangleAlert size={13} aria-hidden="true" />
+      <span>
+        {t("approvals.hiddenCharsWarning", {
+          count: summary.count,
+          kinds: kinds.join(", "),
+        })}
+      </span>
+    </div>
+  );
+}
+
 function QuestionFieldRow({
   field: f,
   value,
@@ -706,6 +735,9 @@ export function ApprovalQuestionCardView({
           </div>
         )}
         <div className="approval-prompt-hint">{t("approvals.questionHint")}</div>
+        <HiddenCharsNote
+          text={[...q.messages, ...q.requests.map((r) => r.message ?? "")].join("\n")}
+        />
         {q.requests.length === 0 ? (
           // No parseable input requests (a broken server payload):
           // the prompt lines still show, but there is nothing
@@ -989,6 +1021,7 @@ export function ApprovalPendingCardView({
             {p.summary}
           </div>
         )}
+        {p.summary && <HiddenCharsNote text={p.summary} />}
         <ReviewNote p={p} />
       </div>
       <div className="approval-prompt-actions">
