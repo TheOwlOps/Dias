@@ -32,10 +32,22 @@ interface ConnectorsResponse {
   connectors?: unknown;
 }
 
-/** Map a connector tool name → connector id (from GET /api/connectors).
- *  Most tools are `<connectorId>_<action>`; the exceptions are listed
- *  explicitly below. Returns null for non-connector tools. */
-function toolToConnectorId(toolName: string): string | null {
+/** Map a connector tool name → connector id. Most tools are
+ *  `<connectorId>_<action>`; the exceptions are listed explicitly
+ *  below. Returns null for non-connector tools.
+ *
+ *  The candidate id set is the LIVE registry from GET /api/connectors
+ *  (passed in once loaded) unioned with the built-in fallback list —
+ *  a connector the backend ships must group under its own card even
+ *  before the registry fetch lands, and a future connector must not
+ *  silently vanish from the dialog because a hardcoded prefix list
+ *  on the desktop went stale (the Q7/Q8 connectors — Search Console,
+ *  Analytics, Ads, QuickBooks — were missing from exactly such a
+ *  list, so their tools never appeared under their cards). */
+export function toolToConnectorId(
+  toolName: string,
+  liveIds?: ReadonlySet<string>,
+): string | null {
   const n = toolName.toLowerCase();
   // Explicit exceptions first.
   if (n === "flight_search") return "duffel";
@@ -43,11 +55,16 @@ function toolToConnectorId(toolName: string): string | null {
   if (n.startsWith("plaid_") || n.startsWith("finance_")) return "finances";
   if (n.startsWith("event")) return "ticketmaster"; // events_search, event_details
   // Default: <connectorId>_rest — check against known connector ids.
-  const KNOWN_IDS = [
+  // Longest first so a longer id wins over a shorter one that is a
+  // prefix of it.
+  const FALLBACK_IDS = [
     "gmail", "gcalendar", "gdrive", "github", "spotify", "social",
-    "places", "health", "gsearchconsole", "ganalytics", "gads", "canva", "meta_ads", "shopify", "stripe", "tailscale", "qbooks",
+    "places", "health", "gsearchconsole", "ganalytics", "gads", "canva", "meta_ads", "shopify", "stripe", "tailscale", "qbooks", "email",
   ];
-  for (const id of KNOWN_IDS) {
+  const candidates = new Set<string>(FALLBACK_IDS);
+  if (liveIds) for (const id of liveIds) candidates.add(id.toLowerCase());
+  const sorted = [...candidates].sort((a, b) => b.length - a.length);
+  for (const id of sorted) {
     if (n === id || n.startsWith(id + "_")) return id;
   }
   return null;
@@ -250,33 +267,17 @@ export default function ToolManager({
     return connectors.find((c) => c.id.toLowerCase() === id.toLowerCase()) ?? null;
   };
 
-  // Hide system/built-in tools; only show connector tools.
-  // (the external services/channels like Gmail, GitHub, Spotify, etc.)
-  const CONNECTOR_PREFIXES = [
-    "gmail_", "gcalendar_", "gdrive_", "email_",
-    "github_",
-    "spotify_",
-    "social_",
-    "places_",
-    "flight", "duffel_",
-    "event",
-    "canva_",
-    "health_",
-    "plaid_", "finance_",
-    "meta_",
-    "shopify_", "stripe_",
-    "tailscale_",
-  ];
-  const isConnectorTool = (name: string) =>
-    CONNECTOR_PREFIXES.some((p) => name.toLowerCase().startsWith(p));
-
-  /** Group connector tools by connector id, filtered by search query. */
+  // Group connector tools by connector id, filtered by search query.
+  // A tool belongs to a connector exactly when toolToConnectorId
+  // resolves it — there is deliberately no second prefix gate: two
+  // sources of truth are how the newest connectors lost their tool
+  // lists here.
   const connectorGroups = useMemo(() => {
+    const liveIds = new Set((connectors ?? []).map((c) => c.id.toLowerCase()));
     const q = query.trim().toLowerCase();
     const byConnector = new Map<string, ToolDef[]>();
     for (const tool of tools ?? []) {
-      if (!isConnectorTool(tool.name)) continue;
-      const cid = toolToConnectorId(tool.name);
+      const cid = toolToConnectorId(tool.name, liveIds);
       if (!cid) continue;
       // Search matches connector label, id, or tool name.
       if (q) {
