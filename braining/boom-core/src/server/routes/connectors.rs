@@ -214,6 +214,7 @@ fn oauth_env_pair(id: &str) -> (&'static str, &'static str) {
     match id {
         "health" => ("BOOM_HEALTH_CLIENT_ID", "BOOM_HEALTH_CLIENT_SECRET"),
         "social" => ("BOOM_META_CLIENT_ID", "BOOM_META_CLIENT_SECRET"),
+        "qbooks" => ("BOOM_INTUIT_CLIENT_ID", "BOOM_INTUIT_CLIENT_SECRET"),
         _ => ("BOOM_GOOGLE_CLIENT_ID", "BOOM_GOOGLE_CLIENT_SECRET"),
     }
 }
@@ -351,6 +352,12 @@ pub struct OAuthCallbackQuery {
     pub error: Option<String>,
     #[serde(default)]
     pub error_description: Option<String>,
+    /// Company id some providers return in the redirect (Intuit sends
+    /// `realmId` for QuickBooks; Google sends nothing extra). Passed to
+    /// `exchange_code_with_callback`; ignored by connectors that do not
+    /// need it.
+    #[serde(default, rename = "realmId")]
+    pub realm_id: Option<String>,
 }
 
 /// `GET /api/connectors/{id}/oauth/callback` — the OAuth provider redirects
@@ -381,7 +388,7 @@ pub async fn oauth_callback(
             Html(oauth_landing_html(
                 false,
                 "Đăng nhập bị hủy",
-                &format!("Google báo lỗi: {err} — {detail}"),
+                &format!("Nhà cung cấp báo lỗi: {err} — {detail}"),
             )),
         );
     }
@@ -412,7 +419,7 @@ pub async fn oauth_callback(
             Html(oauth_landing_html(
                 false,
                 "Thiếu thông tin",
-                "Google không trả về mã xác thực — hãy bấm đăng nhập lại trong Boom.",
+                "Nhà cung cấp không trả về mã xác thực — hãy bấm đăng nhập lại trong Boom.",
             )),
         );
     };
@@ -432,7 +439,13 @@ pub async fn oauth_callback(
         }
     };
     // The code is never logged. The connector persists the token itself.
-    match connector.exchange_code_with_redirect(code, &redirect_uri).await {
+    // `realm_id` is provider callback data (Intuit's realmId for
+    // QuickBooks); connectors that do not need it ignore it via the
+    // default `exchange_code_with_callback`.
+    match connector
+        .exchange_code_with_callback(code, &redirect_uri, q.realm_id.as_deref())
+        .await
+    {
         Ok(()) => {
             crate::security::refresh_shield();
             (
@@ -440,7 +453,7 @@ pub async fn oauth_callback(
                 Html(oauth_landing_html(
                     true,
                     "Kết nối thành công!",
-                    "Tài khoản Google của bạn đã được liên kết với Boom.",
+                    "Tài khoản của bạn đã được liên kết với Boom.",
                 )),
             )
         }
