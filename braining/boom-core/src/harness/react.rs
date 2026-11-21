@@ -139,6 +139,12 @@ pub struct TurnController {
     patience: u32,
     signatures: Vec<Vec<(String, String)>>,
     observations: Vec<String>,
+    /// Per-step digest of that step's observations, parallel to
+    /// `signatures`. Rule 1 (repeated calls) only fires when the
+    /// observation digest also repeats: identical calls whose
+    /// results changed (a click chain landing on a new page, say)
+    /// are progress, not a loop.
+    observation_hashes: Vec<u64>,
     error_tool: String,
     error_streak: u32,
 }
@@ -150,6 +156,7 @@ impl TurnController {
             patience: 2,
             signatures: Vec::new(),
             observations: Vec::new(),
+            observation_hashes: Vec::new(),
             error_tool: String::new(),
             error_streak: 0,
         }
@@ -164,6 +171,7 @@ impl TurnController {
     pub fn reset(&mut self) {
         self.signatures.clear();
         self.observations.clear();
+        self.observation_hashes.clear();
         self.error_tool.clear();
         self.error_streak = 0;
     }
@@ -171,6 +179,12 @@ impl TurnController {
     /// Store this turn's calls and observations for future comparisons.
     pub fn record_turn(&mut self, tool_calls: &[(String, Value)], observations: &[String]) {
         self.signatures.push(call_signature(tool_calls));
+        let mut joined = String::new();
+        for observation in observations {
+            joined.push_str(observation);
+            joined.push('\u{1}');
+        }
+        self.observation_hashes.push(loop_guard::digest(&joined));
         self.observations.extend(observations.iter().cloned());
     }
 
@@ -189,11 +203,17 @@ impl TurnController {
         let sig = call_signature(tool_calls);
 
         // 1) The model issued the exact same calls (names + arguments) as the
-        //    previous turn: stuck in a loop, more turns will not help.
+        //    previous turn AND got the exact same observations back: stuck
+        //    in a loop, more turns will not help. Same calls with changed
+        //    observations are progress (e.g. clicking the same "next" link
+        //    ref on each new page of a chain), not a repeat.
         if !sig.is_empty()
             && self.signatures.len() >= 2
             && self.signatures[self.signatures.len() - 1]
                 == self.signatures[self.signatures.len() - 2]
+            && self.observation_hashes.len() >= 2
+            && self.observation_hashes[self.observation_hashes.len() - 1]
+                == self.observation_hashes[self.observation_hashes.len() - 2]
         {
             return (false, "repeated_tool_calls");
         }

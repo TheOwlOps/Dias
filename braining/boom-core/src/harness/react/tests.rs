@@ -883,6 +883,22 @@ fn controller_detects_repeated_tool_calls() {
 }
 
 #[test]
+fn controller_allows_repeated_calls_when_observations_progress() {
+    // Same call every step, but each step's observation differs
+    // (e.g. clicking the same "next" link ref lands on a new page):
+    // that is progress, not a loop — the turn must continue.
+    let mut c = TurnController::new(6);
+    let calls = vec![("browser_click".to_string(), json!({"ref": "e15"}))];
+    let obs1 = vec!["page /chain/1".to_string()];
+    let obs2 = vec!["page /chain/2".to_string()];
+    c.record_turn(&calls, &obs1);
+    c.record_turn(&calls, &obs2);
+    let (keep, reason) = c.should_continue(&calls, &obs2);
+    assert!(keep);
+    assert_eq!(reason, "ok");
+}
+
+#[test]
 fn controller_detects_empty_observations() {
     let mut c = TurnController::new(6);
     c.record_turn(&[("a".to_string(), json!({}))], &["  ".to_string()]);
