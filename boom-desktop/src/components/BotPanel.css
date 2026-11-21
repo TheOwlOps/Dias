@@ -1918,6 +1918,25 @@
   animation: anim-live-pulse 1.6s ease-in-out infinite;
 }
 
+/* The pulse the live dot names: opacity only, so the dot stays on
+   the compositor. (These keyframes were referenced here for a long
+   time without ever being defined — the dot rendered static.) */
+@keyframes anim-live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .botpanel-usage-live-dot {
+    animation: none;
+  }
+}
+
 /* Per-model token-share bar: this model's slice of the window's
    tokens, in the identity colour, animating on the panel token. */
 .botpanel-usage-model-bar {
