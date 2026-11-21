@@ -51,6 +51,7 @@ pub mod gsearchconsole;
 pub mod health;
 pub mod meta_ads;
 pub mod places;
+pub mod qbooks;
 pub mod secret_store;
 pub mod shopify;
 pub mod social;
@@ -470,6 +471,23 @@ pub trait Connector: Send + Sync {
     ) -> Result<(), String> {
         self.exchange_code(code).await
     }
+    /// Exchange an authorization `code` from the one-click browser
+    /// callback, plus provider-specific data the redirect carried
+    /// alongside the code. The default implementation ignores the extra
+    /// data and delegates to [`Connector::exchange_code_with_redirect`] —
+    /// override when the callback carries something the exchange needs.
+    /// (QuickBooks returns the company id as `realmId` in the redirect
+    /// and every API call is scoped to it, so `qbooks` overrides this;
+    /// Google-style callbacks carry nothing extra and use the default.)
+    async fn exchange_code_with_callback(
+        &mut self,
+        code: &str,
+        redirect_uri: &str,
+        realm_id: Option<&str>,
+    ) -> Result<(), String> {
+        let _ = realm_id;
+        self.exchange_code_with_redirect(code, redirect_uri).await
+    }
     /// Password-based connect (e.g. IMAP/SMTP email): `body` is the raw JSON
     /// object from `POST /api/connectors/{id}/connect` (for the email
     /// connector: `{email, password, imap_host?, …}`). Returns a non-secret
@@ -521,10 +539,10 @@ pub struct ConnectorSummary {
 // Registry
 // ---------------------------------------------------------------------------
 
-/// Canonical connector ids — exactly the 21 modules constructed by
+/// Canonical connector ids — exactly the 22 modules constructed by
 /// [`ConnectorRegistry::new`]. Keep in sync with the `pub mod` list above
 /// and the constructor calls in `new()`.
-pub const ALL_CONNECTOR_IDS: [&str; 21] = [
+pub const ALL_CONNECTOR_IDS: [&str; 22] = [
     "gmail",
     "gcalendar",
     "gdrive",
@@ -546,6 +564,7 @@ pub const ALL_CONNECTOR_IDS: [&str; 21] = [
     "stripe",
     "tailscale",
     "email",
+    "qbooks",
 ];
 
 /// Owns every connector. Constructed once per process (see
@@ -555,7 +574,7 @@ pub struct ConnectorRegistry {
 }
 
 impl ConnectorRegistry {
-    /// Registry with all 21 connectors (each module's `<Id>Connector::new()`).
+    /// Registry with all 22 connectors (each module's `<Id>Connector::new()`).
     pub fn new() -> Self {
         let mut reg = Self::empty();
         reg.register(Box::new(gmail::GmailConnector::new()));
@@ -579,6 +598,7 @@ impl ConnectorRegistry {
         reg.register(Box::new(stripe::StripeConnector::new()));
         reg.register(Box::new(tailscale::TailscaleConnector::new()));
         reg.register(Box::new(email::EmailConnector::new()));
+        reg.register(Box::new(qbooks::QBooksConnector::new()));
         debug_assert_eq!(reg.connectors.len(), ALL_CONNECTOR_IDS.len());
         reg
     }
