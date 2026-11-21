@@ -1929,7 +1929,11 @@ async function saveBotState(botId) {
       if (lastUrl) patch.last_url = lastUrl;
       writeProfileJson(botId, patch);
     } catch {}
-  } catch {}
+  } catch (e) {
+    console.error(
+      `browser: state save for bot "${botId}" failed: ${String(e).slice(0, 200)}`
+    );
+  }
 }
 
 // The parsed derived snapshot for a bot, or null when it does not
@@ -6813,8 +6817,14 @@ const handlers = {
 // the hold/help maps under the guards documented in tryFastLane.
 // ---------------------------------------------------------------------------
 function send(obj) {
-  process.stdout.write(JSON.stringify(obj) + "\n");
+  if (stdoutGone) return;
+  try {
+    process.stdout.write(JSON.stringify(obj) + "\n");
+  } catch {
+    stdoutGone = true; // the async 'error' handler below does the shutdown
+  }
 }
+let stdoutGone = false;
 
 let queue = Promise.resolve();
 // What the queue is executing right now (an RPC method name, or a
@@ -7258,7 +7268,15 @@ process.on("exit", () => {
   }
 });
 
-const sweepTimer = setInterval(() => enqueue(runSweep, "sweep"), SWEEP_MS);
+let sweepQueued = false;
+const sweepTimer = setInterval(() => {
+  if (sweepQueued) return; // one pending sweep is enough; do not backlog
+  sweepQueued = true;
+  enqueue(async () => {
+    sweepQueued = false;
+    await runSweep();
+  }, "sweep");
+}, SWEEP_MS);
 if (sweepTimer.unref) sweepTimer.unref();
 
 const rl = readline.createInterface({ input: process.stdin });
@@ -7282,3 +7300,16 @@ async function shutdown() {
 }
 rl.on("close", () => { void shutdown(); });
 process.on("SIGTERM", () => { void shutdown(); });
+// The reader (boom-core / a test harness) can go away WITHOUT closing
+// our stdin: core aborts its stdout reader when it drops a sidecar
+// generation, and a failing test process exits outright. Node ignores
+// SIGPIPE, so the next send() then surfaces as an 'error' event on
+// process.stdout — unhandled, that event throws and the sidecar dies
+// mid-flight, skipping the graceful closeAll above. A broken stdout
+// means nobody is left to answer: treat it exactly like stdin close.
+process.stdout.on("error", (e) => {
+  if (e && (e.code === "EPIPE" || e.code === "ERR_STREAM_PREMATURE_CLOSE")) {
+    stdoutGone = true;
+    void shutdown();
+  }
+});

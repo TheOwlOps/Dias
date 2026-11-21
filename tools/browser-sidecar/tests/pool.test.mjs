@@ -66,7 +66,24 @@ Object.assign(env, {
   BOOM_BROWSER_WARM_IDLE_MS: "450",
   BOOM_BROWSER_SWEEP_MS: "50",
 });
-const child = spawn(process.execPath, [SIDECAR], { env, stdio: ["pipe", "pipe", "inherit"] });
+const child = spawn(process.execPath, [SIDECAR], { env, stdio: ["pipe", "pipe", "pipe"] });
+
+// Child stderr still streams through live (as with "inherit"), but
+// the tail is kept so a step-3/4 failure can print it for diagnosis:
+// the 2026-11-19 flake left no trace of WHICH deadline died.
+let childStderrTail = "";
+child.stderr.on("data", (d) => {
+  process.stderr.write(d);
+  childStderrTail = (childStderrTail + d).slice(-4000);
+});
+// Last status payload seen, printed on step-3/4 failures (same reason).
+let lastStatus = null;
+function failWithDiag(msg) {
+  console.error(`\nFAIL: ${msg}`);
+  console.error(`last status payload: ${lastStatus ? JSON.stringify(lastStatus) : "(none captured)"}`);
+  console.error(`--- child stderr (tail) ---\n${childStderrTail || "(empty)"}`);
+  process.exit(1);
+}
 
 let nextId = 0;
 const pending = new Map();
@@ -145,23 +162,38 @@ try {
   // 3. Idle timeouts cool A all the way to cold; its state lands on disk.
   const statePath = path.join(boomHome, "bots", "bota", "browser", "storage-state.json");
   let aCold = false;
-  const deadline = Date.now() + 10_000;
+  // Same order as RPC_TIMEOUT_MS: cooling rides the serialized queue
+  // behind sweep+watchdog steps whose /proc scan slows down exactly
+  // when the machine is loaded — 10s made this step the flake
+  // collector of the suite (2026-11-19 audit leftover, investigated
+  // 2026-11-22: sequential 23/23 pass; parallel-stress failures were
+  // all deadline expiries, never a wrong marker).
+  const deadline = Date.now() + 45_000;
   while (Date.now() < deadline) {
     const st = await rpc("status", {});
+    lastStatus = st;
     if (!st.bots.some((b) => b.bot_id === "bota")) {
       aCold = true;
       break;
     }
     await new Promise((r) => setTimeout(r, 150));
   }
-  if (!aCold) fail("bot A never cooled to cold within 10s of idling");
-  if (!fs.existsSync(statePath)) fail(`bot A is cold but ${statePath} was not written`);
+  if (!aCold) failWithDiag("bot A never cooled to cold within 45s of idling");
+  if (!fs.existsSync(statePath)) failWithDiag(`bot A is cold but ${statePath} was not written`);
   ok("bot A cooled to cold and storage-state.json exists in its profile dir");
 
   // 4. Reopening A restores the marker (persistence across cold).
   snap = await rpc("open", { bot_id: "bota", url: `${base}/` });
   if (!snap.text.includes("alpha")) {
-    fail(`bot A's marker should have been restored from disk, got text: ${snap.text}`);
+    // Best-effort fresh status for the diagnostic dump (bounded so a
+    // wedged queue cannot hang the failure report itself).
+    try {
+      lastStatus = await Promise.race([
+        rpc("status", {}),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("diag status timeout")), 3_000)),
+      ]);
+    } catch {}
+    failWithDiag(`bot A's marker should have been restored from disk, got text: ${snap.text}`);
   }
   ok("bot A reopened after cold and its cookie/localStorage came back");
 
