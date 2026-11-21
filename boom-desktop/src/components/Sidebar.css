@@ -216,6 +216,69 @@
   white-space: nowrap;
 }
 
+/* Pinned bot glyph: the pin zone is expressed by position at the
+   top of the one list plus this small marker — no section header. */
+.teammate-pin-glyph {
+  flex-shrink: 0;
+  color: var(--text-2);
+}
+
+/* Right-click menu on a bot row: flat, quiet, springs from the
+   click point (transform/opacity only). */
+.sidebar-ctx-menu {
+  position: fixed;
+  z-index: 90;
+  min-width: 168px;
+  padding: 5px;
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: 12px;
+  background: var(--surface-3, var(--surface));
+  box-shadow: var(--shadow-float);
+  transform-origin: top left;
+  animation: sidebar-ctx-in 0.14s cubic-bezier(0.2, 0.9, 0.25, 1.2);
+}
+
+@keyframes sidebar-ctx-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.sidebar-ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-caption-size);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebar-ctx-item:hover {
+  background: var(--surface-2);
+}
+
+.sidebar-ctx-item.danger {
+  color: var(--danger, #f87171);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-ctx-menu {
+    animation: none;
+  }
+}
+
 .teammate-preview {
   font-size: var(--text-caption-size);
   /* Addendum #13: preview is 13/18 — it previously inherited the

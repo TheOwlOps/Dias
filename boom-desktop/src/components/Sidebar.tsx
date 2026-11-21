@@ -1,8 +1,9 @@
 import { memo, useCallback, useMemo, useState, useRef, useEffect } from "react";
-import { ListChecks, PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, ShieldAlert, Store, Bot as BotIcon, Users, X, Pencil, Crown } from "lucide-react";
+import { ListChecks, PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, ShieldAlert, Store, Bot as BotIcon, Users, X, Pencil, Crown, Pin, PinOff, Trash2 } from "lucide-react";
 import { isOrphanBotId } from "../lib/approvalPlacement";
 import type { Bot, BotDraft } from "../lib/types";
-import { updateBot, deleteBot, getSidebarOrder, setSidebarOrder, getApprovals, getNeedsHumanTickets } from "../lib/api";
+import { updateBot, deleteBot, getSidebarOrder, setSidebarOrder, getSidebarPins, setSidebarPins, getApprovals, getNeedsHumanTickets } from "../lib/api";
+import { derivePinsAfterDrop, isPinned as botKeyIsPinned, partitionPinned, pinKeyForBot, togglePin } from "../lib/sidebarPins";
 import { fetchConnectionStatus, type ConnectionStatus } from "../lib/connectionStatus";
 import ConnectorLogo, { GENERIC_CONNECTOR_ICONS, hasConnectorLogo } from "./ConnectorLogo";
 import ChannelLogo, { hasChannelLogo } from "./ChannelLogo";
@@ -333,6 +334,8 @@ const TeammateRow = memo(function TeammateRow({
   working: workingProp = false,
   celebrating = false,
   attention = false,
+  pinned = false,
+  onTogglePin,
 }: {
   bot: Bot;
   active: boolean;
@@ -346,12 +349,32 @@ const TeammateRow = memo(function TeammateRow({
    *  approval or needs_human ticket) — the roster's top-priority
    *  second-line state, ahead of working and the preview. */
   attention?: boolean;
+  /** True when this bot is pinned to the top of the sidebar list. */
+  pinned?: boolean;
+  /** Pin/unpin this bot (right-click menu). */
+  onTogglePin?: (botId: string) => void;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const { t } = useLanguage();
+
+  // The right-click menu closes on any outside pointer press or Escape.
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCtxMenu(null);
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [ctxMenu]);
   // Identity colour scope for this row: the working presence dot and
   // the "working" line read --bot-graphic / --bot-text (Sidebar.css),
   // falling back to --status-working when no bot is the subject.
@@ -447,7 +470,11 @@ const TeammateRow = memo(function TeammateRow({
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        setConfirmingDelete(true);
+        // Keep the menu inside the viewport.
+        setCtxMenu({
+          x: Math.min(e.clientX, window.innerWidth - 184),
+          y: Math.min(e.clientY, window.innerHeight - 150),
+        });
       }}
       title={`${bot.name} — ${t(online ? "sidebar.online" : "sidebar.offline")}`}
       role="option"
@@ -483,6 +510,9 @@ const TeammateRow = memo(function TeammateRow({
               designation itself is set in the bot's panel. */}
           {bot.is_primary && (
             <span className="teammate-primary-badge">{t("sidebar.primaryBadge")}</span>
+          )}
+          {pinned && (
+            <Pin size={11} className="teammate-pin-glyph" aria-label={t("sidebar.pinned")} />
           )}
         </span>
         {/* Second-line priority (Wave 0 item 5): (1) needs attention
@@ -523,6 +553,52 @@ const TeammateRow = memo(function TeammateRow({
           <X size={14} />
         </button>
       </span>
+      {ctxMenu && (
+        <div
+          className="sidebar-ctx-menu"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          role="menu"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="sidebar-ctx-item"
+            role="menuitem"
+            onClick={() => {
+              setCtxMenu(null);
+              onTogglePin?.(bot.id);
+            }}
+          >
+            {pinned ? <PinOff size={14} aria-hidden /> : <Pin size={14} aria-hidden />}
+            {pinned ? t("sidebar.unpinBot") : t("sidebar.pinBot")}
+          </button>
+          <button
+            type="button"
+            className="sidebar-ctx-item"
+            role="menuitem"
+            onClick={() => {
+              setCtxMenu(null);
+              setRenaming(true);
+            }}
+          >
+            <Pencil size={14} aria-hidden />
+            {t("sidebar.rename")}
+          </button>
+          <button
+            type="button"
+            className="sidebar-ctx-item danger"
+            role="menuitem"
+            onClick={() => {
+              setCtxMenu(null);
+              setConfirmingDelete(true);
+            }}
+          >
+            <Trash2 size={14} aria-hidden />
+            {t("sidebar.deleteBot")}
+          </button>
+        </div>
+      )}
     </div>
   );
 });
@@ -832,6 +908,29 @@ export default function Sidebar({
     };
   }, []);
 
+  // Sidebar pins ("bot:<id>", in pin order) persist server-side
+  // alongside the order. Pinned bots float to the top of the ONE
+  // list — position plus a small glyph, no section header.
+  const [pins, setPins] = useState<string[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getSidebarPins().then((loaded) => {
+      if (!cancelled) setPins(loaded);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleTogglePin = useCallback((botId: string) => {
+    setPins((prev) => {
+      const next = togglePin(prev, pinKeyForBot(botId));
+      void setSidebarPins(next);
+      return next;
+    });
+  }, []);
+
   const baseEntries = useMemo<SidebarEntry[]>(
     () => [
       ...filteredGroups.map((g): SidebarEntry => ({ key: `group:${g.id}`, kind: "group", group: g })),
@@ -882,12 +981,20 @@ export default function Sidebar({
 
   const orderedEntries = useMemo(() => {
     const order = dragOrder ?? savedOrder;
-    if (order.length === 0) return baseEntries;
-    const pos = new Map(order.map((k, i) => [k, i] as const));
-    return [...baseEntries].sort(
-      (a, b) => (pos.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (pos.get(b.key) ?? Number.MAX_SAFE_INTEGER),
-    );
-  }, [baseEntries, savedOrder, dragOrder]);
+    let sorted = baseEntries;
+    if (order.length > 0) {
+      const pos = new Map(order.map((k, i) => [k, i] as const));
+      sorted = [...baseEntries].sort(
+        (a, b) =>
+          (pos.get(a.key) ?? Number.MAX_SAFE_INTEGER) -
+          (pos.get(b.key) ?? Number.MAX_SAFE_INTEGER),
+      );
+    }
+    // While dragging, the drag list already encodes every row's
+    // position — partitioning would snap the dragged bot back into
+    // the pin zone mid-drag. At rest, pinned bots float to the top.
+    return dragOrder ? sorted : partitionPinned(sorted, pins);
+  }, [baseEntries, savedOrder, dragOrder, pins]);
 
   // Unread predicate — the single source both the group rows and the
   // "More unread" pill read: a group is unread when its latest preview is
@@ -952,6 +1059,16 @@ export default function Sidebar({
         if (finalOrder) {
           setSavedOrder(finalOrder);
           void setSidebarOrder(finalOrder);
+          // Dropping a bot into the pin zone pins it; dropping a
+          // pinned bot below the zone unpins it (see sidebarPins).
+          const draggedKey = info.key;
+          setPins((prev) => {
+            const next = derivePinsAfterDrop(finalOrder, prev, draggedKey);
+            if (next.join("\n") !== prev.join("\n")) {
+              void setSidebarPins(next);
+            }
+            return next;
+          });
         }
       }
       dragOrderRef.current = null;
@@ -1201,6 +1318,8 @@ export default function Sidebar({
                   working={workingBotIds?.has(e.bot.id) ?? false}
                   celebrating={celebratingId === e.bot.id}
                   attention={attentionBotIds.has(e.bot.id)}
+                  pinned={botKeyIsPinned(pins, e.key)}
+                  onTogglePin={handleTogglePin}
                 />
               )}
             </div>
