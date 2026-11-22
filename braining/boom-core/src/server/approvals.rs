@@ -1136,6 +1136,10 @@ const OUTBOUND_SEND_EXACT: &[&str] = &[
     "messenger_send_quick_replies",
     "messenger_send_buttons",
     "slack_send_blocks",
+    // X (Twitter) DM send through the bot's own browser: an
+    // ordinary outbound message — classified + audited, and
+    // auto-allowed under the payments-only policy (never Payment).
+    "x_dm_send",
 ];
 
 /// Channel families whose `<family>_send_*` / `<family>_post*` /

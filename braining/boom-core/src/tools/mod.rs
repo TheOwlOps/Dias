@@ -64,6 +64,7 @@ pub mod speech;
 pub mod vision;
 pub mod web;
 pub mod usage;
+pub mod x_dm;
 pub mod youtube;
 
 use crate::harness::council::RunCouncil;
@@ -341,6 +342,11 @@ impl ToolRegistry {
         reg.register("browser", meeting::MeetingJoin);
         reg.register("browser", meeting::MeetingStatus);
         reg.register("browser", meeting::MeetingLeave);
+        // X (Twitter) DMs through the bot's own browser profile —
+        // no X API, no bridge process (tools/x_dm.rs).
+        reg.register("social", x_dm::XDmConversations);
+        reg.register("social", x_dm::XDmRead);
+        reg.register("social", x_dm::XDmSend);
         // Channel operations (Telegram, Discord, Messenger, Slack)
         channels::register_all(&mut reg);
         // Tool discovery LAST: `search_tools` searches a snapshot of
@@ -728,7 +734,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 156); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18), +1 work_submit (work contracts, 2026-11-18), +1 notify_owner (Proactive Messages, 2026-11-20)
+        assert_eq!(reg.tool_names().len(), 159); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18), +1 work_submit (work contracts, 2026-11-18), +1 notify_owner (Proactive Messages, 2026-11-20), +3 x_dm tools (X DM via the bot's own browser, 2026-11-22)
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -820,14 +826,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 156); // +2 learning-loop tools, +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18), +1 work_submit (work contracts, 2026-11-18), +1 notify_owner (Proactive Messages, 2026-11-20)
+        assert_eq!(defs.len(), 159); // +2 learning-loop tools, +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18), +1 work_submit (work contracts, 2026-11-18), +1 notify_owner (Proactive Messages, 2026-11-20), +3 x_dm tools (X DM via the bot's own browser, 2026-11-22)
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 156); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18), +1 work_submit (work contracts, 2026-11-18), +1 notify_owner (Proactive Messages, 2026-11-20)
+        assert_eq!(reg.tool_names().len(), 159); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18), +1 work_submit (work contracts, 2026-11-18), +1 notify_owner (Proactive Messages, 2026-11-20), +3 x_dm tools (X DM via the bot's own browser, 2026-11-22)
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");

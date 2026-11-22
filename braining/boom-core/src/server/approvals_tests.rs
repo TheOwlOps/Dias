@@ -209,6 +209,21 @@ fn broker_outbound_send_family_is_explicit() {
 }
 
 #[test]
+fn broker_x_dm_send_is_outbound_send_not_payment() {
+    // x_dm_send is an ordinary outbound message: it classifies and
+    // audits as OutboundSend (auto-allowed under payments-only) and
+    // must never be mistaken for a Payment.
+    assert_eq!(
+        classify_by_name("x_dm_send"),
+        Some(BrokerClass::OutboundSend)
+    );
+    assert_ne!(classify_by_name("x_dm_send"), Some(BrokerClass::Payment));
+    // The read/list companions are not sends and stay unbrokered.
+    assert_eq!(classify_by_name("x_dm_read"), None);
+    assert_eq!(classify_by_name("x_dm_conversations"), None);
+}
+
+#[test]
 fn broker_args_sha256_is_canonical_and_exact() {
     let a = json!({"b": 1, "a": {"y": [1, 2], "x": "s"}});
     let b = json!({"a": {"x": "s", "y": [1, 2]}, "b": 1});
