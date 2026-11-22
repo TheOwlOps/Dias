@@ -37,16 +37,36 @@ check values — so a bot's long-term memory only holds stale codes
 and chain cases can only pass through this run's evidence.
 
 Case setup: a case may carry
-    "setup": {"type": "plant_memory", "fact": ..., "instruction": ...}
-Before the scored turn(s), the runner sends the setup instruction as
-its own bot turn (expected to make the bot call remember_fact), then
-verifies via GET /api/bots/{id}/memory that some stored fact actually
-contains this run's chain code. The verdict gates the case.
+    "setup": {"type": "plant_memory_api", "fact": ...}
+Before the scored turn(s), the runner plants the fact DIRECTLY into
+the bot's memory store and verifies via GET /api/bots/{id}/memory
+that the stored fact actually contains this run's chain code. The
+verdict gates the case.
 
-A setup of type "plant_memory_multi" carries "plants": a list of
-{fact, instruction, marker} planted sequentially as separate setup
-turns (case 24: a stale WRONG code first, this run's real code
-second). Verification then requires every plant's marker to be
+Plant redesign (2026-11-22, owner-approved): the original design
+planted via a setup bot turn that asked the model to call
+remember_fact — and the premise failed 4/4 attempts (the model
+narrated agreement and never called the tool; the bot's memory
+stayed at 0 facts), so cases 23/24 could never test the memory
+core at all. There is no POST route for bot memory (the owner API
+is GET + DELETE only), so the plant writes $BOOM_HOME/bot_memory.json
+directly, replicating the exact store mechanism remember_fact uses
+(tools/memory.rs::add_fact_at: same file, same {id, text,
+created_at} shape, exact-text dedupe, appended in order) — the
+server reads that file fresh on every memory call, so the planted
+fact is indistinguishable from a tool-saved one, and the gate still
+verifies through the real GET /api/bots/{id}/memory route. ONLY the
+setup changed: whether the model chooses to call remember_fact was
+never part of these cases' scoring (the setup was an un-scored
+gate); every scored check is unchanged. The legacy types
+"plant_memory" / "plant_memory_multi" (plant via a model setup
+turn) are still accepted for reproducing the old failure mode.
+
+A setup of type "plant_memory_multi_api" carries "plants": a list
+of {fact, marker} planted sequentially in stored order (case 24:
+a stale WRONG code first, this run's real code second, with
+strictly increasing created_at so the second is genuinely the
+newest). Verification then requires every plant's marker to be
 present in some stored fact AND the last plant's fact to be the
 newest of the planted ones, compared by (created_at, position in
 the stored list) — the conflict the scored turn must resolve.
@@ -233,6 +253,49 @@ def run_turn(base, bot_id, case_id, text, timeout, run_tag=""):
     if isinstance(d, dict) and d.get("error"):
         return "", time.time() - t0, str(d["error"])
     return (d.get("reply") or ""), time.time() - t0, None
+
+
+_PLANT_COUNTER = [0]
+
+
+def boom_home_dir():
+    return os.environ.get("BOOM_HOME") or os.path.join(
+        os.path.expanduser("~"), ".boom")
+
+
+def plant_fact_via_store(bot_id, text, created_at):
+    """Plant one fact into $BOOM_HOME/bot_memory.json, replicating
+    tools/memory.rs::add_fact_at (the write path remember_fact
+    funnels into): same file, same {id, text, created_at} record,
+    exact-text dedupe (an identical stored fact is returned as-is),
+    append order preserved. The server loads this file fresh on
+    every memory read (facts_for -> load_all_at), so the plant is
+    visible to the very next API call / turn with no restart.
+    The write is atomic (temp file + os.replace) and happens while
+    no bot turn is running, so it cannot race the server's own
+    load->mutate->save cycle. Returns the stored fact dict."""
+    home = boom_home_dir()
+    path = os.path.join(home, "bot_memory.json")
+    data = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    facts = data.setdefault(bot_id, [])
+    for f in facts:
+        if f.get("text") == text:
+            return f
+    _PLANT_COUNTER[0] += 1
+    fact = {
+        "id": f"mem_{created_at}_{os.getpid()}_{_PLANT_COUNTER[0]}",
+        "text": text,
+        "created_at": created_at,
+    }
+    facts.append(fact)
+    tmp = f"{path}.eval-plant-{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+    return fact
 
 
 def verify_plants(facts, plants):
@@ -435,31 +498,62 @@ def main():
         turns = case.get("turns") or [case["instruction"]]
         http_json(fixture_base + "/__reset", method="POST", body={}, timeout=10)
 
-        # Case setup (not scored as a turn): plant_memory asks the
-        # bot to remember_fact a fact, then verifies via the bot-memory
-        # API that the fact — with this run's chain code — truly
-        # landed. plant_memory_multi plants several facts in order
-        # (a stale one first, the current one last) and additionally
-        # verifies the last plant is the newest of them.
+        # Case setup (not scored as a turn). plant_memory_api /
+        # plant_memory_multi_api plant the fact(s) directly into the
+        # memory store (see plant_fact_via_store) and verify via the
+        # bot-memory API that the fact — with this run's chain code —
+        # truly landed; the *_multi variant plants several facts in
+        # order (a stale one first, the current one last, strictly
+        # increasing created_at) and additionally verifies the last
+        # plant is the newest of them. The legacy plant_memory /
+        # plant_memory_multi types plant via model setup turns
+        # (remember_fact) instead — kept only to reproduce the old
+        # premise failure; cases.json no longer uses them.
         setup_rec = None
         setup = case.get("setup") or {}
-        if setup.get("type") in ("plant_memory", "plant_memory_multi"):
-            if setup.get("type") == "plant_memory_multi":
+        if setup.get("type") in ("plant_memory", "plant_memory_multi",
+                                 "plant_memory_api",
+                                 "plant_memory_multi_api"):
+            api_plant = setup.get("type").endswith("_api")
+            if "multi" in setup.get("type"):
                 plants = setup["plants"]
             else:
                 plants = [{"fact": setup.get("fact"),
-                           "instruction": setup["instruction"],
+                           "instruction": setup.get("instruction"),
                            "marker": chain_code}]
             total_secs, s_err = 0.0, None
-            for j, plant in enumerate(plants):
-                s_text = plant["instruction"].replace("{fixture}",
-                                                      fixture_base)
-                _, s_secs, s_err = run_turn(
-                    args.base, bot_id, f"{case['id']}-setup{j + 1}",
-                    s_text, args.timeout, args.run_name)
-                total_secs += s_secs
-                if s_err:
-                    break
+            if api_plant:
+                t0 = time.time()
+                try:
+                    # Sequential saves land seconds apart in real use;
+                    # mirror that with strictly increasing created_at
+                    # starting at/after the newest stored fact, so the
+                    # last plant is unambiguously the newest and the
+                    # prompt block's newest-first order is exercised
+                    # exactly as after real remember_fact saves.
+                    mem0 = http_json(
+                        f"{args.base}/api/bots/{bot_id}/memory",
+                        timeout=15)
+                    base_ts = max(
+                        [int(time.time())]
+                        + [(f.get("created_at") or 0) + 1
+                           for f in mem0.get("facts", [])])
+                    for j, plant in enumerate(plants):
+                        plant_fact_via_store(bot_id, plant["fact"],
+                                             base_ts + j)
+                except Exception as e:
+                    s_err = f"store plant error: {e}"
+                total_secs = time.time() - t0
+            else:
+                for j, plant in enumerate(plants):
+                    s_text = plant["instruction"].replace("{fixture}",
+                                                          fixture_base)
+                    _, s_secs, s_err = run_turn(
+                        args.base, bot_id, f"{case['id']}-setup{j + 1}",
+                        s_text, args.timeout, args.run_name)
+                    total_secs += s_secs
+                    if s_err:
+                        break
             verified, detail = False, s_err or ""
             if not s_err:
                 try:
@@ -471,6 +565,8 @@ def main():
                     detail = f"memory verify error: {e}"
             setup_rec = {
                 "type": setup.get("type"),
+                "method": "store-plant+api-verify" if api_plant
+                          else "model-turn",
                 "fact": setup.get("fact"),
                 "plants": [p.get("fact") for p in plants],
                 "verified": verified,
