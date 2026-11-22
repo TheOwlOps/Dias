@@ -536,7 +536,16 @@ impl AntigravityStreamAccum {
             }
             if let Some(fc) = part.get("functionCall") {
                 self.calls.push(crate::providers::ToolCall {
-                    id: format!("call_{}", self.calls.len()),
+                    // Prefer the backend's own call id when it sends one:
+                    // for non-Gemini models the translated tool_use id
+                    // must round-trip into history verbatim, or the next
+                    // request is rejected with HTTP 400.
+                    id: fc
+                        .get("id")
+                        .and_then(|i| i.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("call_{}", self.calls.len())),
                     name: fc
                         .get("name")
                         .and_then(|n| n.as_str())
@@ -772,6 +781,40 @@ mod tests {
         assert_eq!(body["project"], "proj-1");
         let tools = &body["request"]["tools"];
         assert!(tools.is_array() && !tools.as_array().unwrap().is_empty(), "tools: {tools}");
+    }
+
+    #[test]
+    fn build_body_carries_tool_call_ids_in_history() {
+        // Regression for the non-Gemini HTTP 400: the wrapped Code Assist
+        // body must carry each historical call's id, or the backend's
+        // Anthropic/OpenAI translation rejects the request once a tool
+        // round-trip enters the history.
+        let client = AntigravityClient::new("claude-sonnet-4-6".to_string(), Duration::from_secs(30))
+            .expect("client");
+        let mut assistant = Message::new(Role::Assistant, "");
+        assistant.tool_calls = vec![crate::providers::ToolCall {
+            id: "call_0".to_string(),
+            name: "file_write".to_string(),
+            arguments: json!({"path": "contract-proof.txt"}),
+            args_error: None,
+            thought_signature: None,
+        }];
+        let req = ChatRequest::new(
+            "claude-sonnet-4-6",
+            vec![
+                Message::user("write the file"),
+                assistant,
+                Message::tool_result("call_0", "{\"ok\": true}"),
+            ],
+        );
+        let body = client.build_body(&req, "proj-1");
+        let contents = body["request"]["contents"].as_array().expect("contents");
+        let model_parts = &contents[1]["parts"];
+        assert_eq!(model_parts[0]["functionCall"]["id"], json!("call_0"));
+        assert_eq!(model_parts[0]["functionCall"]["name"], json!("file_write"));
+        let user_parts = &contents[2]["parts"];
+        assert_eq!(user_parts[0]["functionResponse"]["id"], json!("call_0"));
+        assert_eq!(user_parts[0]["functionResponse"]["name"], json!("file_write"));
     }
 
     #[test]

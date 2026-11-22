@@ -26,8 +26,9 @@ pub enum Role {
 ///   (OpenAI `tool_calls`, Anthropic `tool_use` blocks, Gemini `functionCall`
 ///   parts). Serialized in each provider's native shape by the client.
 /// - `tool_call_id`: correlates a [`Role::Tool`] message with the call it
-///   answers. Carries the provider's tool-call id (OpenAI / Anthropic) or the
-///   function name (Gemini `functionResponse`).
+///   answers. Carries the provider's tool-call id; the Gemini conversion
+///   resolves the `functionResponse` name from the call this id belongs to
+///   and echoes the id on both history parts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,

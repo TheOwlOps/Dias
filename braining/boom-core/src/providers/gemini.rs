@@ -12,7 +12,11 @@
 //!   [`Message::tool_calls`] become `functionCall` parts so a returned
 //!   [`ChatResponse`] can be fed back as history.
 //! - [`Role::Tool`] becomes a `user` turn with a `functionResponse` part; the
-//!   function name is taken from [`Message::tool_call_id`].
+//!   function name is resolved from the assistant call that
+//!   [`Message::tool_call_id`] correlates with, and both `functionCall` and
+//!   `functionResponse` parts carry that call's `id` (a native optional field
+//!   in this wire format, and a hard requirement for the Antigravity
+//!   backend's non-Gemini models, which share this conversion).
 //!
 //! Streaming chunks are plain `data:` lines, each a full
 //! `GenerateContentResponse` JSON object; text parts yield `token` events and
@@ -67,6 +71,11 @@ impl GeminiClient {
     pub(crate) fn convert_messages(messages: &[Message]) -> (Option<String>, Vec<Value>) {
         let mut system_parts: Vec<String> = Vec::new();
         let mut out: Vec<Value> = Vec::new();
+        // Function name per tool-call id, from assistant turns seen so
+        // far. `Role::Tool` messages correlate by call id, while
+        // `functionResponse` needs the NAME of the call it answers.
+        let mut call_names: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
 
         // Merge consecutive same-role turns into one `contents` entry.
         let mut push = |role: &str, part: Value| {
@@ -101,9 +110,21 @@ impl GeminiClient {
                         push("model", serde_json::json!({"text": m.content}));
                     }
                     for tc in &m.tool_calls {
+                        if !tc.id.is_empty() {
+                            call_names.insert(tc.id.clone(), tc.name.clone());
+                        }
                         // Gemini 3 requires the original thoughtSignature
                         // to be echoed with every historical functionCall.
                         let mut part = serde_json::json!({"functionCall": {"name": tc.name, "args": tc.arguments}});
+                        // Echo the call id: the Gemini wire format carries
+                        // a native optional `id` on functionCall, and the
+                        // Antigravity backend — which shares this helper —
+                        // translates history for Anthropic/OpenAI-family
+                        // models, where an unpopulated tool_use/tool_calls
+                        // id is a hard HTTP 400.
+                        if !tc.id.is_empty() {
+                            part["functionCall"]["id"] = serde_json::json!(tc.id);
+                        }
                         if let Some(sig) = &tc.thought_signature {
                             part["thoughtSignature"] = serde_json::json!(sig);
                         }
@@ -111,17 +132,28 @@ impl GeminiClient {
                     }
                 }
                 Role::Tool => {
-                    // tool_call_id carries the function name here.
-                    let name = m.tool_call_id.clone().unwrap_or_default();
-                    push(
-                        "user",
-                        serde_json::json!({
-                            "functionResponse": {
-                                "name": name,
-                                "response": {"result": m.content},
-                            }
-                        }),
-                    );
+                    // tool_call_id carries the call id; resolve the
+                    // function name from the assistant turn that made the
+                    // call, and carry the id itself so a translated
+                    // tool_result can be paired with its tool_use. When
+                    // the id is unknown here (history trimmed before the
+                    // call, or a caller that passed the name directly),
+                    // keep the legacy reading of tool_call_id as the name.
+                    let raw = m.tool_call_id.clone().unwrap_or_default();
+                    let (name, id) = match call_names.get(&raw) {
+                        Some(n) => (n.clone(), Some(raw.clone())),
+                        None => (raw, None),
+                    };
+                    let mut part = serde_json::json!({
+                        "functionResponse": {
+                            "name": name,
+                            "response": {"result": m.content},
+                        }
+                    });
+                    if let Some(id) = id {
+                        part["functionResponse"]["id"] = serde_json::json!(id);
+                    }
+                    push("user", part);
                 }
             }
         }
@@ -250,7 +282,15 @@ impl GeminiClient {
                 }
                 if let Some(fc) = part.get("functionCall") {
                     tool_calls.push(ToolCall {
-                        id: format!("call_{}", tool_calls.len()),
+                        // Prefer the backend's own call id when it sends
+                        // one (the Code Assist translation for non-Gemini
+                        // models does); history must echo it back verbatim.
+                        id: fc
+                            .get("id")
+                            .and_then(|i| i.as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("call_{}", tool_calls.len())),
                         name: fc
                             .get("name")
                             .and_then(|n| n.as_str())
@@ -426,7 +466,12 @@ impl StreamAccumulator for GeminiStreamAccum {
                     }
                     if let Some(fc) = part.get("functionCall") {
                         self.calls.push(ToolCall {
-                            id: format!("call_{}", self.calls.len()),
+                            id: fc
+                                .get("id")
+                                .and_then(|i| i.as_str())
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                                .unwrap_or_else(|| format!("call_{}", self.calls.len())),
                             name: fc
                                 .get("name")
                                 .and_then(|n| n.as_str())
@@ -617,6 +662,54 @@ mod tests {
         let parts = &contents[0]["parts"];
         assert_eq!(parts[0]["thoughtSignature"], serde_json::json!("SIG123"));
         assert_eq!(parts[0]["functionCall"]["name"], serde_json::json!("dm_bot"));
+    }
+
+    #[test]
+    fn convert_messages_carries_tool_call_ids() {
+        // Regression (Antigravity non-Gemini HTTP 400): the Code Assist
+        // backend translates history for Anthropic/OpenAI-family models,
+        // where every tool_use / tool_calls element MUST carry a populated
+        // `id` ("tool_use.id: Field required"). The Gemini wire format has
+        // a native optional `id` on both functionCall and functionResponse
+        // ("populated by the client to match the corresponding function
+        // call id"), so the shared conversion must echo each ToolCall.id
+        // through — and resolve the functionResponse name from the call
+        // the result answers (tool_call_id carries the call id, not the
+        // function name, on the live harness path).
+        let mut assistant = Message::new(Role::Assistant, "");
+        assistant.tool_calls = vec![
+            ToolCall {
+                id: "call_weather".to_string(),
+                name: "get_weather".to_string(),
+                arguments: serde_json::json!({"city": "Hanoi"}),
+                args_error: None,
+                thought_signature: None,
+            },
+            ToolCall {
+                id: "call_time".to_string(),
+                name: "get_time".to_string(),
+                arguments: serde_json::json!({}),
+                args_error: None,
+                thought_signature: None,
+            },
+        ];
+        let messages = vec![
+            Message::user("Weather and time?"),
+            assistant,
+            Message::tool_result("call_weather", "{\"temp\": 22}"),
+            Message::tool_result("call_time", "{\"now\": \"09:00\"}"),
+        ];
+        let (_, contents) = GeminiClient::convert_messages(&messages);
+        let model_parts = &contents[1]["parts"];
+        assert_eq!(model_parts[0]["functionCall"]["id"], serde_json::json!("call_weather"));
+        assert_eq!(model_parts[0]["functionCall"]["name"], serde_json::json!("get_weather"));
+        assert_eq!(model_parts[1]["functionCall"]["id"], serde_json::json!("call_time"));
+        assert_eq!(model_parts[1]["functionCall"]["name"], serde_json::json!("get_time"));
+        let user_parts = &contents[2]["parts"];
+        assert_eq!(user_parts[0]["functionResponse"]["id"], serde_json::json!("call_weather"));
+        assert_eq!(user_parts[0]["functionResponse"]["name"], serde_json::json!("get_weather"));
+        assert_eq!(user_parts[1]["functionResponse"]["id"], serde_json::json!("call_time"));
+        assert_eq!(user_parts[1]["functionResponse"]["name"], serde_json::json!("get_time"));
     }
 
     #[test]
