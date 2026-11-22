@@ -5,7 +5,7 @@ Every tool a Boom bot can call, as registered in the Rust core. The source of tr
 <img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 > [!NOTE]
-> **Total: 155 built-in tools.** The count is locked by tests in `braining/boom-core/src/tools/mod.rs` (`tool_names().len() == 155`). Tools served by connected MCP servers are additional and dynamic — they are not built-ins and are not counted here.
+> **Total: 159 built-in tools.** The count is locked by tests in `braining/boom-core/src/tools/mod.rs` (`tool_names().len() == 159`). Tools served by connected MCP servers are additional and dynamic — they are not built-ins and are not counted here.
 
 ---
 
@@ -26,6 +26,7 @@ Counts below are the `reg.register(...)` calls in `braining/boom-core/src/tools/
 |---|---:|---|
 | `web` | 21 | `web.rs`, `research.rs`, `youtube.rs`, `github.rs`, `scrape.rs`, `crawl.rs`, `http.rs`, `price_watch.rs`, `link_inspect.rs` |
 | `channels` | 25 | `channels.rs` |
+| `social` | 3 | `x_dm.rs` |
 | `browser` | 16 | `browser.rs`, `meeting.rs` |
 | `file` | 14 | `fs.rs`, `archive.rs` |
 | `skills` | 12 | `skills.rs`, `teach.rs` |
@@ -45,7 +46,7 @@ Counts below are the `reg.register(...)` calls in `braining/boom-core/src/tools/
 | `bots` | 1 | `bot_admin.rs` |
 | `artifacts` | 1 | `pages.rs` |
 | `discovery` | 1 | `discovery.rs` |
-| **Total** | **155** | |
+| **Total** | **159** | |
 
 ---
 
@@ -70,6 +71,10 @@ Counts below are the `reg.register(...)` calls in `braining/boom-core/src/tools/
 ### `channels` — channel operations (25)
 
 `channels.rs` registers the send/edit/inspect operations for the connected channels: Telegram (`telegram_send_photo`, `telegram_send_document`, `telegram_send_sticker`, `telegram_edit_message`, `telegram_delete_message`, `telegram_get_chat_info`, `telegram_get_chat_members`, `telegram_pin_message`), Discord (`discord_send_embed`, `discord_edit_message`, `discord_delete_message`, `discord_add_reaction`, `discord_get_channel_info`, `discord_get_guild_info`, `discord_list_members`), Messenger (`messenger_send_image`, `messenger_send_quick_replies`, `messenger_send_buttons`, `messenger_get_user_profile`, `messenger_set_typing`), and Slack (`slack_send_blocks`, `slack_update_message`, `slack_delete_message`, `slack_list_channels`, `slack_get_user_info`).
+
+### `social` — X (Twitter) direct messages (3)
+
+`x_dm.rs`: `x_dm_conversations`, `x_dm_read`, `x_dm_send` — list, read, and send X direct messages through the calling bot's own browser: the tools open `x.com/messages` in the bot's persistent browser profile and drive the same sidecar as the `browser` toolset. There is no X API and no separate bridge. The owner signs in to X once in the bot's live browser view; a signed-out profile reports `not_logged_in` (and an identity check reports `challenge`) instead of guessing — the bot never asks for the X password. `x_dm_conversations` takes an optional `limit`; `x_dm_read` / `x_dm_send` take a `conversation_id` or a `participant` name/handle matched against the inbox, and `x_dm_send` also takes the `text` — its result's `confirmed` is `true` only when the sent text is seen in the conversation afterwards.
 
 ### `memory` — memory, lessons, session history (9)
 
