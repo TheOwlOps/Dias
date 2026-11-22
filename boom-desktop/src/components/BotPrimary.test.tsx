@@ -110,9 +110,22 @@ async function renderSection(bot: Bot) {
       />,
     );
   });
-  // The section's holder lookup (GET /api/bots) resolves over a
-  // couple of microtask hops — flush until it lands.
-  await act(async () => {});
+  // The section's holder lookup (GET /api/bots) sits behind
+  // `getApiToken()`'s cold dynamic import of the Tauri bridge, which
+  // resolves on real timer/module hops — a fixed count of empty acts
+  // flushes only queued microtasks and can return before the lookup
+  // is even issued (the first test in the file pays the cold import;
+  // later tests ride the cached token promise). Flush on a real
+  // timer until the lookup fetch has actually been issued, then a
+  // few more beats for its response to land as state.
+  for (let i = 0; i < 100; i++) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    if (calls.some((c) => c.method === "GET" && c.url.endsWith("/api/bots"))) {
+      break;
+    }
+  }
   await act(async () => {});
   await act(async () => {});
 }
