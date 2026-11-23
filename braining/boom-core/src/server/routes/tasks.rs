@@ -277,6 +277,12 @@ mod tests {
             followup: crate::tools::meeting::FollowupState::NotNeeded,
             followup_attempts: 0,
             followup_notified: None,
+            audio_state: crate::tools::meeting::AudioState::NotAttempted,
+            audio_error: None,
+            audio_chunks: 0,
+            audio_dropped: 0,
+            audio_started_at: None,
+            audio_page_dropped: 0,
             last_text: String::new(),
         };
         let task = task_from_meeting(&session);

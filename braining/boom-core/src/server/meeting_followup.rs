@@ -301,6 +301,7 @@ mod tests {
             lines: vec![NoteLine {
                 at_secs: 10,
                 text: "Lan: ship on Friday CODE-ALPHA".to_string(),
+                source: crate::tools::meeting::NoteSource::Screen,
             }],
             questions: vec!["Can we move the deadline?".to_string()],
             notes_path: "/tmp/bot_a/meetings/meet_test.md".to_string(),
@@ -308,6 +309,12 @@ mod tests {
             followup: FS::Pending,
             followup_attempts: 0,
             followup_notified: None,
+            audio_state: crate::tools::meeting::AudioState::NotAttempted,
+            audio_error: None,
+            audio_chunks: 0,
+            audio_dropped: 0,
+            audio_started_at: None,
+            audio_page_dropped: 0,
             last_text: String::new(),
         }
     }

@@ -16,6 +16,19 @@
 //!   and chat share the snapshot text; see [`harvest_new_lines`]) into
 //!   the session's note lines until the meeting ends, the watch has
 //!   failed repeatedly, or [`MAX_WATCH_SECS`] elapses.
+//! * Hearing (wave/meeting-audio-a): before the meeting page opens,
+//!   the sidecar context is armed with a passive RTCPeerConnection
+//!   hook (`audio_arm`); once inside, `audio_start` builds a WebAudio
+//!   pipeline over the REMOTE audio tracks other participants send,
+//!   and the watch drains short WAV chunks (`audio_poll`) and
+//!   transcribes them locally with whisper (auto-detected language,
+//!   meeting priority) into note lines marked `source: Audio`.
+//!   Processing-not-recording: a chunk exists only as a temp file
+//!   long enough to transcribe and is deleted in every outcome; only
+//!   the transcript text is kept. Whether audio is actually captured
+//!   decides which disclosure is posted ([`CONSENT_MESSAGE_AUDIO`]
+//!   when active, [`CONSENT_MESSAGE`] otherwise) and is reported
+//!   honestly in the session payload and the notes' Method section.
 //! * `meeting_leave` stops the watch, clicks Leave when still inside,
 //!   and compiles the notes file (transcript/chat lines in order,
 //!   questions seen, method + consent disclosure) into the bot's
@@ -27,9 +40,12 @@
 //! * The bot joins ONLY the exact link in this call — the owner hands
 //!   it over for that occasion. Nothing here reads a calendar or
 //!   auto-joins anything.
-//! * The bot never records audio or video and never unmutes itself:
-//!   it reads captions + chat text only, and the first chat message it
-//!   sends is the consent disclosure ([`CONSENT_MESSAGE`]).
+//! * The bot never RECORDS audio or video and never unmutes itself:
+//!   meeting audio is transcribed in passing chunks that are never
+//!   saved (only the transcript text remains), video is never
+//!   captured, and the first chat message it sends is the consent
+//!   disclosure ([`CONSENT_MESSAGE`] or [`CONSENT_MESSAGE_AUDIO`],
+//!   chosen by whether audio capture actually started).
 //! * Browser action permissions apply exactly as for the browser
 //!   tools: `visit` gates the open, `submit` gates the disclosure
 //!   post (it is a form submit like any other).
@@ -48,6 +64,7 @@ use serde_json::{json, Value};
 use tokio::task::AbortHandle;
 
 use super::browser::{check_permission, manager, resolve_bot_id};
+use super::speech::whisper;
 use super::{req_str, schema_of, Tool, ToolError};
 use crate::server::state::boom_home_dir;
 
@@ -68,6 +85,15 @@ pub const GUEST_NAME: &str = "Boom Bot (note-taker)";
 /// participant can have it removed via the owner.
 pub const CONSENT_MESSAGE: &str = "Hi everyone — I'm Boom Bot, an AI note-taker joining at my owner's request. \
 I read the live captions and this chat to take notes; I do not record audio or video, and my microphone and camera stay off. \
+If you'd like me to leave, just say so here or ask my owner.";
+/// The disclosure posted when audio capture actually started: the
+/// bot transcribes the meeting's speech to text in passing chunks —
+/// the audio itself is NOT recorded or saved, only the transcript
+/// text is kept. Posted instead of [`CONSENT_MESSAGE`] (never in
+/// addition to it), and only when `audio_start` reported `active`.
+pub const CONSENT_MESSAGE_AUDIO: &str = "Hi everyone — I'm Boom Bot, an AI note-taker joining at my owner's request. \
+To take notes I transcribe the meeting's audio into text on the fly — the audio itself is not recorded or saved, only the transcript text is kept — \
+and I also read the live captions and this chat. My microphone and camera stay off. \
 If you'd like me to leave, just say so here or ask my owner.";
 
 fn now_secs() -> i64 {
@@ -522,11 +548,61 @@ pub fn mark_followup_pending(session: &mut MeetingSession) {
     };
 }
 
+/// Where a note line came from: harvested from the screen
+/// (captions/chat) or transcribed from the meeting's audio.
+/// `#[serde(default)]` on the field keeps indexes written before
+/// audio existed reading as `Screen`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteSource {
+    #[default]
+    Screen,
+    Audio,
+}
+
+/// How meeting-audio capture stands for a session. Persisted so the
+/// payload and the notes' Method section report what actually
+/// happened, never what was hoped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioState {
+    /// `audio_arm` has not been attempted yet (or the index predates
+    /// audio capture entirely).
+    #[default]
+    NotAttempted,
+    /// The sidecar context carries the RTC hook; capture has not
+    /// started (the bot is not inside yet).
+    Armed,
+    /// The in-page pipeline is running with at least one remote
+    /// audio track connected.
+    Active,
+    /// Capture was attempted and cannot work (hook missing,
+    /// AudioContext cannot run, …) — `audio_error` says why.
+    Failed,
+    /// Capture is running but no remote audio track appeared (or
+    /// the meeting page is gone) — `audio_error` says why.
+    Unavailable,
+}
+
+impl AudioState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AudioState::NotAttempted => "not_attempted",
+            AudioState::Armed => "armed",
+            AudioState::Active => "active",
+            AudioState::Failed => "failed",
+            AudioState::Unavailable => "unavailable",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NoteLine {
     /// Seconds since the session started when the line was harvested.
     pub at_secs: i64,
     pub text: String,
+    #[serde(default)]
+    pub source: NoteSource,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -558,6 +634,30 @@ pub struct MeetingSession {
     /// is the honest "summary exists, owner was NOT notified").
     #[serde(default)]
     pub followup_notified: Option<bool>,
+    /// Meeting-audio capture state (wave/meeting-audio-a). All
+    /// `#[serde(default)]` so pre-audio indexes load as a session
+    /// that never attempted audio.
+    #[serde(default)]
+    pub audio_state: AudioState,
+    /// Why audio capture failed / is unavailable, when it did.
+    #[serde(default)]
+    pub audio_error: Option<String>,
+    /// Chunks successfully transcribed (whether or not the chunk
+    /// contained speech that produced a line).
+    #[serde(default)]
+    pub audio_chunks: u64,
+    /// Chunks lost: page-buffer overflow on the sidecar side plus
+    /// transcription failures on this side.
+    #[serde(default)]
+    pub audio_dropped: u64,
+    /// When the in-page pipeline started (unix secs) — the anchor
+    /// that turns a chunk's page-side `start_ms` into `at_secs`.
+    #[serde(default)]
+    pub audio_started_at: Option<i64>,
+    /// Last page-side cumulative `dropped` count seen, so each poll
+    /// adds only the delta to `audio_dropped` (memory only).
+    #[serde(skip)]
+    pub audio_page_dropped: u64,
     /// Last snapshot text the harvest diffed against (kept in memory
     /// only across a restart it resets, which merely re-harvests the
     /// visible tail once).
@@ -588,6 +688,10 @@ impl MeetingSession {
             "followup": serde_json::to_value(&self.followup).unwrap_or(Value::Null),
             "followup_attempts": self.followup_attempts,
             "followup_notified": self.followup_notified,
+            "audio_state": self.audio_state.as_str(),
+            "audio_chunks": self.audio_chunks,
+            "audio_dropped": self.audio_dropped,
+            "audio_error": self.audio_error,
         })
     }
 }
@@ -821,18 +925,78 @@ pub fn compile_notes(session: &MeetingSession) -> String {
             None => "unknown",
         }
     ));
-    out.push_str(
-        "\n> Method: these notes are the new on-screen lines harvested from the meeting's \
-         live captions and chat every 20 seconds. The bot recorded no audio or video. \
-         Caption text can lag, merge, or drop — treat wording as close paraphrase unless \
-         the same text also appears in chat.\n\n",
-    );
-    out.push_str("## Captions & chat lines, in the order they appeared\n\n");
+    // The Method paragraph is compiled from the session's facts:
+    // which sources actually contributed lines, whether audio was
+    // attempted and failed, and how many chunks were lost.
+    let has_audio_lines = session
+        .lines
+        .iter()
+        .any(|l| l.source == NoteSource::Audio);
+    let mut method = String::new();
+    if has_audio_lines {
+        method.push_str(
+            "these notes combine the new on-screen lines harvested from the meeting's \
+             live captions and chat every 20 seconds with speech transcribed from the \
+             meeting's audio by a local whisper model (language auto-detected). The \
+             audio was processed in short chunks and was NOT saved — no recording \
+             exists; only the transcript text was kept. Lines transcribed from audio \
+             are marked (audio). Caption and transcript text can lag, merge, or drop \
+             — treat wording as close paraphrase unless the same text also appears \
+             in chat.",
+        );
+        if session.audio_dropped > 0 {
+            method.push_str(&format!(
+                " {} audio chunk(s) were dropped or failed transcription, so some \
+                 speech may be missing from these notes.",
+                session.audio_dropped
+            ));
+        }
+    } else {
+        method.push_str(
+            "these notes are the new on-screen lines harvested from the meeting's \
+             live captions and chat every 20 seconds. The bot recorded no audio or \
+             video. Caption text can lag, merge, or drop — treat wording as close \
+             paraphrase unless the same text also appears in chat.",
+        );
+        if matches!(
+            session.audio_state,
+            AudioState::Failed | AudioState::Unavailable
+        ) {
+            method.push_str(&format!(
+                " Audio transcription was attempted but {}: {}. These notes \
+                 therefore rest on captions/chat only.",
+                session.audio_state.as_str(),
+                session
+                    .audio_error
+                    .as_deref()
+                    .unwrap_or("no reason was recorded")
+            ));
+        }
+        if session.audio_dropped > 0 {
+            method.push_str(&format!(
+                " {} audio chunk(s) were dropped or failed transcription.",
+                session.audio_dropped
+            ));
+        }
+    }
+    out.push_str(&format!("\n> Method: {method}\n\n"));
+    if has_audio_lines {
+        out.push_str("## Captions, chat & transcribed speech, in the order they appeared\n\n");
+    } else {
+        out.push_str("## Captions & chat lines, in the order they appeared\n\n");
+    }
     if session.lines.is_empty() {
         out.push_str("_(no lines were harvested — captions may have been off, or the meeting was silent/short)_\n");
     } else {
         for line in &session.lines {
-            out.push_str(&format!("[{}] {}\n", fmt_clock(line.at_secs), line.text));
+            match line.source {
+                NoteSource::Audio => {
+                    out.push_str(&format!("[{}] (audio) {}\n", fmt_clock(line.at_secs), line.text))
+                }
+                NoteSource::Screen => {
+                    out.push_str(&format!("[{}] {}\n", fmt_clock(line.at_secs), line.text))
+                }
+            }
         }
     }
     out.push_str("\n## Questions seen in the harvested lines\n\n");
@@ -878,6 +1042,232 @@ async fn press_key(bot_id: &str, key: &str) -> Result<Value, ToolError> {
 
 /// Jitsi's keyboard shortcut that toggles the chat panel.
 const JITSI_CHAT_SHORTCUT: &str = "c";
+
+/// Seconds of audio per chunk the in-page pipeline cuts. Fifteen
+/// seconds balances whisper latency against note freshness: the
+/// watch polls every [`POLL_SECS`] and transcribes at most 2 chunks
+/// per poll, so chunks arrive slower than they are processed.
+const AUDIO_CHUNK_SECS: u64 = 15;
+/// Chunks transcribed per watch poll (the rest of a burst counts as
+/// dropped — the page buffer is drained, not queued forever).
+const AUDIO_MAX_CHUNKS_PER_POLL: usize = 2;
+
+// ---------------------------------------------------------------------------
+// Meeting audio: drain + transcribe (processing-not-recording)
+// ---------------------------------------------------------------------------
+
+/// One WAV chunk drained from the meeting page's buffer.
+struct AudioChunk {
+    seq: u64,
+    start_ms: i64,
+    wav_b64: String,
+}
+
+fn parse_audio_chunks(result: &Value) -> Vec<AudioChunk> {
+    result
+        .get("chunks")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| {
+                    Some(AudioChunk {
+                        seq: c.get("seq").and_then(Value::as_u64)?,
+                        start_ms: c.get("start_ms").and_then(Value::as_i64)?,
+                        wav_b64: c.get("wav_b64").and_then(Value::as_str)?.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Fold one poll/stop result's page-side stats into the session:
+/// the buffer-overflow drop delta, and — while the session is still
+/// active — a capture state that died in the page (hook gone after
+/// a navigation, context wedged) downgrades the recorded state with
+/// the page's own reason.
+fn apply_audio_stats(session_id: &str, result: &Value) {
+    let Some(stats) = result.get("stats") else {
+        return;
+    };
+    let dropped = stats.get("dropped").and_then(Value::as_u64);
+    let state = stats.get("state").and_then(Value::as_str).unwrap_or("");
+    let error = stats
+        .get("error")
+        .and_then(Value::as_str)
+        .map(|s| s.to_string());
+    with_session(session_id, |s| {
+        if let Some(d) = dropped {
+            if d >= s.audio_page_dropped {
+                s.audio_dropped += d - s.audio_page_dropped;
+                s.audio_page_dropped = d;
+            }
+        }
+        if s.status.is_active() {
+            match state {
+                "failed" if s.audio_state == AudioState::Active => {
+                    s.audio_state = AudioState::Failed;
+                    s.audio_error = error.or_else(|| {
+                        Some("audio capture failed in the meeting page".to_string())
+                    });
+                }
+                "unavailable" if s.audio_state == AudioState::Active => {
+                    s.audio_state = AudioState::Unavailable;
+                    s.audio_error = error.or_else(|| {
+                        Some("audio capture became unavailable in the meeting page".to_string())
+                    });
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+/// Transcribe one drained chunk with the local whisper tier
+/// (meeting priority, auto-detected language — no language is ever
+/// pinned). The chunk's WAV exists only as a uniquely-named temp
+/// file for the duration of this call and is deleted in EVERY
+/// outcome; only the transcript text is kept, as an `Audio` note
+/// line anchored at the chunk's offset in the meeting.
+async fn transcribe_audio_chunk(session_id: &str, bot_id: &str, chunk: &AudioChunk) {
+    use base64::Engine;
+    let bytes = match base64::engine::general_purpose::STANDARD.decode(chunk.wav_b64.trim()) {
+        Ok(b) if b.len() > 44 => b,
+        _ => {
+            with_session(session_id, |s| {
+                s.audio_dropped += 1;
+                s.audio_error = Some(format!(
+                    "audio chunk {} was not valid base64 WAV and was dropped",
+                    chunk.seq
+                ));
+            });
+            persist();
+            return;
+        }
+    };
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "boom-meeting-audio-{session_id}-{}-{stamp}.wav",
+        chunk.seq
+    ));
+    if let Err(e) = std::fs::write(&tmp, &bytes) {
+        with_session(session_id, |s| {
+            s.audio_dropped += 1;
+            s.audio_error = Some(format!("could not stage audio chunk for transcription: {e}"));
+        });
+        persist();
+        return;
+    }
+    let result = match whisper::discover() {
+        Some(install) => {
+            let ctx = whisper::TranscribeCtx {
+                bot_id: Some(bot_id.to_string()),
+                priority: whisper::TranscribePriority::Meeting,
+            };
+            whisper::transcribe_ctx(&install, &tmp, None, &ctx).await
+        }
+        None => Err(ToolError::Other(whisper::missing_message())),
+    };
+    // The audio is gone whatever happened — success, failure, or a
+    // whisper error. Only the transcript text below survives.
+    let _ = std::fs::remove_file(&tmp);
+    match result {
+        Ok(outcome) => {
+            let text = outcome.text.trim().to_string();
+            let questions = if text.is_empty() {
+                Vec::new()
+            } else {
+                questions_from_lines(&[text.clone()])
+            };
+            with_session(session_id, |s| {
+                s.audio_chunks += 1;
+                if s.audio_state != AudioState::Active {
+                    s.audio_state = AudioState::Active;
+                }
+                if !text.is_empty() {
+                    let base = s.audio_started_at.unwrap_or(s.started_at);
+                    let at_secs = (base - s.started_at) + chunk.start_ms / 1000;
+                    s.lines.push(NoteLine {
+                        at_secs: at_secs.max(0),
+                        text,
+                        source: NoteSource::Audio,
+                    });
+                    for q in questions {
+                        if !s.questions.contains(&q) && s.questions.len() < 100 {
+                            s.questions.push(q);
+                        }
+                    }
+                }
+            });
+        }
+        Err(e) => {
+            with_session(session_id, |s| {
+                s.audio_dropped += 1;
+                s.audio_error = Some(format!(
+                    "transcription of audio chunk {} failed: {e}",
+                    chunk.seq
+                ));
+            });
+        }
+    }
+    persist();
+}
+
+/// Drain the meeting page's audio buffer and transcribe what came
+/// out. `stop = false` is the watch's per-poll drain (at most
+/// [`AUDIO_MAX_CHUNKS_PER_POLL`] chunks; a faster burst counts the
+/// excess as dropped rather than queueing stale speech). `stop =
+/// true` stops the pipeline and transcribes everything left, tail
+/// chunk included — used on every terminal path before the notes
+/// are compiled. Best-effort throughout: a sidecar failure is
+/// recorded in `audio_error`, never fatal to the meeting flow.
+async fn drain_audio(session_id: &str, bot_id: &str, stop: bool) {
+    let Some(session) = get_session(session_id) else {
+        return;
+    };
+    if session.audio_started_at.is_none() {
+        return; // capture never started — nothing to drain
+    }
+    let method = if stop { "audio_stop" } else { "audio_poll" };
+    let result = match manager().call(method, json!({ "bot_id": bot_id })).await {
+        Ok(v) => v,
+        Err(e) => {
+            if stop {
+                with_session(session_id, |s| {
+                    if s.audio_error.is_none() {
+                        s.audio_error = Some(format!("audio_stop failed: {e}"));
+                    }
+                });
+                persist();
+            }
+            return;
+        }
+    };
+    apply_audio_stats(session_id, &result);
+    let chunks = parse_audio_chunks(&result);
+    let cap = if stop {
+        chunks.len()
+    } else {
+        chunks.len().min(AUDIO_MAX_CHUNKS_PER_POLL)
+    };
+    let (todo, excess) = chunks.split_at(cap);
+    if !excess.is_empty() {
+        let n = excess.len();
+        with_session(session_id, |s| {
+            s.audio_dropped += n as u64;
+            s.audio_error = Some(format!(
+                "{n} audio chunk(s) arrived faster than transcription and were dropped"
+            ));
+        });
+    }
+    for chunk in todo {
+        transcribe_audio_chunk(session_id, bot_id, chunk).await;
+    }
+    persist();
+}
 
 /// Whether `in_meeting_setup` should fall back to the keyboard
 /// shortcut to open the chat panel. Pure so the decision is
@@ -940,6 +1330,60 @@ async fn in_meeting_setup(bot_id: &str, session_id: &str, snapshot: &Value) -> V
         }
     }
 
+    // Audio capture: start the in-page pipeline BEFORE the
+    // disclosure is posted, because which disclosure is honest
+    // depends on whether capture actually started. Attempted
+    // exactly once per session — the first attempt moves the state
+    // out of NotAttempted/Armed whatever the outcome, so a setup
+    // re-run (disclosure still unposted) never restarts capture or
+    // re-decides the disclosure basis.
+    let needs_audio_start = get_session(session_id)
+        .map(|s| matches!(s.audio_state, AudioState::NotAttempted | AudioState::Armed))
+        .unwrap_or(false);
+    if needs_audio_start {
+        match manager()
+            .call(
+                "audio_start",
+                json!({ "bot_id": bot_id, "chunk_secs": AUDIO_CHUNK_SECS }),
+            )
+            .await
+        {
+            Ok(stats) => {
+                let state = stats.get("state").and_then(Value::as_str).unwrap_or("");
+                let error = stats
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(|s| s.to_string());
+                with_session(session_id, |s| match state {
+                    "active" => {
+                        s.audio_state = AudioState::Active;
+                        s.audio_started_at = Some(now_secs());
+                        s.audio_error = None;
+                    }
+                    "failed" => {
+                        s.audio_state = AudioState::Failed;
+                        s.audio_error = error.or_else(|| {
+                            Some("audio_start failed in the meeting page".to_string())
+                        });
+                    }
+                    _ => {
+                        s.audio_state = AudioState::Unavailable;
+                        s.audio_error = error.or_else(|| {
+                            Some("audio capture is unavailable in the meeting page".to_string())
+                        });
+                    }
+                });
+            }
+            Err(e) => {
+                with_session(session_id, |s| {
+                    s.audio_state = AudioState::Failed;
+                    s.audio_error = Some(format!("audio_start failed: {e}"));
+                });
+            }
+        }
+        persist();
+    }
+
     // Consent disclosure — the bot's first chat message, always.
     let posted = get_session(session_id).map(|s| s.consent_posted).unwrap_or(false);
     if !posted {
@@ -975,7 +1419,17 @@ async fn in_meeting_setup(bot_id: &str, session_id: &str, snapshot: &Value) -> V
             // Posting the disclosure is a form submit; the browser
             // `submit` permission gates it like any other submit.
             if check_permission("submit").is_ok() {
-                if let Ok(next) = fill(bot_id, &input_ref, CONSENT_MESSAGE, true).await {
+                // The wording matches the method actually in use:
+                // the audio disclosure only when capture is active.
+                let audio_active = get_session(session_id)
+                    .map(|s| s.audio_state == AudioState::Active)
+                    .unwrap_or(false);
+                let message = if audio_active {
+                    CONSENT_MESSAGE_AUDIO
+                } else {
+                    CONSENT_MESSAGE
+                };
+                if let Ok(next) = fill(bot_id, &input_ref, message, true).await {
                     current = next;
                     with_session(session_id, |s| s.consent_posted = true);
                     persist();
@@ -995,6 +1449,22 @@ async fn run_join(bot_id: &str, session_id: &str, platform: MeetingPlatform) -> 
         return get_session(session_id);
     }
     let url = get_session(session_id)?.url.clone();
+    // Arm the meeting-audio hook BEFORE the meeting page opens: the
+    // sidecar's init script only reaches pages created after it is
+    // installed. Best-effort — a failure is recorded honestly on the
+    // session and the join proceeds captions/chat-only.
+    match manager().call("audio_arm", json!({ "bot_id": bot_id })).await {
+        Ok(_) => {
+            with_session(session_id, |s| s.audio_state = AudioState::Armed);
+        }
+        Err(e) => {
+            with_session(session_id, |s| {
+                s.audio_state = AudioState::Failed;
+                s.audio_error = Some(format!("audio_arm failed: {e}"));
+            });
+        }
+    }
+    persist();
     let mut current = match manager().call("open", json!({ "url": url, "bot_id": bot_id })).await {
         Ok(s) => s,
         Err(e) => {
@@ -1144,6 +1614,7 @@ async fn watch_loop(session_id: &str) {
             return;
         }
         if now_secs() - session.started_at > MAX_WATCH_SECS {
+            drain_audio(session_id, &session.bot_id.clone(), true).await;
             with_session(session_id, |s| {
                 s.status = SessionStatus::Ended;
                 s.ended_at = Some(now_secs());
@@ -1165,6 +1636,7 @@ async fn watch_loop(session_id: &str) {
             Err(_) => {
                 failures += 1;
                 if failures >= MAX_WATCH_FAILURES {
+                    drain_audio(session_id, &bot_id, true).await;
                     with_session(session_id, |s| {
                         s.status = SessionStatus::Interrupted;
                         s.ended_at = Some(now_secs());
@@ -1186,6 +1658,9 @@ async fn watch_loop(session_id: &str) {
                 failures = 0;
                 match classify_snapshot(platform, &current) {
                     JoinState::Ended => {
+                        // Stop capture and transcribe the tail
+                        // BEFORE the notes are compiled below.
+                        drain_audio(session_id, &bot_id, true).await;
                         with_session(session_id, |s| {
                             s.status = SessionStatus::Ended;
                             s.ended_at = Some(now_secs());
@@ -1215,6 +1690,7 @@ async fn watch_loop(session_id: &str) {
                                     s.lines.push(NoteLine {
                                         at_secs: at - base,
                                         text: line.clone(),
+                                        source: NoteSource::Screen,
                                     });
                                 }
                                 for q in questions_from_lines(&fresh) {
@@ -1226,6 +1702,10 @@ async fn watch_loop(session_id: &str) {
                         }
                         with_session(session_id, |s| s.last_text = text);
                         persist();
+                        // Hearing: drain whatever speech chunks the
+                        // page buffered since the last poll and
+                        // transcribe them into Audio note lines.
+                        drain_audio(session_id, &bot_id, false).await;
                     }
                     JoinState::WaitingAdmission => {
                         set_status(session_id, SessionStatus::Waiting);
@@ -1274,14 +1754,17 @@ impl Tool for MeetingJoin {
     }
     fn description(&self) -> &str {
         "Join a Google Meet / Zoom / Teams / Jitsi web meeting in THIS bot's own browser and start \
-         taking notes from its live captions + chat. Use ONLY with a meeting link the owner \
-         just gave you for this occasion — never invent or reuse an old link, and never join \
-         from a calendar on your own. The bot enters muted with camera off, identifies itself \
-         ('Boom Bot (note-taker)' when a guest name is needed), and its first chat message is a \
-         disclosure that it is an AI note-taker reading captions/chat (no audio/video recording). \
-         A background watch keeps harvesting notes after this call returns; use meeting_status \
-         to check progress/questions and meeting_leave at the end. If the result status is \
-         'failed', the bot did NOT attend — relay the fail_reason to the owner honestly."
+         taking notes from its live captions + chat and — when audio capture starts — from the \
+         meeting's speech, transcribed locally in passing chunks (the audio itself is never \
+         recorded or saved; only the transcript text is kept). Use ONLY with a meeting link the \
+         owner just gave you for this occasion — never invent or reuse an old link, and never \
+         join from a calendar on your own. The bot enters muted with camera off, identifies \
+         itself ('Boom Bot (note-taker)' when a guest name is needed), and its first chat \
+         message is a disclosure that says exactly which method is in use (captions/chat, plus \
+         audio transcription when audio_state comes back 'active'). A background watch keeps \
+         harvesting notes after this call returns; use meeting_status to check \
+         progress/questions and meeting_leave at the end. If the result status is 'failed', \
+         the bot did NOT attend — relay the fail_reason to the owner honestly."
     }
     fn schema(&self) -> Value {
         schema_of(
@@ -1347,6 +1830,12 @@ impl Tool for MeetingJoin {
             followup: FollowupState::NotNeeded,
             followup_attempts: 0,
             followup_notified: None,
+            audio_state: AudioState::NotAttempted,
+            audio_error: None,
+            audio_chunks: 0,
+            audio_dropped: 0,
+            audio_started_at: None,
+            audio_page_dropped: 0,
             last_text: String::new(),
         };
         if let Ok(mut guard) = store().lock() {
@@ -1374,8 +1863,10 @@ impl Tool for MeetingStatus {
         "Check a meeting this bot joined with meeting_join: status (joining / waiting for \
          the host to admit / watching / ended / left / interrupted / failed), elapsed time, \
          whether the consent disclosure was posted, how many caption/chat lines have been \
-         harvested, and the questions seen in chat so far. With no session_id, reports this \
-         bot's most relevant session."
+         harvested, the questions seen so far, and the audio capture state (audio_state: \
+         not_attempted / armed / active / failed / unavailable, with audio_chunks transcribed \
+         and audio_dropped lost, plus audio_error when capture failed). With no session_id, \
+         reports this bot's most relevant session."
     }
     fn schema(&self) -> Value {
         schema_of(
@@ -1446,6 +1937,11 @@ impl Tool for MeetingLeave {
                 s.ended_at = Some(now_secs());
             });
         }
+
+        // Stop audio capture and transcribe the tail before the
+        // notes are compiled (a no-op when capture never started,
+        // or when the watch already drained on its terminal path).
+        drain_audio(&id, &session.bot_id, true).await;
 
         // Follow-up flag rides the same persist as the notes
         // write below: a failed join keeps `NotNeeded` (the helper
@@ -1728,8 +2224,8 @@ mod tests {
             consent_posted: true,
             captions_on: Some(true),
             lines: vec![
-                NoteLine { at_secs: 65, text: "Lan: we ship the fix on Friday".to_string() },
-                NoteLine { at_secs: 120, text: "Can we move the deadline?".to_string() },
+                NoteLine { at_secs: 65, text: "Lan: we ship the fix on Friday".to_string(), source: NoteSource::Screen },
+                NoteLine { at_secs: 120, text: "Can we move the deadline?".to_string(), source: NoteSource::Screen },
             ],
             questions: vec!["Can we move the deadline?".to_string()],
             notes_path: "/tmp/meet_test.md".to_string(),
@@ -1737,6 +2233,12 @@ mod tests {
             followup: FollowupState::NotNeeded,
             followup_attempts: 0,
             followup_notified: None,
+            audio_state: AudioState::NotAttempted,
+            audio_error: None,
+            audio_chunks: 0,
+            audio_dropped: 0,
+            audio_started_at: None,
+            audio_page_dropped: 0,
             last_text: String::new(),
         }
     }
@@ -1904,10 +2406,109 @@ mod tests {
 
     #[test]
     fn consent_message_is_precise_about_method() {
-        // The disclosure must not overclaim: captions + chat only,
-        // no audio/video recording, mic/camera off.
+        // The plain disclosure must not overclaim: captions + chat
+        // only, no audio/video recording, mic/camera off.
         assert!(CONSENT_MESSAGE.contains("captions"));
         assert!(CONSENT_MESSAGE.contains("do not record audio or video"));
         assert!(GUEST_NAME.to_lowercase().contains("bot"));
+    }
+
+    #[test]
+    fn consent_message_audio_is_precise_about_transcription() {
+        // The audio disclosure must say the true mechanism:
+        // speech is transcribed to text, the audio itself is NOT
+        // recorded or saved, only the transcript text is kept —
+        // and it must never claim the bot does not listen (it
+        // does: transcription is listening, honestly disclosed).
+        assert!(CONSENT_MESSAGE_AUDIO.contains("transcribe"));
+        assert!(CONSENT_MESSAGE_AUDIO.contains("not recorded or saved"));
+        assert!(CONSENT_MESSAGE_AUDIO.contains("only the transcript text is kept"));
+        assert!(CONSENT_MESSAGE_AUDIO.contains("captions"));
+        assert!(CONSENT_MESSAGE_AUDIO.contains("microphone and camera stay off"));
+        let lower = CONSENT_MESSAGE_AUDIO.to_lowercase();
+        assert!(!lower.contains("i do not listen"));
+        assert!(!lower.contains("i don't listen"));
+        assert!(!lower.contains("do not record audio or video"));
+    }
+
+    #[test]
+    fn compile_notes_with_audio_lines_describes_transcription_method() {
+        let mut s = demo_session();
+        s.audio_state = AudioState::Active;
+        s.audio_started_at = Some(s.started_at + 10);
+        s.audio_chunks = 3;
+        s.audio_dropped = 1;
+        s.lines.push(NoteLine {
+            at_secs: 200,
+            text: "We agreed to move the launch to Monday".to_string(),
+            source: NoteSource::Audio,
+        });
+        let notes = compile_notes(&s);
+        // Audio lines are marked, screen lines keep the old format.
+        assert!(notes.contains("[00:03:20] (audio) We agreed to move the launch to Monday"));
+        assert!(notes.contains("[00:01:05] Lan: we ship the fix on Friday"));
+        // The Method paragraph tells the truth about transcription:
+        // local whisper, audio NOT saved, no recording exists.
+        assert!(notes.contains("transcribed from the meeting's audio by a local whisper model"));
+        assert!(notes.contains("was NOT saved — no recording exists"));
+        assert!(notes.contains("only the transcript text was kept"));
+        assert!(!notes.contains("The bot recorded no audio or video"));
+        // The dropped chunk is reported, not hidden.
+        assert!(notes.contains("1 audio chunk(s) were dropped or failed transcription"));
+    }
+
+    #[test]
+    fn compile_notes_audio_failed_says_so_and_stays_captions_only() {
+        let mut s = demo_session();
+        s.audio_state = AudioState::Failed;
+        s.audio_error = Some("audio_start failed: AudioContext stayed 'suspended'".to_string());
+        let notes = compile_notes(&s);
+        assert!(notes.contains("recorded no audio or video"));
+        assert!(notes.contains("Audio transcription was attempted but failed"));
+        assert!(notes.contains("AudioContext stayed 'suspended'"));
+        assert!(notes.contains("captions/chat only"));
+        // Unavailable reports the same way, with its own state word.
+        let mut s = demo_session();
+        s.audio_state = AudioState::Unavailable;
+        s.audio_error = Some("no remote audio tracks appeared".to_string());
+        let notes = compile_notes(&s);
+        assert!(notes.contains("Audio transcription was attempted but unavailable"));
+        assert!(notes.contains("no remote audio tracks appeared"));
+    }
+
+    #[test]
+    fn note_line_source_roundtrips_and_defaults_to_screen() {
+        // An audio line survives the index JSON roundtrip as Audio.
+        let mut s = demo_session();
+        s.lines.push(NoteLine {
+            at_secs: 42,
+            text: "spoken words".to_string(),
+            source: NoteSource::Audio,
+        });
+        let body = serde_json::to_string(&s).unwrap();
+        let loaded: MeetingSession = serde_json::from_str(&body).unwrap();
+        assert_eq!(loaded.lines[2].source, NoteSource::Audio);
+        assert_eq!(loaded.lines[0].source, NoteSource::Screen);
+        // An old index entry without `source` (and without any of
+        // the audio fields) still loads, as Screen / NotAttempted.
+        let mut v = serde_json::to_value(demo_session()).unwrap();
+        let obj = v.as_object_mut().unwrap();
+        for line in obj["lines"].as_array_mut().unwrap() {
+            line.as_object_mut().unwrap().remove("source");
+        }
+        for key in ["audio_state", "audio_error", "audio_chunks", "audio_dropped", "audio_started_at"] {
+            obj.remove(key);
+        }
+        let loaded: MeetingSession = serde_json::from_value(v).unwrap();
+        assert!(loaded.lines.iter().all(|l| l.source == NoteSource::Screen));
+        assert_eq!(loaded.audio_state, AudioState::NotAttempted);
+        assert_eq!(loaded.audio_chunks, 0);
+        assert_eq!(loaded.audio_started_at, None);
+        // The payload surfaces the audio facts for meeting_status.
+        let p = demo_session().payload();
+        assert_eq!(p["audio_state"], "not_attempted");
+        assert_eq!(p["audio_chunks"], 0);
+        assert_eq!(p["audio_dropped"], 0);
+        assert!(p["audio_error"].is_null());
     }
 }
