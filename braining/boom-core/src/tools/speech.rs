@@ -1083,7 +1083,14 @@ async fn transcribe_via_whisper(
     file_path: &std::path::Path,
     language: Option<&str>,
 ) -> Result<Value, ToolError> {
-    let outcome = whisper::transcribe(install, file_path, language).await?;
+    // Dictation goes through the warm pool as a Normal request;
+    // the fairness key is the calling bot from the turn context
+    // when one is installed (None outside a bot turn).
+    let ctx = whisper::TranscribeCtx {
+        bot_id: crate::tools::session_scope::context_bot_id(),
+        priority: whisper::TranscribePriority::Normal,
+    };
+    let outcome = whisper::transcribe_ctx(install, file_path, language, &ctx).await?;
     Ok(serde_json::json!({
         "text": outcome.text,
         "engine": "whisper",

@@ -414,10 +414,41 @@ fn parse_whisper_json(raw: &str, hint: Option<&str>) -> Option<WhisperOutcome> {
 /// `language` is an optional ISO hint; without one whisper
 /// auto-detects (Vietnamese included — nothing here assumes
 /// English).
+/// Priority for the warm pool's fair queue: meeting chunks jump
+/// Normal dictation when slots are contended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranscribePriority {
+    Normal,
+    Meeting,
+}
+
+/// Per-request context for the warm pool: which bot is asking
+/// (fairness key; `None` = the shared "anon" key) and its priority.
+#[derive(Debug, Clone)]
+pub struct TranscribeCtx {
+    pub bot_id: Option<String>,
+    pub priority: TranscribePriority,
+}
+
+impl Default for TranscribeCtx {
+    fn default() -> Self {
+        Self { bot_id: None, priority: TranscribePriority::Normal }
+    }
+}
+
 pub async fn transcribe(
     install: &WhisperInstall,
     audio_path: &Path,
     language: Option<&str>,
+) -> Result<WhisperOutcome, ToolError> {
+    transcribe_ctx(install, audio_path, language, &TranscribeCtx::default()).await
+}
+
+pub async fn transcribe_ctx(
+    install: &WhisperInstall,
+    audio_path: &Path,
+    language: Option<&str>,
+    ctx: &TranscribeCtx,
 ) -> Result<WhisperOutcome, ToolError> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -426,7 +457,7 @@ pub async fn transcribe(
     let tmp = std::env::temp_dir().join(format!("boom-whisper-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&tmp)
         .map_err(|e| ToolError::Other(format!("create whisper scratch dir: {e}")))?;
-    let result = transcribe_inner(install, audio_path, language, &tmp).await;
+    let result = transcribe_inner(install, audio_path, language, &tmp, ctx).await;
     let _ = std::fs::remove_dir_all(&tmp);
     result
 }
@@ -436,6 +467,7 @@ async fn transcribe_inner(
     audio_path: &Path,
     language: Option<&str>,
     tmp: &Path,
+    ctx: &TranscribeCtx,
 ) -> Result<WhisperOutcome, ToolError> {
     // whisper.cpp needs 16 kHz mono WAV: a `.wav` input goes in
     // as-is; anything else is converted with ffmpeg first.
@@ -487,7 +519,7 @@ async fn transcribe_inner(
     if !super::whisper_server::warm_disabled()
         && super::whisper_server::discover_server_binary(install).is_some()
     {
-        match super::whisper_server::transcribe_warm(install, &wav_path, language).await {
+        match super::whisper_server::transcribe_warm(install, &wav_path, language, ctx).await {
             Ok(outcome) => return Ok(outcome),
             Err(super::whisper_server::WarmFailure::Fatal(e)) => return Err(e),
             Err(super::whisper_server::WarmFailure::Fallback(_)) => {}

@@ -135,3 +135,69 @@ fn respawn_truth_table() {
         limit
     ));
 }
+
+#[test]
+fn pool_size_truth_table() {
+    // Override wins, clamped to 1..=8.
+    assert_eq!(pool_size_for(Some(64), 574, Some(3)), 3);
+    assert_eq!(pool_size_for(None, 574, Some(2)), 2);
+    assert_eq!(pool_size_for(Some(8192), 574, Some(99)), 8);
+    assert_eq!(pool_size_for(Some(8192), 574, Some(0)), 1);
+    // Unknown RAM -> 1 (today's single-server behaviour).
+    assert_eq!(pool_size_for(None, 574, None), 1);
+    assert_eq!(pool_size_for(None, 147, None), 1);
+    // Turbo-q5_0: file 574 -> est 903 MB; 8 GB would allow 9 -> cap 4.
+    assert_eq!(pool_size_for(Some(8192), 574, None), 4);
+    // Base: file ~147 -> est ~327 MB; 8 GB -> cap 4 (and >= 2).
+    assert!(pool_size_for(Some(8192), 147, None) >= 2);
+    assert_eq!(pool_size_for(Some(8192), 147, None), 4);
+    // Little RAM -> 1.
+    assert_eq!(pool_size_for(Some(512), 574, None), 1);
+    assert_eq!(pool_size_for(Some(1024), 574, None), 1);
+    // Mid RAM with turbo: 2048/903 = 2.
+    assert_eq!(pool_size_for(Some(2048), 574, None), 2);
+}
+
+#[test]
+fn grant_meeting_jumps_ahead_of_normal_from_another_bot() {
+    let mut q = GrantQueue::default();
+    let n = q.enqueue("bot-a".into(), TranscribePriority::Normal);
+    let m = q.enqueue("bot-b".into(), TranscribePriority::Meeting);
+    assert_eq!(q.pick_next(), Some(m));
+    assert_eq!(q.grant_next(), Some((m, "bot-b".to_string())));
+    assert_eq!(q.grant_next(), Some((n, "bot-a".to_string())));
+    assert!(q.is_empty());
+}
+
+#[test]
+fn grant_round_robins_between_bots_at_the_same_priority() {
+    let mut q = GrantQueue::default();
+    // Bot A floods three chunks; bot B has one. Grants must
+    // alternate A, B, A, A — B is never starved behind A's flood.
+    let a1 = q.enqueue("bot-a".into(), TranscribePriority::Meeting);
+    let a2 = q.enqueue("bot-a".into(), TranscribePriority::Meeting);
+    let b1 = q.enqueue("bot-b".into(), TranscribePriority::Meeting);
+    let a3 = q.enqueue("bot-a".into(), TranscribePriority::Meeting);
+    let order: Vec<u64> = std::iter::from_fn(|| q.grant_next().map(|(id, _)| id)).collect();
+    assert_eq!(order, vec![a1, b1, a2, a3]);
+}
+
+#[test]
+fn grant_one_bot_alone_still_progresses_in_fifo_order() {
+    let mut q = GrantQueue::default();
+    let ids: Vec<u64> = (0..3).map(|_| q.enqueue("solo".into(), TranscribePriority::Normal)).collect();
+    let order: Vec<u64> = std::iter::from_fn(|| q.grant_next().map(|(id, _)| id)).collect();
+    assert_eq!(order, ids);
+    // Removal (grant-timeout path) drops only that waiter.
+    let x = q.enqueue("solo".into(), TranscribePriority::Normal);
+    let y = q.enqueue("other".into(), TranscribePriority::Normal);
+    q.remove(x);
+    assert_eq!(q.pick_next(), Some(y));
+}
+
+#[test]
+fn ctx_default_is_anon_normal() {
+    let ctx = TranscribeCtx::default();
+    assert_eq!(ctx.bot_id, None);
+    assert_eq!(ctx.priority, TranscribePriority::Normal);
+}

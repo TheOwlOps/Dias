@@ -436,6 +436,7 @@ import readline from "node:readline";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { chromium } from "playwright-core";
+import { HeavySemaphore, isHeavyMethod, shardAllowanceMb } from "./heavy-ops.mjs";
 
 const MAX_TEXT_CHARS = 8000;
 const MAX_ELEMENTS = 200;
@@ -587,6 +588,15 @@ const SWEEP_MS = envInt("BOOM_BROWSER_SWEEP_MS", 20_000);
 // Watchdog knobs. The recycle decisions themselves are pure
 // functions (planRecycle below) over per-sweep measurements.
 const SHARD_RSS_CAP_MB = envInt("BOOM_BROWSER_SHARD_RSS_CAP_MB", 600);
+// Part B: global cap on concurrent heavy operations (snapshot /
+// screenshot — whole-page reads and image captures) across ALL
+// bots. TEMPORARY value (4): to be chốt (finalised) by the
+// multi-bot meeting drill, not by argument.
+const HEAVY_OPS_CAP = envInt("BOOM_BROWSER_HEAVY_OPS", 4);
+const heavySemaphore = new HeavySemaphore(HEAVY_OPS_CAP);
+// Per-bot RSS cap overrides for meeting shards, set via the
+// internal `shard_cap` RPC (bot_id -> cap MB). Absent = default.
+const shardCapOverrides = new Map();
 const POOL_RSS_BUDGET_MB = envInt(
   "BOOM_BROWSER_POOL_RSS_BUDGET_MB",
   Math.max(800, Math.floor((os.totalmem() / 2 ** 20) * 0.25))
@@ -1607,7 +1617,10 @@ function planRecycle(infos, cfg) {
   const over = open.filter(
     (i) =>
       i.rssMb != null &&
-      i.rssMb > cfg.shardCapMb * Math.max(1, i.botCount ?? 1),
+      i.rssMb >
+        (typeof i.allowanceMb === "number"
+          ? i.allowanceMb
+          : cfg.shardCapMb * Math.max(1, i.botCount ?? 1)),
   );
   if (over.length) {
     return { info: over.reduce((a, b) => (b.rssMb > a.rssMb ? b : a)), reason: "shard_rss_cap" };
@@ -4277,6 +4290,8 @@ async function runWatchdog() {
       ageMs: now - s.startedAt,
       hotCount,
       botCount: s.botIds.size,
+      botIds: [...s.botIds],
+      allowanceMb: shardAllowanceMb(s.botIds, shardCapOverrides, SHARD_RSS_CAP_MB),
       protected: Boolean(shardProtection(s)),
     };
   });
@@ -7037,6 +7052,7 @@ const handlers = {
     refRegistry.delete(botId);
     snapBaseline.delete(botId);
     repeatTracker.delete(botId); // Q4: a purged bot's repeat streak dies with it
+    shardCapOverrides.delete(botId);
     const purgePend = pendingDialogs.get(botId);
     if (purgePend) {
       pendingDialogs.delete(botId);
@@ -7355,6 +7371,24 @@ const handlers = {
     repeatReset(botId);
     b.usedAt = Date.now();
     return { filled: true, bot_id: botId, fields: ["username", "password"] };
+  },
+
+  // Internal plumbing (Part B): set or clear one bot's RSS cap
+  // override used by the watchdog allowance. cap_mb null clears.
+  // NOT a bot tool — core calls it when a bot enters/leaves a
+  // meeting so a meeting shard gets a larger, explicit allowance.
+  async shard_cap(params) {
+    const botId = botIdOf(params);
+    const cap = params ? params.cap_mb : undefined;
+    if (cap === null || cap === undefined) {
+      shardCapOverrides.delete(botId);
+      return { bot_id: botId, cap_mb: null };
+    }
+    if (typeof cap !== "number" || !Number.isFinite(cap) || cap <= 0 || cap > 1_000_000) {
+      throw invalidParams(`shard_cap needs cap_mb as a positive number or null, got ${JSON.stringify(cap)}`);
+    }
+    shardCapOverrides.set(botId, cap);
+    return { bot_id: botId, cap_mb: cap };
   },
 
   async status() {
@@ -7802,6 +7836,35 @@ function enqueueQueuedRequest(req, enqueuedAt, enqueuedAtMs) {
       return;
     }
     const handler = handlers[method];
+    // Part B: heavy methods (snapshot/screenshot) pass a GLOBAL
+    // semaphore (all bots share it) before their handler runs.
+    // This is not a second queue: the call is already inside the
+    // one serialized queue, the semaphore only bounds how many
+    // heavy handlers may be in flight if the queue ever widens,
+    // and the wait is charged against this call's queue-wait
+    // budget (QUEUE_WAIT_TIMEOUT_MS measured from enqueue). A
+    // wait that exhausts the budget is refused here with
+    // HEAVY_OP_TIMEOUT instead of running late.
+    let heavyHeld = false;
+    if (handler && isHeavyMethod(method)) {
+      const remaining = QUEUE_WAIT_TIMEOUT_MS - waitedMs;
+      heavyHeld = await heavySemaphore.acquire(Math.max(0, remaining));
+      if (!heavyHeld) {
+        sendOnce({
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32000,
+            message:
+              `HEAVY_OP_TIMEOUT: method "${method}" waited for a heavy-operation slot ` +
+              `past its queue budget (${QUEUE_WAIT_TIMEOUT_MS}ms) and was dropped before running — ` +
+              "the action did not execute; retry it",
+            data: { code: "HEAVY_OP_TIMEOUT", correlation_id: correlationId },
+          },
+        });
+        return;
+      }
+    }
     if (!handler) {
       sendOnce({
         jsonrpc: "2.0",
@@ -7870,6 +7933,7 @@ function enqueueQueuedRequest(req, enqueuedAt, enqueuedAtMs) {
         }
       }
     }
+    if (heavyHeld) heavySemaphore.release();
   }, typeof method === "string" ? method : "background", reqBotId);
 }
 
