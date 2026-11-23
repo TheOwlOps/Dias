@@ -1646,18 +1646,22 @@ async fn run_join(bot_id: &str, session_id: &str, platform: MeetingPlatform) -> 
         }
     }
     persist();
+    // WebRTC meeting pages are heavy from the first load: raise the
+    // bot's shard RSS allowance BEFORE opening the page, for the
+    // meeting's lifetime (released at every terminal point below, in
+    // the watch's terminal branches, and in meeting_leave). The
+    // parallel drill (2026-11-24) showed the default allowance
+    // recycling shards mid-join while `open` was still loading the
+    // page, when the raise still sat after the `open` call.
+    raise_shard_cap_for_meeting(bot_id).await;
     let mut current = match manager().call("open", json!({ "url": url, "bot_id": bot_id })).await {
         Ok(s) => s,
         Err(e) => {
             fail_session(session_id, format!("could not open the meeting page: {e}"));
+            release_shard_cap_if_last(bot_id).await;
             return get_session(session_id);
         }
     };
-    // The meeting tab exists from here on and WebRTC pages are
-    // heavy: raise the bot's shard RSS allowance for the meeting's
-    // lifetime (released at every terminal point below, in the
-    // watch's terminal branches, and in meeting_leave).
-    raise_shard_cap_for_meeting(bot_id).await;
 
     for _attempt in 0..14 {
         if let Some(title) = current.get("title").and_then(Value::as_str) {
