@@ -113,6 +113,17 @@ function installFetch() {
           rejected: [],
         });
       }
+      if (method === "POST" && u.includes("/custom-skills/install-oneclick")) {
+        const meta: SkillRow = {
+          name: "note-digest",
+          description: "Formats raw notes into a clean summary.",
+          source: "https://skills.sh/acme/skills",
+          installed_at: 1700000000,
+          enabled: true,
+        };
+        skills = [...skills, meta];
+        return json({ installed: ["note-digest"], rejected: [] });
+      }
       if (method === "POST" && u.includes("/custom-skills/install")) {
         const meta: SkillRow = {
           name: "note-digest",
@@ -276,6 +287,33 @@ describe("BotCustomSkills", () => {
       '[role="switch"]',
     ) as HTMLButtonElement;
     expect(swAfter.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("SK-05: link candidates also offer Install & enable via the oneclick route", async () => {
+    await render();
+    const add = container.querySelector(
+      '[aria-label="botPanel.customSkills.add"]',
+    ) as HTMLButtonElement;
+    await click(add);
+    const input = container.querySelector(
+      'input[type="url"]',
+    ) as HTMLInputElement;
+    setValue(input, "https://skills.sh/acme/skills");
+    await click(buttonByText("botPanel.customSkills.fetchReview"));
+    expect(container.textContent).toContain("note-digest");
+    // Both actions are offered: the staged Install (lands disabled)
+    // and the one-click Install & enable.
+    expect(
+      [...container.querySelectorAll("button")].some(
+        (b) => b.textContent === "botPanel.customSkills.install",
+      ),
+    ).toBe(true);
+    await click(buttonByText("botPanel.customSkills.installAndEnable"));
+    const req = requests.find((r) => r.url.includes("/install-oneclick"));
+    expect(req?.body).toEqual({ url: "https://skills.sh/acme/skills" });
+    expect(container.textContent).toContain(
+      "botPanel.customSkills.installedEnabled",
+    );
   });
 
   it("SK-03: a shield-blocked preview shows the finding and offers no install", async () => {

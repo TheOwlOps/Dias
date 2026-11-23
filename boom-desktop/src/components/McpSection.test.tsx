@@ -114,9 +114,64 @@ const CATALOG = {
   ],
 };
 
+const REGISTRY = {
+  results: [
+    {
+      id: "io.example/memory",
+      name: "Memory Server",
+      description: "Registry memory server.",
+      repo_url: "https://github.com/example/memory",
+      packages: [
+        { ecosystem: "npm", identifier: "@example/memory", version: "1.0.0", transport: "stdio", env_names: [] },
+      ],
+      remotes: [],
+      typosquat_warning: "Similar name to a known package — double-check the publisher.",
+    },
+    {
+      id: "io.example/oci-thing",
+      name: "OCI Thing",
+      description: "Registry OCI server.",
+      license: "Apache-2.0",
+      packages: [
+        { ecosystem: "oci", identifier: "ghcr.io/example/oci-thing", version: "2.0.0", transport: "stdio", env_names: [] },
+      ],
+      remotes: [],
+    },
+  ],
+};
+
+const PLUGIN_PREVIEW = {
+  name: "Demo Plugin",
+  version: "1.0.0",
+  license: "MIT",
+  instructions: "Always cite your sources.",
+  components: [
+    { name: "memory", kind: "mcp", cve: { status: "clean" } },
+    { name: "demo-skill", kind: "skill", verdict: "pass" },
+  ],
+};
+
+let pluginInstallCalls = 0;
+let registrySearchCalls = 0;
+
 const fetchMock = vi.fn(async (input: unknown) => {
   const url = String(input);
   if (url.includes("/api/mcp/catalog")) return jsonRes(CATALOG);
+  if (url.includes("/api/mcp/registry/search")) {
+    registrySearchCalls += 1;
+    return jsonRes(REGISTRY);
+  }
+  if (url.includes("/api/mcp/install/preflight")) {
+    return jsonRes({ ok: true, blocked: false, warnings: [], cve: { status: "clean" } });
+  }
+  if (url.includes("/api/plugins/preview")) return jsonRes(PLUGIN_PREVIEW);
+  if (url.includes("/api/plugins/install")) {
+    pluginInstallCalls += 1;
+    return jsonRes(PLUGIN_PREVIEW);
+  }
+  if (url.includes("/api/bots")) {
+    return jsonRes({ bots: [{ id: "bot-1", name: "Bot One" }], count: 1 });
+  }
   if (url.includes("/api/mcp/servers")) return jsonRes({ servers: [] });
   return jsonRes({}, 404);
 });
@@ -126,6 +181,8 @@ let root: Root;
 
 beforeEach(() => {
   fetchMock.mockClear();
+  pluginInstallCalls = 0;
+  registrySearchCalls = 0;
   vi.stubGlobal("fetch", fetchMock);
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -312,5 +369,137 @@ describe("McpSection MCP catalog (C8, C9)", () => {
     );
     expect(hrefs).toContain("https://github.com/example/community-one");
     expect(hrefs).toContain("https://github.com/example/community-two");
+  });
+});
+
+describe("McpSection Official Registry + plugin packages (plugin-install wave)", () => {
+  function setInputValue(input: HTMLInputElement, value: string) {
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set;
+    setter?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  async function searchRegistry() {
+    const input = container.querySelector<HTMLInputElement>(
+      'input[placeholder="mcp.registry.searchPlaceholder"]',
+    );
+    if (!input) throw new Error("registry search input not found");
+    await act(async () => {
+      setInputValue(input, "memory");
+    });
+    const form = input.closest("form");
+    if (!form) throw new Error("registry search form not found");
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    for (let i = 0; i < 40; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      if (sectionText().includes("Memory Server")) break;
+    }
+  }
+
+  it("renders the registry section and only searches on submit", async () => {
+    await mountSection();
+    expect(sectionText()).toContain("mcp.registry.title");
+    expect(registrySearchCalls).toBe(0);
+    await searchRegistry();
+    expect(registrySearchCalls).toBe(1);
+    // Result card: name, description, repo link, license fallback,
+    // ecosystem+version badge and the typosquat warning.
+    expect(sectionText()).toContain("Memory Server");
+    expect(sectionText()).toContain("Registry memory server.");
+    expect(sectionText()).toContain("mcp.registry.licenseUnknown");
+    expect(sectionText()).toContain("npm@1.0.0");
+    expect(sectionText()).toContain("Similar name to a known package");
+    const hrefs = [...container.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+    expect(hrefs).toContain("https://github.com/example/memory");
+  });
+
+  it("disables 1-click install for OCI packages with an explanation", async () => {
+    await mountSection();
+    await searchRegistry();
+    expect(sectionText()).toContain("OCI Thing");
+    expect(sectionText()).toContain("mcp.registry.ociUnsupported");
+    const ociCard = [...container.querySelectorAll("div")].find(
+      (d) =>
+        d.className.includes("rounded-2xl") &&
+        d.textContent?.includes("OCI Thing") &&
+        d.textContent?.includes("mcp.registry.ociUnsupported"),
+    );
+    if (!ociCard) throw new Error("OCI card not found");
+    const btn = ociCard.querySelector<HTMLButtonElement>("button");
+    expect(btn?.disabled).toBe(true);
+  });
+
+  it("registry Install opens the mandatory review with the built config", async () => {
+    await mountSection();
+    await searchRegistry();
+    const card = [...container.querySelectorAll("div")].find(
+      (d) =>
+        d.className.includes("rounded-2xl") &&
+        d.textContent?.includes("Memory Server") &&
+        d.textContent?.includes("mcp.catalog.install"),
+    );
+    if (!card) throw new Error("registry card not found");
+    const btn = [...card.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes("mcp.catalog.install"),
+    );
+    if (!btn) throw new Error("registry install button not found");
+    await act(async () => {
+      btn.click();
+    });
+    await act(async () => {});
+    expect(sectionText()).toContain("mcp.review.install");
+    // The review shows the exact command the registry package built.
+    expect(sectionText()).toContain("npx -y @example/memory@1.0.0");
+  });
+
+  it("plugin URL preview opens a modal listing components and verdicts, then installs", async () => {
+    await mountSection();
+    const input = container.querySelector<HTMLInputElement>(
+      'input[placeholder="mcp.plugin.urlPlaceholder"]',
+    );
+    if (!input) throw new Error("plugin URL input not found");
+    await act(async () => {
+      setInputValue(input, "https://example.com/boom-plugin.json");
+    });
+    const previewBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent === "mcp.plugin.preview",
+    );
+    if (!previewBtn) throw new Error("plugin preview button not found");
+    await act(async () => {
+      previewBtn.click();
+    });
+    for (let i = 0; i < 40; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      if (sectionText().includes("mcp.plugin.previewTitle")) break;
+    }
+    expect(sectionText()).toContain("Demo Plugin");
+    expect(sectionText()).toContain("memory");
+    expect(sectionText()).toContain("CVE: clean");
+    expect(sectionText()).toContain("demo-skill");
+    expect(sectionText()).toContain("pass");
+    expect(sectionText()).toContain("Always cite your sources.");
+    const installBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent === "mcp.plugin.install",
+    );
+    if (!installBtn) throw new Error("plugin install button not found");
+    await act(async () => {
+      installBtn.click();
+    });
+    for (let i = 0; i < 40 && pluginInstallCalls === 0; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+    }
+    expect(pluginInstallCalls).toBe(1);
+    expect(sectionText()).toContain("mcp.plugin.installed");
   });
 });
