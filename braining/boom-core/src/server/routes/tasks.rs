@@ -102,6 +102,8 @@ pub fn task_from_meeting(session: &MeetingSession) -> Value {
         "started_at": session.started_at,
         "updated_at": session.ended_at.unwrap_or(session.started_at),
         "finished_at": session.ended_at,
+        "followup": session.followup.as_str(),
+        "followup_notified": session.followup_notified,
     })
 }
 
@@ -272,6 +274,9 @@ mod tests {
             questions: Vec::new(),
             notes_path: "/tmp/x.md".to_string(),
             fail_reason: None,
+            followup: crate::tools::meeting::FollowupState::NotNeeded,
+            followup_attempts: 0,
+            followup_notified: None,
             last_text: String::new(),
         };
         let task = task_from_meeting(&session);
