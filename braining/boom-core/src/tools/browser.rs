@@ -2736,6 +2736,14 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", method: "frame", params: { bot_id: "other-bot", jpeg_base64: "T1RIRVI=", width: 640, height: 480 } });
     send({ jsonrpc: "2.0", method: "frame", params: { bot_id: "fake-bot", jpeg_base64: "RkFLRQ==", width: 800, height: 600 } });
     send({ jsonrpc: "2.0", id, result: { ok: true } });
+  } else if (method === "key") {
+    send({ jsonrpc: "2.0", id, result: {
+      title: "Fake Page", url: "fake://page", text: "hello fake after key",
+      bot_id: (params && params.bot_id) || "default",
+      elements: [{ ref: "e1", tag: "button", label: "OK" }], element_count: 1,
+      key_pressed: (params && params.key) || null,
+      correlation_id: "browser-rpc-" + id,
+      echoed_method: method, echoed_params: params || {} } });
   } else if (["view_start", "view_stop", "control_set", "help_set", "fill_login", "input", "purge"].includes(method)) {
     send({ jsonrpc: "2.0", id, result: { echoed_method: method, echoed_params: params || {} } });
   } else if (method === "boom") {
@@ -3974,6 +3982,29 @@ rl.on("line", (line) => {
             .unwrap();
         assert_eq!(out["scroll"]["direction"], "bottom");
         assert!(out["scroll"]["amount"].is_null());
+    }
+
+    #[tokio::test]
+    async fn fake_sidecar_key_roundtrip_forwards_key_and_bot() {
+        // The sidecar contract for the bot keyboard action (used by
+        // the meeting flow's Jitsi chat-shortcut fallback): method
+        // `key`, params {key, bot_id}; the result carries a fresh
+        // snapshot + `key_pressed` + correlation_id like every
+        // other action. `manager().call` is generic — this proves
+        // no per-method registration is needed for it to flow.
+        let (_dir, mgr) = fake_manager();
+        let out = mgr
+            .call("key", json!({ "key": "c", "bot_id": "bot-xyz" }))
+            .await
+            .unwrap();
+        assert_eq!(out["echoed_method"], "key");
+        assert_eq!(out["echoed_params"]["key"], "c");
+        assert_eq!(out["echoed_params"]["bot_id"], "bot-xyz");
+        assert_eq!(out["key_pressed"], "c");
+        assert!(
+            out["correlation_id"].as_str().unwrap_or("").starts_with("browser-rpc-"),
+            "key result carries a correlation id: {out}"
+        );
     }
 
     #[tokio::test]

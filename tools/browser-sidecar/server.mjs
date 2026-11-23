@@ -6405,6 +6405,52 @@ const handlers = {
     return snap;
   },
 
+  // Bot keyboard shortcut: press ONE key (a Playwright key name —
+  // "c", "Enter", "Escape", "Tab", …) on the bot's own page and
+  // return the fresh snapshot, like click/type/scroll do. Some web
+  // apps expose a panel only through a keyboard shortcut because
+  // their toolbar buttons do not accept synthetic clicks (measured
+  // live on Jitsi: the chat toggle times out for both this sidecar
+  // and a plain Playwright client, while pressing "c" opens the
+  // chat panel). This is a BOT action under the same one-driver
+  // barrier as every other bot action — it is NOT the human
+  // takeover `input` RPC, which stays INPUT_NOT_HELD-gated and is
+  // untouched here. No repeat ladder: a key press is judged by the
+  // snapshot the caller reads next, and meeting flows press it at
+  // most once per setup attempt.
+  async key(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    assertNoPendingDialog(botId);
+    const key = params && params.key;
+    if (typeof key !== "string" || key.trim() === "" || key.length > 64) {
+      throw invalidParams(
+        `key needs a non-empty Playwright key name (max 64 chars), got ${JSON.stringify(key)}`
+      );
+    }
+    const b = await botPageForRead(botId);
+    try {
+      // Same watchdog the `type` submit path uses for its Enter
+      // keystroke: a key press either lands at once or the
+      // renderer is wedged — it must not wait out the outer
+      // deadline.
+      await withDeadline(
+        b.page.keyboard.press(key),
+        KEY_PRESS_TIMEOUT_MS,
+        "key press",
+        "ACTION_TIMEOUT"
+      );
+    } catch (e) {
+      throw actionError("key", e);
+    }
+    await settle(botId, b.page);
+    b.usedAt = Date.now();
+    const snap = await takeSnapshot(botId, b.page);
+    snap.key_pressed = key;
+    scheduleSave(botId);
+    return snap;
+  },
+
   // PERMANENT removal of one bot's computer (bot deletion in core):
   // unlike `close`, nothing is saved and nothing is kept — the live
   // context is closed without a state save, every in-memory record
@@ -6936,7 +6982,7 @@ function queuedViewVeto(botId) {
 // purge, warmup's context creation, sweep/save/teardown) blocks
 // the fast lane: the call simply takes the normal queued path.
 const FAST_LANE_SAFE_LABELS = new Set([
-  "open", "snapshot", "click", "type", "scroll", "fill_login", "input",
+  "open", "snapshot", "click", "type", "scroll", "key", "fill_login", "input",
   "view_start", "view_stop", "status", "control_set", "help_set",
   // "save" only snapshots storage state (no page/context teardown);
   // "sweep" never cools a bot that is being viewed (see runSweep),
@@ -7101,7 +7147,7 @@ function handleLine(line) {
 //   * WHITELIST ONLY: `snapshot` and `status` — pure reads that
 //     change no page or pool state, so re-running them cannot
 //     duplicate an effect. State-changing actions (click, type,
-//     input, dialog, upload, fill_login, open, scroll, close,
+//     input, dialog, upload, fill_login, open, scroll, key, close,
 //     purge, ...) are NEVER retried: after a timeout their state
 //     is UNKNOWABLE — the action may already have landed before
 //     the renderer wedged — and a blind repeat could double the
