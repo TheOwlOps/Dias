@@ -5334,6 +5334,435 @@ async function fillFieldValue(el, ref, text) {
 }
 
 // ---------------------------------------------------------------------------
+// Meeting audio capture (wave/meeting-audio-a): the bot HEARS the
+// meeting's remote audio in its own meeting tab and hands core
+// short WAV chunks to transcribe. Processing-not-recording: a chunk
+// exists only in the page buffer below until core drains it and
+// transcribes it; nothing is written to disk here, nothing is kept
+// after `audio_stop`. The bot's own mic/camera are never touched —
+// only REMOTE tracks other participants send are captured.
+//
+// Four fixed-purpose RPCs, all internal (not model tools):
+//   audio_arm   — install the passive RTCPeerConnection hook on the
+//                 bot's context (idempotent per context). MUST run
+//                 before the meeting page loads: an init script can
+//                 only wrap constructors for pages created after it.
+//   audio_start — build the WebAudio pipeline in the current page.
+//   audio_poll  — drain buffered chunks + stats.
+//   audio_stop  — stop the pipeline, flush the tail chunk, drain.
+// ---------------------------------------------------------------------------
+
+// Contexts that already carry the meeting-audio init script.
+const meetingAudioArmed = new WeakSet();
+
+// The init script. Passive until `start` is called: it only wraps
+// the RTCPeerConnection constructor and records remote audio tracks
+// in a per-page registry. Self-contained — Playwright serialises
+// this function into the page, so it may not close over Node scope.
+function boomMeetingAudioInit() {
+  if (window.__boomMeetingAudio) return;
+
+  function encodeWav16(samples, sampleRate) {
+    const buffer = new ArrayBuffer(44 + samples.length * 2);
+    const view = new DataView(buffer);
+    const writeStr = (off, s) => {
+      for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+    };
+    writeStr(0, "RIFF");
+    view.setUint32(4, 36 + samples.length * 2, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, 1, true); // mono
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, "data");
+    view.setUint32(40, samples.length * 2, true);
+    for (let i = 0; i < samples.length; i++) {
+      const s = Math.max(-1, Math.min(1, samples[i]));
+      view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+    return buffer;
+  }
+
+  const reg = {
+    // A Set of track OBJECTS, not a map by track id: a receiver
+    // track carries the sender's id (the SDP msid), so id-keyed
+    // dedupe would collapse the RTC track object and a media
+    // element's track object for the same logical stream into one
+    // — and only one of those objects may actually carry media.
+    tracks: new Set(), // remote audio MediaStreamTrack objects
+    buffer: [], // {seq, start_ms, wav_b64}, capped at 24
+    seq: 0,
+    emitted: 0,
+    dropped: 0,
+    skippedSilence: 0,
+    session: null,
+    error: null,
+
+    // Registry tracks plus the fallback source: media elements
+    // whose srcObject carries an audio track the RTC hook has not
+    // seen (some clients play remote audio through an element whose
+    // stream never surfaces as a peer-connection track event here).
+    collectTracks() {
+      try {
+        for (const el of document.querySelectorAll("audio,video")) {
+          const stream = el.srcObject;
+          if (stream && typeof stream.getAudioTracks === "function") {
+            for (const t of stream.getAudioTracks()) {
+              this.tracks.add(t);
+            }
+          }
+        }
+      } catch (e) {}
+      for (const t of this.tracks) {
+        if (t.readyState === "ended") this.tracks.delete(t);
+      }
+      return [...this.tracks].filter((t) => t.readyState !== "ended");
+    },
+
+    stats() {
+      const s = this.session;
+      const tracks = s ? s.sources.size : this.tracks.size;
+      let state = "armed";
+      if (s) {
+        if (s.stopped) state = "stopped";
+        else if (s.ctx.state === "running" && tracks > 0) state = "active";
+        else if (s.resumeFailed) state = "failed";
+        else state = "unavailable";
+      }
+      const out = {
+        state,
+        tracks,
+        ctx_state: s ? s.ctx.state : null,
+        emitted: this.emitted,
+        dropped: this.dropped,
+        buffered: this.buffer.length,
+        skipped_silence: this.skippedSilence,
+      };
+      const err = (s && s.error) || this.error;
+      if (err) out.error = err;
+      return out;
+    },
+
+    emit(samples, startMs) {
+      let sum = 0;
+      for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+      const rms = Math.sqrt(sum / Math.max(1, samples.length));
+      if (rms < 0.0005) {
+        // Near-silence: advancing the timeline without emitting
+        // keeps whisper from transcribing (and hallucinating on)
+        // pure silence, and keeps the buffer for real speech.
+        this.skippedSilence++;
+        return;
+      }
+      const bytes = new Uint8Array(encodeWav16(samples, 16000));
+      let bin = "";
+      const STEP = 0x8000;
+      for (let i = 0; i < bytes.length; i += STEP) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + STEP));
+      }
+      this.buffer.push({ seq: this.seq++, start_ms: startMs, wav_b64: btoa(bin) });
+      this.emitted++;
+      while (this.buffer.length > 24) {
+        this.buffer.shift();
+        this.dropped++;
+      }
+    },
+
+    async start(chunkSecs) {
+      if (this.session && !this.session.stopped) return this.stats();
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) {
+        this.error = "AudioContext is not available in this page";
+        return { ...this.stats(), state: "failed", error: this.error };
+      }
+      let ctx = null;
+      try {
+        ctx = new AC({ sampleRate: 16000 });
+      } catch (e) {
+        try {
+          ctx = new AC();
+        } catch (e2) {
+          this.error =
+            "could not create an AudioContext: " +
+            String((e2 && e2.message) || e2).slice(0, 200);
+          return { ...this.stats(), state: "failed", error: this.error };
+        }
+      }
+      const targetRate = 16000;
+      const proc = ctx.createScriptProcessor(4096, 1, 1);
+      // The processor must reach the destination (through a zero
+      // gain) or Chromium never pulls audio through it. Nothing is
+      // audible: the only path to the destination is this 0-gain.
+      const sink = ctx.createGain();
+      sink.gain.value = 0;
+      proc.connect(sink);
+      sink.connect(ctx.destination);
+      const session = {
+        ctx,
+        proc,
+        sources: new Map(), // track object -> {src, gain, el}
+        acc: [],
+        accLen: 0,
+        chunkSamples: Math.max(1, Math.round(chunkSecs * targetRate)),
+        nextStartMs: 0,
+        timer: null,
+        stopped: false,
+        error: null,
+        resumeFailed: false,
+      };
+      this.session = session;
+      const reg = this;
+      const connect = (track) => {
+        if (session.sources.has(track) || track.readyState === "ended") return;
+        try {
+          const src = ctx.createMediaStreamSource(new MediaStream([track]));
+          const g = ctx.createGain();
+          g.gain.value = 1;
+          src.connect(g);
+          g.connect(proc);
+          // Chromium only pulls a remote WebRTC track's audio once
+          // something plays it; a hidden element does that job. The
+          // sidecar's Chromium is headless — this reaches no speaker.
+          const el = document.createElement("audio");
+          el.srcObject = new MediaStream([track]);
+          el.autoplay = true;
+          el.style.display = "none";
+          document.documentElement.appendChild(el);
+          const p = el.play();
+          if (p && p.catch) p.catch(() => {});
+          session.sources.set(track, { src, g, el });
+        } catch (e) {}
+      };
+      this.collectTracks().forEach(connect);
+      session.timer = setInterval(() => {
+        if (!session.stopped) reg.collectTracks().forEach(connect);
+      }, 1000);
+      proc.onaudioprocess = (ev) => {
+        if (session.stopped) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        let samples;
+        if (ctx.sampleRate !== targetRate) {
+          // Downsample by block averaging.
+          const ratio = ctx.sampleRate / targetRate;
+          const outLen = Math.floor(input.length / ratio);
+          samples = new Float32Array(outLen);
+          for (let i = 0; i < outLen; i++) {
+            const from = Math.floor(i * ratio);
+            const to = Math.min(input.length, Math.floor((i + 1) * ratio));
+            let s = 0;
+            let n = 0;
+            for (let j = from; j < to; j++) {
+              s += input[j];
+              n++;
+            }
+            samples[i] = n ? s / n : 0;
+          }
+        } else {
+          samples = Float32Array.from(input);
+        }
+        session.acc.push(samples);
+        session.accLen += samples.length;
+        while (session.accLen >= session.chunkSamples) {
+          const need = session.chunkSamples;
+          const out = new Float32Array(need);
+          let written = 0;
+          while (written < need) {
+            const head = session.acc[0];
+            const take = Math.min(head.length, need - written);
+            out.set(head.subarray(0, take), written);
+            written += take;
+            if (take === head.length) session.acc.shift();
+            else session.acc[0] = head.subarray(take);
+          }
+          session.accLen -= need;
+          const startMs = session.nextStartMs;
+          session.nextStartMs += Math.round((need / targetRate) * 1000);
+          reg.emit(out, startMs);
+        }
+      };
+      // Settle honestly: give the context a chance to run and the
+      // first remote tracks a chance to appear, then report what is
+      // actually true. The pipeline stays up either way, so tracks
+      // arriving later still connect via the 1s rescan.
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        if (ctx.state === "suspended") {
+          try {
+            await ctx.resume();
+          } catch (e) {}
+        }
+        if (ctx.state === "running" && session.sources.size > 0) break;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      if (ctx.state !== "running") {
+        session.resumeFailed = true;
+        session.error =
+          "AudioContext stayed '" +
+          ctx.state +
+          "' after resume attempts (autoplay policy or no usable audio device)";
+      } else if (session.sources.size === 0) {
+        session.error =
+          "no remote audio tracks appeared within 5s of audio_start; the pipeline stays armed for late tracks";
+      }
+      return this.stats();
+    },
+
+    poll() {
+      const chunks = this.buffer.splice(0);
+      return { chunks, stats: this.stats() };
+    },
+
+    stop() {
+      const s = this.session;
+      if (!s) return { chunks: [], stats: this.stats() };
+      s.stopped = true;
+      if (s.timer) clearInterval(s.timer);
+      try {
+        s.proc.onaudioprocess = null;
+        s.proc.disconnect();
+      } catch (e) {}
+      for (const part of s.sources.values()) {
+        try {
+          part.src.disconnect();
+        } catch (e) {}
+        try {
+          part.g.disconnect();
+        } catch (e) {}
+        try {
+          part.el.pause();
+          part.el.remove();
+        } catch (e) {}
+      }
+      s.sources.clear();
+      // Flush the tail: at least half a second of captured audio is
+      // still speech worth transcribing.
+      if (s.accLen >= 8000) {
+        const out = new Float32Array(s.accLen);
+        let w = 0;
+        for (const part of s.acc) {
+          out.set(part, w);
+          w += part.length;
+        }
+        this.emit(out, s.nextStartMs);
+      }
+      s.acc = [];
+      s.accLen = 0;
+      const chunks = this.buffer.splice(0);
+      const stats = this.stats();
+      try {
+        s.ctx.close();
+      } catch (e) {}
+      return { chunks, stats };
+    },
+  };
+  window.__boomMeetingAudio = reg;
+
+  const wrap = (pc) => {
+    try {
+      pc.addEventListener("track", (ev) => {
+        try {
+          const t = ev && ev.track;
+          if (t && t.kind === "audio") reg.tracks.add(t);
+        } catch (e) {}
+      });
+    } catch (e) {}
+    return pc;
+  };
+  const wrapCtor = (orig) => {
+    function BoomWrappedRTCPeerConnection(...args) {
+      return wrap(new orig(...args));
+    }
+    BoomWrappedRTCPeerConnection.prototype = orig.prototype;
+    Object.setPrototypeOf(BoomWrappedRTCPeerConnection, orig);
+    return BoomWrappedRTCPeerConnection;
+  };
+  if (typeof window.RTCPeerConnection === "function") {
+    try {
+      window.RTCPeerConnection = wrapCtor(window.RTCPeerConnection);
+    } catch (e) {
+      reg.error =
+        "could not wrap RTCPeerConnection: " + String((e && e.message) || e).slice(0, 200);
+    }
+  } else {
+    reg.error = "RTCPeerConnection is not available in this page";
+  }
+  if (
+    typeof window.webkitRTCPeerConnection === "function" &&
+    window.webkitRTCPeerConnection !== window.RTCPeerConnection
+  ) {
+    try {
+      window.webkitRTCPeerConnection = wrapCtor(window.webkitRTCPeerConnection);
+    } catch (e) {}
+  }
+}
+
+// Thin page-side entry points for the audio_* RPCs. Self-contained
+// (serialised into the page by Playwright): they only delegate to
+// the registry the init script installed, and say so honestly when
+// it is not there.
+function meetingAudioStartInPage(chunkSecs) {
+  const reg = window.__boomMeetingAudio;
+  if (!reg || typeof reg.start !== "function") {
+    return {
+      state: "failed",
+      tracks: 0,
+      ctx_state: null,
+      emitted: 0,
+      dropped: 0,
+      buffered: 0,
+      error:
+        "the meeting-audio hook is not installed in this page — audio_arm must run before the meeting page loads",
+    };
+  }
+  return reg.start(chunkSecs);
+}
+
+function meetingAudioPollInPage() {
+  const reg = window.__boomMeetingAudio;
+  if (!reg || typeof reg.poll !== "function") {
+    return {
+      chunks: [],
+      stats: {
+        state: "unavailable",
+        tracks: 0,
+        ctx_state: null,
+        emitted: 0,
+        dropped: 0,
+        buffered: 0,
+        error:
+          "the meeting-audio hook is not installed in this page (the page navigated, or audio_arm did not run)",
+      },
+    };
+  }
+  return reg.poll();
+}
+
+function meetingAudioStopInPage() {
+  const reg = window.__boomMeetingAudio;
+  if (!reg || typeof reg.stop !== "function") {
+    return {
+      chunks: [],
+      stats: {
+        state: "unavailable",
+        tracks: 0,
+        ctx_state: null,
+        emitted: 0,
+        dropped: 0,
+        buffered: 0,
+        error:
+          "the meeting-audio hook is not installed in this page (the page navigated, or audio_arm did not run)",
+      },
+    };
+  }
+  return reg.stop();
+}
+
+// ---------------------------------------------------------------------------
 // Method handlers
 // ---------------------------------------------------------------------------
 function botIdOf(params) {
@@ -6449,6 +6878,123 @@ const handlers = {
     snap.key_pressed = key;
     scheduleSave(botId);
     return snap;
+  },
+
+  // Meeting audio (see the capture block above `botIdOf`): install
+  // the passive RTCPeerConnection hook on the bot's context.
+  // Idempotent per context. Core calls this BEFORE opening the
+  // meeting page — an init script only reaches pages created after
+  // it is installed. Fixed-purpose and internal: no model tool maps
+  // to it, and it never touches the bot's own mic/camera.
+  async audio_arm(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    const entry = await ensureBot(botId);
+    if (meetingAudioArmed.has(entry.context)) {
+      return { state: "armed", already_armed: true };
+    }
+    await withDeadline(
+      entry.context.addInitScript(boomMeetingAudioInit),
+      OP_TIMEOUT_MS,
+      "audio_arm addInitScript",
+      "OP_TIMEOUT"
+    );
+    meetingAudioArmed.add(entry.context);
+    return { state: "armed", already_armed: false };
+  },
+
+  // Build the capture pipeline in the bot's current (meeting) page
+  // and report what is actually true about it: `active` only when
+  // the AudioContext is running AND at least one remote audio track
+  // is connected; `unavailable` when no track showed up in the
+  // settle window; `failed` when the context cannot run at all.
+  async audio_start(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    assertNoPendingDialog(botId);
+    const raw = params && params.chunk_secs;
+    const chunkSecs =
+      typeof raw === "number" && Number.isFinite(raw)
+        ? Math.min(60, Math.max(2, Math.round(raw)))
+        : 15;
+    const b = await botPageForRead(botId);
+    let stats;
+    try {
+      // The settle window inside the page waits up to ~5s for the
+      // context/tracks, so the deadline here is wider than the
+      // standard op deadline.
+      stats = await withDeadline(
+        b.page.evaluate(meetingAudioStartInPage, chunkSecs),
+        20_000,
+        "audio_start evaluate",
+        "OP_TIMEOUT"
+      );
+    } catch (e) {
+      throw actionError("audio_start", e);
+    }
+    b.usedAt = Date.now();
+    return stats;
+  },
+
+  // Drain the page buffer of WAV chunks. Read-only against the
+  // meeting session, so a bot with no live page gets an honest
+  // `unavailable` report instead of an error — the meeting watch
+  // polls this on a timer and must not die on a closed tab.
+  async audio_poll(params) {
+    const botId = botIdOf(params);
+    const b = liveBot(botId);
+    if (!b || !pageOpen(b)) {
+      return {
+        chunks: [],
+        stats: {
+          state: "unavailable",
+          tracks: 0,
+          ctx_state: null,
+          emitted: 0,
+          dropped: 0,
+          buffered: 0,
+          error: "the bot has no live meeting page to poll",
+        },
+      };
+    }
+    const out = await withDeadline(
+      b.page.evaluate(meetingAudioPollInPage),
+      OP_TIMEOUT_MS,
+      "audio_poll evaluate",
+      "OP_TIMEOUT"
+    );
+    b.usedAt = Date.now();
+    return out;
+  },
+
+  // Stop the pipeline, flush the tail chunk, and drain what is
+  // left. Same honest-unavailable contract as audio_poll: stopping
+  // a meeting whose tab is already gone is not an error.
+  async audio_stop(params) {
+    const botId = botIdOf(params);
+    const b = liveBot(botId);
+    if (!b || !pageOpen(b)) {
+      return {
+        chunks: [],
+        stats: {
+          state: "unavailable",
+          tracks: 0,
+          ctx_state: null,
+          emitted: 0,
+          dropped: 0,
+          buffered: 0,
+          error: "the bot has no live meeting page to stop",
+        },
+      };
+    }
+    const out = await withDeadline(
+      b.page.evaluate(meetingAudioStopInPage),
+      OP_TIMEOUT_MS,
+      "audio_stop evaluate",
+      "OP_TIMEOUT"
+    );
+    b.usedAt = Date.now();
+    return out;
   },
 
   // PERMANENT removal of one bot's computer (bot deletion in core):
