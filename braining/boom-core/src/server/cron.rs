@@ -119,6 +119,13 @@ async fn tick(state: &AppState) {
     tokio::spawn(async move {
         super::proactive::poll_proactive(&proactive_state).await;
     });
+    // Meeting follow-ups: meetings that ended with notes get one
+    // summary turn on their own session (spawned; the poll claims
+    // each pending follow-up atomically and refuses to overlap).
+    let meeting_state = state.clone();
+    tokio::spawn(async move {
+        super::meeting_followup::poll_meeting_followups(&meeting_state).await;
+    });
 }
 
 /// Run one claimed (scheduled) job: the shared fire path with the

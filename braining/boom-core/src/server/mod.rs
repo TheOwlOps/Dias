@@ -47,6 +47,7 @@ pub mod file_providers;
 pub mod goal_runner;
 pub mod initiative;
 pub mod long_runs;
+pub mod meeting_followup;
 pub mod plan_gate;
 pub mod park_questions;
 pub mod price_watcher;

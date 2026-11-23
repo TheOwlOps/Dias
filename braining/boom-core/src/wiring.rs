@@ -816,6 +816,8 @@ pub enum AutonomousTurnKind {
     GoalRunner,
     /// A work-until-done long run.
     LongRun,
+    /// A post-meeting follow-up turn (summary + notify_owner).
+    Meeting,
 }
 
 tokio::task_local! {
