@@ -15,6 +15,7 @@ import { Plus, Trash2, X } from "lucide-react";
 import {
   getBotCustomSkills,
   installBotCustomSkill,
+  installCustomSkillOneClick,
   previewBotCustomSkill,
   removeBotCustomSkill,
   setBotCustomSkillEnabled,
@@ -188,6 +189,7 @@ function AddSkillDialog({
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<SkillPreview | null>(null);
   const [installedNames, setInstalledNames] = useState<Set<string>>(new Set());
+  const [enabledNames, setEnabledNames] = useState<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
 
@@ -272,6 +274,40 @@ function AddSkillDialog({
       await installBotCustomSkill(bot.id, preview.preview_id, candidate.name);
       setInstalledNames((prev) => new Set(prev).add(candidate.name));
       onInstalled();
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : t("botPanel.customSkills.installFailed"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * One-click path: install + enable straight from the source URL the
+   * owner pasted (the preview response does not carry the URL back).
+   * Only offered in link mode — paste/file previews have no URL for
+   * the route to re-run its pipeline against. Shield-blocked
+   * candidates still come back rejected and install nothing.
+   */
+  const installAndEnable = async (candidate: SkillReview) => {
+    const sourceUrl = url.trim();
+    if (sourceUrl === "") return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await installCustomSkillOneClick(bot.id, sourceUrl);
+      if (result.installed.includes(candidate.name)) {
+        setEnabledNames((prev) => new Set(prev).add(candidate.name));
+        onInstalled();
+      } else {
+        const rejected = result.rejected.find((r) => r.name === candidate.name);
+        setError(
+          rejected?.reason ? rejected.reason : t("botPanel.customSkills.installFailed"),
+        );
+      }
     } catch (err) {
       setError(
         err instanceof Error && err.message
@@ -436,19 +472,35 @@ function AddSkillDialog({
                     )}
                   </div>
                   <SkillReviewDetails review={candidate} t={t} />
-                  {installedNames.has(candidate.name) ? (
+                  {enabledNames.has(candidate.name) ? (
+                    <p className="botpanel-note">
+                      {t("botPanel.customSkills.installedEnabled")}
+                    </p>
+                  ) : installedNames.has(candidate.name) ? (
                     <p className="botpanel-note">
                       {t("botPanel.customSkills.installedDisabled")}
                     </p>
                   ) : (
-                    <button
-                      type="button"
-                      className="botpanel-save-btn"
-                      disabled={busy || !preview.preview_id}
-                      onClick={() => void install(candidate)}
-                    >
-                      {t("botPanel.customSkills.install")}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="botpanel-save-btn"
+                        disabled={busy || !preview.preview_id}
+                        onClick={() => void install(candidate)}
+                      >
+                        {t("botPanel.customSkills.install")}
+                      </button>
+                      {mode === "link" && url.trim() !== "" && (
+                        <button
+                          type="button"
+                          className="botpanel-save-btn"
+                          disabled={busy}
+                          onClick={() => void installAndEnable(candidate)}
+                        >
+                          {t("botPanel.customSkills.installAndEnable")}
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
               ))}
@@ -489,6 +541,7 @@ function AddSkillDialog({
                   onClick={() => {
                     setPreview(null);
                     setInstalledNames(new Set());
+                    setEnabledNames(new Set());
                   }}
                 >
                   {t("botPanel.customSkills.back")}
