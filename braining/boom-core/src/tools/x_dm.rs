@@ -111,12 +111,54 @@ fn find_ref(snapshot: &Value, needles: &[&str]) -> Option<String> {
 // Page-state classification (pure, fixture-tested)
 // ---------------------------------------------------------------------------
 
+/// Positive evidence that the snapshot shows a SIGNED-IN DM inbox
+/// or thread — as opposed to a page that merely sits on a
+/// `/messages` URL. A signed-out profile can land on
+/// `https://x.com/messages` with an empty shell (no redirect, no
+/// password field), so the URL alone proves nothing: `Ready`
+/// requires at least one of these signs.
+///
+/// - a conversation element (an `href` naming `/messages/<id>`,
+///   the same pattern the inbox parser reads);
+/// - an element labelled "Search Direct Messages" or "New message";
+/// - a compose box (the same lookup `x_dm_send` uses);
+/// - on a thread page (`/messages/<id>`), at least one message
+///   parsed out of the page text.
+pub fn has_logged_in_evidence(snapshot: &Value) -> bool {
+    if !parse_conversations(snapshot).is_empty() {
+        return true;
+    }
+    for el in elements_of(snapshot) {
+        let label = element_label(el).to_ascii_lowercase();
+        if label.contains("search direct messages") || label.contains("new message") {
+            return true;
+        }
+    }
+    if compose_ref(snapshot).is_some() {
+        return true;
+    }
+    let url = snapshot_url(snapshot).to_ascii_lowercase();
+    if let Some(idx) = url.find("/messages/") {
+        let rest = &url[idx + "/messages/".len()..];
+        let thread_id = rest.split(['?', '#', '/']).next().unwrap_or("");
+        if !thread_id.is_empty() && !parse_thread(snapshot).is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
 /// Where the bot's browser sits with respect to X DMs, read off a
 /// snapshot. Login and challenge walls win over everything else:
-/// acting on a walled page would fabricate results.
+/// acting on a walled page would fabricate results. Past the
+/// walls, `Ready` requires positive evidence of a signed-in inbox
+/// or thread (`has_logged_in_evidence`) — a `/messages` URL by
+/// itself is NOT enough, because a signed-out profile can sit on
+/// that URL with an empty page and would otherwise be misreported
+/// as a ready, empty inbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XPageState {
-    /// The messages UI is usable.
+    /// Signed-in DM UI is present (positive evidence seen).
     Ready,
     /// The bot's profile is not signed in to X.
     LoginRequired,
@@ -158,10 +200,7 @@ pub fn classify_snapshot(snapshot: &Value) -> XPageState {
     if has_password_input {
         return XPageState::LoginRequired;
     }
-    if url.contains("/messages") {
-        return XPageState::Ready;
-    }
-    if url.contains("x.com") && (!snapshot_text(snapshot).trim().is_empty() || !elements_of(snapshot).is_empty()) {
+    if has_logged_in_evidence(snapshot) {
         return XPageState::Ready;
     }
     XPageState::Unknown
@@ -197,6 +236,8 @@ fn unknown_page_error(snapshot: &Value) -> ToolError {
     ToolError::Other(format!(
         "could not recognize the X page the bot's browser is on (title='{}', url='{}') — \
          the DM UI may have changed, or the page did not finish loading. \
+         The sign-in state could not be verified from this page; if the owner has not \
+         signed in to X in this bot's browser yet, that may be the first thing to check. \
          Take a browser_snapshot to inspect it before retrying.",
         snapshot_title(snapshot),
         snapshot_url(snapshot)

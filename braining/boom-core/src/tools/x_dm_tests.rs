@@ -107,6 +107,39 @@ fn classify_challenge() {
 }
 
 #[test]
+fn classify_empty_shell_on_messages_url_is_unknown() {
+    // Real payload from evidence/capture-open-attempt1.json: the
+    // sidecar returned url https://x.com/messages with empty
+    // title/text and zero elements on a signed-out profile. The
+    // /messages URL alone is not evidence of a signed-in inbox.
+    let s = json!({
+        "title": "",
+        "url": "https://x.com/messages",
+        "text": "",
+        "elements": [],
+    });
+    assert_eq!(classify_snapshot(&s), XPageState::Unknown);
+    assert!(!has_logged_in_evidence(&s));
+}
+
+#[test]
+fn classify_ready_via_inbox_chrome_without_conversations() {
+    // A signed-in inbox with zero conversations has no conversation
+    // anchors, but its chrome (DM search / New message) is positive
+    // evidence — Ready is honest there, unlike the empty shell.
+    let s = snap(
+        "https://x.com/messages",
+        "Messages",
+        vec![
+            el("e1", "Search Direct Messages", None),
+            el("e2", "New message", None),
+        ],
+    );
+    assert!(has_logged_in_evidence(&s));
+    assert_eq!(classify_snapshot(&s), XPageState::Ready);
+}
+
+#[test]
 fn classify_normal_messages_page_is_ready() {
     let s = snap(
         "https://x.com/messages",
