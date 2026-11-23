@@ -592,6 +592,22 @@ impl BrowserManager {
         self.call("view_start", json!({ "bot_id": bot_id })).await
     }
 
+    /// Set (or clear, with `None`) one bot's shard RSS cap override
+    /// in the sidecar (Part B): a bot in a meeting gets a larger
+    /// explicit watchdog allowance. Internal plumbing — the meeting
+    /// wiring calls this; it is not a bot tool.
+    pub async fn set_shard_cap(
+        &self,
+        bot_id: &str,
+        cap_mb: Option<u64>,
+    ) -> Result<Value, ToolError> {
+        self.call(
+            "shard_cap",
+            json!({ "bot_id": bot_id, "cap_mb": cap_mb }),
+        )
+        .await
+    }
+
     /// Stop streaming live-view frames for a bot.
     pub async fn view_stop(&self, bot_id: &str) -> Result<Value, ToolError> {
         self.call("view_stop", json!({ "bot_id": bot_id })).await
