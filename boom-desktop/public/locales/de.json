@@ -1440,7 +1440,40 @@
       "testConnection": "Verbindung testen",
       "testing": "Wird getestet…",
       "testOk": "Verbunden — {count} Tools bereitgestellt.",
-      "testFailed": "Verbindung fehlgeschlagen"
+      "testFailed": "Verbindung fehlgeschlagen",
+      "cveTitle": "Prüfung auf bekannte Schwachstellen",
+      "cveChecking": "Bekannte Schwachstellen werden geprüft…",
+      "cveClean": "CVE-Prüfung bestanden — keine bekannten Schwachstellen in dieser Version.",
+      "cveWarnings": "Die CVE-Prüfung fand Probleme geringerer Schwere:",
+      "cveMore": "weitere",
+      "cveBlocked": "Von der CVE-Prüfung blockiert — eine bekannte kritische oder hohe Schwachstelle betrifft diese Version.",
+      "cveFixed": "Gepatchte Version: {spec}",
+      "cveUnchecked": "Die CVE-Prüfung konnte nicht abgeschlossen werden — die Schnelleinrichtung ist pausiert; Sie können weiterhin manuell über das eigene Formular installieren, wenn Sie das Risiko akzeptieren.",
+      "cveNotApplicable": "CVE-Prüfung nicht anwendbar: {reason}",
+      "enableForBot": "Für Bot aktivieren"
+    },
+    "registry": {
+      "title": "Offizielles Registry",
+      "hint": "Durchsuchen Sie das offizielle MCP-Registry. Installationen laufen weiterhin über die gleiche Pflichtprüfung.",
+      "searchPlaceholder": "Offizielles Registry durchsuchen…",
+      "search": "Suchen",
+      "searching": "Suche läuft…",
+      "empty": "Keine Registry-Ergebnisse für diese Suche.",
+      "licenseUnknown": "Lizenz: unbekannt",
+      "ociUnsupported": "1-Klick-Installation wird für OCI-Pakete noch nicht unterstützt."
+    },
+    "plugin": {
+      "title": "Plugin per URL installieren",
+      "hint": "Fügen Sie die URL eines Plugin-Manifests ein, prüfen Sie jede Komponente samt Prüfungen und installieren Sie dann für den gewählten Bot.",
+      "urlPlaceholder": "https://…/boom-plugin.json",
+      "preview": "Vorschau",
+      "previewing": "Lädt…",
+      "previewTitle": "Plugin-Vorschau",
+      "components": "Komponenten",
+      "instructions": "Anweisungen",
+      "install": "Plugin installieren",
+      "installing": "Installiert…",
+      "installed": "Plugin installiert."
     },
     "form": {
       "urlInvalid": "Geben Sie eine gültige Server-URL ein (http oder https).",
@@ -2121,7 +2154,9 @@
       "installedDisabled": "Installiert — noch aus. Bei Bedarf in der Liste einschalten.",
       "rejected": "Kann nicht installiert werden",
       "unknownSkill": "Unbenannter Skill",
-      "back": "Zurück"
+      "back": "Zurück",
+      "installAndEnable": "Installieren & aktivieren",
+      "installedEnabled": "Installiert und aktiviert."
     },
     "panel": {
       "resize": "Panelbreite ändern"

@@ -1440,7 +1440,40 @@
       "testConnection": "Test connection",
       "testing": "Testing…",
       "testOk": "Connected — {count} tools served.",
-      "testFailed": "Connection failed"
+      "testFailed": "Connection failed",
+      "cveTitle": "Known-vulnerability check",
+      "cveChecking": "Checking known vulnerabilities…",
+      "cveClean": "CVE check passed — no known vulnerabilities at this version.",
+      "cveWarnings": "CVE check found lower-severity issues:",
+      "cveMore": "more",
+      "cveBlocked": "Blocked by the CVE check — a known critical or high vulnerability affects this version.",
+      "cveFixed": "Patched release: {spec}",
+      "cveUnchecked": "CVE check could not be completed — quick install is paused; you can still install manually through the custom form if you accept the risk.",
+      "cveNotApplicable": "CVE check does not apply: {reason}",
+      "enableForBot": "Enable for bot"
+    },
+    "registry": {
+      "title": "Official Registry",
+      "hint": "Search the official MCP registry. Installs still go through the same mandatory review.",
+      "searchPlaceholder": "Search the official registry…",
+      "search": "Search",
+      "searching": "Searching…",
+      "empty": "No registry results for that search.",
+      "licenseUnknown": "license: unknown",
+      "ociUnsupported": "1-click install is not supported for OCI packages yet."
+    },
+    "plugin": {
+      "title": "Install plugin from URL",
+      "hint": "Paste a plugin manifest URL, preview every component and its checks, then install for the chosen bot.",
+      "urlPlaceholder": "https://…/boom-plugin.json",
+      "preview": "Preview",
+      "previewing": "Loading…",
+      "previewTitle": "Plugin preview",
+      "components": "Components",
+      "instructions": "Instructions",
+      "install": "Install plugin",
+      "installing": "Installing…",
+      "installed": "Plugin installed."
     },
     "form": {
       "urlInvalid": "Enter a valid server URL (http or https).",
@@ -2121,7 +2154,9 @@
       "installedDisabled": "Installed — still off. Switch it on in the list when ready.",
       "rejected": "Cannot install",
       "unknownSkill": "Unnamed skill",
-      "back": "Back"
+      "back": "Back",
+      "installAndEnable": "Install & enable",
+      "installedEnabled": "Installed and enabled."
     },
     "panel": {
       "resize": "Resize panel"

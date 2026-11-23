@@ -1440,7 +1440,40 @@
       "testConnection": "연결 테스트",
       "testing": "테스트 중…",
       "testOk": "연결됨 — 도구 {count}개 제공 중.",
-      "testFailed": "연결 실패"
+      "testFailed": "연결 실패",
+      "cveTitle": "알려진 취약점 검사",
+      "cveChecking": "알려진 취약점을 검사 중…",
+      "cveClean": "CVE 검사 통과 — 이 버전에 알려진 취약점이 없습니다.",
+      "cveWarnings": "CVE 검사에서 심각도가 낮은 문제가 발견되었습니다:",
+      "cveMore": "개 더",
+      "cveBlocked": "CVE 검사로 차단됨 — 이 버전에 알려진 심각 또는 높음 취약점이 있습니다.",
+      "cveFixed": "패치된 릴리스: {spec}",
+      "cveUnchecked": "CVE 검사를 완료할 수 없습니다 — 빠른 설치가 일시 중지되었습니다. 위험을 감수한다면 사용자 지정 양식으로 수동 설치할 수 있습니다.",
+      "cveNotApplicable": "CVE 검사가 적용되지 않음: {reason}",
+      "enableForBot": "활성화할 봇"
+    },
+    "registry": {
+      "title": "공식 레지스트리",
+      "hint": "공식 MCP 레지스트리를 검색합니다. 설치는 여전히 동일한 필수 검토를 거칩니다.",
+      "searchPlaceholder": "공식 레지스트리 검색…",
+      "search": "검색",
+      "searching": "검색 중…",
+      "empty": "해당 검색에 대한 레지스트리 결과가 없습니다.",
+      "licenseUnknown": "라이선스: 알 수 없음",
+      "ociUnsupported": "OCI 패키지는 아직 1-클릭 설치를 지원하지 않습니다"
+    },
+    "plugin": {
+      "title": "URL에서 플러그인 설치",
+      "hint": "플러그인 매니페스트 URL을 붙여넣고, 각 구성 요소와 검사 결과를 미리 본 뒤, 선택한 봇에 설치합니다.",
+      "urlPlaceholder": "https://…/boom-plugin.json",
+      "preview": "미리보기",
+      "previewing": "불러오는 중…",
+      "previewTitle": "플러그인 미리보기",
+      "components": "구성 요소",
+      "instructions": "지침",
+      "install": "플러그인 설치",
+      "installing": "설치 중…",
+      "installed": "플러그인이 설치되었습니다."
     },
     "form": {
       "urlInvalid": "유효한 서버 URL(http 또는 https)을 입력하세요.",
@@ -2121,7 +2154,9 @@
       "installedDisabled": "설치됨 — 아직 꺼져 있습니다. 준비되면 목록에서 켜세요.",
       "rejected": "설치할 수 없음",
       "unknownSkill": "이름 없는 스킬",
-      "back": "뒤로"
+      "back": "뒤로",
+      "installAndEnable": "설치 및 활성화",
+      "installedEnabled": "설치되고 활성화되었습니다."
     },
     "panel": {
       "resize": "패널 크기 조정"

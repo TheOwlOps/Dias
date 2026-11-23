@@ -1440,7 +1440,40 @@
       "testConnection": "Kiểm tra kết nối",
       "testing": "Đang kiểm tra…",
       "testOk": "Đã kết nối — máy chủ cung cấp {count} công cụ.",
-      "testFailed": "Kết nối thất bại"
+      "testFailed": "Kết nối thất bại",
+      "cveTitle": "Kiểm tra lỗ hổng đã biết",
+      "cveChecking": "Đang kiểm tra lỗ hổng đã biết…",
+      "cveClean": "Đã kiểm CVE — không có lỗ hổng đã biết ở version này.",
+      "cveWarnings": "Kiểm CVE thấy các vấn đề mức thấp hơn:",
+      "cveMore": "nữa",
+      "cveBlocked": "Bị cổng CVE chặn — version này dính lỗ hổng nghiêm trọng hoặc mức cao đã biết.",
+      "cveFixed": "Bản đã vá: {spec}",
+      "cveUnchecked": "Chưa kiểm được CVE — đường cài nhanh tạm khoá; bạn vẫn có thể cài thủ công qua form tuỳ chỉnh nếu tự chịu rủi ro.",
+      "cveNotApplicable": "Không áp dụng kiểm CVE: {reason}",
+      "enableForBot": "Bật cho bot"
+    },
+    "registry": {
+      "title": "Registry chính thức",
+      "hint": "Tìm trong MCP registry chính thức. Cài đặt vẫn qua thẻ review bắt buộc như thường.",
+      "searchPlaceholder": "Tìm trong registry chính thức…",
+      "search": "Tìm",
+      "searching": "Đang tìm…",
+      "empty": "Không có kết quả registry cho từ khoá đó.",
+      "licenseUnknown": "license: không rõ",
+      "ociUnsupported": "chưa hỗ trợ cài 1-click cho OCI"
+    },
+    "plugin": {
+      "title": "Cài plugin từ URL",
+      "hint": "Dán URL manifest của plugin, xem trước từng component và kết quả kiểm tra, rồi cài cho bot đã chọn.",
+      "urlPlaceholder": "https://…/boom-plugin.json",
+      "preview": "Xem trước",
+      "previewing": "Đang tải…",
+      "previewTitle": "Xem trước plugin",
+      "components": "Component",
+      "instructions": "Hướng dẫn",
+      "install": "Cài plugin",
+      "installing": "Đang cài…",
+      "installed": "Đã cài plugin."
     },
     "form": {
       "urlInvalid": "Nhập URL máy chủ hợp lệ (http hoặc https).",
@@ -2121,7 +2154,9 @@
       "installedDisabled": "Đã cài — vẫn đang tắt. Bật trong danh sách khi sẵn sàng.",
       "rejected": "Không cài được",
       "unknownSkill": "Skill không tên",
-      "back": "Quay lại"
+      "back": "Quay lại",
+      "installAndEnable": "Cài & bật",
+      "installedEnabled": "Đã cài và đã bật."
     },
     "panel": {
       "resize": "Đổi chiều rộng panel"

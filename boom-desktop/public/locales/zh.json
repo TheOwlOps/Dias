@@ -1440,7 +1440,40 @@
       "testConnection": "测试连接",
       "testing": "正在测试…",
       "testOk": "已连接 — 提供 {count} 个工具。",
-      "testFailed": "连接失败"
+      "testFailed": "连接失败",
+      "cveTitle": "已知漏洞检查",
+      "cveChecking": "正在检查已知漏洞…",
+      "cveClean": "CVE 检查通过 — 此版本没有已知漏洞。",
+      "cveWarnings": "CVE 检查发现严重程度较低的问题:",
+      "cveMore": "个",
+      "cveBlocked": "被 CVE 检查拦截 — 此版本存在已知的严重或高危漏洞。",
+      "cveFixed": "已修复版本: {spec}",
+      "cveUnchecked": "无法完成 CVE 检查 — 快速安装已暂停;如果您愿意承担风险,仍可通过自定义表单手动安装。",
+      "cveNotApplicable": "CVE 检查不适用:{reason}",
+      "enableForBot": "为哪个机器人启用"
+    },
+    "registry": {
+      "title": "官方注册表",
+      "hint": "搜索官方 MCP 注册表。安装仍会经过同样的强制审核。",
+      "searchPlaceholder": "搜索官方注册表…",
+      "search": "搜索",
+      "searching": "搜索中…",
+      "empty": "该搜索没有注册表结果。",
+      "licenseUnknown": "许可证:未知",
+      "ociUnsupported": "OCI 包暂不支持 1 键安装"
+    },
+    "plugin": {
+      "title": "从 URL 安装插件",
+      "hint": "粘贴插件清单 URL,预览每个组件及其检查结果,然后为所选机器人安装。",
+      "urlPlaceholder": "https://…/boom-plugin.json",
+      "preview": "预览",
+      "previewing": "加载中…",
+      "previewTitle": "插件预览",
+      "components": "组件",
+      "instructions": "说明",
+      "install": "安装插件",
+      "installing": "安装中…",
+      "installed": "插件已安装。"
     },
     "form": {
       "urlInvalid": "请输入有效的服务器 URL(http 或 https)。",
@@ -2121,7 +2154,9 @@
       "installedDisabled": "已安装——仍处于关闭状态。准备好后在列表中开启。",
       "rejected": "无法安装",
       "unknownSkill": "未命名技能",
-      "back": "返回"
+      "back": "返回",
+      "installAndEnable": "安装并启用",
+      "installedEnabled": "已安装并已启用。"
     },
     "panel": {
       "resize": "调整面板宽度"

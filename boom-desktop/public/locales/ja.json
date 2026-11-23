@@ -1440,7 +1440,40 @@
       "testConnection": "接続テスト",
       "testing": "テスト中…",
       "testOk": "接続しました — {count} 個のツールを提供しています。",
-      "testFailed": "接続に失敗しました"
+      "testFailed": "接続に失敗しました",
+      "cveTitle": "既知の脆弱性チェック",
+      "cveChecking": "既知の脆弱性をチェック中…",
+      "cveClean": "CVEチェック合格 — このバージョンに既知の脆弱性はありません。",
+      "cveWarnings": "CVEチェックで深刻度の低い問題が見つかりました:",
+      "cveMore": "件",
+      "cveBlocked": "CVEチェックによりブロック — このバージョンには既知の重大または高深刻度の脆弱性があります。",
+      "cveFixed": "修正済みリリース: {spec}",
+      "cveUnchecked": "CVEチェックを完了できませんでした — クイックインストールは一時停止中です。リスクを受け入れる場合はカスタムフォームから手動でインストールできます。",
+      "cveNotApplicable": "CVEチェックは適用されません: {reason}",
+      "enableForBot": "有効化するボット"
+    },
+    "registry": {
+      "title": "公式レジストリ",
+      "hint": "公式MCPレジストリを検索します。インストールは引き続き同じ必須レビューを通ります。",
+      "searchPlaceholder": "公式レジストリを検索…",
+      "search": "検索",
+      "searching": "検索中…",
+      "empty": "その検索に対するレジストリ結果はありません。",
+      "licenseUnknown": "ライセンス: 不明",
+      "ociUnsupported": "OCIパッケージの1クリックインストールはまだ対応していません"
+    },
+    "plugin": {
+      "title": "URLからプラグインをインストール",
+      "hint": "プラグインのマニフェストURLを貼り付け、各コンポーネントとチェック結果をプレビューして、選択したボットにインストールします。",
+      "urlPlaceholder": "https://…/boom-plugin.json",
+      "preview": "プレビュー",
+      "previewing": "読み込み中…",
+      "previewTitle": "プラグインのプレビュー",
+      "components": "コンポーネント",
+      "instructions": "指示",
+      "install": "プラグインをインストール",
+      "installing": "インストール中…",
+      "installed": "プラグインをインストールしました。"
     },
     "form": {
       "urlInvalid": "有効なサーバー URL (http または https) を入力してください。",
@@ -2121,7 +2154,9 @@
       "installedDisabled": "インストール済み — まだオフです。準備ができたらリストでオンにしてください。",
       "rejected": "インストールできません",
       "unknownSkill": "名前のないスキル",
-      "back": "戻る"
+      "back": "戻る",
+      "installAndEnable": "インストールして有効化",
+      "installedEnabled": "インストールされ、有効化されました。"
     },
     "panel": {
       "resize": "パネルの幅を変更"
