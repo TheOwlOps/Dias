@@ -19,14 +19,25 @@
  * — the review machinery stays mounted in both.
  */
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, BadgeCheck, Plus, Search } from "lucide-react";
+import { AlertTriangle, BadgeCheck, Plus, Search, X } from "lucide-react";
 import { useLanguage } from "../lib/language";
 import {
   exportMcpServers,
   getMcpCatalog,
+  installPluginPackage,
+  listBots,
   previewMcpImport,
+  previewPluginPackage,
+  searchMcpRegistry,
 } from "../lib/api";
 import type {
+  PluginPreview,
+  RegistryPackage,
+  RegistryRemote,
+  RegistryServer,
+} from "../lib/api";
+import type {
+  Bot,
   McpCatalogEntry,
   McpImportBlocked,
   McpImportPreview,
@@ -49,6 +60,31 @@ export interface McpPendingReview {
   blockedReason?: string;
   toolCountEstimate?: number;
   meta?: { publisher?: string; license?: string; licenseNote?: string; version?: string };
+}
+
+/** Build the runnable config for one registry package, or null when
+ *  the ecosystem has no 1-click install in this wave (OCI). */
+export function registryPackageConfig(pkg: RegistryPackage): McpServerConfig | null {
+  const spec = pkg.version ? `${pkg.identifier}@${pkg.version}` : pkg.identifier;
+  if (pkg.ecosystem === "npm") {
+    return { command: "npx", args: ["-y", spec], env: {}, disabled: false };
+  }
+  if (pkg.ecosystem === "pypi") {
+    return { command: "uvx", args: [spec], env: {}, disabled: false };
+  }
+  return null;
+}
+
+/** Build the runnable config for one registry remote endpoint. */
+export function registryRemoteConfig(remote: RegistryRemote): McpServerConfig {
+  return {
+    command: "",
+    args: [],
+    env: {},
+    disabled: false,
+    transport: remote.transport !== "" ? remote.transport : "http",
+    url: remote.url,
+  };
 }
 
 interface Props {
@@ -82,6 +118,19 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
   const [exportBusy, setExportBusy] = useState(false);
   const [exportCopied, setExportCopied] = useState(false);
   const [installedTick, setInstalledTick] = useState(0);
+  /** Official Registry search (only fetched on an explicit search). */
+  const [registryQuery, setRegistryQuery] = useState("");
+  const [registryResults, setRegistryResults] = useState<RegistryServer[] | null>(null);
+  const [registryBusy, setRegistryBusy] = useState(false);
+  const [registryError, setRegistryError] = useState<string | null>(null);
+  /** Plugin-package install from a manifest URL. */
+  const [bots, setBots] = useState<Bot[]>([]);
+  const [pluginUrl, setPluginUrl] = useState("");
+  const [pluginBotId, setPluginBotId] = useState("");
+  const [pluginPreview, setPluginPreview] = useState<PluginPreview | null>(null);
+  const [pluginBusy, setPluginBusy] = useState(false);
+  const [pluginError, setPluginError] = useState<string | null>(null);
+  const [pluginDone, setPluginDone] = useState(false);
   /** Name of the most recently installed server: handed to
    *  McpServers so its list polls until that server's row settles
    *  (the install call returns before the async connect/baseline
@@ -124,6 +173,96 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
       live = false;
     };
   }, []);
+
+  // Roster for the plugin-package bot picker (first bot by default).
+  useEffect(() => {
+    let live = true;
+    listBots()
+      .then((list) => {
+        if (!live) return;
+        setBots(list);
+        setPluginBotId((prev) => prev || list[0]?.id || "");
+      })
+      .catch(() => {
+        if (live) setBots([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const runRegistrySearch = async () => {
+    const q = registryQuery.trim();
+    if (q === "" || registryBusy) return;
+    setRegistryBusy(true);
+    setRegistryError(null);
+    try {
+      setRegistryResults(await searchMcpRegistry(q));
+    } catch (e) {
+      setRegistryResults(null);
+      setRegistryError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRegistryBusy(false);
+    }
+  };
+
+  const reviewFromRegistryPackage = (server: RegistryServer, pkg: RegistryPackage) => {
+    const config = registryPackageConfig(pkg);
+    if (config === null) return;
+    onReviewEnqueued?.();
+    setReviewQueue((prev) => [
+      ...prev,
+      {
+        name: pkg.identifier,
+        config,
+        meta: { license: server.license, version: pkg.version },
+      },
+    ]);
+  };
+
+  const reviewFromRegistryRemote = (server: RegistryServer, remote: RegistryRemote) => {
+    onReviewEnqueued?.();
+    setReviewQueue((prev) => [
+      ...prev,
+      {
+        name: server.name ?? server.id,
+        config: registryRemoteConfig(remote),
+        meta: { license: server.license, version: server.version },
+      },
+    ]);
+  };
+
+  const runPluginPreview = async () => {
+    const url = pluginUrl.trim();
+    if (url === "" || pluginBotId === "" || pluginBusy) return;
+    setPluginBusy(true);
+    setPluginError(null);
+    setPluginDone(false);
+    try {
+      setPluginPreview(await previewPluginPackage(url, pluginBotId));
+    } catch (e) {
+      setPluginError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPluginBusy(false);
+    }
+  };
+
+  const runPluginInstall = async () => {
+    const url = pluginUrl.trim();
+    if (url === "" || pluginBotId === "" || pluginBusy) return;
+    setPluginBusy(true);
+    setPluginError(null);
+    try {
+      await installPluginPackage(url, pluginBotId);
+      setPluginPreview(null);
+      setPluginDone(true);
+      setInstalledTick((n) => n + 1);
+    } catch (e) {
+      setPluginError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPluginBusy(false);
+    }
+  };
 
   // Deeplink reviews queued by App.tsx (boom://mcp/install): drain on
   // mount (cold start — App queued before we existed) and on every new
@@ -389,6 +528,185 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
           </p>
 
           <h2 className="mt-8 text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
+            {t("mcp.registry.title")}
+          </h2>
+          <p className="mt-1 text-[13px] text-[var(--muted)]">{t("mcp.registry.hint")}</p>
+          <form
+            className="mt-3 flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void runRegistrySearch();
+            }}
+          >
+            <input
+              type="search"
+              value={registryQuery}
+              onChange={(e) => setRegistryQuery(e.target.value)}
+              placeholder={t("mcp.registry.searchPlaceholder")}
+              aria-label={t("mcp.registry.title")}
+              className="min-w-0 flex-1 rounded-xl bg-[var(--surface-2)] px-3 py-2.5 text-sm text-[var(--text)] outline-none placeholder:text-[var(--muted)]"
+            />
+            <button
+              type="submit"
+              disabled={registryBusy || registryQuery.trim() === ""}
+              className="rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-semibold text-[var(--accent-fg)] transition hover:opacity-90 disabled:opacity-40"
+            >
+              {registryBusy ? t("mcp.registry.searching") : t("mcp.registry.search")}
+            </button>
+          </form>
+          {registryError !== null && (
+            <p className="mt-2 rounded-xl bg-[rgb(var(--danger-rgb)/0.1)] px-3.5 py-2.5 text-[13px] text-[var(--danger)]">
+              {registryError}
+            </p>
+          )}
+          {registryResults !== null && registryResults.length === 0 && (
+            <p className="py-6 text-sm text-[var(--muted)]">{t("mcp.registry.empty")}</p>
+          )}
+          {registryResults !== null && registryResults.length > 0 && (
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {registryResults.map((server) => (
+                <div
+                  key={server.id}
+                  className="flex flex-col gap-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left"
+                >
+                  <span className="min-w-0 truncate text-sm font-semibold text-[var(--text)]">
+                    {server.name ?? server.id}
+                  </span>
+                  <span className="line-clamp-2 block text-[13px] leading-snug text-[var(--muted)]">
+                    {server.description}
+                  </span>
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    {server.packages.map((pkg, i) => (
+                      <span
+                        key={`pkg-${i}`}
+                        className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--text)]"
+                      >
+                        {pkg.ecosystem}
+                        {pkg.version ? `@${pkg.version}` : ""}
+                      </span>
+                    ))}
+                    {server.remotes.map((remote, i) => (
+                      <span
+                        key={`remote-${i}`}
+                        className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--text)]"
+                      >
+                        {remote.transport || "http"}
+                      </span>
+                    ))}
+                    <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
+                      {server.license ?? t("mcp.registry.licenseUnknown")}
+                    </span>
+                  </span>
+                  {server.typosquat_warning && (
+                    <span className="flex items-start gap-1.5 rounded-lg bg-[rgb(var(--warning-rgb)/0.1)] px-2.5 py-2 text-xs font-medium leading-snug text-[var(--warning)]">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-none" aria-hidden="true" />
+                      <span>{server.typosquat_warning}</span>
+                    </span>
+                  )}
+                  {server.repo_url && (
+                    <a
+                      href={server.repo_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="block text-[13px] break-all text-[var(--link)] underline underline-offset-2"
+                    >
+                      {server.repo_url}
+                    </a>
+                  )}
+                  <span className="mt-auto flex flex-wrap gap-2 pt-1">
+                    {server.packages.map((pkg, i) => {
+                      const config = registryPackageConfig(pkg);
+                      return config === null ? (
+                        <span key={`install-${i}`} className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled
+                            className="inline-flex h-[30px] items-center gap-1 rounded-full bg-[var(--accent)] px-3.5 text-[13px] font-semibold text-[var(--accent-fg)] opacity-40"
+                          >
+                            <Plus className="h-4 w-4" />
+                            {t("mcp.catalog.install")}
+                          </button>
+                          <span className="text-xs text-[var(--muted)]">
+                            {t("mcp.registry.ociUnsupported")}
+                          </span>
+                        </span>
+                      ) : (
+                        <button
+                          key={`install-${i}`}
+                          type="button"
+                          onClick={() => reviewFromRegistryPackage(server, pkg)}
+                          className="inline-flex h-[30px] items-center gap-1 rounded-full bg-[var(--accent)] px-3.5 text-[13px] font-semibold text-[var(--accent-fg)] transition hover:opacity-90"
+                        >
+                          <Plus className="h-4 w-4" />
+                          {t("mcp.catalog.install")}
+                        </button>
+                      );
+                    })}
+                    {server.remotes.map((remote, i) => (
+                      <button
+                        key={`install-remote-${i}`}
+                        type="button"
+                        onClick={() => reviewFromRegistryRemote(server, remote)}
+                        className="inline-flex h-[30px] items-center gap-1 rounded-full bg-[var(--accent)] px-3.5 text-[13px] font-semibold text-[var(--accent-fg)] transition hover:opacity-90"
+                      >
+                        <Plus className="h-4 w-4" />
+                        {t("mcp.catalog.install")}
+                      </button>
+                    ))}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <h2 className="mt-8 text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
+            {t("mcp.plugin.title")}
+          </h2>
+          <p className="mt-1 text-[13px] text-[var(--muted)]">{t("mcp.plugin.hint")}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <input
+              type="url"
+              value={pluginUrl}
+              onChange={(e) => setPluginUrl(e.target.value)}
+              placeholder={t("mcp.plugin.urlPlaceholder")}
+              aria-label={t("mcp.plugin.title")}
+              className="min-w-0 flex-1 rounded-xl bg-[var(--surface-2)] px-3 py-2.5 text-sm text-[var(--text)] outline-none placeholder:text-[var(--muted)]"
+            />
+            {bots.length > 0 && (
+              <select
+                aria-label={t("mcp.review.enableForBot")}
+                value={pluginBotId}
+                onChange={(e) => setPluginBotId(e.target.value)}
+                className="rounded-xl bg-[var(--surface-2)] px-3 py-2.5 text-sm text-[var(--text)] outline-none"
+              >
+                {bots.map((bot) => (
+                  <option key={bot.id} value={bot.id}>
+                    {bot.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              disabled={pluginBusy || pluginUrl.trim() === "" || pluginBotId === ""}
+              onClick={() => void runPluginPreview()}
+              className="rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-semibold text-[var(--accent-fg)] transition hover:opacity-90 disabled:opacity-40"
+            >
+              {pluginBusy ? t("mcp.plugin.previewing") : t("mcp.plugin.preview")}
+            </button>
+          </div>
+          {pluginError !== null && pluginPreview === null && (
+            <p className="mt-2 rounded-xl bg-[rgb(var(--danger-rgb)/0.1)] px-3.5 py-2.5 text-[13px] text-[var(--danger)]">
+              {pluginError}
+            </p>
+          )}
+          {pluginDone && (
+            <p className="mt-2 rounded-xl bg-emerald-500/10 px-3.5 py-2.5 text-[13px] font-medium text-emerald-300">
+              {t("mcp.plugin.installed")}
+            </p>
+          )}
+
+          <h2 className="mt-8 text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
             {t("mcp.import.title")}
           </h2>
           <p className="mt-1 text-[13px] text-[var(--muted)]">{t("mcp.import.hint")}</p>
@@ -491,6 +809,123 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
             }}
             onSaved={() => undefined}
           />
+        </div>
+      )}
+
+      {/* Plugin package preview modal: every component with its own
+          CVE / scan verdict, plus a shortened instructions preview,
+          before anything installs. */}
+      {pluginPreview !== null && (
+        <div
+          className="fixed inset-0 z-[60] flex items-stretch justify-center bg-black/70 p-4 sm:items-center fade-in"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("mcp.plugin.previewTitle")}
+          onClick={() => setPluginPreview(null)}
+        >
+          <div
+            className="flex max-h-full w-full max-w-[560px] flex-col overflow-hidden rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] shadow-2xl dialog-pop-in"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <header className="flex items-center gap-2.5 px-6 pt-5 pb-3">
+              <h2 className="min-w-0 flex-1 truncate text-base font-semibold text-[var(--text)]">
+                {t("mcp.plugin.previewTitle")}
+                {pluginPreview.name ? `: ${pluginPreview.name}` : ""}
+                {pluginPreview.version ? ` v${pluginPreview.version}` : ""}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setPluginPreview(null)}
+                aria-label={t("common.close")}
+                className="rounded-full p-1.5 text-[var(--muted)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </header>
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4">
+              {pluginPreview.license && (
+                <p className="text-[13px] text-[var(--muted)]">
+                  {t("botPanel.customSkills.license")}: {pluginPreview.license}
+                </p>
+              )}
+              {pluginPreview.description && (
+                <p className="mt-2 text-[13px] leading-relaxed text-[var(--muted)]">
+                  {pluginPreview.description}
+                </p>
+              )}
+              <h3 className="mt-5 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                {t("mcp.plugin.components")}
+              </h3>
+              <ul className="mt-2 space-y-2">
+                {pluginPreview.components.map((component, i) => (
+                  <li
+                    key={`${component.name}-${i}`}
+                    className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3.5 py-2.5"
+                  >
+                    <span className="flex items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--text)]">
+                        {component.name}
+                      </span>
+                      {component.kind && (
+                        <span className="flex-none rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
+                          {component.kind}
+                        </span>
+                      )}
+                      <span className="flex-none text-xs font-medium text-[var(--muted)]">
+                        {component.cve
+                          ? `CVE: ${component.cve.status}`
+                          : (component.verdict ?? "")}
+                      </span>
+                    </span>
+                    {component.cve?.reason && (
+                      <span className="mt-1 block text-xs text-[var(--muted)]">
+                        {component.cve.reason}
+                      </span>
+                    )}
+                    {component.detail && (
+                      <span className="mt-1 block text-xs text-[var(--muted)]">
+                        {component.detail}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {pluginPreview.instructions && (
+                <>
+                  <h3 className="mt-5 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                    {t("mcp.plugin.instructions")}
+                  </h3>
+                  <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--muted)]">
+                    {pluginPreview.instructions.length > 240
+                      ? `${pluginPreview.instructions.slice(0, 240)}…`
+                      : pluginPreview.instructions}
+                  </p>
+                </>
+              )}
+              {pluginError !== null && (
+                <p className="mt-4 rounded-xl bg-[rgb(var(--danger-rgb)/0.1)] px-3.5 py-2.5 text-[13px] text-[var(--danger)]">
+                  {pluginError}
+                </p>
+              )}
+            </div>
+            <footer className="flex items-center justify-end gap-2 px-6 pb-5 pt-2">
+              <button
+                type="button"
+                onClick={() => setPluginPreview(null)}
+                className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium text-[var(--text)] transition hover:bg-[var(--surface-2)]"
+              >
+                {t("mcp.review.cancel")}
+              </button>
+              <button
+                type="button"
+                disabled={pluginBusy}
+                onClick={() => void runPluginInstall()}
+                className="rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-semibold text-[var(--accent-fg)] transition hover:opacity-90 disabled:opacity-40"
+              >
+                {pluginBusy ? t("mcp.plugin.installing") : t("mcp.plugin.install")}
+              </button>
+            </footer>
+          </div>
         </div>
       )}
 
