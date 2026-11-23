@@ -1,7 +1,7 @@
 //! `meeting_join` / `meeting_status` / `meeting_leave` — the bot
-//! attends a web meeting (Google Meet first-class; Zoom / Teams web
-//! clients best-effort) in its OWN real browser profile and takes
-//! notes from what appears on screen.
+//! attends a web meeting (Google Meet first-class; Zoom / Teams /
+//! Jitsi web clients best-effort) in its OWN real browser profile
+//! and takes notes from what appears on screen.
 //!
 //! How it works:
 //! * `meeting_join` opens the meeting URL in the calling bot's
@@ -87,6 +87,7 @@ pub enum MeetingPlatform {
     Meet,
     Zoom,
     Teams,
+    Jitsi,
 }
 
 impl MeetingPlatform {
@@ -95,12 +96,18 @@ impl MeetingPlatform {
             MeetingPlatform::Meet => "meet",
             MeetingPlatform::Zoom => "zoom",
             MeetingPlatform::Teams => "teams",
+            MeetingPlatform::Jitsi => "jitsi",
         }
     }
 }
 
-/// The platform serving a meeting URL, from its host. Only the three
-/// web clients this slice knows how to walk are accepted.
+/// The platform serving a meeting URL, from its host. Only the web
+/// clients this slice knows how to walk are accepted. Jitsi is an
+/// open-source web client deployed on many hosts, so beyond the
+/// canonical `meet.jit.si` it is recognised by the `jitsi` token in
+/// the host name (self-hosted deployments conventionally carry it:
+/// `jitsi.example.org`, `jitsi.meet.coop`, …) plus a short list of
+/// well-known public instances that do not.
 pub fn platform_for_url(url: &str) -> Option<MeetingPlatform> {
     let after_scheme = url.split("://").nth(1).unwrap_or(url);
     let host = after_scheme
@@ -118,7 +125,9 @@ pub fn platform_for_url(url: &str) -> Option<MeetingPlatform> {
         "meet.google.com" => Some(MeetingPlatform::Meet),
         "zoom.us" => Some(MeetingPlatform::Zoom),
         "teams.microsoft.com" | "teams.live.com" => Some(MeetingPlatform::Teams),
+        "meet.jit.si" | "meet.ffmuc.net" => Some(MeetingPlatform::Jitsi),
         h if h.ends_with(".zoom.us") => Some(MeetingPlatform::Zoom),
+        h if h.ends_with(".jit.si") || h.contains("jitsi") => Some(MeetingPlatform::Jitsi),
         _ => None,
     }
 }
@@ -229,7 +238,14 @@ pub fn classify_snapshot(platform: MeetingPlatform, snapshot: &Value) -> JoinSta
     ]) {
         return JoinState::Ended;
     }
-    if has_label(&["leave call", "end call", "leave meeting", "leave the meeting"]) {
+    if has_label(&[
+        "leave call",
+        "end call",
+        "leave meeting",
+        "leave the meeting",
+        "leave the call",
+        "hang up",
+    ]) {
         return JoinState::InMeeting;
     }
     if text_has(&[
@@ -239,6 +255,11 @@ pub fn classify_snapshot(platform: MeetingPlatform, snapshot: &Value) -> JoinSta
         "please wait, the meeting host will let you in",
         "the host will let you in soon",
         "waiting room",
+        // Jitsi lobby: anonymous guests wait for a moderator/host.
+        "asking to join meeting",
+        "the conference has not yet started",
+        "no moderators have yet arrived",
+        "waiting for a moderator",
     ]) {
         return JoinState::WaitingAdmission;
     }
@@ -315,6 +336,7 @@ const CHROME_PHRASES: &[&str] = &[
     "raise hand",
     "lower hand",
     "send a message",
+    "type a message",
     "chat with everyone",
     "leave call",
     "end call",
@@ -713,7 +735,7 @@ async fn in_meeting_setup(bot_id: &str, session_id: &str, snapshot: &Value) -> V
         // Open the chat panel if it is not open yet: prefer the
         // element labelled exactly "chat"; fall back to any chat
         // entry point.
-        let input_present = find_ref(&current, &["send a message"]).is_some();
+        let input_present = find_ref(&current, &["send a message", "type a message"]).is_some();
         if !input_present {
             let chat_ref = find_ref(&current, &["chat with everyone"])
                 .or_else(|| find_ref(&current, &["chat"]));
@@ -723,7 +745,7 @@ async fn in_meeting_setup(bot_id: &str, session_id: &str, snapshot: &Value) -> V
                 }
             }
         }
-        if let Some(input_ref) = find_ref(&current, &["send a message"]) {
+        if let Some(input_ref) = find_ref(&current, &["send a message", "type a message"]) {
             // Posting the disclosure is a form submit; the browser
             // `submit` permission gates it like any other submit.
             if check_permission("submit").is_ok() {
@@ -1022,7 +1044,7 @@ impl Tool for MeetingJoin {
         "meeting_join"
     }
     fn description(&self) -> &str {
-        "Join a Google Meet / Zoom / Teams web meeting in THIS bot's own browser and start \
+        "Join a Google Meet / Zoom / Teams / Jitsi web meeting in THIS bot's own browser and start \
          taking notes from its live captions + chat. Use ONLY with a meeting link the owner \
          just gave you for this occasion — never invent or reuse an old link, and never join \
          from a calendar on your own. The bot enters muted with camera off, identifies itself \
@@ -1038,7 +1060,7 @@ impl Tool for MeetingJoin {
                 (
                     "url",
                     "string",
-                    "The meeting link the owner gave you (meet.google.com, zoom.us, teams.microsoft.com / teams.live.com)",
+                    "The meeting link the owner gave you (meet.google.com, zoom.us, teams.microsoft.com / teams.live.com, or a Jitsi host such as meet.jit.si)",
                 ),
                 (
                     "bot_id",
@@ -1053,8 +1075,8 @@ impl Tool for MeetingJoin {
         let url = req_str(&args, "url")?.trim().to_string();
         let platform = platform_for_url(&url).ok_or_else(|| {
             ToolError::InvalidArgs(format!(
-                "'{url}' is not a Google Meet, Zoom or Teams meeting link — \
-                 meeting_join only walks those three web clients"
+                "'{url}' is not a Google Meet, Zoom, Teams or Jitsi meeting link — \
+                 meeting_join only walks those web clients"
             ))
         })?;
         let bot_id = resolve_bot_id(&args)?;
@@ -1177,7 +1199,10 @@ impl Tool for MeetingLeave {
                     classify_snapshot(session.platform, &current),
                     JoinState::InMeeting
                 ) {
-                    if let Some(r) = find_ref(&current, &["leave call", "end call", "leave meeting"]) {
+                    if let Some(r) = find_ref(
+                        &current,
+                        &["leave call", "end call", "leave meeting", "leave the call", "hang up"],
+                    ) {
                         let _ = click(&session.bot_id, &r).await;
                     }
                 }
@@ -1245,6 +1270,70 @@ mod tests {
         );
         assert_eq!(platform_for_url("https://example.com/meet"), None);
         assert_eq!(platform_for_url("https://meet.google.com.evil.example/x"), None);
+    }
+
+    #[test]
+    fn platform_detection_covers_jitsi_hosts() {
+        assert_eq!(
+            platform_for_url("https://meet.jit.si/boomdrill-123456"),
+            Some(MeetingPlatform::Jitsi)
+        );
+        assert_eq!(
+            platform_for_url("https://meet.ffmuc.net/boomdrill-123456"),
+            Some(MeetingPlatform::Jitsi)
+        );
+        assert_eq!(
+            platform_for_url("https://jitsi.example.org/team-room"),
+            Some(MeetingPlatform::Jitsi)
+        );
+        assert_eq!(
+            platform_for_url("https://jitsi.meet.coop/room"),
+            Some(MeetingPlatform::Jitsi)
+        );
+        // A Jitsi lookalike on an unrelated host stays rejected.
+        assert_eq!(platform_for_url("https://example.com/jitsi-ish"), None);
+    }
+
+    #[test]
+    fn classify_jitsi_prejoin_lobby_in_meeting() {
+        // Pre-join: name field + "Join meeting" button (labels as the
+        // Jitsi web client presents them to the snapshot).
+        let prejoin = snap_json(
+            "https://meet.jit.si/boomdrill-123456",
+            "Join meeting\nYour devices are working properly",
+            vec![
+                json!({ "ref": "e1", "label": "", "placeholder": "Enter your name" }),
+                el("e2", "Join meeting"),
+            ],
+        );
+        assert_eq!(
+            classify_snapshot(MeetingPlatform::Jitsi, &prejoin),
+            JoinState::PreJoin
+        );
+
+        // Lobby on a members-only deployment: no moderator yet.
+        let lobby = snap_json(
+            "https://meet.jit.si/boomdrill-123456",
+            "Asking to join meeting…\nThe conference has not yet started because \
+             no moderators have yet arrived. If you'd like to become a moderator \
+             please log-in. Otherwise, please wait.",
+            vec![],
+        );
+        assert_eq!(
+            classify_snapshot(MeetingPlatform::Jitsi, &lobby),
+            JoinState::WaitingAdmission
+        );
+
+        // Inside: the hang-up control is labelled "Leave the call".
+        let inside = snap_json(
+            "https://meet.jit.si/boomdrill-123456",
+            "Boomdrill 123456\nDrill Speaker",
+            vec![el("e9", "Leave the call"), el("e10", "Chat")],
+        );
+        assert_eq!(
+            classify_snapshot(MeetingPlatform::Jitsi, &inside),
+            JoinState::InMeeting
+        );
     }
 
     #[test]
