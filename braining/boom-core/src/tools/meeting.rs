@@ -92,8 +92,15 @@ fn poll_delay(session_id: &str, poll_index: u64) -> Duration {
 }
 
 /// Default RSS allowance (MB) the sidecar watchdog grants a bot
-/// whose browser is hosting a meeting tab.
-const DEFAULT_MEETING_RSS_CAP_MB: u64 = 1500;
+/// whose browser is hosting a meeting tab. Sized by the parallel
+/// drill (2026-11-24): at 1500 the watchdog still recycled a shard
+/// ~14 minutes into a live meeting under a 3-meeting load and the
+/// meeting page died with it; 2048 leaves headroom for the WebRTC
+/// page plus its renderer processes. Hosts running several
+/// meetings at once must also raise the sidecar's pool-wide RSS
+/// budget (`BOOM_BROWSER_POOL_RSS_BUDGET_MB`, default 25% of RAM)
+/// — the drill host needed ~4.5 GB for 3 concurrent meetings.
+const DEFAULT_MEETING_RSS_CAP_MB: u64 = 2048;
 
 /// Parse the meeting RSS cap override
 /// (`BOOM_BROWSER_MEETING_RSS_CAP_MB`): a plausible allowance
