@@ -205,7 +205,11 @@ describe("whisper locale guard", () => {
     // speech model is still cold and the wait includes its load),
     // rebased over the QuickBooks + UI niceties waves.
     // Count re-anchored by measurement at 2027.
-    expect(sets[0].length).toBe(2027);
+    // +31 in the plugin-install wave (CVE review block x10, Official
+    // Registry section x8, plugin-package install x11, skill
+    // install-and-enable x2).
+    // Count re-anchored by measurement at 2058.
+    expect(sets[0].length).toBe(2058);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }
