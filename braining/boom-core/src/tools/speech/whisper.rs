@@ -20,7 +20,15 @@
 //! `/usr/share/whisper.cpp/`, and the directory containing the
 //! discovered binary. When several models are found, the choice
 //! is deterministic by tier — large-v3-turbo > large-v3 > medium
-//! > small > base > tiny > any other `ggml-*.bin` (by file name).
+//! > small > base > tiny > any other `ggml-*.bin` — and, within
+//! one tier, by sub-rank: the q5 variant first, then q8, then
+//! the unquantised build, then any other variant by file name.
+//! The sub-rank follows Boom's bench2 measurement (14 fixed
+//! samples, `language=auto` exactly as Boom sends it): mean
+//! Vietnamese word-error rate fell from 35.8% on base to 15.6%
+//! on large-v3-turbo-q5_0, and the three turbo builds tied on
+//! word-error rate, so q5_0 wins on cost — 574 MB on disk,
+//! 751 MB resident, 2.0 s to load.
 //!
 //! whisper.cpp consumes 16 kHz mono WAV. A non-WAV input is
 //! converted with ffmpeg into a scratch WAV first; without ffmpeg
@@ -127,6 +135,25 @@ fn model_rank(file_name: &str) -> usize {
     6
 }
 
+/// Variant sub-rank within one tier (lower wins), from a
+/// `ggml-*.bin` file name. Bench2 (see the module docs) found
+/// the turbo variants tied on accuracy, so the order is by
+/// cost: q5 (smallest, least resident memory) first, then q8,
+/// then the unquantised build; any other quantised variant
+/// ranks last and falls back to the file-name tie-break.
+fn model_sub_rank(file_name: &str) -> usize {
+    let n = file_name.to_ascii_lowercase();
+    if n.contains("q5") {
+        0
+    } else if n.contains("q8") {
+        1
+    } else if n.contains("-q") {
+        3
+    } else {
+        2
+    }
+}
+
 /// `ggml-*.bin` files in one directory.
 fn models_in(dir: &Path) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -160,8 +187,9 @@ fn model_dirs(home: &Path, binary: Option<&Path>) -> Vec<PathBuf> {
 }
 
 /// The model: env override, then the best-tier `ggml-*.bin`
-/// across the search directories (ties break by file name, then
-/// path, so the choice is stable).
+/// across the search directories (ties break by variant
+/// sub-rank — q5, then q8, then unquantised, then the rest —
+/// then file name, then path, so the choice is stable).
 pub fn discover_model_in(home: &Path, binary: Option<&Path>) -> Option<PathBuf> {
     if let Some(found) = env_override_path("BOOM_WHISPER_MODEL") {
         return found;
@@ -178,6 +206,7 @@ pub fn discover_model_in(home: &Path, binary: Option<&Path>) -> Option<PathBuf> 
         };
         model_rank(&name(a))
             .cmp(&model_rank(&name(b)))
+            .then_with(|| model_sub_rank(&name(a)).cmp(&model_sub_rank(&name(b))))
             .then_with(|| name(a).cmp(&name(b)))
             .then_with(|| a.cmp(b))
     });
