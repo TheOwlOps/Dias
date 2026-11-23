@@ -1,6 +1,6 @@
 ---
 name: meeting-join-notes
-description: "Join web meetings muted and take caption-based notes."
+description: "Join web meetings muted and note speech, captions, and chat."
 version: 0.1.0
 author: Boom Agent
 license: MIT
@@ -14,9 +14,12 @@ metadata:
 # Meeting Join & Notes
 
 Join a meeting the owner sends you into, take notes from its live
-captions and chat, and report back. The mechanics live in three core
-tools — `meeting_join`, `meeting_status`, `meeting_leave` — which
-drive THIS bot's own browser. This skill is the procedure and the
+captions and chat — and, when audio capture starts, from the
+meeting's speech transcribed locally in passing chunks (the audio
+itself is never recorded or saved; only the transcript text is
+kept) — and report back. The mechanics live in three core tools —
+`meeting_join`, `meeting_status`, `meeting_leave` — which drive
+THIS bot's own browser. This skill is the procedure and the
 etiquette around them.
 
 ## When to Use
@@ -40,16 +43,22 @@ retrieving Teams recordings/transcripts after the fact (that is
    just given a link, ask for one — do not go looking.
 2. **Consent is built in, don't improvise around it.** The tool
    enters muted with camera off and its FIRST chat message is a
-   disclosure: an AI note-taker, reading captions + chat, recording
-   no audio/video. If `consent_posted` comes back false, tell the
-   owner the disclosure could not be posted — do not pretend it was.
+   disclosure matching the method actually in use: captions + chat
+   only (no audio/video recording), or — when `audio_state` is
+   `active` — audio transcription with the audio itself never
+   recorded or saved, only the transcript text kept. If
+   `consent_posted` comes back false, tell the owner the disclosure
+   could not be posted — do not pretend it was.
 3. **Never claim attendance you don't have.** Only a status of
    `watching` means you are in the meeting taking notes. `waiting`
    means the host hasn't admitted you; `failed` means you never got
    in — relay the `fail_reason` verbatim-ish and stop.
-4. **Notes are caption text, not a recording.** Captions lag and can
-   garble names/numbers. In the summary, mark anything you are unsure
-   was heard correctly instead of silently polishing it.
+4. **Notes are text, not a recording.** Notes lines come from
+   captions/chat and from whisper transcription of the meeting's
+   audio (marked `(audio)` in the notes file); no recording exists
+   either way. Captions and transcripts lag and can garble
+   names/numbers. In the summary, mark anything you are unsure was
+   heard correctly instead of silently polishing it.
 
 ## Procedure
 
@@ -58,7 +67,9 @@ retrieving Teams recordings/transcripts after the fact (that is
 Call `meeting_join` with the owner's link. Read the result:
 
 - `watching` → you are in. Confirm to the owner in one line: joined,
-  disclosure posted (or not), captions on/off.
+  disclosure posted (or not), captions on/off, and the
+  `audio_state` (if `failed`/`unavailable`, say so with the
+  `audio_error` — notes will rest on captions/chat only).
 - `waiting` → the host must admit "Boom Bot". Tell the owner you're
   waiting at the door; the watch flips to `watching` on its own when
   admitted (the disclosure is posted then).
@@ -71,9 +82,11 @@ Call `meeting_join` with the owner's link. Read the result:
 ### 2. During the meeting
 
 The watch harvests new caption/chat lines every ~20s on its own —
-you don't need to poll in a loop. When the owner checks in, call
-`meeting_status` and report: elapsed time, lines harvested, and the
-`questions` list (things asked in chat that may need the owner).
+and transcribes audio chunks as they arrive — you don't need to
+poll in a loop. When the owner checks in, call `meeting_status` and
+report: elapsed time, lines harvested, the `audio_state` /
+`audio_chunks` / `audio_dropped` counters, and the `questions`
+list (things asked in chat that may need the owner).
 
 If the owner asks you to answer something in the meeting chat, draft
 the answer, show it to the owner in your reply, and only post it —
@@ -101,8 +114,9 @@ is truncated), post:
 - **Open questions** — including the chat questions nobody answered.
 
 State the evidence limits in one line: how long you were in, whether
-captions were on, and that notes come from captions/chat (no
-recording exists).
+captions were on, the audio state (active / failed / unavailable,
+plus any dropped chunks), and that no recording exists — notes are
+captions/chat text plus transcript text only.
 
 ### 5. Optional follow-through
 
@@ -115,9 +129,11 @@ owners, acceptance conditions) rather than improvising a format.
 - **Admission never comes.** Some hosts ignore unknown guests. After
   a few minutes of `waiting`, say so once and stop re-checking in a
   loop — the watch keeps waiting quietly in the background.
-- **Captions off.** If `captions_on` is false, notes will be nearly
-  empty (chat only). Tell the owner early so they can ask the host
-  to enable captions, and label the final summary as chat-based.
+- **Captions off.** If `captions_on` is false and audio is not
+  `active`, notes will be nearly empty (chat only). Tell the owner
+  early so they can ask the host to enable captions, and label the
+  final summary as chat-based. If audio IS active, notes still come
+  from transcription — say that instead.
 - **Long meetings, capped watch.** The watch stops at 4 hours; a
   longer meeting needs a fresh `meeting_join` (same link, the owner
   confirms) to continue.
