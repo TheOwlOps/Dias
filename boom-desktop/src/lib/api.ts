@@ -1902,6 +1902,242 @@ export function installMcpServer(name: string, config: McpServerConfig): Promise
   }, { name, config: serializeMcpServerConfig(config) });
 }
 
+/* ---------------- CVE gate + 1-click install (plugin-install wave) -- */
+
+/** One OSV finding, as the core's CVE gate reports it. */
+export interface CveFinding {
+  id: string;
+  summary: string;
+  /** Severity band: "critical" | "high" | "medium" | "low" | "unknown". */
+  band: string;
+  fixed_version?: string;
+}
+
+/**
+ * CVE verdict for one installable config (mirrors the core's
+ * `CveCheck`, tagged by `status`). `unchecked` means the check could
+ * not be completed — it is never a pass.
+ */
+export interface CveCheck {
+  status: "clean" | "warnings" | "blocked" | "not_applicable" | "unchecked";
+  findings?: CveFinding[];
+  reason?: string;
+}
+
+export function parseCveCheck(v: unknown): CveCheck {
+  if (!isRecord(v)) return { status: "unchecked", reason: "malformed CVE response" };
+  const status = (["clean", "warnings", "blocked", "not_applicable", "unchecked"] as const).includes(
+    v.status as never,
+  )
+    ? (v.status as CveCheck["status"])
+    : "unchecked";
+  return {
+    status,
+    ...(Array.isArray(v.findings)
+      ? {
+          findings: v.findings.filter(isRecord).map((f) => ({
+            id: typeof f.id === "string" ? f.id : "",
+            summary: typeof f.summary === "string" ? f.summary : "",
+            band: typeof f.band === "string" ? f.band : "unknown",
+            ...(typeof f.fixed_version === "string" ? { fixed_version: f.fixed_version } : {}),
+          })),
+        }
+      : {}),
+    ...(typeof v.reason === "string" ? { reason: v.reason } : {}),
+  };
+}
+
+/** Result of POST /api/mcp/install/preflight (200 even when blocked). */
+export interface McpPreflight {
+  ok: boolean;
+  blocked: boolean;
+  block_reason?: string;
+  warnings: string[];
+  cve: CveCheck;
+}
+
+function parseMcpPreflight(v: unknown): McpPreflight {
+  if (!isRecord(v)) throw new Error('malformed response: /api/mcp/install/preflight');
+  return {
+    ok: v.ok === true,
+    blocked: v.blocked === true,
+    ...(typeof v.block_reason === "string" ? { block_reason: v.block_reason } : {}),
+    warnings: isStringArray(v.warnings) ? v.warnings : [],
+    cve: parseCveCheck(v.cve),
+  };
+}
+
+/**
+ * Preflight for the install review card: hygiene + CVE verdict for a
+ * config, installing nothing. POST /api/mcp/install/preflight.
+ */
+export function preflightMcpInstall(name: string, config: McpServerConfig): Promise<McpPreflight> {
+  return sendJson('POST', '/api/mcp/install/preflight', parseMcpPreflight, {
+    name,
+    config: serializeMcpServerConfig(config),
+  });
+}
+
+/** Result of POST /api/mcp/install/oneclick. */
+export interface McpOneClickResult {
+  warnings: string[];
+  enabled_for_bot?: string;
+}
+
+/**
+ * Install through the strict 1-click gate (hygiene + CVE; blocked →
+ * 403, unchecked → 409) and, when `botId` is given, enable the server
+ * for that bot. POST /api/mcp/install/oneclick. Only ever called from
+ * the mandatory review modal, after preflight.
+ */
+export function installMcpOneClick(
+  name: string,
+  config: McpServerConfig,
+  botId?: string,
+): Promise<McpOneClickResult> {
+  return sendJson('POST', '/api/mcp/install/oneclick', (v) => {
+    if (!isRecord(v) || v.ok !== true) throw new Error('malformed response: /api/mcp/install/oneclick');
+    return {
+      warnings: isStringArray(v.warnings) ? v.warnings : [],
+      ...(typeof v.enabled_for_bot === "string" ? { enabled_for_bot: v.enabled_for_bot } : {}),
+    };
+  }, {
+    name,
+    config: serializeMcpServerConfig(config),
+    ...(botId ? { bot_id: botId } : {}),
+  });
+}
+
+/* ---------------- Official MCP Registry ----------------------------- */
+
+export interface RegistryPackage {
+  /** "npm" | "pypi" | "oci" | other. */
+  ecosystem: string;
+  identifier: string;
+  version: string;
+  transport: string;
+  env_names: string[];
+}
+
+export interface RegistryRemote {
+  transport: string;
+  url: string;
+  header_names: string[];
+}
+
+export interface RegistryServer {
+  id: string;
+  name?: string;
+  description: string;
+  repo_url?: string;
+  version?: string;
+  license?: string;
+  packages: RegistryPackage[];
+  remotes: RegistryRemote[];
+  typosquat_warning?: string;
+}
+
+function parseRegistryServer(v: Record<string, unknown>): RegistryServer {
+  return {
+    id: reqString(v.id, 'mcp.registry.id'),
+    ...(typeof v.name === "string" ? { name: v.name } : {}),
+    description: typeof v.description === "string" ? v.description : '',
+    ...(typeof v.repo_url === "string" ? { repo_url: v.repo_url } : {}),
+    ...(typeof v.version === "string" ? { version: v.version } : {}),
+    ...(typeof v.license === "string" && v.license !== '' ? { license: v.license } : {}),
+    packages: Array.isArray(v.packages)
+      ? v.packages.filter(isRecord).map((p) => ({
+          ecosystem: typeof p.ecosystem === "string" ? p.ecosystem : '',
+          identifier: typeof p.identifier === "string" ? p.identifier : '',
+          version: typeof p.version === "string" ? p.version : '',
+          transport: typeof p.transport === "string" ? p.transport : '',
+          env_names: isStringArray(p.env_names) ? p.env_names : [],
+        }))
+      : [],
+    remotes: Array.isArray(v.remotes)
+      ? v.remotes.filter(isRecord).map((r) => ({
+          transport: typeof r.transport === "string" ? r.transport : 'http',
+          url: typeof r.url === "string" ? r.url : '',
+          header_names: isStringArray(r.header_names) ? r.header_names : [],
+        }))
+      : [],
+    ...(typeof v.typosquat_warning === "string" ? { typosquat_warning: v.typosquat_warning } : {}),
+  };
+}
+
+/** Search the official MCP registry: GET /api/mcp/registry/search. */
+export function searchMcpRegistry(query: string, limit = 20): Promise<RegistryServer[]> {
+  const qs = `q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`;
+  return getJson(`/api/mcp/registry/search?${qs}`, (v) => {
+    if (!isRecord(v) || !Array.isArray(v.results)) {
+      throw new Error('malformed response: /api/mcp/registry/search');
+    }
+    return v.results.filter(isRecord).map(parseRegistryServer);
+  });
+}
+
+/* ---------------- Plugin packages (boom.plugin manifests) ----------- */
+
+export interface PluginComponent {
+  name: string;
+  /** "mcp" | "skill" | "instructions" | other, as the core labels it. */
+  kind: string;
+  cve?: CveCheck;
+  /** Free-form scan verdict for non-MCP components (skills). */
+  verdict?: string;
+  detail?: string;
+}
+
+export interface PluginPreview {
+  name?: string;
+  version?: string;
+  license?: string;
+  description?: string;
+  instructions?: string;
+  components: PluginComponent[];
+}
+
+function parsePluginComponent(v: Record<string, unknown>): PluginComponent {
+  const cveRaw = v.cve;
+  const verdict =
+    typeof v.verdict === "string"
+      ? v.verdict
+      : typeof v.scan_verdict === "string"
+        ? v.scan_verdict
+        : typeof v.status === "string"
+          ? v.status
+          : undefined;
+  return {
+    name: typeof v.name === "string" ? v.name : '',
+    kind: typeof v.kind === "string" ? v.kind : typeof v.type === "string" ? v.type : '',
+    ...(isRecord(cveRaw) ? { cve: parseCveCheck(cveRaw) } : {}),
+    ...(verdict ? { verdict } : {}),
+    ...(typeof v.detail === "string" ? { detail: v.detail } : {}),
+  };
+}
+
+function parsePluginPreview(v: unknown): PluginPreview {
+  if (!isRecord(v)) throw new Error('malformed response: plugin package');
+  return {
+    ...(typeof v.name === "string" ? { name: v.name } : {}),
+    ...(typeof v.version === "string" ? { version: v.version } : {}),
+    ...(typeof v.license === "string" ? { license: v.license } : {}),
+    ...(typeof v.description === "string" ? { description: v.description } : {}),
+    ...(typeof v.instructions === "string" ? { instructions: v.instructions } : {}),
+    components: Array.isArray(v.components) ? v.components.filter(isRecord).map(parsePluginComponent) : [],
+  };
+}
+
+/** Preview a plugin package manifest by URL: POST /api/plugins/preview. */
+export function previewPluginPackage(url: string, botId: string): Promise<PluginPreview> {
+  return sendJson('POST', '/api/plugins/preview', parsePluginPreview, { url, bot_id: botId });
+}
+
+/** Install a plugin package by URL (re-checked server-side): POST /api/plugins/install. */
+export function installPluginPackage(url: string, botId: string): Promise<PluginPreview> {
+  return sendJson('POST', '/api/plugins/install', parsePluginPreview, { url, bot_id: botId });
+}
+
 /** Result of POST /api/mcp/validate: a live connect + tools/list check. */
 export interface McpValidation {
   ok: boolean;
@@ -2469,6 +2705,50 @@ export function installBotCustomSkill(
     `/api/bots/${encodeURIComponent(botId)}/custom-skills/install`,
     parseBotCustomSkill,
     { preview_id: previewId, name },
+  );
+}
+
+/** Result of the skill 1-click install route. */
+export interface CustomSkillOneClickResult {
+  installed: string[];
+  rejected: Array<{ name?: string; reason: string }>;
+}
+
+/**
+ * Install + enable every passing candidate from a skill source URL in
+ * one step (same preview/stage/scan pipeline as the staged flow —
+ * shield-blocked candidates still come back rejected):
+ * POST /api/bots/{id}/custom-skills/install-oneclick.
+ */
+export function installCustomSkillOneClick(
+  botId: string,
+  url: string,
+): Promise<CustomSkillOneClickResult> {
+  return sendJson(
+    'POST',
+    `/api/bots/${encodeURIComponent(botId)}/custom-skills/install-oneclick`,
+    (v) => {
+      if (!isRecord(v)) throw new Error('malformed response: /custom-skills/install-oneclick');
+      return {
+        installed: Array.isArray(v.installed)
+          ? v.installed
+              .map((s) => (typeof s === "string" ? s : isRecord(s) && typeof s.name === "string" ? s.name : null))
+              .filter((s): s is string => s !== null)
+          : [],
+        rejected: Array.isArray(v.rejected)
+          ? v.rejected.filter(isRecord).map((r) => ({
+              ...(typeof r.name === "string" ? { name: r.name } : {}),
+              reason:
+                typeof r.reason === "string"
+                  ? r.reason
+                  : Array.isArray(r.errors) && isStringArray(r.errors)
+                    ? r.errors.join("; ")
+                    : "",
+            }))
+          : [],
+      };
+    },
+    { url },
   );
 }
 
