@@ -45,18 +45,22 @@
 //! clips, and the server's own default decoding is greedy — one
 //! strategy on both paths keeps their transcripts in agreement.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 use crate::tools::ToolError;
 
 use super::native::find_on_path;
-use super::whisper::{env_override_path, whisper_lang, WhisperInstall, WhisperOutcome};
+use super::whisper::{
+    env_override_path, whisper_lang, TranscribeCtx, TranscribePriority, WhisperInstall,
+    WhisperOutcome,
+};
 
 /// How long a resident server may sit unused before the reaper
 /// shuts it down.
@@ -140,6 +144,109 @@ pub fn warm_available(install: &WhisperInstall) -> bool {
     !warm_disabled() && discover_server_binary(install).is_some()
 }
 
+
+// ---------------------------------------------------------------------------
+// Pool sizing + fair grant queue (Part B: meeting-audio wave)
+// ---------------------------------------------------------------------------
+
+/// Resident-RAM estimate per pool slot is `model_file_mb * 1.35 +
+/// 128` MB, anchored on the measured turbo-q5_0 install (574 MB
+/// file -> 751 MB resident). Pool size is clamped to 1..=4 without
+/// an override; `BOOM_WHISPER_POOL_SIZE` (1..=8) wins outright.
+/// Unknown available RAM keeps today's single-server behaviour.
+pub fn pool_size_for(available_mb: Option<u64>, model_file_mb: u64, override_: Option<usize>) -> usize {
+    if let Some(o) = override_ {
+        return o.clamp(1, 8);
+    }
+    let Some(avail) = available_mb else { return 1 };
+    let est = ((model_file_mb as f64) * 1.35 + 128.0).ceil() as u64;
+    let est = est.max(1);
+    ((avail / est) as usize).clamp(1, 4)
+}
+
+fn pool_override_from_env() -> Option<usize> {
+    std::env::var("BOOM_WHISPER_POOL_SIZE")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| (1..=8).contains(n))
+}
+
+#[cfg(target_os = "linux")]
+fn available_ram_mb() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            let kb: u64 = rest.trim().trim_end_matches("kB").trim().parse().ok()?;
+            return Some(kb / 1024);
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+fn available_ram_mb() -> Option<u64> {
+    None
+}
+
+fn compute_pool_size(install: &WhisperInstall) -> usize {
+    let model_mb = std::fs::metadata(&install.model).map(|m| m.len() / (1024 * 1024)).unwrap_or(0);
+    pool_size_for(available_ram_mb(), model_mb, pool_override_from_env())
+}
+
+fn priority_rank(p: TranscribePriority) -> u8 {
+    match p { TranscribePriority::Meeting => 0, TranscribePriority::Normal => 1 }
+}
+
+struct QueuedRequest {
+    id: u64,
+    bot_key: String,
+    priority: TranscribePriority,
+    seq: u64,
+}
+
+/// Pure fair-grant state: Meeting before Normal; within one
+/// priority, the bot least recently granted wins (round-robin by
+/// bot_key), ties broken by earliest enqueue. Unit-testable
+/// without any process, like `should_respawn`.
+#[derive(Default)]
+struct GrantQueue {
+    waiting: Vec<QueuedRequest>,
+    last_grant: HashMap<String, u64>,
+    grant_counter: u64,
+    next_seq: u64,
+}
+
+impl GrantQueue {
+    fn enqueue(&mut self, bot_key: String, priority: TranscribePriority) -> u64 {
+        self.next_seq += 1;
+        let id = self.next_seq;
+        self.waiting.push(QueuedRequest { id, bot_key, priority, seq: self.next_seq });
+        id
+    }
+    fn remove(&mut self, id: u64) {
+        self.waiting.retain(|q| q.id != id);
+    }
+    fn pick_next(&self) -> Option<u64> {
+        self.waiting.iter().min_by_key(|q| {
+            (priority_rank(q.priority), *self.last_grant.get(&q.bot_key).unwrap_or(&0), q.seq)
+        }).map(|q| q.id)
+    }
+    fn commit_pick(&mut self, id: u64) -> Option<String> {
+        let pos = self.waiting.iter().position(|q| q.id == id)?;
+        let q = self.waiting.remove(pos);
+        self.grant_counter += 1;
+        self.last_grant.insert(q.bot_key.clone(), self.grant_counter);
+        Some(q.bot_key)
+    }
+    /// Pick + commit in one step (tests and simple callers).
+    fn grant_next(&mut self) -> Option<(u64, String)> {
+        let id = self.pick_next()?;
+        let bot = self.commit_pick(id)?;
+        Some((id, bot))
+    }
+    fn is_empty(&self) -> bool { self.waiting.is_empty() }
+}
+
 // ---------------------------------------------------------------------------
 // Supervisor
 // ---------------------------------------------------------------------------
@@ -158,8 +265,16 @@ struct Running {
     ready: bool,
 }
 
+struct QueueState {
+    grant: GrantQueue,
+    busy: Vec<bool>,
+}
+
 struct Supervisor {
-    running: Mutex<Option<Running>>,
+    /// N independent slots, each with its own child/port/lock.
+    slots: Mutex<Vec<std::sync::Arc<Mutex<Option<Running>>>>>,
+    queue: Mutex<QueueState>,
+    notify: Notify,
     resident: AtomicBool,
     reaper_started: AtomicBool,
 }
@@ -168,10 +283,95 @@ static SUPERVISOR: OnceLock<Supervisor> = OnceLock::new();
 
 fn supervisor() -> &'static Supervisor {
     SUPERVISOR.get_or_init(|| Supervisor {
-        running: Mutex::new(None),
+        slots: Mutex::new(Vec::new()),
+        queue: Mutex::new(QueueState { grant: GrantQueue::default(), busy: Vec::new() }),
+        notify: Notify::new(),
         resident: AtomicBool::new(false),
         reaper_started: AtomicBool::new(false),
     })
+}
+
+async fn ensure_pool(n: usize) -> Vec<std::sync::Arc<Mutex<Option<Running>>>> {
+    let sup = supervisor();
+    let mut slots = sup.slots.lock().await;
+    while slots.len() < n {
+        slots.push(std::sync::Arc::new(Mutex::new(None)));
+    }
+    let out = slots.clone();
+    let mut q = sup.queue.lock().await;
+    if q.busy.len() < out.len() { q.busy.resize(out.len(), false); }
+    out
+}
+
+async fn slot_at(idx: usize) -> std::sync::Arc<Mutex<Option<Running>>> {
+    let slots = ensure_pool(idx + 1).await;
+    slots[idx].clone()
+}
+
+async fn refresh_resident() {
+    let sup = supervisor();
+    let slots = sup.slots.lock().await.clone();
+    let mut any = false;
+    for sl in &slots {
+        if sl.lock().await.is_some() { any = true; break; }
+    }
+    sup.resident.store(any, Ordering::Relaxed);
+}
+
+/// Wait (max 120s) for a fair grant of a free slot. Timeout is a
+/// Fallback: the caller runs the cold path, per the old contract.
+async fn acquire_slot(ctx: &TranscribeCtx) -> Result<usize, WarmFailure> {
+    let sup = supervisor();
+    let bot_key = ctx.bot_id.as_deref().map(str::trim).filter(|v| !v.is_empty()).unwrap_or("anon").to_string();
+    let my_id = { sup.queue.lock().await.grant.enqueue(bot_key, ctx.priority) };
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let notified = sup.notify.notified();
+        tokio::pin!(notified);
+        let _ = notified.as_mut().enable();
+        {
+            let mut q = sup.queue.lock().await;
+            if let Some(free) = q.busy.iter().position(|b| !*b) {
+                if q.grant.pick_next() == Some(my_id) {
+                    q.grant.commit_pick(my_id);
+                    q.busy[free] = true;
+                    return Ok(free);
+                }
+            }
+            if Instant::now() >= deadline {
+                q.grant.remove(my_id);
+                drop(q);
+                sup.notify.notify_waiters();
+                return Err(fallback("whisper pool grant timed out after 120s waiting for a free slot; falling back to the cold path"));
+            }
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let _ = tokio::time::timeout(remaining, notified).await;
+        if Instant::now() >= deadline {
+            let mut q = sup.queue.lock().await;
+            // A grant may have raced the deadline: re-check once.
+            if let Some(free) = q.busy.iter().position(|b| !*b) {
+                if q.grant.pick_next() == Some(my_id) {
+                    q.grant.commit_pick(my_id);
+                    q.busy[free] = true;
+                    return Ok(free);
+                }
+            }
+            q.grant.remove(my_id);
+            drop(q);
+            sup.notify.notify_waiters();
+            return Err(fallback("whisper pool grant timed out after 120s waiting for a free slot; falling back to the cold path"));
+        }
+    }
+}
+
+async fn release_slot(idx: usize) {
+    let sup = supervisor();
+    {
+        let mut q = sup.queue.lock().await;
+        if idx < q.busy.len() { q.busy[idx] = false; }
+    }
+    sup.notify.notify_waiters();
 }
 
 /// Whether a resident server is currently up (spawned and not
@@ -208,7 +408,6 @@ async fn kill_running(slot: &mut Option<Running>) {
         let _ = r.child.kill().await;
         let _ = r.child.wait().await;
     }
-    supervisor().resident.store(false, Ordering::Relaxed);
 }
 
 /// An ephemeral localhost port: bind port 0, read the assigned
@@ -242,9 +441,10 @@ fn health_client() -> Result<reqwest::Client, ToolError> {
 /// Return the port of a resident server for `install`, spawning
 /// (or respawning) it when the slot is empty, dead, stale or
 /// serving a different model/binary.
-async fn ensure_server(install: &WhisperInstall, binary: &Path) -> Result<u16, ToolError> {
+async fn ensure_server(slot_idx: usize, install: &WhisperInstall, binary: &Path) -> Result<u16, ToolError> {
     let sup = supervisor();
-    let mut slot = sup.running.lock().await;
+    let slot_arc = slot_at(slot_idx).await;
+    let mut slot = slot_arc.lock().await;
     let idle_limit = idle_timeout();
     let resident = match slot.as_mut() {
         None => None,
@@ -333,6 +533,7 @@ async fn ensure_server(install: &WhisperInstall, binary: &Path) -> Result<u16, T
     });
     sup.resident.store(true, Ordering::Relaxed);
     start_reaper();
+    let _ = &sup;
 
     // Wait for this spawn's readiness with the slot already
     // populated, so a timeout leaves the child loading for the
@@ -412,18 +613,23 @@ fn start_reaper() {
     tokio::spawn(async {
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
-            let sup = supervisor();
-            let mut slot = sup.running.lock().await;
-            let expired = match slot.as_ref() {
-                Some(r) => r.last_used.elapsed() > idle_timeout(),
-                None => false,
-            };
-            if expired {
-                eprintln!(
-                    "[boom-core] whisper-server idle past the limit; shutting it down"
-                );
-                kill_running(&mut slot).await;
+            let slots = supervisor().slots.lock().await.clone();
+            let mut killed_any = false;
+            for sl in &slots {
+                let mut slot = sl.lock().await;
+                let expired = match slot.as_ref() {
+                    Some(r) => r.last_used.elapsed() > idle_timeout(),
+                    None => false,
+                };
+                if expired {
+                    eprintln!(
+                        "[boom-core] whisper-server idle past the limit; shutting it down"
+                    );
+                    kill_running(&mut slot).await;
+                    killed_any = true;
+                }
             }
+            if killed_any { refresh_resident().await; }
         }
     });
 }
@@ -432,10 +638,15 @@ fn start_reaper() {
 /// request: kill it and clear the slot so the next request
 /// respawns a fresh one.
 async fn mark_dead(port: u16) {
-    let sup = supervisor();
-    let mut slot = sup.running.lock().await;
-    if slot.as_ref().map(|r| r.port) == Some(port) {
-        kill_running(&mut slot).await;
+    let slots = supervisor().slots.lock().await.clone();
+    for sl in &slots {
+        let mut slot = sl.lock().await;
+        if slot.as_ref().map(|r| r.port) == Some(port) {
+            kill_running(&mut slot).await;
+            drop(slot);
+            refresh_resident().await;
+            return;
+        }
     }
 }
 
@@ -537,10 +748,26 @@ pub async fn transcribe_warm(
     install: &WhisperInstall,
     wav_path: &Path,
     language: Option<&str>,
+    ctx: &TranscribeCtx,
 ) -> Result<WhisperOutcome, WarmFailure> {
     let binary = discover_server_binary(install)
         .ok_or_else(|| fallback("no whisper-server binary was discovered"))?;
-    let port = ensure_server(install, &binary)
+    let pool_n = compute_pool_size(install);
+    let _ = ensure_pool(pool_n).await;
+    let slot_idx = acquire_slot(ctx).await?;
+    let result = transcribe_warm_on_slot(install, &binary, slot_idx, wav_path, language).await;
+    release_slot(slot_idx).await;
+    result
+}
+
+async fn transcribe_warm_on_slot(
+    install: &WhisperInstall,
+    binary: &Path,
+    slot_idx: usize,
+    wav_path: &Path,
+    language: Option<&str>,
+) -> Result<WhisperOutcome, WarmFailure> {
+    let port = ensure_server(slot_idx, install, binary)
         .await
         .map_err(|e| fallback(format!("warm whisper-server unavailable: {e}")))?;
     let wav_bytes = std::fs::read(wav_path).map_err(|e| {
@@ -594,12 +821,15 @@ pub async fn transcribe_warm(
     };
     match parse_server_json(&raw, language) {
         Some(outcome) => {
-            // A served request is use: push the idle deadline out.
-            let sup = supervisor();
-            let mut slot = sup.running.lock().await;
-            if let Some(r) = slot.as_mut() {
-                if r.port == port {
-                    r.last_used = Instant::now();
+            // A served request is use: push the idle deadline out
+            // on the slot that served it (matched by port).
+            let slots = supervisor().slots.lock().await.clone();
+            for sl in &slots {
+                let mut slot = sl.lock().await;
+                if let Some(r) = slot.as_mut() {
+                    if r.port == port {
+                        r.last_used = Instant::now();
+                    }
                 }
             }
             Ok(outcome)
