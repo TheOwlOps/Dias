@@ -1053,7 +1053,14 @@ pub fn compile_notes(session: &MeetingSession) -> String {
     if session.lines.is_empty() {
         out.push_str("_(no lines were harvested — captions may have been off, or the meeting was silent/short)_\n");
     } else {
-        for line in &session.lines {
+        // Chronological by offset into the meeting: audio
+        // transcripts land later than the screen harvest of the
+        // same moment (transcription takes time), so append order
+        // is not appearance order once the two sources mix. The
+        // sort is stable — same-offset lines keep harvest order.
+        let mut ordered: Vec<&NoteLine> = session.lines.iter().collect();
+        ordered.sort_by_key(|l| l.at_secs);
+        for line in ordered {
             match line.source {
                 NoteSource::Audio => {
                     out.push_str(&format!("[{}] (audio) {}\n", fmt_clock(line.at_secs), line.text))
