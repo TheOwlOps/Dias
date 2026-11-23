@@ -293,12 +293,15 @@ describe("ConnectionsDialog — MCP & SSH sections (Wave 2)", () => {
     await act(async () => {});
     expect(container.textContent).toContain("Demo MCP");
     expect(connectorRows().length).toBe(0);
-    // Exactly one search input remains: McpSection's catalog search.
+    // The dialog's own search is gone; the section's searches remain:
+    // the catalog filter plus the Official Registry search
+    // (plugin-install wave added the second one on purpose).
     const inputs = container.querySelectorAll('input[type="search"]');
-    expect(inputs.length).toBe(1);
+    expect(inputs.length).toBe(2);
     expect(inputs[0].getAttribute("aria-label")).toBe(
       "marketplace.searchPlugins",
     );
+    expect(inputs[1].getAttribute("aria-label")).toBe("mcp.registry.title");
   });
 
   it("ssh chip shows SSH hosts with no search box at all", async () => {
