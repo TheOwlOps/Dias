@@ -70,6 +70,71 @@ use crate::server::state::boom_home_dir;
 
 /// Seconds between watch polls of the meeting tab.
 const POLL_SECS: u64 = 20;
+/// Spread of the per-session poll jitter, in seconds (see
+/// [`poll_delay`]).
+const POLL_JITTER_SECS: u64 = 10;
+
+/// The delay before one watch poll: the fixed [`POLL_SECS`]
+/// cadence plus a deterministic jitter in `0..=POLL_JITTER_SECS`,
+/// hashed from the session id and the poll index. When many bots
+/// sit in meetings at once, identical 20 s cadences would land
+/// every snapshot on the sidecar in the same second; the jitter
+/// desynchronises them. Deterministic (FNV-1a over id + index)
+/// rather than random so drills and tests are reproducible, and
+/// so one session's cadence is stable instead of drifting.
+fn poll_delay(session_id: &str, poll_index: u64) -> Duration {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in session_id.bytes().chain(poll_index.to_le_bytes()) {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Duration::from_secs(POLL_SECS + (hash % (POLL_JITTER_SECS + 1)))
+}
+
+/// Default RSS allowance (MB) the sidecar watchdog grants a bot
+/// whose browser is hosting a meeting tab.
+const DEFAULT_MEETING_RSS_CAP_MB: u64 = 1500;
+
+/// Parse the meeting RSS cap override
+/// (`BOOM_BROWSER_MEETING_RSS_CAP_MB`): a plausible allowance
+/// wins, anything else falls back to the default. Pure so the
+/// truth table is unit-testable without touching the process env.
+fn parse_meeting_rss_cap(raw: Option<&str>) -> u64 {
+    raw.and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|mb| (128..=8192).contains(mb))
+        .unwrap_or(DEFAULT_MEETING_RSS_CAP_MB)
+}
+
+fn meeting_rss_cap_mb() -> u64 {
+    parse_meeting_rss_cap(
+        std::env::var("BOOM_BROWSER_MEETING_RSS_CAP_MB")
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// Raise the bot's sidecar shard RSS allowance for a meeting:
+/// WebRTC meeting pages are far heavier than ordinary pages and
+/// the stock 600 MB per-bot cap recycled the shard mid-meeting in
+/// the first live drill. Best-effort plumbing — a failed call
+/// leaves the stock cap in force, never blocks the meeting.
+async fn raise_shard_cap_for_meeting(bot_id: &str) {
+    let _ = manager()
+        .set_shard_cap(bot_id, Some(meeting_rss_cap_mb()))
+        .await;
+}
+
+/// Clear the meeting RSS allowance once the bot has no active
+/// meeting session left (a bot in two meetings keeps it until the
+/// last one ends).
+async fn release_shard_cap_if_last(bot_id: &str) {
+    let still_active = list_sessions()
+        .iter()
+        .any(|s| s.bot_id == bot_id && s.status.is_active());
+    if !still_active {
+        let _ = manager().set_shard_cap(bot_id, None).await;
+    }
+}
 /// Hard cap on one watched meeting: 4 hours.
 const MAX_WATCH_SECS: i64 = 4 * 60 * 60;
 /// Consecutive snapshot failures before the watch gives up and marks
@@ -1472,6 +1537,11 @@ async fn run_join(bot_id: &str, session_id: &str, platform: MeetingPlatform) -> 
             return get_session(session_id);
         }
     };
+    // The meeting tab exists from here on and WebRTC pages are
+    // heavy: raise the bot's shard RSS allowance for the meeting's
+    // lifetime (released at every terminal point below, in the
+    // watch's terminal branches, and in meeting_leave).
+    raise_shard_cap_for_meeting(bot_id).await;
 
     for _attempt in 0..14 {
         if let Some(title) = current.get("title").and_then(Value::as_str) {
@@ -1505,6 +1575,7 @@ async fn run_join(bot_id: &str, session_id: &str, platform: MeetingPlatform) -> 
             }
             JoinState::Ended => {
                 fail_session(session_id, "the meeting has already ended".to_string());
+                release_shard_cap_if_last(bot_id).await;
                 return get_session(session_id);
             }
             JoinState::SignInRequired => {
@@ -1515,6 +1586,7 @@ async fn run_join(bot_id: &str, session_id: &str, platform: MeetingPlatform) -> 
                      share the link again."
                         .to_string(),
                 );
+                release_shard_cap_if_last(bot_id).await;
                 return get_session(session_id);
             }
             JoinState::BlockedDevices => {
@@ -1535,6 +1607,7 @@ async fn run_join(bot_id: &str, session_id: &str, platform: MeetingPlatform) -> 
                              'continue without' path"
                                 .to_string(),
                         );
+                        release_shard_cap_if_last(bot_id).await;
                         return get_session(session_id);
                     }
                 }
@@ -1583,6 +1656,7 @@ async fn run_join(bot_id: &str, session_id: &str, platform: MeetingPlatform) -> 
          can inspect it in the Browser view."
             .to_string(),
     );
+    release_shard_cap_if_last(bot_id).await;
     get_session(session_id)
 }
 
@@ -1605,8 +1679,10 @@ fn spawn_watch(session_id: &str) {
 
 async fn watch_loop(session_id: &str) {
     let mut failures: u32 = 0;
+    let mut poll_index: u64 = 0;
     loop {
-        tokio::time::sleep(Duration::from_secs(POLL_SECS)).await;
+        tokio::time::sleep(poll_delay(session_id, poll_index)).await;
+        poll_index += 1;
         let Some(session) = get_session(session_id) else {
             return;
         };
@@ -1628,6 +1704,7 @@ async fn watch_loop(session_id: &str) {
                 write_notes_file(&s);
             }
             persist();
+            release_shard_cap_if_last(&session.bot_id).await;
             return;
         }
         let bot_id = session.bot_id.clone();
@@ -1651,6 +1728,7 @@ async fn watch_loop(session_id: &str) {
                         write_notes_file(&s);
                     }
                     persist();
+                    release_shard_cap_if_last(&bot_id).await;
                     return;
                 }
             }
@@ -1670,6 +1748,7 @@ async fn watch_loop(session_id: &str) {
                             write_notes_file(&s);
                         }
                         persist();
+                        release_shard_cap_if_last(&bot_id).await;
                         return;
                     }
                     JoinState::InMeeting => {
@@ -1951,6 +2030,7 @@ impl Tool for MeetingLeave {
         let final_session = get_session(&id).unwrap_or(session);
         write_notes_file(&final_session);
         persist();
+        release_shard_cap_if_last(&final_session.bot_id).await;
 
         let notes = compile_notes(&final_session);
         let excerpt: String = notes.chars().take(6000).collect();
@@ -2510,5 +2590,39 @@ mod tests {
         assert_eq!(p["audio_chunks"], 0);
         assert_eq!(p["audio_dropped"], 0);
         assert!(p["audio_error"].is_null());
+    }
+
+    #[test]
+    fn poll_delay_stays_in_band_and_spreads_across_sessions() {
+        // Every delay is the 20 s cadence plus 0..=10 s of jitter.
+        for index in 0..50u64 {
+            let d = poll_delay("meet_123_456", index);
+            assert!(d >= Duration::from_secs(POLL_SECS));
+            assert!(d <= Duration::from_secs(POLL_SECS + POLL_JITTER_SECS));
+        }
+        // Deterministic: same session + index → same delay.
+        assert_eq!(poll_delay("meet_a", 7), poll_delay("meet_a", 7));
+        // Different sessions do not all share one cadence: across
+        // a roster of sessions at the same poll index, more than
+        // one distinct delay appears (the desynchronisation the
+        // jitter exists for).
+        let distinct: std::collections::HashSet<Duration> = (0..24)
+            .map(|i| poll_delay(&format!("meet_{i}"), 0))
+            .collect();
+        assert!(distinct.len() > 1, "jitter collapsed to one delay: {distinct:?}");
+    }
+
+    #[test]
+    fn meeting_rss_cap_parsing_defaults_and_bounds() {
+        assert_eq!(parse_meeting_rss_cap(None), DEFAULT_MEETING_RSS_CAP_MB);
+        assert_eq!(parse_meeting_rss_cap(Some("1500")), 1500);
+        assert_eq!(parse_meeting_rss_cap(Some(" 2048 ")), 2048);
+        // Implausible values fall back to the default instead of
+        // reaching the watchdog: too small would recycle the
+        // meeting tab, absurdly large would disable the cap.
+        assert_eq!(parse_meeting_rss_cap(Some("64")), DEFAULT_MEETING_RSS_CAP_MB);
+        assert_eq!(parse_meeting_rss_cap(Some("99999")), DEFAULT_MEETING_RSS_CAP_MB);
+        assert_eq!(parse_meeting_rss_cap(Some("abc")), DEFAULT_MEETING_RSS_CAP_MB);
+        assert_eq!(parse_meeting_rss_cap(Some("")), DEFAULT_MEETING_RSS_CAP_MB);
     }
 }
