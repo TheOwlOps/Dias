@@ -695,6 +695,31 @@ async fn click(bot_id: &str, reference: &str) -> Result<Value, ToolError> {
         .await
 }
 
+async fn press_key(bot_id: &str, key: &str) -> Result<Value, ToolError> {
+    manager()
+        .call("key", json!({ "bot_id": bot_id, "key": key }))
+        .await
+}
+
+/// Jitsi's keyboard shortcut that toggles the chat panel.
+const JITSI_CHAT_SHORTCUT: &str = "c";
+
+/// Whether `in_meeting_setup` should fall back to the keyboard
+/// shortcut to open the chat panel. Pure so the decision is
+/// fixture-tested without a browser.
+///
+/// The fallback exists because Jitsi's chat toolbar button does
+/// not accept synthetic clicks — measured live in the Meetings
+/// drill from three sides: the sidecar's click died with
+/// ACTION_TIMEOUT, a plain Playwright client timed out on the same
+/// button, and the speaker rig only got its panel open by pressing
+/// `c`. So: ONLY Jitsi, and ONLY when the chat input is still
+/// absent after the click attempt. Every other platform keeps the
+/// click-only flow byte-for-byte.
+pub fn should_try_chat_shortcut(platform: MeetingPlatform, input_present: bool) -> bool {
+    matches!(platform, MeetingPlatform::Jitsi) && !input_present
+}
+
 async fn fill(bot_id: &str, reference: &str, text: &str, submit: bool) -> Result<Value, ToolError> {
     manager()
         .call(
@@ -752,6 +777,21 @@ async fn in_meeting_setup(bot_id: &str, session_id: &str, snapshot: &Value) -> V
                 .or_else(|| find_ref(&current, &["chat"]));
             if let Some(r) = chat_ref {
                 if let Ok(next) = click(bot_id, &r).await {
+                    current = next;
+                }
+            }
+            // Fallback (Jitsi only): the click may have timed out
+            // or landed without opening the panel — if the chat
+            // input is STILL absent, press the platform's chat
+            // shortcut and re-read the page before giving up on
+            // the disclosure.
+            let platform = get_session(session_id)
+                .map(|s| s.platform)
+                .unwrap_or(MeetingPlatform::Meet);
+            let input_now_present =
+                find_ref(&current, &["send a message", "type a message"]).is_some();
+            if should_try_chat_shortcut(platform, input_now_present) {
+                if let Ok(next) = press_key(bot_id, JITSI_CHAT_SHORTCUT).await {
                     current = next;
                 }
             }
@@ -1547,6 +1587,22 @@ mod tests {
         assert_eq!(loaded["meet_test"].lines.len(), 2);
         assert_eq!(loaded["meet_test"].status, SessionStatus::Left);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn chat_shortcut_fallback_is_jitsi_only_and_only_when_input_absent() {
+        // The live-drill failure shape: Jitsi, click attempted, the
+        // chat input never appeared → press the shortcut.
+        assert!(should_try_chat_shortcut(MeetingPlatform::Jitsi, false));
+        // Input already there (click worked, or panel was open):
+        // no key press — the disclosure path proceeds untouched.
+        assert!(!should_try_chat_shortcut(MeetingPlatform::Jitsi, true));
+        // Other platforms keep the click-only flow byte-for-byte,
+        // even with the input absent.
+        assert!(!should_try_chat_shortcut(MeetingPlatform::Meet, false));
+        assert!(!should_try_chat_shortcut(MeetingPlatform::Zoom, false));
+        assert!(!should_try_chat_shortcut(MeetingPlatform::Teams, false));
+        assert!(!should_try_chat_shortcut(MeetingPlatform::Meet, true));
     }
 
     #[test]
