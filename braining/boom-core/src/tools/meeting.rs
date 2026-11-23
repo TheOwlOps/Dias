@@ -457,6 +457,71 @@ impl SessionStatus {
     }
 }
 
+/// Post-meeting follow-up state (Phần 2): after a meeting ends with
+/// harvested lines, a durable flag in `meetings.json` asks the
+/// server-side poll (`server::meeting_followup`) to open ONE summary
+/// turn on session `meeting_<id>` and deliver it via `notify_owner`.
+/// The claim-before-run discipline on this flag is the only dedupe
+/// the flow has — the proactive ledger mints a fresh key per
+/// `bot_note`, so it cannot dedupe for us.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum FollowupState {
+    /// No follow-up owed (session never ended with content, or the
+    /// join itself failed — a failed join is not a meeting).
+    NotNeeded,
+    /// Ended with lines; the poll has not claimed it yet.
+    Pending,
+    /// Claimed by the poll at `at` (unix secs); the turn is running
+    /// (or died with the server — boot reconcile resolves it).
+    Claimed { at: i64 },
+    /// The follow-up turn ran to completion.
+    Done,
+    /// The meeting ended with zero harvested lines: honestly
+    /// nothing to summarise, no turn is opened.
+    SkippedEmpty,
+    /// The follow-up could not run (bot gone, daily budget spent,
+    /// turn kept refusing, turn error) — `reason` says which.
+    Failed { reason: String },
+}
+
+impl Default for FollowupState {
+    fn default() -> Self {
+        FollowupState::NotNeeded
+    }
+}
+
+impl FollowupState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            FollowupState::NotNeeded => "not_needed",
+            FollowupState::Pending => "pending",
+            FollowupState::Claimed { .. } => "claimed",
+            FollowupState::Done => "done",
+            FollowupState::SkippedEmpty => "skipped_empty",
+            FollowupState::Failed { .. } => "failed",
+        }
+    }
+}
+
+/// Mark a just-ended session's follow-up from its harvested lines.
+/// Pure + idempotent: only a terminal (left / ended / interrupted),
+/// not-yet-marked session transitions — a failed join keeps
+/// `NotNeeded`, an already-claimed/done follow-up is never rewound.
+pub fn mark_followup_pending(session: &mut MeetingSession) {
+    if session.status.is_active()
+        || session.status == SessionStatus::Failed
+        || !matches!(session.followup, FollowupState::NotNeeded)
+    {
+        return;
+    }
+    session.followup = if session.lines.is_empty() {
+        FollowupState::SkippedEmpty
+    } else {
+        FollowupState::Pending
+    };
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NoteLine {
     /// Seconds since the session started when the line was harvested.
@@ -481,6 +546,18 @@ pub struct MeetingSession {
     pub questions: Vec<String>,
     pub notes_path: String,
     pub fail_reason: Option<String>,
+    /// Post-meeting follow-up (Phần 2). `#[serde(default)]` so
+    /// indexes written before the field existed still load.
+    #[serde(default)]
+    pub followup: FollowupState,
+    /// Busy-release count for the follow-up claim (poll retries).
+    #[serde(default)]
+    pub followup_attempts: u32,
+    /// Whether the follow-up turn actually delivered via
+    /// `notify_owner` (`None` until a turn settles; `Some(false)`
+    /// is the honest "summary exists, owner was NOT notified").
+    #[serde(default)]
+    pub followup_notified: Option<bool>,
     /// Last snapshot text the harvest diffed against (kept in memory
     /// only across a restart it resets, which merely re-harvests the
     /// visible tail once).
@@ -508,6 +585,9 @@ impl MeetingSession {
             "questions": self.questions,
             "notes_path": self.notes_path,
             "fail_reason": self.fail_reason,
+            "followup": serde_json::to_value(&self.followup).unwrap_or(Value::Null),
+            "followup_attempts": self.followup_attempts,
+            "followup_notified": self.followup_notified,
         })
     }
 }
@@ -568,30 +648,125 @@ fn get_session(id: &str) -> Option<MeetingSession> {
 /// its harvested notes stay on record, nothing pretends to still be
 /// in the meeting. Called from server startup next to the subagent
 /// store warm-up.
+/// One session's boot reconciliation, pure over the record so it
+/// is unit-testable without the global store. Returns true when
+/// the caller must (re)write the session's notes file: an
+/// interrupted session's lines live only in the index until a
+/// terminal point writes them, and the follow-up turn reads the
+/// file. `digest_exists` reports whether a turn digest for this
+/// session's follow-up session (`meeting_<id>`) is already on
+/// disk — the R1 window closer: a digest proves the claimed turn
+/// finished, so a stuck `Claimed` settles to `Done` instead of
+/// re-running and double-notifying.
+pub fn reconcile_session(session: &mut MeetingSession, digest_exists: bool) -> bool {
+    if session.status.is_active() {
+        session.status = SessionStatus::Interrupted;
+        session.ended_at = Some(now_secs());
+        session.fail_reason = Some(
+            "the Boom server restarted while the meeting watch was running; \
+             notes harvested up to the restart were kept"
+                .to_string(),
+        );
+        mark_followup_pending(session);
+        return !session.lines.is_empty();
+    }
+    if matches!(session.followup, FollowupState::Claimed { .. }) {
+        session.followup = if digest_exists {
+            FollowupState::Done
+        } else {
+            FollowupState::Pending
+        };
+    }
+    false
+}
+
 pub fn reconcile_on_boot() {
-    let changed = {
+    let (changed, needs_notes) = {
         let mut guard = match store().lock() {
             Ok(g) => g,
             Err(_) => return,
         };
         let mut changed = false;
+        let mut needs_notes: Vec<MeetingSession> = Vec::new();
         for session in guard.values_mut() {
-            if session.status.is_active() {
-                session.status = SessionStatus::Interrupted;
-                session.ended_at = Some(now_secs());
-                session.fail_reason = Some(
-                    "the Boom server restarted while the meeting watch was running; \
-                     notes harvested up to the restart were kept"
-                        .to_string(),
-                );
+            let before = (session.status, session.followup.clone());
+            let digest_exists = !crate::server::digests::turn_digests(&format!(
+                "meeting_{}",
+                session.id
+            ))
+            .is_empty();
+            if reconcile_session(session, digest_exists) {
+                needs_notes.push(session.clone());
+            }
+            if (session.status, session.followup.clone()) != before {
                 changed = true;
             }
         }
-        changed
+        (changed, needs_notes)
     };
     if changed {
         persist();
     }
+    for session in &needs_notes {
+        write_notes_file(session);
+    }
+}
+
+/// Atomically claim one `Pending` follow-up for the poll: the
+/// transition happens under the store lock and is persisted
+/// before the caller spawns anything, so two polls can never
+/// claim the same session.
+/// The claim transition itself, pure over one record: `Pending`
+/// → `Claimed` exactly once; any other state refuses.
+pub fn try_claim_followup(session: &mut MeetingSession, at: i64) -> bool {
+    if matches!(session.followup, FollowupState::Pending) {
+        session.followup = FollowupState::Claimed { at };
+        true
+    } else {
+        false
+    }
+}
+
+pub fn claim_followup(id: &str, at: i64) -> Option<MeetingSession> {
+    let claimed = with_session(id, |s| {
+        if try_claim_followup(s, at) {
+            Some(s.clone())
+        } else {
+            None
+        }
+    })?;
+    persist();
+    claimed
+}
+
+/// Settle a claimed follow-up into a terminal state (or back to
+/// `Pending` on a Busy release — see [`release_followup_claim`]).
+pub fn settle_followup(id: &str, state: FollowupState, notified: Option<bool>) {
+    with_session(id, |s| {
+        s.followup = state;
+        if let Some(n) = notified {
+            s.followup_notified = Some(n);
+        }
+    });
+    persist();
+}
+
+/// Release a claim whose turn never ran because the bot was busy:
+/// back to `Pending` with the attempt counted. Returns the new
+/// attempt count so the caller can enforce its retry cap.
+/// The Busy-release transition, pure over one record.
+pub fn release_claim(session: &mut MeetingSession) -> u32 {
+    session.followup_attempts = session.followup_attempts.saturating_add(1);
+    if matches!(session.followup, FollowupState::Claimed { .. }) {
+        session.followup = FollowupState::Pending;
+    }
+    session.followup_attempts
+}
+
+pub fn release_followup_claim(id: &str) -> u32 {
+    let attempts = with_session(id, |s| release_claim(s)).unwrap_or(0);
+    persist();
+    attempts
 }
 
 /// All sessions, newest first — read by the unified Tasks view.
@@ -976,6 +1151,7 @@ async fn watch_loop(session_id: &str) {
                     "watch stopped at the {}-hour cap",
                     MAX_WATCH_SECS / 3600
                 ));
+                mark_followup_pending(s);
             });
             if let Some(s) = get_session(session_id) {
                 write_notes_file(&s);
@@ -997,6 +1173,7 @@ async fn watch_loop(session_id: &str) {
                              or sidecar unreachable); notes harvested so far were kept"
                                 .to_string(),
                         );
+                        mark_followup_pending(s);
                     });
                     if let Some(s) = get_session(session_id) {
                         write_notes_file(&s);
@@ -1012,6 +1189,7 @@ async fn watch_loop(session_id: &str) {
                         with_session(session_id, |s| {
                             s.status = SessionStatus::Ended;
                             s.ended_at = Some(now_secs());
+                            mark_followup_pending(s);
                         });
                         if let Some(s) = get_session(session_id) {
                             write_notes_file(&s);
@@ -1166,6 +1344,9 @@ impl Tool for MeetingJoin {
             questions: Vec::new(),
             notes_path: notes_path.to_string_lossy().into_owned(),
             fail_reason: None,
+            followup: FollowupState::NotNeeded,
+            followup_attempts: 0,
+            followup_notified: None,
             last_text: String::new(),
         };
         if let Ok(mut guard) = store().lock() {
@@ -1266,6 +1447,11 @@ impl Tool for MeetingLeave {
             });
         }
 
+        // Follow-up flag rides the same persist as the notes
+        // write below: a failed join keeps `NotNeeded` (the helper
+        // refuses Failed), an already-terminal session keeps the
+        // state its own ending already set.
+        with_session(&id, |s| mark_followup_pending(s));
         let final_session = get_session(&id).unwrap_or(session);
         write_notes_file(&final_session);
         persist();
@@ -1548,6 +1734,9 @@ mod tests {
             questions: vec!["Can we move the deadline?".to_string()],
             notes_path: "/tmp/meet_test.md".to_string(),
             fail_reason: None,
+            followup: FollowupState::NotNeeded,
+            followup_attempts: 0,
+            followup_notified: None,
             last_text: String::new(),
         }
     }
@@ -1587,6 +1776,114 @@ mod tests {
         assert_eq!(loaded["meet_test"].lines.len(), 2);
         assert_eq!(loaded["meet_test"].status, SessionStatus::Left);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn followup_mark_pending_only_for_terminal_with_lines() {
+        // Ended with lines → Pending.
+        let mut s = demo_session();
+        s.status = SessionStatus::Ended;
+        mark_followup_pending(&mut s);
+        assert_eq!(s.followup, FollowupState::Pending);
+        // Idempotent: a second mark never rewinds.
+        s.followup = FollowupState::Done;
+        mark_followup_pending(&mut s);
+        assert_eq!(s.followup, FollowupState::Done);
+        // Ended with no lines → SkippedEmpty (no turn is owed).
+        let mut s = demo_session();
+        s.status = SessionStatus::Left;
+        s.lines.clear();
+        mark_followup_pending(&mut s);
+        assert_eq!(s.followup, FollowupState::SkippedEmpty);
+        // Failed join → NotNeeded (a failed join is not a meeting).
+        let mut s = demo_session();
+        s.status = SessionStatus::Failed;
+        mark_followup_pending(&mut s);
+        assert_eq!(s.followup, FollowupState::NotNeeded);
+        // Still active → untouched.
+        let mut s = demo_session();
+        s.status = SessionStatus::Watching;
+        mark_followup_pending(&mut s);
+        assert_eq!(s.followup, FollowupState::NotNeeded);
+    }
+
+    #[test]
+    fn followup_claim_happens_exactly_once_and_busy_release_counts() {
+        let mut s = demo_session();
+        s.followup = FollowupState::Pending;
+        assert!(try_claim_followup(&mut s, 100));
+        // A second poll tick cannot claim the same session again.
+        assert!(!try_claim_followup(&mut s, 101));
+        // Busy release: back to Pending, attempt counted, claimable again.
+        assert_eq!(release_claim(&mut s), 1);
+        assert_eq!(s.followup, FollowupState::Pending);
+        assert!(try_claim_followup(&mut s, 102));
+    }
+
+    #[test]
+    fn reconcile_interrupted_with_lines_goes_pending_and_writes_notes() {
+        let dir = std::env::temp_dir().join(format!(
+            "boom-meeting-reconcile-{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = demo_session();
+        s.status = SessionStatus::Watching;
+        s.notes_path = dir.join("notes.md").to_string_lossy().into_owned();
+        let needs_notes = reconcile_session(&mut s, false);
+        assert!(needs_notes);
+        assert_eq!(s.status, SessionStatus::Interrupted);
+        assert_eq!(s.followup, FollowupState::Pending);
+        assert!(s.fail_reason.as_deref().unwrap_or("").contains("restarted"));
+        write_notes_file(&s);
+        assert!(std::path::Path::new(&s.notes_path).exists());
+        std::fs::remove_dir_all(&dir).ok();
+        // Interrupted with no lines → SkippedEmpty, no notes write.
+        let mut s = demo_session();
+        s.status = SessionStatus::Watching;
+        s.lines.clear();
+        assert!(!reconcile_session(&mut s, false));
+        assert_eq!(s.followup, FollowupState::SkippedEmpty);
+    }
+
+    #[test]
+    fn reconcile_claimed_resolves_by_digest_presence() {
+        // Claimed, no digest → the turn never finished: re-queue.
+        let mut s = demo_session();
+        s.followup = FollowupState::Claimed { at: 123 };
+        reconcile_session(&mut s, false);
+        assert_eq!(s.followup, FollowupState::Pending);
+        // Claimed, digest exists → the turn DID finish (R1 window):
+        // settle Done, never re-run.
+        let mut s = demo_session();
+        s.followup = FollowupState::Claimed { at: 123 };
+        reconcile_session(&mut s, true);
+        assert_eq!(s.followup, FollowupState::Done);
+        // Done / Pending pass through untouched.
+        let mut s = demo_session();
+        s.followup = FollowupState::Done;
+        reconcile_session(&mut s, false);
+        assert_eq!(s.followup, FollowupState::Done);
+        let mut s = demo_session();
+        s.followup = FollowupState::Pending;
+        reconcile_session(&mut s, false);
+        assert_eq!(s.followup, FollowupState::Pending);
+    }
+
+    #[test]
+    fn old_index_without_followup_fields_still_deserializes() {
+        let mut body = serde_json::to_value(demo_session()).unwrap();
+        let obj = body.as_object_mut().unwrap();
+        obj.remove("followup");
+        obj.remove("followup_attempts");
+        obj.remove("followup_notified");
+        let loaded: MeetingSession = serde_json::from_value(body).unwrap();
+        assert_eq!(loaded.followup, FollowupState::NotNeeded);
+        assert_eq!(loaded.followup_attempts, 0);
+        assert_eq!(loaded.followup_notified, None);
     }
 
     #[test]
