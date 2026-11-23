@@ -17,13 +17,18 @@
  *     payload — secret values are never rendered back.
  *   - risk notes and importer warnings are shown verbatim.
  *   - a blocked entry renders its reason and the Install button stays
- *     disabled — blocked servers never reach installMcpServer.
+ *     disabled — blocked servers never reach the install route.
+ *   - on open (and on every args edit) the card preflights the config
+ *     (hygiene + CVE verdict) and shows the verdict; a CVE-blocked or
+ *     CVE-unchecked verdict also disables Install on this 1-click
+ *     path, which installs via installMcpOneClick with the bot picked
+ *     in the "enable for bot" select.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ShieldAlert, X } from "lucide-react";
-import { installMcpServer, validateMcpServer } from "../lib/api";
-import type { McpValidation } from "../lib/api";
-import type { McpRequiredSecret, McpServerConfig } from "../lib/types";
+import { installMcpOneClick, listBots, preflightMcpInstall, validateMcpServer } from "../lib/api";
+import type { McpPreflight, McpValidation } from "../lib/api";
+import type { Bot, McpRequiredSecret, McpServerConfig } from "../lib/types";
 import { useLanguage } from "../lib/language";
 
 export interface McpInstallReviewProps {
@@ -37,6 +42,10 @@ export interface McpInstallReviewProps {
   toolCountEstimate?: number;
   /** Catalog provenance, shown when the review came from a catalog card. */
   meta?: { publisher?: string; license?: string; licenseNote?: string; version?: string };
+  /** Bot to enable the server for on install, when the caller knows
+   *  which bot is open; otherwise the first bot in the roster is the
+   *  default and the owner can change it in the card. */
+  defaultBotId?: string;
   onCancel(): void;
   /** Install succeeded (or the user dismissed a blocked review). */
   onDone(name: string, installWarnings?: string[]): void;
@@ -53,6 +62,7 @@ export function McpInstallReview({
   blockedReason,
   toolCountEstimate,
   meta,
+  defaultBotId,
   onCancel,
   onDone,
 }: McpInstallReviewProps) {
@@ -117,6 +127,97 @@ export function McpInstallReview({
   const envKeys = Object.keys(config.env ?? {});
   const headerKeys = Object.keys(config.headers ?? {});
 
+  // CVE preflight: runs when the card opens and again whenever the
+  // args (hence the pinned package version) change. A failed
+  // preflight call is reported as `unchecked` — never as clean — so
+  // the strict 1-click gate below fails closed.
+  const [preflight, setPreflight] = useState<McpPreflight | null>(null);
+  const preflightSeq = useRef(0);
+  const runPreflight = useCallback(
+    async (cfg: McpServerConfig) => {
+      const seq = ++preflightSeq.current;
+      try {
+        const result = await preflightMcpInstall(name, cfg);
+        if (preflightSeq.current === seq) setPreflight(result);
+      } catch (e) {
+        if (preflightSeq.current === seq) {
+          setPreflight({
+            ok: false,
+            blocked: false,
+            warnings: [],
+            cve: {
+              status: "unchecked",
+              reason: e instanceof Error ? e.message : String(e),
+            },
+          });
+        }
+      }
+    },
+    [name],
+  );
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void runPreflight({ ...config, ...(isHttp ? {} : { args: editedArgs }) });
+    }, 350);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runPreflight, config.command, config.url, config.transport, argsText]);
+
+  // "Enable for bot" picker: roster from the existing bots API.
+  const [bots, setBots] = useState<Bot[]>([]);
+  const [selectedBotId, setSelectedBotId] = useState<string>(defaultBotId ?? "");
+  useEffect(() => {
+    let live = true;
+    listBots()
+      .then((list) => {
+        if (!live) return;
+        setBots(list);
+        setSelectedBotId((prev) => prev || defaultBotId || list[0]?.id || "");
+      })
+      .catch(() => {
+        if (live) setBots([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [defaultBotId]);
+
+  const cve = preflight?.cve;
+  const cveBlocked = cve?.status === "blocked";
+  const cveUnchecked = cve?.status === "unchecked";
+  const gateBlocked = blockedReason !== undefined || (preflight?.blocked ?? false);
+  const installDisabled = gateBlocked || cveBlocked || cveUnchecked || installing;
+  const allWarnings = useMemo(() => {
+    const merged = [...warnings];
+    for (const w of preflight?.warnings ?? []) {
+      if (!merged.includes(w)) merged.push(w);
+    }
+    return merged;
+  }, [warnings, preflight]);
+
+  /** Package name of the first pinned spec in the args, for the
+   *  patched-release suggestion label (e.g. "lodash" from
+   *  "lodash@4.17.20", "@scope/pkg" from "@scope/pkg@1.0.0"). */
+  const specPackageName = useMemo(() => {
+    for (const arg of editedArgs) {
+      const m = /^(@[^/]+\/[^@]+|[^@\s]+)@[^@\s]+$/.exec(arg);
+      if (m) return m[1];
+    }
+    return null;
+  }, [editedArgs]);
+
+  /** Swap the pinned version in the args for the patched release;
+   *  the args change re-runs preflight via the effect above. Only
+   *  possible when an arg actually carries that spec. */
+  const applyFixedVersion = (fixedVersion: string) => {
+    const next = editedArgs.map((arg) =>
+      /^(@[^/]+\/[^@]+|[^@\s]+)@[^@\s]+$/.test(arg)
+        ? arg.replace(/@[^@\s]+$/, `@${fixedVersion}`)
+        : arg,
+    );
+    if (next.join("\n") !== argsText) setArgsText(next.join("\n"));
+  };
+
   /** Build the config exactly as Install would (secrets folded in). */
   const finalConfig = (): McpServerConfig => {
     const cfg: McpServerConfig = {
@@ -159,11 +260,16 @@ export function McpInstallReview({
   };
 
   const install = async () => {
-    if (blockedReason !== undefined || installing) return;
+    if (installDisabled) return;
     setInstalling(true);
     setError(null);
     try {
-      const installWarnings = await installMcpServer(name, finalConfig());
+      const result = await installMcpOneClick(
+        name,
+        finalConfig(),
+        selectedBotId !== "" ? selectedBotId : undefined,
+      );
+      const installWarnings = result.warnings;
       if (closingRef.current) {
         // A dismissal is already fading out: hand the result to the
         // pending exit so exactly one callback fires (see above).
@@ -334,16 +440,98 @@ export function McpInstallReview({
             </>
           )}
 
-          {warnings.length > 0 && (
+          {allWarnings.length > 0 && (
             <>
               <h3 className="mt-5 text-xs font-semibold uppercase tracking-wide text-amber-400">
                 {t("mcp.review.warnings")}
               </h3>
               <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[13px] leading-relaxed text-[var(--text)]">
-                {warnings.map((w, i) => (
+                {allWarnings.map((w, i) => (
                   <li key={i}>{w}</li>
                 ))}
               </ul>
+            </>
+          )}
+
+          {/* CVE verdict from preflight. Blocked and unchecked both
+              disable Install on this 1-click path (fail closed);
+              not_applicable states its reason instead of pretending
+              a check ran. */}
+          <h3 className="mt-5 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+            {t("mcp.review.cveTitle")}
+          </h3>
+          {cve === undefined ? (
+            <p className="mt-1.5 text-[13px] text-[var(--muted)]">{t("mcp.review.cveChecking")}</p>
+          ) : cve.status === "clean" ? (
+            <p className="mt-1.5 rounded-xl bg-emerald-500/10 px-3.5 py-2.5 text-[13px] font-medium text-emerald-300">
+              {t("mcp.review.cveClean")}
+            </p>
+          ) : cve.status === "warnings" ? (
+            <div className="mt-1.5 rounded-xl bg-amber-500/10 px-3.5 py-2.5 text-[13px] text-amber-300">
+              <p className="font-medium">{t("mcp.review.cveWarnings")}</p>
+              <ul className="mt-1 space-y-0.5">
+                {(cve.findings ?? []).slice(0, 3).map((f) => (
+                  <li key={f.id} className="font-mono text-xs">
+                    {f.id} ({f.band})
+                  </li>
+                ))}
+              </ul>
+              {(cve.findings ?? []).length > 3 && (
+                <p className="mt-1">+{(cve.findings ?? []).length - 3} {t("mcp.review.cveMore")}</p>
+              )}
+            </div>
+          ) : cve.status === "blocked" ? (
+            <div className="mt-1.5 rounded-xl bg-red-500/10 px-3.5 py-2.5 text-[13px] text-red-300">
+              <p className="font-medium">{t("mcp.review.cveBlocked")}</p>
+              <ul className="mt-1 space-y-0.5">
+                {(cve.findings ?? []).map((f) => (
+                  <li key={f.id} className="font-mono text-xs">
+                    {f.id} ({f.band})
+                  </li>
+                ))}
+              </ul>
+              {(cve.findings ?? [])
+                .filter((f) => f.fixed_version && specPackageName !== null)
+                .map((f) => (
+                  <button
+                    key={`fix-${f.id}`}
+                    type="button"
+                    onClick={() => applyFixedVersion(f.fixed_version as string)}
+                    className="mt-2 rounded-full border border-red-300/40 px-3 py-1 text-xs font-semibold text-red-200 transition hover:bg-red-500/20"
+                  >
+                    {t("mcp.review.cveFixed", {
+                      spec: `${specPackageName}@${f.fixed_version}`,
+                    })}
+                  </button>
+                ))}
+            </div>
+          ) : cve.status === "unchecked" ? (
+            <p className="mt-1.5 rounded-xl bg-red-500/10 px-3.5 py-2.5 text-[13px] font-medium text-red-300">
+              {t("mcp.review.cveUnchecked")}
+            </p>
+          ) : (
+            <p className="mt-1.5 text-[13px] text-[var(--muted)]">
+              {t("mcp.review.cveNotApplicable", { reason: cve.reason ?? "" })}
+            </p>
+          )}
+
+          {bots.length > 0 && (
+            <>
+              <h3 className="mt-5 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                {t("mcp.review.enableForBot")}
+              </h3>
+              <select
+                aria-label={t("mcp.review.enableForBot")}
+                value={selectedBotId}
+                onChange={(e) => setSelectedBotId(e.target.value)}
+                className="mt-1.5 w-full rounded-xl bg-[var(--surface-2)] px-3 py-2 text-sm text-[var(--text)] outline-none"
+              >
+                {bots.map((bot) => (
+                  <option key={bot.id} value={bot.id}>
+                    {bot.name}
+                  </option>
+                ))}
+              </select>
             </>
           )}
 
@@ -415,7 +603,7 @@ export function McpInstallReview({
           </button>
           <button
             type="button"
-            disabled={blockedReason !== undefined || installing}
+            disabled={installDisabled}
             onClick={() => void install()}
             className="rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-semibold text-[var(--accent-fg)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
           >
