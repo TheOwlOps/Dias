@@ -1109,13 +1109,17 @@ async fn press_key(bot_id: &str, key: &str) -> Result<Value, ToolError> {
 const JITSI_CHAT_SHORTCUT: &str = "c";
 
 /// Seconds of audio per chunk the in-page pipeline cuts. Fifteen
-/// seconds balances whisper latency against note freshness: the
-/// watch polls every [`POLL_SECS`] and transcribes at most 2 chunks
-/// per poll, so chunks arrive slower than they are processed.
+/// seconds balances whisper latency against note freshness.
 const AUDIO_CHUNK_SECS: u64 = 15;
-/// Chunks transcribed per watch poll (the rest of a burst counts as
-/// dropped — the page buffer is drained, not queued forever).
-const AUDIO_MAX_CHUNKS_PER_POLL: usize = 2;
+/// Bounded hand-off queue between a session's watch (which drains
+/// the page buffer) and its transcription worker. Fifteen-second
+/// chunks make 32 slots ≈ 8 minutes of speech — far beyond any
+/// realistic burst, since the page buffer itself caps at 24.
+const AUDIO_QUEUE_BOUND: usize = 32;
+/// How long a terminal path waits for the transcription worker to
+/// finish the queued tail before the notes are compiled without
+/// it (the unfinished tail is recorded as dropped, never hidden).
+const AUDIO_FINALIZE_TIMEOUT_SECS: u64 = 120;
 
 // ---------------------------------------------------------------------------
 // Meeting audio: drain + transcribe (processing-not-recording)
@@ -1281,15 +1285,98 @@ async fn transcribe_audio_chunk(session_id: &str, bot_id: &str, chunk: &AudioChu
     persist();
 }
 
-/// Drain the meeting page's audio buffer and transcribe what came
-/// out. `stop = false` is the watch's per-poll drain (at most
-/// [`AUDIO_MAX_CHUNKS_PER_POLL`] chunks; a faster burst counts the
-/// excess as dropped rather than queueing stale speech). `stop =
-/// true` stops the pipeline and transcribes everything left, tail
-/// chunk included — used on every terminal path before the notes
-/// are compiled. Best-effort throughout: a sidecar failure is
-/// recorded in `audio_error`, never fatal to the meeting flow.
-async fn drain_audio(session_id: &str, bot_id: &str, stop: bool) {
+/// Per-session transcription queues: session id → the sender half
+/// of the channel feeding that session's audio worker.
+fn audio_senders() -> &'static Mutex<HashMap<String, tokio::sync::mpsc::Sender<AudioChunk>>> {
+    static SENDERS: OnceLock<Mutex<HashMap<String, tokio::sync::mpsc::Sender<AudioChunk>>>> =
+        OnceLock::new();
+    SENDERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Per-session transcription worker handles, so a terminal path
+/// can wait (bounded) for the queued tail to land in the notes.
+fn audio_workers() -> &'static Mutex<HashMap<String, tokio::task::JoinHandle<()>>> {
+    static WORKERS: OnceLock<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>> = OnceLock::new();
+    WORKERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Spawn the session's transcription worker if none is running.
+/// The worker owns the slow half of the audio path: it receives
+/// drained chunks and transcribes them one at a time via
+/// [`transcribe_audio_chunk`]. Keeping transcription OFF the watch
+/// loop is a correctness property, not a nicety — the first live
+/// audio drill wedged the whole watch (screen harvest included)
+/// for minutes behind one slow whisper inference.
+fn ensure_audio_worker(session_id: &str, bot_id: &str) {
+    let mut senders = match audio_senders().lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if senders.contains_key(session_id) {
+        return;
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<AudioChunk>(AUDIO_QUEUE_BOUND);
+    senders.insert(session_id.to_string(), tx);
+    drop(senders);
+    let sid = session_id.to_string();
+    let bid = bot_id.to_string();
+    let handle = tokio::spawn(async move {
+        while let Some(chunk) = rx.recv().await {
+            transcribe_audio_chunk(&sid, &bid, &chunk).await;
+        }
+    });
+    if let Ok(mut workers) = audio_workers().lock() {
+        workers.insert(session_id.to_string(), handle);
+    }
+}
+
+/// Hand drained chunks to the session's transcription worker.
+/// Never blocks the caller: a full queue (or a worker that died)
+/// counts the excess as dropped, with the reason recorded — the
+/// same honesty the inline path had, minus the wedge.
+fn enqueue_audio_chunks(session_id: &str, bot_id: &str, chunks: Vec<AudioChunk>) {
+    if chunks.is_empty() {
+        return;
+    }
+    ensure_audio_worker(session_id, bot_id);
+    let mut dropped: usize = 0;
+    {
+        let senders = match audio_senders().lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        let Some(tx) = senders.get(session_id) else {
+            return;
+        };
+        for chunk in chunks {
+            match tx.try_send(chunk) {
+                Ok(()) => {}
+                Err(tokio::sync::mpsc::error::TrySendError::Full(_))
+                | Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => dropped += 1,
+            }
+        }
+    }
+    if dropped > 0 {
+        with_session(session_id, |s| {
+            s.audio_dropped += dropped as u64;
+            s.audio_error = Some(format!(
+                "{dropped} audio chunk(s) arrived faster than transcription and were dropped"
+            ));
+        });
+        persist();
+    }
+}
+
+/// Drain the meeting page's audio buffer into the transcription
+/// queue. `stop = false` is the watch's per-poll drain (one RPC +
+/// enqueue — it returns in milliseconds, however slow whisper is);
+/// `stop = true` additionally stops the in-page pipeline. The
+/// actual transcription happens on the session's worker (see
+/// [`ensure_audio_worker`]); terminal paths call
+/// [`finalize_audio`] to wait for the tail. Best-effort
+/// throughout: a sidecar failure is recorded in `audio_error`,
+/// never fatal to the meeting flow.
+async fn poll_audio(session_id: &str, bot_id: &str, stop: bool) {
     let Some(session) = get_session(session_id) else {
         return;
     };
@@ -1313,25 +1400,47 @@ async fn drain_audio(session_id: &str, bot_id: &str, stop: bool) {
     };
     apply_audio_stats(session_id, &result);
     let chunks = parse_audio_chunks(&result);
-    let cap = if stop {
-        chunks.len()
-    } else {
-        chunks.len().min(AUDIO_MAX_CHUNKS_PER_POLL)
-    };
-    let (todo, excess) = chunks.split_at(cap);
-    if !excess.is_empty() {
-        let n = excess.len();
-        with_session(session_id, |s| {
-            s.audio_dropped += n as u64;
-            s.audio_error = Some(format!(
-                "{n} audio chunk(s) arrived faster than transcription and were dropped"
-            ));
-        });
-    }
-    for chunk in todo {
-        transcribe_audio_chunk(session_id, bot_id, chunk).await;
-    }
+    enqueue_audio_chunks(session_id, bot_id, chunks);
     persist();
+}
+
+/// Terminal audio path: stop the pipeline, hand the tail to the
+/// worker, then wait — bounded by [`AUDIO_FINALIZE_TIMEOUT_SECS`]
+/// — for the worker to finish so the notes compiled right after
+/// include every transcript that is coming. A worker still busy
+/// at the bound is aborted and the unfinished tail is recorded
+/// as dropped; the notes never wait forever on whisper.
+async fn finalize_audio(session_id: &str, bot_id: &str) {
+    poll_audio(session_id, bot_id, true).await;
+    // Closing the sender is what ends the worker's receive loop
+    // once the queue is empty.
+    if let Ok(mut senders) = audio_senders().lock() {
+        senders.remove(session_id);
+    }
+    let handle = audio_workers()
+        .lock()
+        .ok()
+        .and_then(|mut w| w.remove(session_id));
+    if let Some(mut handle) = handle {
+        match tokio::time::timeout(
+            Duration::from_secs(AUDIO_FINALIZE_TIMEOUT_SECS),
+            &mut handle,
+        )
+        .await
+        {
+            Ok(_) => {}
+            Err(_) => {
+                handle.abort();
+                with_session(session_id, |s| {
+                    s.audio_error = Some(format!(
+                        "audio transcription was still running {AUDIO_FINALIZE_TIMEOUT_SECS}s \
+                         after the meeting ended; the unfinished tail was dropped"
+                    ));
+                });
+                persist();
+            }
+        }
+    }
 }
 
 /// Whether `in_meeting_setup` should fall back to the keyboard
@@ -1690,7 +1799,7 @@ async fn watch_loop(session_id: &str) {
             return;
         }
         if now_secs() - session.started_at > MAX_WATCH_SECS {
-            drain_audio(session_id, &session.bot_id.clone(), true).await;
+            finalize_audio(session_id, &session.bot_id.clone()).await;
             with_session(session_id, |s| {
                 s.status = SessionStatus::Ended;
                 s.ended_at = Some(now_secs());
@@ -1713,7 +1822,7 @@ async fn watch_loop(session_id: &str) {
             Err(_) => {
                 failures += 1;
                 if failures >= MAX_WATCH_FAILURES {
-                    drain_audio(session_id, &bot_id, true).await;
+                    finalize_audio(session_id, &bot_id).await;
                     with_session(session_id, |s| {
                         s.status = SessionStatus::Interrupted;
                         s.ended_at = Some(now_secs());
@@ -1738,7 +1847,7 @@ async fn watch_loop(session_id: &str) {
                     JoinState::Ended => {
                         // Stop capture and transcribe the tail
                         // BEFORE the notes are compiled below.
-                        drain_audio(session_id, &bot_id, true).await;
+                        finalize_audio(session_id, &bot_id).await;
                         with_session(session_id, |s| {
                             s.status = SessionStatus::Ended;
                             s.ended_at = Some(now_secs());
@@ -1784,7 +1893,7 @@ async fn watch_loop(session_id: &str) {
                         // Hearing: drain whatever speech chunks the
                         // page buffered since the last poll and
                         // transcribe them into Audio note lines.
-                        drain_audio(session_id, &bot_id, false).await;
+                        poll_audio(session_id, &bot_id, false).await;
                     }
                     JoinState::WaitingAdmission => {
                         set_status(session_id, SessionStatus::Waiting);
@@ -2020,7 +2129,7 @@ impl Tool for MeetingLeave {
         // Stop audio capture and transcribe the tail before the
         // notes are compiled (a no-op when capture never started,
         // or when the watch already drained on its terminal path).
-        drain_audio(&id, &session.bot_id, true).await;
+        finalize_audio(&id, &session.bot_id).await;
 
         // Follow-up flag rides the same persist as the notes
         // write below: a failed join keeps `NotNeeded` (the helper
