@@ -238,6 +238,17 @@ pub fn classify_snapshot(platform: MeetingPlatform, snapshot: &Value) -> JoinSta
     ]) {
         return JoinState::Ended;
     }
+    // A name prompt means the join walk still has work to do, even
+    // when a Leave control is also on screen: Jitsi's device-blocked
+    // pre-join ("Please enter your name to join the meeting" / "You
+    // need to enable microphone and camera access") renders both, and
+    // the leave label alone misread as InMeeting in the live drill —
+    // the bot reported `watching` while never entering the room.
+    if empty_name_field_ref(snapshot).is_some()
+        || text_has(&["please enter your name", "enter your name to join"])
+    {
+        return JoinState::PreJoin;
+    }
     if has_label(&[
         "leave call",
         "end call",
@@ -1333,6 +1344,36 @@ mod tests {
         assert_eq!(
             classify_snapshot(MeetingPlatform::Jitsi, &inside),
             JoinState::InMeeting
+        );
+    }
+
+    #[test]
+    fn classify_jitsi_device_blocked_prejoin_is_not_in_meeting() {
+        // The exact shape the live drill hit on meet.ffmuc.net: a name
+        // prompt AND a "Leave the meeting" control on the same screen.
+        // The name prompt must win — the bot is not inside yet.
+        let blocked_prejoin = snap_json(
+            "https://meet.ffmuc.net/boomdrill-123456",
+            "Boomdrill 123456\nPlease enter your name to join the meeting\n\
+             You need to enable microphone and camera access",
+            vec![
+                json!({ "ref": "e2", "label": "", "placeholder": "Enter your name" }),
+                el("e10", "Leave the meeting"),
+                el("e11", "Join meeting"),
+            ],
+        );
+        assert_eq!(
+            classify_snapshot(MeetingPlatform::Jitsi, &blocked_prejoin),
+            JoinState::PreJoin
+        );
+        // The join walk can act on this screen: name field + join ref.
+        assert_eq!(
+            empty_name_field_ref(&blocked_prejoin),
+            Some("e2".to_string())
+        );
+        assert_eq!(
+            find_ref(&blocked_prejoin, &["join meeting"]),
+            Some("e11".to_string())
         );
     }
 
