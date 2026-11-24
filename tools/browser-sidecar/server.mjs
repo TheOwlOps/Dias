@@ -1790,7 +1790,7 @@ async function launchBotContext(botId) {
     executablePath,
     headless: true,
     chromiumSandbox: !sandboxDisabled,
-    args: ["--disable-dev-shm-usage", "--no-first-run", "--mute-audio"],
+    args: ["--disable-dev-shm-usage", "--no-first-run", "--mute-audio", "--no-zygote"],
     ignoreHTTPSErrors,
     viewport: { width: 1280, height: 900 },
     locale: "en-US",
