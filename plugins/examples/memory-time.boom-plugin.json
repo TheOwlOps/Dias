@@ -1,0 +1,13 @@
+{
+  "format": "boom.plugin",
+  "format_version": 1,
+  "name": "memory-time",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Long-term memory and current-time tools for a bot: the official memory MCP server (npm, keyless) plus the time MCP server (PyPI, keyless).",
+  "author": "TheOwlOps",
+  "mcp_servers": [
+    { "catalog_id": "memory" },
+    { "catalog_id": "time" }
+  ]
+}

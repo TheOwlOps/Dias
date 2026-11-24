@@ -49,6 +49,9 @@ examples/
 # Skills ship worked examples as support files; the bare pattern above is for dataset dumps.
 !optional-skills/**/examples/
 !skills/**/examples/
+# Plugin package examples are shipped source, not dataset dumps.
+!plugins/examples/
+!plugins/examples/**
 tests/quick_test_dataset.jsonl
 tests/sample_dataset.jsonl
 run_datagen_kimik2-thinking.sh

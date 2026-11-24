@@ -1,0 +1,13 @@
+{
+  "format": "boom.plugin",
+  "format_version": 1,
+  "name": "time-coach",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "The time MCP server (PyPI, keyless) plus working instructions that make the bot time-aware.",
+  "author": "TheOwlOps",
+  "mcp_servers": [
+    { "catalog_id": "time" }
+  ],
+  "instructions": "Always check the current time with the time tools before scheduling anything or answering questions about dates, deadlines, or time zones. State times with their time zone, and convert explicitly when the owner mentions another zone."
+}
