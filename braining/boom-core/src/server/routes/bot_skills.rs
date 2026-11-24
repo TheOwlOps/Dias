@@ -8,6 +8,9 @@
 //!           `{files: [{path, content}]}` (+ optional `folder`)
 //! - `POST   /api/bots/{id}/custom-skills/install`
 //!     body: `{preview_id, name}`
+//! - `POST   /api/bots/{id}/custom-skills/install-oneclick`
+//!     body: `{url}` — stage + install + enable every passing
+//!     candidate in one step
 //! - `POST   /api/bots/{id}/custom-skills/{name}/enabled`
 //!     body: `{enabled: bool}`
 //! - `DELETE /api/bots/{id}/custom-skills/{name}`
@@ -150,6 +153,69 @@ pub async fn install_bot_custom_skill(
         .ok_or_else(|| ApiError::bad_request("name is required"))?;
     let meta = install_staged(&id, preview_id, name).map_err(tool_error)?;
     Ok(Json(serde_json::to_value(&meta).unwrap_or(Value::Null)))
+}
+
+/// `POST /api/bots/{id}/custom-skills/install-oneclick` — body
+/// `{url}` → `{installed: [name], rejected: [{name?, reason}]}`.
+/// Runs the exact staged pipeline (fetch → validate → shield
+/// scan → stage) and then installs AND enables every candidate
+/// that passed. Nothing is loosened: a shield-blocked or invalid
+/// candidate comes back in `rejected`, never installed.
+pub async fn install_bot_custom_skill_oneclick(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    require_bot(&state, &id)?;
+    let url = body
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad_request("url is required"))?;
+    let source = parse_skill_source(url).map_err(ApiError::bad_request)?;
+    let label = source_label(&source);
+    let bundles = fetch_bundles(&source).await.map_err(ApiError::bad_request)?;
+    if bundles.is_empty() {
+        return Err(ApiError::bad_request(
+            "no SKILL.md found in that input — a skill is a folder containing SKILL.md",
+        ));
+    }
+    if bundles.len() > MAX_CANDIDATES {
+        return Err(ApiError::bad_request(format!(
+            "that source holds {} skills — the per-import cap is {MAX_CANDIDATES}; link a subfolder instead",
+            bundles.len()
+        )));
+    }
+    let shield = crate::security::secret_shield::shield();
+    let outcome = stage_preview(&id, bundles, &label, &shield);
+    let mut installed: Vec<Value> = Vec::new();
+    let mut rejected: Vec<Value> = outcome
+        .rejected
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "name": r.name,
+                "reason": r.errors.join("; "),
+                "errors": r.errors,
+            })
+        })
+        .collect();
+    if let Some(preview_id) = &outcome.preview_id {
+        for cand in &outcome.candidates {
+            match install_staged(&id, preview_id, &cand.name)
+                .and_then(|_| set_custom_skill_enabled(&id, &cand.name, true))
+            {
+                Ok(_) => installed.push(serde_json::json!(cand.name)),
+                Err(e) => rejected.push(serde_json::json!({
+                    "name": cand.name,
+                    "reason": e.to_string(),
+                })),
+            }
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "installed": installed,
+        "rejected": rejected,
+    })))
 }
 
 pub async fn set_bot_custom_skill_enabled(
