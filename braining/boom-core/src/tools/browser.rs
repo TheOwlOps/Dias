@@ -541,6 +541,17 @@ pub struct BrowserManager {
     /// survive a sidecar respawn; viewing state itself does not —
     /// after a restart the view layer re-issues `view_start`.
     frames: broadcast::Sender<BrowserFrame>,
+    /// Shard RSS cap overrides currently in force, per bot — the
+    /// manager's ledger of what it has asked the sidecar to apply
+    /// via [`Self::set_shard_cap`]. The sidecar keeps overrides in
+    /// its own process memory, so a respawn silently drops them:
+    /// a meeting bot's 2048 MB allowance fell back to the 600 MB
+    /// stock cap and the watchdog recycled its shard mid-meeting.
+    /// Every new sidecar generation gets the ledger re-applied at
+    /// spawn time (see `current_or_spawn`); clearing an override
+    /// removes it from the ledger, so a cleared bot is never
+    /// resurrected onto a later generation.
+    shard_caps: Mutex<HashMap<String, u64>>,
 }
 
 impl BrowserManager {
@@ -550,6 +561,7 @@ impl BrowserManager {
             spawn_lock: Mutex::new(()),
             script_override: None,
             frames: broadcast::channel(64).0,
+            shard_caps: Mutex::new(HashMap::new()),
         }
     }
 
@@ -561,6 +573,7 @@ impl BrowserManager {
             spawn_lock: Mutex::new(()),
             script_override: Some(script),
             frames: broadcast::channel(64).0,
+            shard_caps: Mutex::new(HashMap::new()),
         }
     }
 
@@ -597,16 +610,78 @@ impl BrowserManager {
     /// in the sidecar (Part B): a bot in a meeting gets a larger
     /// explicit watchdog allowance. Internal plumbing — the meeting
     /// wiring calls this; it is not a bot tool.
+    ///
+    /// The override is recorded in the manager's ledger BEFORE the
+    /// call, so a sidecar respawn racing this call re-applies the
+    /// new value to the fresh generation as well (the call then
+    /// lands on whichever generation is current — the RPC is
+    /// idempotent). If the call fails, the ledger entry is rolled
+    /// back to its previous value: the ledger only ever names
+    /// overrides a sidecar has acknowledged.
     pub async fn set_shard_cap(
         &self,
         bot_id: &str,
         cap_mb: Option<u64>,
     ) -> Result<Value, ToolError> {
-        self.call(
-            "shard_cap",
-            json!({ "bot_id": bot_id, "cap_mb": cap_mb }),
-        )
-        .await
+        // Spawn the current generation BEFORE recording the new
+        // value in the ledger: a spawn re-applies the ledger as it
+        // stands, so spawning first keeps this call the one and only
+        // delivery of the new value to that generation (the explicit
+        // RPC below). A respawn racing in DURING the call (the call
+        // retries onto a fresh generation) still re-applies the new
+        // value from the ledger, because the insert happens before
+        // the call. Spawn errors are ignored here — the call below
+        // surfaces them.
+        let _ = self.current_or_spawn().await;
+        let previous = {
+            let mut caps = self.shard_caps.lock().await;
+            match cap_mb {
+                Some(mb) => caps.insert(bot_id.to_string(), mb),
+                None => caps.remove(bot_id),
+            }
+        };
+        let result = self
+            .call(
+                "shard_cap",
+                json!({ "bot_id": bot_id, "cap_mb": cap_mb }),
+            )
+            .await;
+        if result.is_err() {
+            let mut caps = self.shard_caps.lock().await;
+            match previous {
+                Some(mb) => {
+                    caps.insert(bot_id.to_string(), mb);
+                }
+                None => {
+                    caps.remove(bot_id);
+                }
+            }
+        }
+        result
+    }
+
+    /// Re-apply the ledger's shard-cap overrides to a freshly
+    /// spawned sidecar generation. Best-effort and individually
+    /// bounded: a healthy sidecar answers in milliseconds, and a
+    /// failure here must never fail the call that triggered the
+    /// spawn — the override is re-applied again at the next
+    /// respawn, and `set_shard_cap`'s callers treat it as plumbing,
+    /// not a gate.
+    async fn reapply_shard_caps(&self, sidecar: &Sidecar) {
+        let caps: Vec<(String, u64)> = {
+            let caps = self.shard_caps.lock().await;
+            caps.iter().map(|(bot, mb)| (bot.clone(), *mb)).collect()
+        };
+        for (bot_id, cap_mb) in caps {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(10),
+                sidecar.rpc(
+                    "shard_cap",
+                    json!({ "bot_id": bot_id, "cap_mb": cap_mb }),
+                ),
+            )
+            .await;
+        }
     }
 
     /// Stop streaming live-view frames for a bot.
@@ -684,7 +759,13 @@ impl BrowserManager {
     /// so its saved logins cannot linger or be resurrected. Nothing
     /// else under `bots/<id>/` (memory files, downloads) is touched.
     pub async fn purge_bot(&self, bot_id: &str) -> Result<Value, ToolError> {
-        self.call("purge", json!({ "bot_id": bot_id })).await
+        let result = self.call("purge", json!({ "bot_id": bot_id })).await;
+        if result.is_ok() {
+            // A purged bot is gone for good: its cap override must
+            // not be resurrected onto a later sidecar generation.
+            self.shard_caps.lock().await.remove(bot_id);
+        }
+        result
     }
 
     /// Non-spawning peek: is a sidecar child currently alive? This
@@ -714,15 +795,25 @@ impl BrowserManager {
             }
         }
         let _spawn_guard = self.spawn_lock.lock().await;
-        let mut slot = self.slot.lock().await;
-        if let Some(s) = slot.as_ref() {
-            if s.is_alive() {
-                return Ok(s.clone());
+        let sidecar = {
+            let mut slot = self.slot.lock().await;
+            if let Some(s) = slot.as_ref() {
+                if s.is_alive() {
+                    return Ok(s.clone());
+                }
             }
-        }
-        *slot = None; // drop the dead generation before replacing it
-        let sidecar = Arc::new(spawn_sidecar(&self.script_override, self.frames.clone()).await?);
-        *slot = Some(sidecar.clone());
+            *slot = None; // drop the dead generation before replacing it
+            let sidecar =
+                Arc::new(spawn_sidecar(&self.script_override, self.frames.clone()).await?);
+            *slot = Some(sidecar.clone());
+            sidecar
+        };
+        // The new generation starts with an empty override map:
+        // re-apply the ledger's shard caps before handing the
+        // sidecar out, so no caller can slip a call in ahead of
+        // them. Still under the spawn lock, so a concurrent spawner
+        // cannot interleave a second generation either.
+        self.reapply_shard_caps(&sidecar).await;
         Ok(sidecar)
     }
 
@@ -2761,6 +2852,13 @@ rl.on("line", (line) => {
       key_pressed: (params && params.key) || null,
       correlation_id: "browser-rpc-" + id,
       echoed_method: method, echoed_params: params || {} } });
+  } else if (method === "shard_cap") {
+    // Appends every call to a log beside the script, so the test
+    // can see what EACH sidecar generation was told (the log
+    // survives the process, unlike the fake's memory).
+    const logPath = new URL("./shard-caps.log", import.meta.url).pathname;
+    fs.appendFileSync(logPath, JSON.stringify({ bot_id: (params && params.bot_id) || null, cap_mb: (params && params.cap_mb) ?? null }) + "\n");
+    send({ jsonrpc: "2.0", id, result: { ok: true, bot_id: (params && params.bot_id) || null, cap_mb: (params && params.cap_mb) ?? null } });
   } else if (["view_start", "view_stop", "control_set", "help_set", "fill_login", "input", "purge"].includes(method)) {
     send({ jsonrpc: "2.0", id, result: { echoed_method: method, echoed_params: params || {} } });
   } else if (method === "boom") {
@@ -2815,6 +2913,66 @@ rl.on("line", (line) => {
         );
         let slow_out = slow.await.unwrap().unwrap();
         assert_eq!(slow_out["slow"], true);
+    }
+
+    #[tokio::test]
+    async fn shard_cap_override_is_reapplied_after_sidecar_respawn() {
+        // The sidecar keeps cap overrides in its own process memory:
+        // when it dies and respawns, the override must come back
+        // from the manager's ledger, or a meeting bot silently
+        // falls back to the stock cap. The fake logs every
+        // shard_cap call it receives to a file that survives the
+        // process, so the test sees each generation's view.
+        let (dir, mgr) = fake_manager();
+        let log_path = dir.path().join("shard-caps.log");
+        let read_log = || -> Vec<Value> {
+            std::fs::read_to_string(&log_path)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        };
+        mgr.set_shard_cap("fake-bot", Some(2048)).await.unwrap();
+        assert_eq!(
+            read_log(),
+            vec![json!({ "bot_id": "fake-bot", "cap_mb": 2048 })]
+        );
+        // Kill the sidecar (flaky dies on first sight of the
+        // marker); the manager respawns it for the retry — and the
+        // new generation must be told the override again, BEFORE
+        // the retried call is answered.
+        let marker = dir.path().join("flaky-marker");
+        let out = mgr
+            .call("flaky", json!({ "marker": marker.to_string_lossy() }))
+            .await
+            .unwrap();
+        assert_eq!(out["note"], "second process answered");
+        assert_eq!(
+            read_log(),
+            vec![
+                json!({ "bot_id": "fake-bot", "cap_mb": 2048 }),
+                json!({ "bot_id": "fake-bot", "cap_mb": 2048 }),
+            ],
+            "the respawned generation must receive the override again"
+        );
+        // Clearing removes the override from the ledger: the clear
+        // itself is delivered, but a later respawn must NOT
+        // resurrect it.
+        mgr.set_shard_cap("fake-bot", None).await.unwrap();
+        let marker2 = dir.path().join("flaky-marker-2");
+        mgr.call("flaky", json!({ "marker": marker2.to_string_lossy() }))
+            .await
+            .unwrap();
+        assert_eq!(
+            read_log(),
+            vec![
+                json!({ "bot_id": "fake-bot", "cap_mb": 2048 }),
+                json!({ "bot_id": "fake-bot", "cap_mb": 2048 }),
+                json!({ "bot_id": "fake-bot", "cap_mb": null }),
+            ],
+            "after a clear, a respawn must not re-apply anything"
+        );
     }
 
     #[tokio::test]
