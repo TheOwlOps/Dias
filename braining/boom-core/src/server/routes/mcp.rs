@@ -512,7 +512,10 @@ async fn install_gate(
     let mut warnings = install_gate_hygiene(name, cfg)?;
     match boom_mcp::osv::check_config_cve(cfg).await {
         boom_mcp::osv::CveCheck::Blocked { findings } => {
-            let first = findings.first();
+            let first = findings
+                .iter()
+                .find(|f| matches!(f.band, boom_mcp::osv::CveBand::Critical | boom_mcp::osv::CveBand::High))
+                .or_else(|| findings.first());
             let id = first.map(|f| f.id.as_str()).unwrap_or("CVE");
             let fixed = first.and_then(|f| f.fixed_version.as_deref());
             return Err(ApiError::new(
@@ -692,7 +695,9 @@ pub async fn preflight_mcp_install(
             if !blocked {
                 blocked = true;
                 let id = findings
-                    .first()
+                    .iter()
+                    .find(|f| matches!(f.band, boom_mcp::osv::CveBand::Critical | boom_mcp::osv::CveBand::High))
+                    .or_else(|| findings.first())
                     .map(|f| f.id.clone())
                     .unwrap_or_else(|| "CVE".to_string());
                 block_reason = Some(format!(

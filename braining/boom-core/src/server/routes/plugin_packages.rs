@@ -47,8 +47,8 @@ use boom_mcp::McpServerConfig;
 use super::super::{state::AppState, ApiError, JsonBody};
 use super::mcp::{cve_warnings_summary, install_gate_hygiene, strict_cve_error};
 use crate::tools::bot_skills::{
-    fetch_bundles, install_staged, parse_skill_source, set_custom_skill_enabled, source_label,
-    stage_preview,
+    bundle_from_text, fetch_bundles, install_staged, parse_skill_source,
+    set_custom_skill_enabled, source_label, stage_preview,
 };
 
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
@@ -399,6 +399,38 @@ async fn stage_skill(
     bot_id: &str,
     source_url: &str,
 ) -> Result<crate::tools::bot_skills::PreviewOutcome, ApiError> {
+    // Loopback exception, mirroring the manifest fetch rule: the
+    // shared skill parser refuses plain http for remote hosts (the
+    // fetch would go in the clear), but a loopback URL never
+    // leaves this machine, so a locally served SKILL.md is
+    // fetched directly and staged through the exact same
+    // validate + shield pipeline (`bundle_from_text` is the
+    // pasted-text path of the staged flow).
+    if source_url.starts_with("http://")
+        && manifest_url_allowed(source_url)
+        && source_url.ends_with("/SKILL.md")
+    {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .map_err(|e| ApiError::bad_request(format!("skill fetch client: {e}")))?;
+        let text = client
+            .get(source_url)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| ApiError::bad_request(format!("skill fetch failed: {e}")))?
+            .text()
+            .await
+            .map_err(|e| ApiError::bad_request(format!("skill fetch failed: {e}")))?;
+        let shield = crate::security::secret_shield::shield();
+        return Ok(stage_preview(
+            bot_id,
+            vec![bundle_from_text(&text)],
+            source_url,
+            &shield,
+        ));
+    }
     let source = parse_skill_source(source_url).map_err(ApiError::bad_request)?;
     let label = source_label(&source);
     let bundles = fetch_bundles(&source)
@@ -501,6 +533,26 @@ pub async fn install_plugin_package(
     let mut components: Vec<Value> = Vec::new();
     let mut component_names: Vec<String> = Vec::new();
 
+    // Stage every skill FIRST: a rejected skill aborts the whole
+    // package before any MCP config is written.
+    let mut staged_skills = Vec::new();
+    for s in &manifest.skills {
+        let outcome = stage_skill(&bot_id, &s.source).await?;
+        if outcome.candidates.is_empty() {
+            let reasons: Vec<String> = outcome
+                .rejected
+                .iter()
+                .map(|r| r.errors.join("; "))
+                .collect();
+            return Err(ApiError::bad_request(format!(
+                "skill source '{}' was rejected: {}",
+                s.source,
+                reasons.join(" | ")
+            )));
+        }
+        staged_skills.push(outcome);
+    }
+
     // MCP components: upsert + enable for the bot (1-click rules).
     for r in resolved.iter_mut() {
         r.config.disabled = false;
@@ -523,21 +575,8 @@ pub async fn install_plugin_package(
         }));
     }
 
-    // Skill components: stage → install → enable.
-    for s in &manifest.skills {
-        let outcome = stage_skill(&bot_id, &s.source).await?;
-        if !outcome.rejected.is_empty() && outcome.candidates.is_empty() {
-            let reasons: Vec<String> = outcome
-                .rejected
-                .iter()
-                .map(|r| r.errors.join("; "))
-                .collect();
-            return Err(ApiError::bad_request(format!(
-                "skill source '{}' was rejected: {}",
-                s.source,
-                reasons.join(" | ")
-            )));
-        }
+    // Skill components: install + enable what was staged above.
+    for (s, outcome) in manifest.skills.iter().zip(staged_skills.iter()) {
         let preview_id = outcome.preview_id.clone().ok_or_else(|| {
             ApiError::bad_request(format!("skill source '{}' staged nothing", s.source))
         })?;
