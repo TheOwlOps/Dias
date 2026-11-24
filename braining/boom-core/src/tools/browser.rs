@@ -431,6 +431,7 @@ async fn spawn_sidecar(
         "BOOM_BROWSER_HOT_IDLE_MS",
         "BOOM_BROWSER_WARM_IDLE_MS",
         "BOOM_BROWSER_SWEEP_MS",
+        "BOOM_BROWSER_MAX_PAGES",
     ] {
         if let Ok(v) = std::env::var(key) {
             cmd.env(key, v);

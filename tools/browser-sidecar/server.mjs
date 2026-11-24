@@ -602,6 +602,14 @@ const POOL_RSS_BUDGET_MB = envInt(
   Math.max(800, Math.floor((os.totalmem() / 2 ** 20) * 0.25))
 );
 const SHARD_MAX_AGE_MS = envInt("BOOM_BROWSER_SHARD_MAX_AGE_MS", 2 * 60 * 60_000);
+// Per-bot cap on simultaneously open pages (working page + adopted
+// popups on the return stack). Until now the stack was uncapped: a
+// site spawning popups (or a bot led through a popup chain) could
+// accumulate live renderers that nothing reclaimed until the whole
+// context went cold or hit the RSS watchdog. 8 is generous headroom
+// over the deepest legitimate flow seen (working page + OAuth/SSO
+// popup + one nested hop); the operator can retune it per host.
+const MAX_PAGES_PER_BOT = envInt("BOOM_BROWSER_MAX_PAGES", 8);
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -3588,14 +3596,41 @@ async function coolToWarm(botId) {
   if (pageOpen(b)) {
     const url = safeUrl(b.page);
     if (url && /^https?:\/\//i.test(url)) noteLastUrl(botId, url);
-    try {
-      await withDeadline(b.page.close(), OP_TIMEOUT_MS, "page.close()", "OP_TIMEOUT");
+  }
+  // Warm means NO live page: close the working page AND every page
+  // sitting on the popup return stack. The stack pages used to
+  // survive cooling, so a "warm" bot kept one renderer per stacked
+  // popup alive inside its context — the warm tier's measured
+  // 178-185 MB floor is for a context with its pages closed.
+  // Closing a page never touches the profile/cookies (login state
+  // belongs to the context, not the page); the bot reopens at
+  // lastUrl on its next use, exactly as after a main-page cool.
+  const openPages = b.context.pages().filter((p) => !p.isClosed());
+  if (openPages.length) {
+    for (const p of openPages) {
+      try {
+        await withDeadline(p.close(), OP_TIMEOUT_MS, "page.close()", "OP_TIMEOUT");
+      } catch {
+        // Bounded per page: one stuck close must not strand the
+        // others. Survivors are re-homed below.
+      }
+    }
+    const survivors = b.context.pages().filter((p) => !p.isClosed());
+    if (!survivors.length) {
       b.page = null;
-    } catch {
-      // The page did not close within the deadline: keep the entry
-      // honestly hot (the page may still be alive) instead of
-      // reporting warm while a zombie page lingers in the context;
-      // the next sweep retries the cool.
+      pageStack.delete(botId);
+      pendingTabNotes.delete(botId);
+    } else {
+      // Some page did not close within its deadline: keep the
+      // entry honestly hot (never report warm while a zombie page
+      // lingers in the context); the next sweep retries the cool.
+      // The working page stays the working page if it survived,
+      // else a survivor takes over and the rest form the stack.
+      const active = survivors.includes(b.page) ? b.page : survivors[0];
+      b.page = active;
+      const rest = survivors.filter((p) => p !== active);
+      if (rest.length) pageStack.set(botId, rest);
+      else pageStack.delete(botId);
     }
   }
   await saveBotState(botId);
@@ -3812,6 +3847,34 @@ function releaseAdoptionHold(botId, b) {
   }
 }
 
+// Enforce MAX_PAGES_PER_BOT after an adoption grew the bot's page
+// set: close the OLDEST stack pages (bottom of the return stack —
+// the pages the bot left longest ago) until the bot is back at the
+// cap. The working page is never closed, and neither is a page
+// blocked on a held dialog (an OAuth/payment popup mid-flow) or
+// the page the live view is streaming. If only protected pages
+// remain over the cap, the cap yields for this adoption — losing a
+// mid-flow popup is worse than one extra renderer until the next
+// adoption or cool reclaims it.
+async function enforcePageCap(botId, b) {
+  const live = () => b.context.pages().filter((p) => !p.isClosed()).length;
+  if (live() <= MAX_PAGES_PER_BOT) return;
+  const stack = pageStack.get(botId) || [];
+  const dialogPage = (pendingDialogs.get(botId) || {}).page || null;
+  while (live() > MAX_PAGES_PER_BOT) {
+    const idx = stack.findIndex(
+      (p) => p && !p.isClosed() && p !== b.page && p !== b.cdpPage && p !== dialogPage
+    );
+    if (idx === -1) break;
+    const [victim] = stack.splice(idx, 1);
+    try {
+      await withDeadline(victim.close(), OP_TIMEOUT_MS, "page.close()", "OP_TIMEOUT");
+    } catch {}
+  }
+  if (stack.length) pageStack.set(botId, stack);
+  else pageStack.delete(botId);
+}
+
 async function maybeAdoptPopup(botId, b, newPage) {
   if (!b.page || b.page === newPage || newPage.isClosed()) return;
   let opener = null;
@@ -3848,6 +3911,7 @@ async function maybeAdoptPopup(botId, b, newPage) {
   bumpPerceptionGen(botId);
   notifyWaiters(popupWaiters, botId);
   watchAdoptedPopup(botId, b, newPage);
+  await enforcePageCap(botId, b);
 }
 
 // §4.6 (phase 2): adoption happens at page creation, BEFORE the
@@ -7451,6 +7515,10 @@ const handlers = {
         bot_id,
         tier: tierOf(b),
         has_page: hasPage,
+        // Live pages in this bot's context (working page + popup
+        // stack): the number MAX_PAGES_PER_BOT bounds, surfaced so
+        // the cap's effect is measurable from outside.
+        pages_open: b.context.pages().filter((p) => !p.isClosed()).length,
         title,
         used_at_ms: b.usedAt,
         control_held: controlHeld.get(bot_id) === true,
