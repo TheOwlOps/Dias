@@ -26,6 +26,7 @@ backend to deploy. Owners bring their own model providers.
 | `boom-mobile/` | A dependency-free PWA at the root, plus the native Android app in `android/`. | HTML/JS; Kotlin + Compose |
 | `channels/` | Standalone channel bridges that run beside the core: `facebook-personal/`, `whatsapp-node/`, `zalo-node/`. (Built-in channels live in `braining/boom-core/src/server/channels/`.) | Node / Python |
 | `plugins/boom-mcp/` | The MCP runtime the core uses to host MCP servers. | Rust |
+| `plugins/examples/` | Example `boom.plugin` packages — installable bundles of MCP servers, skills, and starter instructions — plus the sample skill they reference. | JSON / Markdown |
 | `thirdparty/` | Vendored MCP servers Boom maintains itself (permissive licenses only, each with its upstream LICENSE, `UPSTREAM.md` and `CHANGES.md` — see `thirdparty/README.md`). | JavaScript / Python |
 | `skills/` | Bundled skills — one directory per skill, each with a `SKILL.md`. | Markdown |
 | `assets/` | Brand assets (logo). | — |
