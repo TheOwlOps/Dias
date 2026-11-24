@@ -1214,12 +1214,7 @@ async fn apply_screenshot(result: &mut Value, url: &str) -> Result<(), ToolError
         .ok_or_else(|| {
             ToolError::Other("browser screenshot returned no image data".to_string())
         })?;
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .map_err(|e| {
-            ToolError::Other(format!("browser screenshot was not valid base64: {e}"))
-        })?;
+    let bytes = decode_screenshot_base64(encoded)?;
     // The file extension follows the ACTUAL image bytes (the
     // browser path captures JPEG by default; a PNG payload keeps
     // .png) — never the caller's claim.
@@ -1237,6 +1232,34 @@ async fn apply_screenshot(result: &mut Value, url: &str) -> Result<(), ToolError
 /// can run to tens of MB as PNG; above this the file would bloat
 /// the bot's workspace for little model value.
 const MAX_SCREENSHOT_BYTES: usize = 25 * 1024 * 1024;
+
+/// Decode a screenshot's base64 payload, rejecting an oversized
+/// payload BEFORE decoding it. The decoded-size check in
+/// `write_screenshot_image` runs only after the base64 string, the
+/// decoded `Vec<u8>` and the RPC `Value` have all coexisted in RAM
+/// (a transient peak of ~2.3x the image size); base64 encodes 3
+/// bytes into 4 characters, so an encoded length beyond the cap's
+/// own encoded length — plus a small slack for padding — proves
+/// the decoded bytes would exceed the cap, and the payload is
+/// refused without ever materialising them. The decoded check in
+/// `write_screenshot_image` stays as the final layer.
+fn decode_screenshot_base64(encoded: &str) -> Result<Vec<u8>, ToolError> {
+    let max_encoded = (MAX_SCREENSHOT_BYTES.div_ceil(3) * 4) + 64;
+    if encoded.len() > max_encoded {
+        return Err(ToolError::Other(format!(
+            "browser screenshot payload is {} base64 bytes, over Boom's {} MB cap \
+             before decoding — not saved",
+            encoded.len(),
+            MAX_SCREENSHOT_BYTES / (1024 * 1024)
+        )));
+    }
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|e| {
+            ToolError::Other(format!("browser screenshot was not valid base64: {e}"))
+        })
+}
 
 /// The image format of a screenshot payload, from its magic
 /// bytes alone: "png" or "jpeg". None for anything else.

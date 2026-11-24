@@ -567,6 +567,31 @@ fn write_screenshot_image_saves_jpeg_and_shapes_metadata() {
 }
 
 #[test]
+fn decode_screenshot_base64_rejects_oversized_payload_before_decoding() {
+    // An encoded payload longer than the encoded form of the cap
+    // itself (+ padding slack) is refused on length alone — the
+    // point is that the oversized image bytes are never
+    // materialised. 'A' is valid base64 alphabet, so only the
+    // length check can be what refuses this string.
+    let oversized = "A".repeat(MAX_SCREENSHOT_BYTES.div_ceil(3) * 4 + 1024);
+    let err = decode_screenshot_base64(&oversized).unwrap_err();
+    assert!(
+        err.to_string().contains("before decoding"),
+        "err should name the pre-decode refusal, got: {err}"
+    );
+    // A payload at exactly the cap's encoded size still decodes
+    // (the decoded-size check downstream remains the final layer).
+    let at_cap = "A".repeat(MAX_SCREENSHOT_BYTES.div_ceil(3) * 4);
+    let decoded = decode_screenshot_base64(&at_cap).unwrap();
+    assert_eq!(decoded.len(), MAX_SCREENSHOT_BYTES.div_ceil(3) * 3);
+    // Ordinary payloads round-trip, and invalid base64 still errors.
+    use base64::Engine;
+    let small = base64::engine::general_purpose::STANDARD.encode(b"boom");
+    assert_eq!(decode_screenshot_base64(&small).unwrap(), b"boom");
+    assert!(decode_screenshot_base64("!!!not-base64!!!").is_err());
+}
+
+#[test]
 fn write_screenshot_image_rejects_non_image_without_writing() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("screenshots").join("bad.png");
