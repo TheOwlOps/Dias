@@ -20,6 +20,7 @@ pub mod import;
 pub mod modern;
 pub mod node_runtime;
 pub mod oauth;
+pub mod osv;
 pub mod uv_runtime;
 pub mod vendored;
 pub mod plugin_registry;
