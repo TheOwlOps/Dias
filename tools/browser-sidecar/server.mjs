@@ -6036,23 +6036,14 @@ const handlers = {
     // PNG for every caller that does not opt in.
     const format =
       params && params.format === "jpeg" ? "jpeg" : "png";
-    // Q4 (A-GAP-7): page.screenshot() had no deadline of its own —
-    // a very large full-page capture on a wedged renderer waited
-    // out the 75s outer deadline. 30s bounds the capture itself.
-    const buf = await withDeadline(
-      b.page.screenshot(
-        format === "jpeg"
-          ? { type: "jpeg", quality: 80, fullPage }
-          : { type: "png", fullPage }
-      ),
-      SCREENSHOT_TIMEOUT_MS,
-      "screenshot",
-      "ACTION_TIMEOUT"
-    );
-    // Same mid-flight takeover re-check as snapshot: a capture
-    // that started before the user took control must not deliver
-    // page content after it.
-    assertNotHeld(botId);
+    // Measure the page BEFORE capturing: a full-page capture of a
+    // very tall page has no natural bound (an infinite-scroll page
+    // can be tens of thousands of pixels tall), and the resulting
+    // base64 payload is a real memory spike on both sides of the
+    // RPC. Full-page height is therefore capped at 16384px — the
+    // Chromium texture limit — via a clip; the result says so with
+    // `truncated: true` instead of silently returning a partial
+    // image. Viewport captures are never clipped.
     let dims = null;
     try {
       dims = await withDeadline(
@@ -6065,15 +6056,48 @@ const handlers = {
         "OP_TIMEOUT"
       );
     } catch {}
+    const MAX_FULLPAGE_HEIGHT_PX = 16384;
+    const truncated =
+      fullPage && dims && dims.height > MAX_FULLPAGE_HEIGHT_PX;
+    const shotOpts =
+      format === "jpeg"
+        ? { type: "jpeg", quality: 80, fullPage }
+        : { type: "png", fullPage };
+    if (truncated) {
+      shotOpts.clip = {
+        x: 0,
+        y: 0,
+        width: dims.width || 1280,
+        height: MAX_FULLPAGE_HEIGHT_PX,
+      };
+    }
+    // Q4 (A-GAP-7): page.screenshot() had no deadline of its own —
+    // a very large full-page capture on a wedged renderer waited
+    // out the 75s outer deadline. 30s bounds the capture itself.
+    const buf = await withDeadline(
+      b.page.screenshot(shotOpts),
+      SCREENSHOT_TIMEOUT_MS,
+      "screenshot",
+      "ACTION_TIMEOUT"
+    );
+    // Same mid-flight takeover re-check as snapshot: a capture
+    // that started before the user took control must not deliver
+    // page content after it.
+    assertNotHeld(botId);
     b.usedAt = Date.now();
     return {
       image_base64: buf.toString("base64"),
       bytes: buf.length,
       format,
       width: dims && dims.width ? dims.width : null,
-      height: dims && dims.height ? dims.height : null,
+      height: truncated
+        ? MAX_FULLPAGE_HEIGHT_PX
+        : dims && dims.height
+          ? dims.height
+          : null,
       url: b.page.url(),
       full_page: fullPage,
+      truncated: Boolean(truncated),
     };
   },
 
