@@ -112,11 +112,15 @@ pub struct ApiError {
     status: StatusCode,
     message: String,
     code: Option<String>,
+    /// Extra sibling fields merged into the error body (e.g. the
+    /// CVE verdict on a blocked install). `None` keeps the exact
+    /// legacy `{error}` / `{error, code}` shape.
+    extra: Option<Value>,
 }
 
 impl ApiError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        Self { status, message: message.into(), code: None }
+        Self { status, message: message.into(), code: None, extra: None }
     }
 
     pub fn bad_request(message: impl Into<String>) -> Self {
@@ -133,6 +137,13 @@ impl ApiError {
     /// rendered verbatim inside a "backend is not running" banner).
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.code = Some(code.into());
+        self
+    }
+
+    /// Attach extra sibling fields to the error body (merged over
+    /// `{error}`; an `error` key inside `extra` never wins).
+    pub fn with_extra(mut self, extra: Value) -> Self {
+        self.extra = Some(extra);
         self
     }
 
@@ -153,10 +164,17 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = match self.code {
+        let mut body = match self.code {
             Some(code) => serde_json::json!({ "error": self.message, "code": code }),
             None => serde_json::json!({ "error": self.message }),
         };
+        if let (Some(Value::Object(extra)), Some(obj)) = (self.extra, body.as_object_mut()) {
+            for (k, v) in extra {
+                if k != "error" {
+                    obj.insert(k, v);
+                }
+            }
+        }
         (self.status, Json(body)).into_response()
     }
 }
@@ -694,6 +712,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             post(bot_skills::install_bot_custom_skill),
         )
         .route(
+            "/api/bots/{id}/custom-skills/install-oneclick",
+            post(bot_skills::install_bot_custom_skill_oneclick),
+        )
+        .route(
             "/api/bots/{id}/custom-skills/{name}/enabled",
             post(bot_skills::set_bot_custom_skill_enabled),
         )
@@ -804,6 +826,11 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route("/api/mcp/import/preview", post(mcp::preview_mcp_import))
         .route("/api/mcp/validate", post(mcp::validate_mcp_server))
         .route("/api/mcp/install", post(mcp::install_mcp_server))
+        .route("/api/mcp/install/preflight", post(mcp::preflight_mcp_install))
+        .route("/api/mcp/install/oneclick", post(mcp::install_mcp_oneclick))
+        .route("/api/mcp/registry/search", get(mcp::search_mcp_registry))
+        .route("/api/plugins/preview", post(routes::plugin_packages::preview_plugin_package))
+        .route("/api/plugins/install", post(routes::plugin_packages::install_plugin_package))
         .route(
             "/api/mcp/servers/{name}/tools",
             get(mcp::get_mcp_server_tools),

@@ -28,7 +28,7 @@
 use std::path::{Path as FsPath, PathBuf};
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     Json,
 };
 use serde_json::{json, Value};
@@ -36,6 +36,20 @@ use serde_json::{json, Value};
 use boom_mcp::{McpConfig, McpServerConfig};
 
 use super::super::{state::AppState, ApiError, JsonBody};
+
+/// Map a storage failure to the route error (NotFound → 404,
+/// Invalid → 400, Internal → 500), mirroring `routes::bots`.
+pub(crate) fn storage_api_error(e: super::super::state::StorageError) -> ApiError {
+    use super::super::state::StorageError as SE;
+    match e {
+        SE::NotFound(m) => ApiError::not_found(m),
+        SE::Invalid(m) => ApiError::bad_request(m),
+        SE::Internal(m) => ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            m,
+        ),
+    }
+}
 
 fn tool_error(e: boom_mcp::McpError) -> ApiError {
     use boom_mcp::McpError as TE;
@@ -255,7 +269,7 @@ pub async fn put_mcp_servers(
     let mut cfg = McpConfig::default();
     for (name, v) in servers {
         let srv = parse_server_config(v)?;
-        install_gate(name, &srv)?;
+        install_gate(name, &srv).await?;
         cfg.mcp_servers.insert(name.clone(), srv);
     }
     state.mcp.save_config(cfg).await.map_err(tool_error)?;
@@ -280,7 +294,7 @@ pub async fn put_mcp_server(
     // upsert, so a manual config edit cannot smuggle in what
     // install would refuse. Exact-replacement semantics —
     // including shrinking `disabled_tools` — are unchanged.
-    install_gate(&name, &srv)?;
+    install_gate(&name, &srv).await?;
     state.mcp.upsert_server(&name, srv).await.map_err(tool_error)?;
     crate::security::refresh_shield();
     Ok(Json(json!({ "ok": true })))
@@ -453,7 +467,7 @@ pub async fn validate_mcp_server(JsonBody(body): JsonBody) -> Result<Json<Value>
         .get("config")
         .ok_or_else(|| ApiError::bad_request("body must contain {name, config}"))?;
     let cfg = parse_server_config(cfg_value)?;
-    if let Err(e) = install_gate(&name, &cfg) {
+    if let Err(e) = install_gate(&name, &cfg).await {
         return Ok(Json(json!({
             "ok": false,
             "transport": if cfg.is_sse() { "sse" } else if cfg.is_http() { "http" } else { "stdio" },
@@ -472,16 +486,65 @@ pub async fn validate_mcp_server(JsonBody(body): JsonBody) -> Result<Json<Value>
     })?))
 }
 
-/// The install hygiene gate, split out as a pure function/// The install hygiene gate, split out as a pure function so route
-/// tests can drive it without AppState machinery: re-runs the
-/// importer's blocklist/pin evaluation server-side (the preview is
-/// never trusted). Blocked → 403, an `@latest` pin → 400, otherwise
+/// The install hygiene gate, split out so route tests can drive
+/// it without AppState machinery: re-runs the importer's
+/// blocklist/pin evaluation server-side (the preview is never
+/// trusted). Blocked → 403, an `@latest` pin → 400, otherwise
 /// the warning message strings to return with the install.
 /// Shared by `POST /api/mcp/install` and BOTH PUT routes
 /// (`put_mcp_servers`, `put_mcp_server`), which call it before any
 /// write so the gate cannot be bypassed by editing config through
 /// PUT instead of installing.
-fn install_gate(
+///
+/// Hygiene runs FIRST; the OSV CVE check runs after it, in
+/// "normal" mode: a Blocked verdict is a hard 403 on every path
+/// through this gate, Warnings are summarised into the returned
+/// warnings, and Unchecked adds an explicit "chưa kiểm được CVE"
+/// warning but still passes (the manual path is the owner's own
+/// risk; the strict 1-click path blocks Unchecked — see
+/// [`install_mcp_oneclick`]). An Unchecked caused only by an
+/// unpinned spec adds no second warning: hygiene already warned
+/// about the missing pin.
+async fn install_gate(
+    name: &str,
+    cfg: &McpServerConfig,
+) -> Result<Vec<String>, ApiError> {
+    let mut warnings = install_gate_hygiene(name, cfg)?;
+    match boom_mcp::osv::check_config_cve(cfg).await {
+        boom_mcp::osv::CveCheck::Blocked { findings } => {
+            let first = findings.first();
+            let id = first.map(|f| f.id.as_str()).unwrap_or("CVE");
+            let fixed = first.and_then(|f| f.fixed_version.as_deref());
+            return Err(ApiError::new(
+                axum::http::StatusCode::FORBIDDEN,
+                match fixed {
+                    Some(v) => format!(
+                        "CVE check blocked this install: {id} affects the pinned version (fixed in {v})"
+                    ),
+                    None => format!(
+                        "CVE check blocked this install: {id} affects the pinned version"
+                    ),
+                },
+            ));
+        }
+        boom_mcp::osv::CveCheck::Warnings { findings } => {
+            warnings.push(cve_warnings_summary(&findings));
+        }
+        boom_mcp::osv::CveCheck::Unchecked { reason } => {
+            if !reason.starts_with("spec chưa ghim") {
+                warnings.push(format!("chưa kiểm được CVE: {reason}"));
+            }
+        }
+        _ => {}
+    }
+    Ok(warnings)
+}
+
+/// The synchronous hygiene half of [`install_gate`] (blocklist →
+/// 403, `@latest` → 400, unpinned → warning), split out so the
+/// plugin-package gate can reuse it in pure tests without any
+/// network call.
+pub(crate) fn install_gate_hygiene(
     name: &str,
     cfg: &McpServerConfig,
 ) -> Result<Vec<String>, ApiError> {
@@ -501,6 +564,237 @@ fn install_gate(
         }
     }
     Ok(warnings.into_iter().map(|w| w.message).collect())
+}
+
+/// One-line summary of CVE findings for the warnings channel:
+/// each finding's id + band, e.g. "CVE check: 2 known
+/// vulnerabilities (CVE-…: high, …) — install allowed, review
+/// before use".
+pub(crate) fn cve_warnings_summary(findings: &[boom_mcp::osv::CveFinding]) -> String {
+    let parts: Vec<String> = findings
+        .iter()
+        .map(|f| {
+            format!(
+                "{}: {}",
+                f.id,
+                format!("{:?}", f.band).to_lowercase()
+            )
+        })
+        .collect();
+    format!(
+        "CVE check: {} known vulnerabilities ({}) — install allowed, review before use",
+        findings.len(),
+        parts.join(", ")
+    )
+}
+
+/// Map a strict CVE verdict to the 1-click gate error: Blocked →
+/// 403, Unchecked → 409, each carrying the serialized `cve` so the
+/// review card can render the verdict. Clean / Warnings /
+/// NotApplicable pass.
+pub(crate) fn strict_cve_error(cve: &boom_mcp::osv::CveCheck) -> Option<ApiError> {
+    use boom_mcp::osv::CveCheck as C;
+    let (status, msg) = match cve {
+        C::Blocked { .. } => (
+            axum::http::StatusCode::FORBIDDEN,
+            "CVE check blocked this install".to_string(),
+        ),
+        C::Unchecked { .. } => (
+            axum::http::StatusCode::CONFLICT,
+            "chưa kiểm được CVE".to_string(),
+        ),
+        _ => return None,
+    };
+    Some(
+        ApiError::new(status, msg)
+            .with_extra(json!({ "cve": serde_json::to_value(cve).unwrap_or(Value::Null) })),
+    )
+}
+
+/// Enable an installed server for one bot: the server config is
+/// forced enabled (`disabled = false` is the caller's job before
+/// upsert) and every denied tool belonging to this server (Boom
+/// names `mcp_<server>_<tool>`) is removed from the bot's
+/// `denied_tools`. Returns the bot id when the bot exists.
+pub(crate) fn enable_server_for_bot(
+    state: &AppState,
+    server_name: &str,
+    bot_id: &str,
+) -> Result<(), ApiError> {
+    let bot = state
+        .storage
+        .get_bot(bot_id)
+        .ok_or_else(|| ApiError::not_found(format!("unknown bot: {bot_id}")))?;
+    let prefix = format!(
+        "mcp_{}_",
+        server_name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect::<String>()
+    );
+    let kept: Vec<String> = bot
+        .denied_tools
+        .iter()
+        .filter(|t| !t.starts_with(&prefix))
+        .cloned()
+        .collect();
+    if kept != bot.denied_tools {
+        let mut patch = serde_json::Map::new();
+        patch.insert(
+            "denied_tools".to_string(),
+            Value::Array(kept.into_iter().map(Value::String).collect()),
+        );
+        state
+            .storage
+            .update_bot(bot_id, &patch)
+            .map_err(storage_api_error)?;
+    }
+    Ok(())
+}
+
+/// Shared body parsing for the install-family routes.
+fn parse_install_body(body: &serde_json::Map<String, Value>) -> Result<(String, McpServerConfig), ApiError> {
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("server name is required"));
+    }
+    let config_value = body
+        .get("config")
+        .ok_or_else(|| ApiError::bad_request("body must contain {config: {...}}"))?;
+    Ok((name, parse_server_config(config_value)?))
+}
+
+/// `POST /api/mcp/install/preflight` — body `{name, config}` →
+/// `{ok, blocked, block_reason?, warnings, cve}`. Data for the
+/// install review card: hygiene + CVE verdict, installing
+/// nothing. Always 200 when the body parses — `blocked: true`
+/// (hygiene block, `@latest`, or a Blocked CVE verdict) is data,
+/// not an HTTP error; the hard stop lives in install.
+pub async fn preflight_mcp_install(
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let (name, cfg) = parse_install_body(&body)?;
+    let cve = boom_mcp::osv::check_config_cve(&cfg).await;
+    let (mut warnings, blocked, block_reason) = match install_gate_hygiene(&name, &cfg) {
+        Ok(w) => (w, false, None),
+        Err(e) => (Vec::new(), true, Some(e.message().to_string())),
+    };
+    let mut blocked = blocked;
+    let mut block_reason = block_reason;
+    match &cve {
+        boom_mcp::osv::CveCheck::Blocked { findings } => {
+            if !blocked {
+                blocked = true;
+                let id = findings
+                    .first()
+                    .map(|f| f.id.clone())
+                    .unwrap_or_else(|| "CVE".to_string());
+                block_reason = Some(format!(
+                    "CVE check blocked this install: {id} affects the pinned version"
+                ));
+            }
+        }
+        boom_mcp::osv::CveCheck::Warnings { findings } => {
+            warnings.push(cve_warnings_summary(findings));
+        }
+        boom_mcp::osv::CveCheck::Unchecked { reason } => {
+            warnings.push(format!("chưa kiểm được CVE: {reason}"));
+        }
+        _ => {}
+    }
+    Ok(Json(json!({
+        "ok": !blocked,
+        "blocked": blocked,
+        "block_reason": block_reason,
+        "warnings": warnings,
+        "cve": serde_json::to_value(&cve).unwrap_or(Value::Null),
+    })))
+}
+
+/// `POST /api/mcp/install/oneclick` — body `{name, config,
+/// bot_id?}` → install through the strict gate: hygiene (via
+/// [`install_gate`], which already hard-blocks a Blocked CVE
+/// verdict) plus the strict CVE policy — Blocked → 403 and
+/// Unchecked → 409, both carrying the serialized `cve`. On
+/// success the server is upserted like the classic install; with
+/// `bot_id` the server is also enabled for that bot
+/// ([`enable_server_for_bot`]) and the config is forced
+/// `disabled = false`. Response mirrors install plus
+/// `enabled_for_bot`.
+pub async fn install_mcp_oneclick(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let (name, mut cfg) = parse_install_body(&body)?;
+    let bot_id = body
+        .get("bot_id")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(bot_id) = &bot_id {
+        if state.storage.get_bot(bot_id).is_none() {
+            return Err(ApiError::not_found(format!("unknown bot: {bot_id}")));
+        }
+    }
+    // Hygiene first (blocked/@latest never reach OSV), then the
+    // strict CVE verdict.
+    install_gate_hygiene(&name, &cfg)?;
+    let cve = boom_mcp::osv::check_config_cve(&cfg).await;
+    if let Some(err) = strict_cve_error(&cve) {
+        return Err(err);
+    }
+    let mut warnings = match &cve {
+        boom_mcp::osv::CveCheck::Warnings { findings } => {
+            vec![cve_warnings_summary(findings)]
+        }
+        _ => Vec::new(),
+    };
+    if bot_id.is_some() {
+        cfg.disabled = false;
+    }
+    let existing = state
+        .mcp
+        .config()
+        .await
+        .mcp_servers
+        .get(&name)
+        .cloned();
+    let replaced = prepare_reinstall(&name, existing.as_ref(), &mut cfg, &mut warnings);
+    state.mcp.upsert_server(&name, cfg).await.map_err(tool_error)?;
+    if let Some(bot_id) = &bot_id {
+        enable_server_for_bot(&state, &name, bot_id)?;
+    }
+    crate::security::refresh_shield();
+    Ok(Json(json!({
+        "ok": true,
+        "warnings": warnings,
+        "replaced": replaced,
+        "enabled_for_bot": bot_id,
+    })))
+}
+
+/// `GET /api/mcp/registry/search?q=&limit=` → `{results}` from
+/// the official MCP registry (live proxy; a network failure is a
+/// 502, never an empty list pretending to be a result).
+pub async fn search_mcp_registry(
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let q = params.get("q").cloned().unwrap_or_default();
+    let limit: u32 = params
+        .get("limit")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20)
+        .clamp(1, 100);
+    let results = boom_mcp::official_registry::search_official_registry(&q, limit)
+        .await
+        .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(json!({ "results": serde_json::to_value(&results).unwrap_or(Value::Null) })))
 }
 
 /// Prepare an install that lands on an EXISTING server of the
@@ -568,7 +862,7 @@ pub async fn install_mcp_server(
         .get("config")
         .ok_or_else(|| ApiError::bad_request("body must contain {config: {...}}"))?;
     let mut cfg = parse_server_config(config_value)?;
-    let mut warnings = install_gate(&name, &cfg)?;
+    let mut warnings = install_gate(&name, &cfg).await?;
     let existing = state
         .mcp
         .config()
@@ -869,43 +1163,49 @@ mod tests {
         assert_eq!(gh.config.url, "https://api.githubcopilot.com/mcp/");
     }
 
-    #[test]
-    fn install_gate_blocks_archived_package_before_upsert() {
+    #[tokio::test]
+    async fn install_gate_blocks_archived_package_before_upsert() {
         let cfg = parse_server_config(
             &json!({"command": "npx", "args": ["-y", "@modelcontextprotocol/server-postgres@2025.3.28"]}),
         )
         .unwrap();
-        let err = install_gate("pg", &cfg).unwrap_err();
+        let err = install_gate("pg", &cfg).await.unwrap_err();
         assert_eq!(err.status(), axum::http::StatusCode::FORBIDDEN);
         assert!(err.message().contains("blocked"));
     }
 
-    #[test]
-    fn install_gate_rejects_latest_pin() {
+    #[tokio::test]
+    async fn install_gate_rejects_latest_pin() {
         let cfg = parse_server_config(
             &json!({"command": "npx", "args": ["-y", "some-pkg@latest"]}),
         )
         .unwrap();
-        let err = install_gate("u", &cfg).unwrap_err();
+        let err = install_gate("u", &cfg).await.unwrap_err();
         assert_eq!(err.status(), axum::http::StatusCode::BAD_REQUEST);
         assert!(err.message().contains("pin an exact version"));
     }
 
-    #[test]
-    fn install_gate_unpinned_proceeds_with_warning() {
+    #[tokio::test]
+    async fn install_gate_unpinned_proceeds_with_warning() {
         let cfg = parse_server_config(
             &json!({"command": "npx", "args": ["-y", "some-pkg"]}),
         )
         .unwrap();
-        let warnings = install_gate("u", &cfg).unwrap();
+        let warnings = install_gate("u", &cfg).await.unwrap();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("unpinned package 'some-pkg'"));
-        // A pinned, clean config passes with no warnings.
+        // A pinned, clean config passes with no CVE warning when
+        // OSV answers (offline it would carry the explicit
+        // "chưa kiểm được CVE" warning instead — still a pass).
         let cfg = parse_server_config(
             &json!({"command": "npx", "args": ["-y", "some-pkg@1.2.3"]}),
         )
         .unwrap();
-        assert!(install_gate("u", &cfg).unwrap().is_empty());
+        let warnings = install_gate("u", &cfg).await.unwrap();
+        assert!(
+            warnings.iter().all(|w| w.contains("chưa kiểm được CVE")),
+            "only an offline-CVE warning is acceptable here: {warnings:?}"
+        );
     }
 
     // --- PUT routes run the install gate (regression) -----------
@@ -1082,14 +1382,66 @@ mod tests {
         assert!(cfg.mcp_servers.contains_key("only"));
     }
 
-    #[test]
-    fn install_gate_blocks_smithery_url() {
+    #[tokio::test]
+    async fn install_gate_blocks_smithery_url() {
         let cfg = parse_server_config(
             &json!({"transport": "http", "url": "https://server.smithery.ai/@x/y/mcp"}),
         )
         .unwrap();
-        let err = install_gate("s", &cfg).unwrap_err();
+        let err = install_gate("s", &cfg).await.unwrap_err();
         assert_eq!(err.status(), axum::http::StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn strict_cve_error_maps_blocked_403_unchecked_409() {
+        use boom_mcp::osv::{CveCheck, CveFinding, CveBand};
+        let blocked = CveCheck::Blocked {
+            findings: vec![CveFinding {
+                id: "CVE-2021-23337".to_string(),
+                summary: "x".to_string(),
+                band: CveBand::High,
+                cvss: None,
+                fixed_version: Some("4.17.21".to_string()),
+            }],
+        };
+        let err = strict_cve_error(&blocked).unwrap();
+        assert_eq!(err.status(), axum::http::StatusCode::FORBIDDEN);
+        let unchecked = CveCheck::Unchecked { reason: "offline".to_string() };
+        let err = strict_cve_error(&unchecked).unwrap();
+        assert_eq!(err.status(), axum::http::StatusCode::CONFLICT);
+        assert!(err.message().contains("chưa kiểm được CVE"));
+        assert!(strict_cve_error(&CveCheck::Clean).is_none());
+        assert!(strict_cve_error(&CveCheck::NotApplicable { reason: "r".into() }).is_none());
+    }
+
+    #[tokio::test]
+    async fn preflight_latest_pin_is_blocked_data_not_http_error() {
+        // `@latest` fails hygiene before any OSV call, so this
+        // runs fully offline: preflight answers 200-shaped data
+        // with blocked=true instead of an HTTP error.
+        let body = json!({"name": "u", "config": {"command": "npx", "args": ["-y", "some-pkg@latest"]}});
+        let out = preflight_mcp_install(JsonBody(body.as_object().unwrap().clone()))
+            .await
+            .unwrap();
+        assert_eq!(out["blocked"], json!(true));
+        assert_eq!(out["ok"], json!(false));
+        assert!(out["block_reason"].as_str().unwrap().contains("pin an exact version"));
+        assert!(out.get("cve").is_some());
+    }
+
+    #[test]
+    fn cve_warnings_summary_names_ids_and_bands() {
+        use boom_mcp::osv::{CveBand, CveFinding};
+        let findings = vec![CveFinding {
+            id: "CVE-2021-23337".to_string(),
+            summary: "x".to_string(),
+            band: CveBand::High,
+            cvss: None,
+            fixed_version: None,
+        }];
+        let s = cve_warnings_summary(&findings);
+        assert!(s.contains("CVE-2021-23337"));
+        assert!(s.contains("high"));
     }
 
     #[test]
