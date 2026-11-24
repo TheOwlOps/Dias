@@ -3547,6 +3547,40 @@ async function gotoWithSsrfGuard(entry, url, gotoOptions) {
 // ---------------------------------------------------------------------------
 // Tier transitions
 // ---------------------------------------------------------------------------
+
+// Drop every in-memory record that is bound to the bot's LIVE
+// context/pages, once that context is gone (cold, recycle, wedged
+// teardown). Before this, only `purge` cleaned these maps, so a bot
+// that had ever browsed leaked them for the life of the sidecar
+// process — worst of all `refRegistry`, whose entries hold live
+// Playwright Frame objects, and `snapBaseline`, which holds the
+// last snapshot's full text. What must SURVIVE a cold is untouched:
+// the on-disk profile (the login truth), `lastUrls` (rehydration),
+// control/help state, download records, and any shard-cap override.
+// Refs/baseline are rebuilt wholesale by the first snapshot after
+// the bot wakes, and the perception epoch resets with them, so a
+// pre-cold ref can never resolve against the new context.
+function dropContextBoundState(botId) {
+  refRegistry.delete(botId);
+  snapBaseline.delete(botId);
+  pageStack.delete(botId);
+  pendingTabNotes.delete(botId);
+  adoptionHolds.delete(botId);
+  passwordProbeRecords.delete(botId);
+  perceptionGen.delete(botId);
+  perceptionIssuedGen.delete(botId);
+  repeatTracker.delete(botId);
+  // A dialog record belongs to a page of the dead context; the
+  // context close resolves the dialog itself, so only the record
+  // is dropped here (purge additionally dismisses it explicitly
+  // because it closes the context by hand).
+  pendingDialogs.delete(botId);
+  // Wake any event waiter so it resolves now instead of lingering
+  // until its own timeout against a context that no longer exists.
+  notifyWaiters(dialogWaiters, botId);
+  notifyWaiters(popupWaiters, botId);
+}
+
 async function coolToWarm(botId) {
   const b = bots.get(botId);
   if (!b) return;
@@ -3579,6 +3613,7 @@ async function coolToCold(botId) {
   const shard = b.shard;
   bots.delete(botId);
   shard.botIds.delete(botId);
+  dropContextBoundState(botId);
   // destroyShard closes the persistent context (its Chromium exits)
   // and kills the tree if it lingers; the profile dir stays on disk.
   await destroyShard(shard);
@@ -4243,6 +4278,7 @@ async function recycleShard(shard, reason) {
     }
     bots.delete(botId);
     shard.botIds.delete(botId);
+    dropContextBoundState(botId);
   }
   await destroyShard(shard);
   recycleStats.total += 1;
@@ -4324,6 +4360,7 @@ async function teardownWedgedBot(botId) {
   // Synchronously (before any await) detach the bot from live state.
   bots.delete(botId);
   if (shard) shard.botIds.delete(botId);
+  dropContextBoundState(botId);
   // The abandoned handler may still settle later; its result is
   // dropped by the answered flag in handleLine. Once this teardown
   // has closed the context, the handler's page handles are dead. An
