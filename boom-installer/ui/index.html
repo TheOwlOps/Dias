@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Boom Setup</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="panel">
+    <header class="titlebar" data-tauri-drag-region>
+      <button id="btn-close" class="btn-close" type="button" aria-label="Đóng" title="Đóng">&#215;</button>
+    </header>
+
+    <main class="content">
+      <div class="brand">
+        <img class="mascot" src="boomi-mascot.png" alt="" width="76" height="82" draggable="false">
+        <div class="wordmark">Boom</div>
+      </div>
+
+      <div id="status-line" class="status-line">Đang chuẩn bị…</div>
+
+      <div id="progress-row" class="progress-row">
+        <div class="track"><div id="fill" class="fill"></div></div>
+        <div id="percent" class="percent">0%</div>
+      </div>
+
+      <div id="error-block" class="error-block" hidden>
+        <p id="error-text" class="error-text"></p>
+        <p id="error-logpath" class="error-logpath"></p>
+        <div class="error-actions">
+          <button id="btn-retry" class="btn btn-solid" type="button">Thử lại</button>
+          <button id="btn-openlog" class="btn btn-ghost" type="button">Mở log</button>
+          <button id="btn-close2" class="btn btn-ghost" type="button">Đóng</button>
+        </div>
+      </div>
+
+      <div id="log-wrap" class="log-wrap" hidden>
+        <pre id="log" class="log"></pre>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <button id="btn-details" class="btn-details" type="button" aria-expanded="false">
+        <span class="chev" aria-hidden="true">&#8250;</span> Chi tiết
+      </button>
+    </footer>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
