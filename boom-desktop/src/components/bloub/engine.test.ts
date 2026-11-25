@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { BotEngine } from './engine'
 import { radiusAtAngle } from './shape'
 import { EXPRESSION_BY_ID } from './expressions'
-import { REST_GAZE } from './face'
+import { REST_GAZE, blinkWindowAt } from './face'
 import { SHAPE_BY_ID } from './skins'
 import { SEQUENCE, STATES, type StateId } from './states'
 
@@ -540,5 +540,59 @@ describe('changement d etat pendant un fondu', () => {
     // aucune image vide, et le "!" d'`alert` bouge encore pendant qu'il se fond
     expect(images.every((p) => p.length > 0)).toBe(true)
     expect(new Set(images.slice(-12)).size).toBeGreaterThan(1)
+  })
+})
+
+describe('activity — rythme d’echantillonnage', () => {
+  /** Un instant de repos franc : loin de tout clignement (> marge s). */
+  function quietTime(from: number, margin = 1): number {
+    for (let t = from; t < from + 60; t += 0.05) {
+      const w = blinkWindowAt(t)
+      if (!w.closing && w.nextIn > margin) return t
+    }
+    throw new Error('pas d’instant calme trouve')
+  }
+
+  it('laisse un idle au repos en rythme libre, avec l’echeance du prochain clignement', () => {
+    const e = new BotEngine(100, 'idle', null, null)
+    const t = quietTime(5)
+    const act = e.activity(t)
+    expect(act.full).toBe(false)
+    expect(act.wakeIn).toBeCloseTo(blinkWindowAt(t).nextIn - 0.12, 5)
+  })
+
+  it('exige le plein rythme pendant un clignement et juste avant', () => {
+    const e = new BotEngine(100, 'idle', null, null)
+    const start = quietTime(5) + blinkWindowAt(quietTime(5)).nextIn
+    expect(e.activity(start + 0.05).full).toBe(true) // paupieres en mouvement
+    expect(e.activity(start - 0.05).full).toBe(true) // pre-course de 0,12 s
+    expect(e.activity(start - 0.3).full).toBe(false) // encore loin : repos
+  })
+
+  it('exige le plein rythme pendant un morph d’expression, puis relache', () => {
+    const e = new BotEngine(100, 'idle', null, EXPRESSION_BY_ID.get('neutre'))
+    const t = quietTime(20, 2.5)
+    e.setExpression(EXPRESSION_BY_ID.get('colere')!, t)
+    expect(e.activity(t + 0.2).full).toBe(true)
+    expect(e.activity(t + 1.0).full).toBe(false)
+  })
+
+  it('exige le plein rythme pendant un morph d’etat et pour un etat anime', () => {
+    const e = new BotEngine(100, 'idle', null, null)
+    const t = quietTime(40)
+    e.setState('wide', t)
+    expect(e.activity(t + 0.1).full).toBe(true)
+    // tres loin de tout evenement, `orbit` reste plein rythme : sa pose
+    // depend du temps local en continu
+    const o = new BotEngine(100, 'orbit', null, null)
+    expect(o.activity(500).full).toBe(true)
+  })
+
+  it('exige le plein rythme pendant un rattrapage de regard pilote', () => {
+    const e = new BotEngine(100, 'idle', null, null)
+    const t = quietTime(60, 2.5)
+    e.setLook({ yaw: 12, pitch: 4, mix: 1, spin: 0, wander: 0 }, t)
+    expect(e.activity(t + 0.1).full).toBe(true)
+    expect(e.activity(t + 1.0).full).toBe(false)
   })
 })

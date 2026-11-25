@@ -116,7 +116,10 @@ const BLINK_RNG = createRng(0x5eed)
 const BLINKS: number[] = (() => {
   const out: number[] = []
   let t = 1.4
-  while (t < 900) {
+  // 24 h d'avance : un avatar monte en permanence (barre laterale) ne doit
+  // pas cesser de cligner au bout d'un quart d'heure. La suite est celle
+  // du RNG, donc les instants deja en deca de 900 s ne changent pas.
+  while (t < 86400) {
     out.push(t)
     // 1.9 a 4.6 s entre deux clignements, plus un double clignement parfois
     t += 1.9 + BLINK_RNG() * 2.7
@@ -129,7 +132,7 @@ const BLINKS: number[] = (() => {
 })()
 
 /** Mesure : 1 a 2 frames a 10 fps. */
-const BLINK_DUR = 0.18
+export const BLINK_DUR = 0.18
 
 function blinkLid(t: number): number {
   for (let i = 0; i < BLINKS.length; i++) {
@@ -142,6 +145,24 @@ function blinkLid(t: number): number {
     }
   }
   return 1
+}
+
+/**
+ * Fenetre de clignement a l'instant `t`, pour les pilotes d'affichage qui
+ * adaptent leur rythme : un clignement dure 0,18 s, il faut donc savoir a
+ * l'avance quand il commence pour l'echantillonner finement, alors que le
+ * repos entre deux clignements supporte un rythme lent. `closing` = les
+ * paupieres bougent a cet instant ; `nextIn` = delai avant le prochain
+ * debut (Infinity au-dela de la table). Meme calendrier que `blinkLid`,
+ * lecture seule, sans etat.
+ */
+export function blinkWindowAt(t: number): { closing: boolean; nextIn: number } {
+  for (let i = 0; i < BLINKS.length; i++) {
+    const start = BLINKS[i]!
+    if (t < start) return { closing: false, nextIn: start - t }
+    if (t <= start + BLINK_DUR) return { closing: true, nextIn: 0 }
+  }
+  return { closing: false, nextIn: Infinity }
 }
 
 export interface LivelinessOptions {

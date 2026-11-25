@@ -2,7 +2,7 @@
 import { arcRender, type ArcRender, type DotRender } from './decor'
 import { blendExpression, type BotExpression } from './expressions'
 import { decalageDesYeux } from './eyefit'
-import { blinkScale, eyePoses, liveliness } from './face'
+import { blinkScale, blinkWindowAt, eyePoses, liveliness } from './face'
 import { clamp, easings, lerp, r2 } from './math'
 import {
   blend,
@@ -74,6 +74,19 @@ export interface Look {
 }
 
 const NO_LOOK: Look = { yaw: 0, pitch: 0, mix: 0, spin: 0, wander: 1 }
+
+/**
+ * Ce qu'un pilote d'affichage doit savoir pour choisir son rythme
+ * d'echantillonnage : `full` = chaque image compte (un morph, un
+ * clignement ou une pose animee est en cours) ; sinon l'image ne bouge
+ * qu'a la vitesse de la vie au repos, et `wakeIn` donne le delai avant
+ * le prochain moment ou le plein rythme redevient necessaire (0 quand
+ * `full` vaut true, Infinity quand rien n'est prevu).
+ */
+export interface MotionActivity {
+  full: boolean
+  wakeIn: number
+}
 
 const lerpLook = (a: Look, b: Look, t: number): Look => ({
   yaw: lerp(a.yaw, b.yaw, t),
@@ -420,6 +433,39 @@ export class BotEngine {
     this.tCur = now
     // Dans la video, chaque changement de forme est masque par un clignement.
     if (STATE_BY_ID.get(id)?.blinkIn) this.blinkAt = now
+  }
+
+  /**
+   * Rythme d'echantillonnage requis a l'instant `now`, pour les pilotes
+   * qui animent beaucoup d'avatars a la fois : plein rythme tant que
+   * quelque chose bouge vite (morph d'etat, d'expression ou de forme,
+   * rattrapage du regard, clignement — y compris celui que `setState`
+   * declenche), rythme libre sinon. Un etat dont la pose n'est ni le
+   * visage ni le corps de repos EST son animation : elle depend du
+   * temps local en continu, donc plein rythme tant qu'il dure. Au repos,
+   * seul le calendrier des clignements impose une echeance, annoncee
+   * avec une pre-course pour que le pilote soit deja a plein rythme
+   * quand les paupieres partent.
+   *
+   * Lecture seule des horodates poses par les setters : comme `sample`,
+   * la reponse ne depend que de l'instant demande.
+   */
+  activity(now: number): MotionActivity {
+    const def = STATE_BY_ID.get(this.cur)!
+    let full = !(def.baseFace && def.baseBody)
+    if (now - this.tCur < def.morph) full = true
+    if (this.exprPrev && this.expr && now - this.exprAt < BotEngine.SHAPE_MORPH) full = true
+    if (this.shapePrev && this.shape && now - this.shapeAt < BotEngine.SHAPE_MORPH) full = true
+    // Un rattrapage de regard sans cible reelle (mix nul des deux cotes,
+    // pas de tour a resorber) ne deplace rien : il ne reveille personne.
+    const lookMoving =
+      this.look.mix > 0 || this.look.spin !== 0 || this.lookPrev.mix > 0 || this.lookPrev.spin !== 0
+    if (lookMoving && now - this.lookAt < this.lookMorph) full = true
+    if (now - this.blinkAt < 0.2) full = true
+    const blink = blinkWindowAt(now)
+    if (blink.closing || blink.nextIn <= 0.12) full = true
+    if (full) return { full: true, wakeIn: 0 }
+    return { full: false, wakeIn: Math.max(0, blink.nextIn - 0.12) }
   }
 
   sample(now: number): BotFrame {

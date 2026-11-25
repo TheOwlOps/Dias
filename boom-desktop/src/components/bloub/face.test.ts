@@ -1,6 +1,16 @@
 // Portions © 2026 Jérémy Perret — bloub (MIT), vendored from @theowlops/rogue-avatar-core. See LICENSE-bloub.txt in this folder.
 import { describe, expect, it } from 'vitest'
-import { EYE_H, EYE_SPLIT, EYE_W, REST_GAZE, eyePoses, type HeadGaze } from './face'
+import {
+  BLINK_DUR,
+  EYE_H,
+  EYE_SPLIT,
+  EYE_W,
+  REST_GAZE,
+  blinkWindowAt,
+  eyePoses,
+  liveliness,
+  type HeadGaze
+} from './face'
 
 /**
  * Valeurs relevees image par image sur la video de reference (unites : rayon de
@@ -98,5 +108,39 @@ describe('yeux poses sur une sphere', () => {
   it('fait passer un oeil derriere la sphere quand la tete tourne fort', () => {
     const [, loin] = eyePoses({ yaw: 80, pitch: 0, roll: 0 }, 1)
     expect(loin.depth).toBeLessThan(0)
+  })
+})
+
+describe('blinkWindowAt', () => {
+  it('annonce le premier clignement et la fenetre qui le couvre', () => {
+    // le calendrier pre-tire commence a 1,4 s
+    expect(blinkWindowAt(0)).toEqual({ closing: false, nextIn: 1.4 })
+    expect(blinkWindowAt(1.4).closing).toBe(true)
+    expect(blinkWindowAt(1.4 + BLINK_DUR / 2).closing).toBe(true)
+    expect(blinkWindowAt(1.4 + BLINK_DUR + 0.01).closing).toBe(false)
+  })
+
+  it('reste coherent avec le lid de liveliness', () => {
+    // en pleine fenetre les paupieres sont entre-ouvertes, juste apres
+    // elles sont revenues a 1 — les deux lectures du meme calendrier
+    // doivent raconter la meme histoire, fenetre apres fenetre
+    let t = 0
+    for (let n = 0; n < 40; n++) {
+      const w = blinkWindowAt(t)
+      expect(w.closing).toBe(false)
+      const start = t + w.nextIn
+      expect(liveliness(start + BLINK_DUR / 2).lid).toBeLessThan(1)
+      expect(liveliness(start + BLINK_DUR + 0.05).lid).toBe(1)
+      t = start + BLINK_DUR + 0.05
+    }
+  })
+
+  it('couvre bien au-dela de 900 s (un avatar monte ne cesse pas de cligner)', () => {
+    for (const t of [1000, 5000, 40000]) {
+      const w = blinkWindowAt(t)
+      expect(Number.isFinite(w.nextIn)).toBe(true)
+      expect(w.nextIn).toBeGreaterThanOrEqual(0)
+      expect(w.nextIn).toBeLessThan(5)
+    }
   })
 })
