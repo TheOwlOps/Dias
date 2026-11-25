@@ -537,7 +537,14 @@ async fn authenticate(
             .map_err(|e| auth_stage(&e))?
         }
         SshAuthKind::Agent => {
-            let mut agent = AgentClient::connect_env().await.map_err(|e| {
+            // russh-keys has no cross-platform "connect to the default
+            // agent" call: Unix agents sit behind SSH_AUTH_SOCK, the
+            // Windows OpenSSH agent behind its named pipe.
+            #[cfg(unix)]
+            let agent_conn = AgentClient::connect_env().await;
+            #[cfg(windows)]
+            let agent_conn = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await;
+            let mut agent = agent_conn.map_err(|e| {
                 SshError::new(
                     SshStage::Auth,
                     SshErrorKind::AgentUnavailable,
