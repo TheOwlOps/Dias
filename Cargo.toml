@@ -1,4 +1,5 @@
 [workspace]
+exclude = ["boom-installer"]
 members = [
     "braining/boom-core",
     "braining/boom-agents",

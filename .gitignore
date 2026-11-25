@@ -45,6 +45,12 @@ boom-*/*
 # ... and not the mobile app sources either.
 !boom-mobile/
 !boom-mobile/**
+# ... and not the installer shell crate (boom-installer/) either — but its
+# build output stays ignored (the `target/` rule above sits before this
+# negation, so it must be restated after it).
+!boom-installer/
+!boom-installer/**
+boom-installer/target/
 examples/
 # Skills ship worked examples as support files; the bare pattern above is for dataset dumps.
 !optional-skills/**/examples/
