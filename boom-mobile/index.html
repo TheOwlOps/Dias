@@ -38,7 +38,9 @@
   header img.logo{width:34px; height:34px; border-radius:9px;}
   header .title{font-weight:700; font-size:18px; letter-spacing:.2px;}
   header .sub{font-size:12px; color:var(--muted);}
-  #netdot{margin-left:auto; width:12px; height:12px; border-radius:50%;
+  #netwrap{margin-left:auto; display:flex; align-items:center; gap:7px; flex:none;}
+  #netlabel{font-size:12px; color:var(--muted); font-weight:600; white-space:nowrap;}
+  #netdot{width:12px; height:12px; border-radius:50%;
     background:var(--warn); box-shadow:0 0 8px currentColor; flex:none;}
   #netdot.ok{background:var(--ok); color:var(--ok);}
   #netdot.bad{background:var(--bad); color:var(--bad);}
@@ -97,7 +99,17 @@
   .btn{border:0; border-radius:14px; background:var(--accent); color:#fff;
     font-size:16px; font-weight:700; padding:0 20px; min-height:48px; min-width:64px; cursor:pointer;}
   .btn:active{transform:scale(.97);}
-  .btn.ghost{background:var(--card2); border:1px solid var(--line); color:var(--text);}
+  .btn:disabled{opacity:.5; cursor:not-allowed;}
+  .btn:disabled:active{transform:none;}
+  .composer textarea:disabled{opacity:.55; cursor:not-allowed;}
+  /* Gợi ý lệnh mẫu (tab Chat trống) + cảnh báo mất kết nối */
+  .suggest{display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;}
+  .suggest[hidden]{display:none;} /* display:flex thắng [hidden] nếu không có dòng này */
+  .connwarn[hidden]{display:none;}
+  .suggest button{border:1px solid var(--line); background:var(--card2); color:var(--text);
+    border-radius:999px; padding:10px 14px; font-size:14px; cursor:pointer; min-height:44px;}
+  .connwarn{font-size:13px; color:var(--warn); background:rgba(255,178,36,.08);
+    border:1px solid rgba(255,178,36,.35); border-radius:10px; padding:9px 12px; margin:10px 0 0;}
   .btn.small{min-height:40px; font-size:14px; padding:0 14px;}
   .strat{display:flex; gap:8px; margin-bottom:10px; overflow-x:auto; padding-bottom:2px;}
   .strat button{flex:none; border:1px solid var(--line); background:var(--card2); color:var(--muted);
@@ -127,13 +139,18 @@
     <div class="title">Boom Mobile</div>
     <div class="sub" id="apiLabel">đang kết nối…</div>
   </div>
-  <span id="netdot" title="trạng thái kết nối API"></span>
+  <span id="netwrap"><span id="netlabel">Đang kiểm tra…</span><span id="netdot" title="trạng thái kết nối API"></span></span>
 </header>
 
 <main>
   <!-- ================= TAB 1: CHAT ================= -->
   <section class="tab active" id="tab-chat">
     <div id="chatlog"></div>
+    <div class="suggest" id="suggestRow">
+      <button data-q="Boom đang làm gì thế?">Boom đang làm gì thế?</button>
+      <button data-q="Liệt kê các bot của anh">Liệt kê các bot của anh</button>
+      <button data-q="Hôm nay có gì mới?">Hôm nay có gì mới?</button>
+    </div>
     <div class="strat" id="stratRow">
       <button data-s="auto" class="active">Auto</button>
       <button data-s="react">ReAct</button>
@@ -142,8 +159,9 @@
     </div>
     <div class="composer">
       <textarea id="chatInput" rows="1" placeholder="Nhập lệnh cho Boom… (Enter để gửi)"></textarea>
-      <button class="btn" id="sendBtn">Gửi</button>
+      <button class="btn" id="sendBtn" disabled>Gửi</button>
     </div>
+    <p class="connwarn" id="connWarn" hidden>⚠️ Chưa kết nối tới máy chủ Boom — lệnh sẽ không gửi được. Kiểm tra gateway đang chạy / cùng Wi-Fi, rồi bấm Thử lại ở tab Trạng thái.</p>
   </section>
 
   <!-- ================= TAB 2: STATUS ================= -->
@@ -165,10 +183,11 @@
     <div class="toolbar">
       <label class="switch"><input type="checkbox" id="logAuto" checked> Tự làm mới (5s)</label>
       <span class="spacer"></span>
+      <button class="btn ghost small" id="logReload">↻ Tải lại</button>
       <button class="btn ghost small" id="logClear">Xóa màn hình</button>
     </div>
     <div id="logview" aria-live="polite"></div>
-    <p class="hint">Đọc từ <code class="inline">GET /api/logs</code>. API v1 hiện chưa có endpoint này — tab sẽ báo rõ khi gọi thất bại thay vì hiện log giả.</p>
+    <p class="hint">Đọc từ <code class="inline">GET /api/logs</code> (bộ nhớ log của gateway, tối đa 200 dòng). Gateway cũ chưa có endpoint này sẽ trả 404 — khi đó log chỉ còn xem được trực tiếp ở output của tiến trình gateway trên máy chạy nó.</p>
   </section>
 </main>
 
@@ -195,20 +214,46 @@ const $ = (id) => document.getElementById(id);
 const api = (path) => API_BASE.replace(/\/$/, "") + path;
 $("apiLabel").textContent = API_BASE || "cùng origin";
 
-/* ---------------- Trạng thái kết nối (header dot) ---------------- */
+/* ---------------- Trạng thái kết nối: 3 trạng thái, không kẹt ----------------
+ * "checking" (đang kiểm tra, tối đa 8s) → "online" | "offline".
+ * Header hiện cả chấm VÀ chữ, để không phải đoán màu. */
+const HEALTH_TIMEOUT_MS = 8000;
+let netState = "checking"; // "checking" | "online" | "offline"
+let netReason = "";
+const apiOrigin = () => API_BASE || location.origin;
+
+async function fetchWithTimeout(url, ms) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try { return await fetch(url, {cache: "no-store", signal: ctl.signal}); }
+  finally { clearTimeout(t); }
+}
+
+function setNet(state, reason) {
+  const changed = state !== netState;
+  netState = state; netReason = reason || "";
+  const dot = $("netdot"), label = $("netlabel");
+  dot.className = state === "online" ? "ok" : state === "offline" ? "bad" : "";
+  label.textContent = state === "online" ? "Đã kết nối"
+    : state === "offline" ? "Mất kết nối" : "Đang kiểm tra…";
+  dot.title = state === "online" ? "API online"
+    : state === "offline" ? "Không kết nối được API: " + netReason : "Đang kiểm tra API…";
+  updateComposer();
+  // Đổi trạng thái trong lúc đang xem tab Trạng thái → tải lại nội dung tab.
+  if (changed && state !== "checking" && $("tab-status").classList.contains("active")) loadStatus();
+}
+
 async function ping() {
-  const dot = $("netdot");
   try {
-    const r = await fetch(api("/api/health"), {cache: "no-store"});
+    const r = await fetchWithTimeout(api("/api/health"), HEALTH_TIMEOUT_MS);
     const ok = r.ok && (await r.json()).status === "ok";
-    dot.className = ok ? "ok" : "bad";
-    dot.title = ok ? "API online" : "API lỗi " + r.status;
+    setNet(ok ? "online" : "offline", ok ? "" : "API trả HTTP " + r.status);
   } catch (e) {
-    dot.className = "bad";
-    dot.title = "Không kết nối được API: " + e.message;
+    setNet("offline", e.name === "AbortError"
+      ? "hết " + (HEALTH_TIMEOUT_MS / 1000) + "s chờ phản hồi"
+      : "không tới được API tại " + apiOrigin());
   }
 }
-ping(); setInterval(ping, 15000);
 
 /* ---------------- Chuyển tab ---------------- */
 document.querySelectorAll("nav.tabbar button").forEach((b) => {
@@ -224,6 +269,7 @@ document.querySelectorAll("nav.tabbar button").forEach((b) => {
 
 /* ---------------- TAB 1: Chat ---------------- */
 let strategy = "auto";
+let sending = false;
 let sessionId = localStorage.getItem("boom_session") ||
   ("m_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
 localStorage.setItem("boom_session", sessionId);
@@ -253,19 +299,70 @@ function addMsg(text, who, meta) {
   return d;
 }
 
+/* Lịch sử chat: tối đa 50 tin gần nhất, khôi phục khi mở lại. */
+const HIST_KEY = "boom_chat_history", HIST_MAX = 50;
+let history = [];
+try { history = JSON.parse(localStorage.getItem(HIST_KEY) || "[]") || []; }
+catch (e) { history = []; }
+if (!Array.isArray(history)) history = [];
+function pushHistory(who, text, meta) {
+  history.push({who, text, meta: meta || ""});
+  if (history.length > HIST_MAX) history = history.slice(-HIST_MAX);
+  try { localStorage.setItem(HIST_KEY, JSON.stringify(history)); } catch (e) { /* đầy/bị chặn: bỏ qua */ }
+}
+history.forEach((m) => addMsg(m.text, m.who, m.meta || undefined));
+if (!history.length) addMsg("👋 Chào anh! Gõ lệnh bên dưới để điều khiển Boom.", "bot");
+
+/* Gợi ý lệnh mẫu: chỉ hiện khi chưa có tin nhắn nào của user; bấm là gửi. */
+function refreshSuggest() {
+  $("suggestRow").hidden = !!chatlog.querySelector(".msg.user");
+}
+document.querySelectorAll("#suggestRow button").forEach((b) => {
+  b.addEventListener("click", () => {
+    if (netState === "offline" || sending) return;
+    chatInput.value = b.dataset.q;
+    sendChat();
+  });
+});
+refreshSuggest();
+
+/* Composer: nút Gửi disable khi ô trống / đang chờ trả lời / mất kết nối;
+ * mất kết nối thì khóa luôn ô nhập + hiện cảnh báo, thay vì gửi rồi mới báo lỗi. */
+function updateSendBtn() {
+  $("sendBtn").disabled = sending || !chatInput.value.trim() || netState === "offline";
+}
+function updateComposer() {
+  const offline = netState === "offline";
+  $("connWarn").hidden = !offline;
+  chatInput.disabled = offline;
+  chatInput.placeholder = offline
+    ? "Chưa kết nối — lệnh sẽ không gửi được"
+    : "Nhập lệnh cho Boom… (Enter để gửi)";
+  updateSendBtn();
+}
+
 function fmtErr(status) {
   if (status === 429) return "⚠️ Boom đang bận (turn khác đang chạy). Đợi vài giây rồi gửi lại.";
   if (status === 503) return "⚠️ Brain chưa được cấu hình trên gateway (thiếu provider key?).";
   if (status === 400) return "⚠️ Lệnh trống hoặc sai định dạng.";
+  if (status === 401) return "⚠️ API cần token (HTTP 401) — PWA chưa gửi token (xem README).";
   return "⚠️ Lỗi gọi API (HTTP " + status + ").";
 }
 
 async function sendChat() {
   const prompt = chatInput.value.trim();
-  if (!prompt) return;
+  if (!prompt || sending) return;
+  if (netState === "offline") {
+    addMsg("⚠️ Chưa kết nối tới máy chủ Boom — lệnh không gửi được. Kiểm tra gateway rồi thử lại.", "sys");
+    return;
+  }
+  sending = true;
   chatInput.value = "";
   chatInput.style.height = "auto";
+  updateSendBtn();
   addMsg(prompt, "user");
+  pushHistory("user", prompt);
+  refreshSuggest();
   const typing = addMsg("Boom đang nghĩ…", "bot typing");
   try {
     const r = await fetch(api("/api/chat"), {
@@ -284,11 +381,15 @@ async function sendChat() {
     const errs = data.errors && Object.keys(data.errors).length
       ? " (lưu ý: " + Object.keys(data.errors).join(", ") + ")"
       : "";
-    addMsg(data.reply || "(trống)", "bot",
-      "chiến lược: " + (data.strategy || strategy) + errs);
+    const meta = "chiến lược: " + (data.strategy || strategy) + errs;
+    addMsg(data.reply || "(trống)", "bot", meta);
+    pushHistory("bot", data.reply || "(trống)", meta);
   } catch (e) {
     typing.remove();
     addMsg("⚠️ Không kết nối được API. Kiểm tra API_BASE và mạng. (" + e.message + ")", "sys");
+  } finally {
+    sending = false;
+    updateSendBtn();
   }
 }
 
@@ -299,8 +400,9 @@ chatInput.addEventListener("keydown", (e) => {
 chatInput.addEventListener("input", () => {
   chatInput.style.height = "auto";
   chatInput.style.height = Math.min(chatInput.scrollHeight, 140) + "px";
+  updateSendBtn();
 });
-addMsg("👋 Chào anh! Gõ lệnh bên dưới để điều khiển Boom.", "bot");
+updateComposer();
 
 /* ---------------- TAB 2: Status ---------------- */
 function row(k, vHtml) {
@@ -312,8 +414,8 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>
 async function loadStatus() {
   const h = $("healthRows"), c = $("channelRows");
   try {
-    const r = await fetch(api("/api/health"), {cache: "no-store"});
-    if (!r.ok) throw new Error("HTTP " + r.status);
+    const r = await fetchWithTimeout(api("/api/health"), HEALTH_TIMEOUT_MS);
+    if (!r.ok) throw new Error("API trả HTTP " + r.status);
     const d = await r.json();
     h.innerHTML =
       row("Trạng thái", d.status === "ok"
@@ -321,12 +423,24 @@ async function loadStatus() {
       row("Phiên bản API", '<span class="mono">' + esc(d.version || "?") + "</span>") +
       row("Model", esc(d.model || "chưa cấu hình"));
   } catch (e) {
-    h.innerHTML = row("Lỗi", '<span class="pill bad">không kết nối</span>') +
-      '<p class="hint">' + esc(e.message) + "</p>";
+    const reason = e.name === "AbortError"
+      ? "hết " + (HEALTH_TIMEOUT_MS / 1000) + "s chờ phản hồi"
+      : esc(e.message);
+    h.innerHTML =
+      row("Kết nối", '<span class="pill bad">● chưa kết nối</span>') +
+      '<p style="margin:10px 0 4px;font-weight:700">Chưa kết nối tới máy chủ Boom</p>' +
+      '<p class="hint" style="margin:0 0 8px">Không tới được API tại <code class="inline">' +
+        esc(apiOrigin()) + "</code> — " + reason + ".</p>" +
+      '<p class="hint" style="margin:0 0 10px">Kiểm tra: gateway đang chạy chưa · ' +
+        "điện thoại và máy chạy gateway cùng Wi-Fi chưa · " +
+        '<code class="inline">API_BASE</code> trong index.html đúng chưa.</p>' +
+      '<button class="btn ghost small" id="retryStatus">↻ Thử lại</button>';
+    $("retryStatus").addEventListener("click", loadStatus);
   }
   try {
-    const r = await fetch(api("/api/channels/status"), {cache: "no-store"});
-    if (!r.ok) throw new Error("HTTP " + r.status);
+    const r = await fetchWithTimeout(api("/api/channels/status"), HEALTH_TIMEOUT_MS);
+    if (!r.ok) throw new Error("HTTP " + r.status +
+      (r.status === 401 ? " — cần token, PWA chưa gửi token (xem README)" : ""));
     const d = await r.json();
     c.innerHTML = (d.channels || []).map((ch) =>
       row(esc(ch.name),
@@ -334,7 +448,9 @@ async function loadStatus() {
         (ch.connected ? "đã kết nối" : esc(ch.detail || "chưa cấu hình")))
     ).join("") || row("—", "trống");
   } catch (e) {
-    c.innerHTML = row("Lỗi", '<span class="pill bad">không tải được</span>');
+    c.innerHTML = row("Lỗi", '<span class="pill bad">không tải được</span>') +
+      '<p class="hint">' + esc(e.name === "AbortError"
+        ? "hết " + (HEALTH_TIMEOUT_MS / 1000) + "s chờ phản hồi" : e.message) + "</p>";
   }
 }
 $("refreshStatus").addEventListener("click", loadStatus);
@@ -342,6 +458,8 @@ $("refreshStatus").addEventListener("click", loadStatus);
 /* ---------------- TAB 3: Logs ---------------- */
 const logview = $("logview");
 let logTimer = null;
+let logsDead = false;   // endpoint 404 → dừng tự làm mới, tránh spam cùng 1 dòng
+let lastLogNote = "";   // chống lặp dòng ghi chú lỗi giống nhau
 
 function logLine(text, cls) {
   const d = document.createElement("div");
@@ -352,30 +470,71 @@ function logLine(text, cls) {
   while (logview.children.length > 300) logview.removeChild(logview.firstChild);
 }
 
-async function loadLogs() {
+/* Ghi chú lỗi 1 lần duy nhất cho tới khi lỗi đổi hoặc người dùng bấm Tải lại. */
+function noteLogOnce(text, cls) {
+  if (text === lastLogNote) return;
+  lastLogNote = text;
+  logLine(text, cls);
+}
+
+/* Vẽ lại cửa sổ log từ đầu (thay vì append) để mỗi lần poll không nhân đôi dòng. */
+function renderLogEntries(lines) {
+  logview.innerHTML = "";
+  lines.forEach((l) => {
+    const d = document.createElement("div");
+    if (typeof l === "string") { d.textContent = l; }
+    else {
+      d.textContent = (l.ts ? l.ts + " " : "") + (l.msg ?? JSON.stringify(l));
+      if (/error|fail/i.test(l.msg || "")) d.className = "err";
+    }
+    logview.appendChild(d);
+  });
+  logview.scrollTop = logview.scrollHeight;
+}
+
+async function loadLogs(manual) {
+  if (logsDead && !manual) return;
   try {
-    const r = await fetch(api("/api/logs"), {cache: "no-store"});
+    const r = await fetchWithTimeout(api("/api/logs?limit=50"), HEALTH_TIMEOUT_MS);
     if (r.status === 404) {
-      logLine("GET /api/logs → 404: API v1 chưa có endpoint logs. (Không hiện log giả.)", "warn");
+      noteLogOnce("GET /api/logs → 404: API v1 chưa có endpoint logs.", "warn");
+      noteLogOnce("Log chỉ nằm trong bộ nhớ gateway — không có file log riêng. " +
+        "Muốn xem log, mở trực tiếp output của tiến trình gateway trên máy chạy nó.", "warn");
+      logsDead = true;
+      $("logAuto").checked = false;
+      armLogTimer();
       return;
     }
-    if (!r.ok) { logLine("GET /api/logs → HTTP " + r.status, "err"); return; }
+    if (!r.ok) {
+      noteLogOnce("GET /api/logs → HTTP " + r.status +
+        (r.status === 401 ? " (cần token — PWA chưa gửi token, xem README)" : ""), "err");
+      return;
+    }
     const d = await r.json();
     const lines = Array.isArray(d) ? d : (d.logs || d.lines || []);
-    if (!lines.length) { logLine("(endpoint trả về rỗng)", "warn"); return; }
-    lines.forEach((l) => logLine(typeof l === "string" ? l : JSON.stringify(l)));
+    if (!lines.length) { noteLogOnce("(endpoint trả về rỗng)", "warn"); return; }
+    lastLogNote = "";
+    renderLogEntries(lines);
   } catch (e) {
-    logLine("Không kết nối được API: " + e.message, "err");
+    noteLogOnce("Không kết nối được API: " +
+      (e.name === "AbortError" ? "hết " + (HEALTH_TIMEOUT_MS / 1000) + "s chờ phản hồi" : e.message), "err");
   }
 }
 
 function armLogTimer() {
   clearInterval(logTimer);
-  if ($("logAuto").checked) logTimer = setInterval(loadLogs, 5000);
+  if ($("logAuto").checked) logTimer = setInterval(() => loadLogs(false), 5000);
 }
 $("logAuto").addEventListener("change", armLogTimer);
-$("logClear").addEventListener("click", () => { logview.innerHTML = ""; });
+$("logClear").addEventListener("click", () => { logview.innerHTML = ""; lastLogNote = ""; });
+$("logReload").addEventListener("click", () => {
+  // Tải lại = xem mới từ đầu: xóa màn hình rồi tải, để 1 lỗi chỉ hiện 1 dòng.
+  logsDead = false; lastLogNote = ""; logview.innerHTML = ""; loadLogs(true);
+});
 armLogTimer();
+
+/* ---------------- Khởi động ---------------- */
+ping(); setInterval(ping, 15000);
 
 /* ---------------- Service worker ---------------- */
 if ("serviceWorker" in navigator) {

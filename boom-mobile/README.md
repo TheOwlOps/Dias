@@ -52,11 +52,11 @@ const API_BASE = "http://192.168.1.10:18080"; // trỏ thẳng tới máy chạy
 
 | Tab | Gọi API | Ghi chú |
 |-----|---------|---------|
-| 💬 Chat | `POST /api/chat` `{prompt, strategy, session_id}` | 4 chiến lược: auto/react/dag/mass; session lưu ở localStorage |
-| 📊 Trạng thái | `GET /api/health`, `GET /api/channels/status` | Hiện đúng field API trả về (`status`, `version`, `model`) + trạng thái 8 kênh |
-| 🖥️ Logs | `GET /api/logs` (5s/lần) | **API chưa có endpoint này** → tab báo rõ 404, không hiện log giả |
+| 💬 Chat | `POST /api/chat` `{prompt, strategy, session_id}` | 4 chiến lược: auto/react/dag/mass; session lưu ở localStorage; lịch sử 50 tin gần nhất lưu ở localStorage và khôi phục khi mở lại; 3 gợi ý lệnh mẫu khi chat trống (bấm là gửi); nút Gửi disable khi ô trống / đang chờ trả lời / mất kết nối; mất kết nối thì khóa ô nhập + báo rõ |
+| 📊 Trạng thái | `GET /api/health`, `GET /api/channels/status` | Hiện đúng field API trả về (`status`, `version`, `model`) + trạng thái 8 kênh; 3 trạng thái kết nối (đang kiểm tra ≤8s / đã kết nối / mất kết nối) kèm lý do + nút Thử lại khi lỗi; lỗi kênh hiện kèm lý do (VD: HTTP 401 — cần token) |
+| 🖥️ Logs | `GET /api/logs` (5s/lần) | Endpoint **có trong core hiện tại** (bộ nhớ log, tối đa 200 dòng); gateway cũ trả 404 → tab báo rõ + dừng tự làm mới; nút Tải lại thủ công; lỗi giống nhau chỉ ghi 1 dòng; xem log khi 404: trực tiếp output của tiến trình gateway trên máy chạy nó (không có file log riêng) |
 
-Chấm tròn ở header ping `GET /api/health` mỗi 15s: xanh = online, đỏ = mất kết nối.
+Chấm tròn + chữ ở header ping `GET /api/health` mỗi 15s: xanh + "Đã kết nối", đỏ + "Mất kết nối", vàng + "Đang kiểm tra…".
 
 ## Cấu trúc
 
