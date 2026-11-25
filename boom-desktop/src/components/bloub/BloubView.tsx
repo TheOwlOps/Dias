@@ -10,8 +10,19 @@
 // motion comes from bloub's own measured pose functions
 // (states.ts) sampled through BotEngine — nothing here is a CSS
 // imitation.
+//
+// Display driver: React renders the SVG skeleton only when the
+// frame's STRUCTURE changes (eye/dot/arc counts, dots front/back);
+// every other frame is written straight onto the mounted SVG nodes
+// (applyFrame), so a live avatar costs no React render per frame.
+// All live views share one rAF beat (ticker.ts) and sample at the
+// rate the engine itself asks for (BotEngine.activity): full rate
+// while anything moves fast — morphs, blinks, animated poses — and
+// ~12 fps while the pose is truly at rest, so small roster avatars
+// get the same smooth blinks and morphs as heroes without paying
+// full rate for a roster standing still.
 
-import { memo, useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { BotEngine, type BotFrame } from "./engine";
 import { STATE_BY_ID, type StateId } from "./states";
 import type { BotExpression } from "./expressions";
@@ -19,9 +30,135 @@ import { accessoryMarkup, type AccessoryId } from "./accessories";
 import { DEMI_VIEWBOX, RAYON } from "./repere";
 import { NOTIF_BLUE } from "./decor";
 import { clamp, easings } from "./math";
-
+import { subscribeTick } from "./ticker";
 
 /* --- frame rendering (SVG, eyes as holes through the body) ------ */
+
+/**
+ * The mounted SVG nodes a live frame is written onto. FrameSvg fills
+ * this registry through callback refs whenever React (re)renders the
+ * skeleton; applyFrame then mutates attributes in place.
+ */
+interface FrameNodes {
+  ink: string;
+  maskBody: SVGPathElement | null;
+  eyes: Array<SVGPathElement | null>;
+  notch: SVGCircleElement | null;
+  bodyGroup: SVGGElement | null;
+  body: SVGPathElement | null;
+  dots: Array<SVGElement | null>;
+  arcBacks: Array<SVGPathElement | null>;
+  arcFronts: Array<SVGPathElement | null>;
+  arcGrads: Array<SVGLinearGradientElement | null>;
+  arcStops: Array<Array<SVGStopElement | null>>;
+  notif: SVGCircleElement | null;
+  accG: SVGGElement | null;
+  /** Accessory markup currently inside accG (write cache). */
+  accSvg: string;
+}
+
+function emptyNodes(): FrameNodes {
+  return {
+    ink: "",
+    maskBody: null,
+    eyes: [],
+    notch: null,
+    bodyGroup: null,
+    body: null,
+    dots: [],
+    arcBacks: [],
+    arcFronts: [],
+    arcGrads: [],
+    arcStops: [],
+    notif: null,
+    accG: null,
+    accSvg: "",
+  };
+}
+
+/**
+ * What makes two frames need different DOM: counts and kinds of the
+ * variable parts. Everything else about a frame (paths, matrices,
+ * opacities, gradient geometry) is attribute-level and is written by
+ * applyFrame without involving React.
+ */
+function frameSignature(frame: BotFrame): string {
+  let sig = `${frame.eyes.length}${frame.dotsBehind ? "b" : "f"}`;
+  for (const d of frame.dots) sig += d.d ? "p" : "c";
+  sig += "#";
+  for (const a of frame.arcs) sig += `${a.id}:${a.grad.stops.length};`;
+  return sig;
+}
+
+/** Write one sampled frame onto the mounted nodes, attribute by attribute. */
+function applyFrame(nodes: FrameNodes, frame: BotFrame, accessorySvg: string) {
+  const set = (el: Element | null, name: string, value: string) => {
+    if (el && el.getAttribute(name) !== value) el.setAttribute(name, value);
+  };
+  set(nodes.maskBody, "d", frame.bodyPath);
+  set(nodes.body, "d", frame.bodyPath);
+  set(nodes.bodyGroup, "opacity", String(frame.bodyAlpha));
+  for (let i = 0; i < frame.eyes.length; i++) {
+    const eye = frame.eyes[i]!;
+    const el = nodes.eyes[i];
+    set(el, "d", eye.d);
+    set(el, "transform", eye.matrix);
+    set(el, "opacity", String(eye.alpha));
+  }
+  if (nodes.notch) {
+    nodes.notch.style.display = frame.notch ? "" : "none";
+    if (frame.notch) {
+      set(nodes.notch, "cx", String(frame.notch.x));
+      set(nodes.notch, "cy", String(frame.notch.y));
+      set(nodes.notch, "r", String(frame.notch.r));
+    }
+  }
+  for (let i = 0; i < frame.dots.length; i++) {
+    const d = frame.dots[i]!;
+    const el = nodes.dots[i];
+    if (!el) continue;
+    set(el, "fill", d.color ?? nodes.ink);
+    set(el, "opacity", String(d.depth === undefined ? d.opacity : d.opacity * (1 - d.depth * 0.8)));
+    if (d.d) {
+      set(el, "d", d.d);
+      set(el, "transform", `translate(${d.x} ${d.y}) rotate(${d.rot ?? 0}) scale(${RAYON})`);
+    } else {
+      set(el, "cx", String(d.x));
+      set(el, "cy", String(d.y));
+      set(el, "r", String(d.r));
+    }
+  }
+  for (let i = 0; i < frame.arcs.length; i++) {
+    const arc = frame.arcs[i]!;
+    set(nodes.arcBacks[i], "d", arc.back);
+    set(nodes.arcBacks[i], "opacity", String(arc.opacity));
+    set(nodes.arcFronts[i], "d", arc.front);
+    set(nodes.arcFronts[i], "opacity", String(arc.opacity));
+    const grad = nodes.arcGrads[i];
+    if (grad) {
+      set(grad, "x1", String(arc.grad.x1));
+      set(grad, "y1", String(arc.grad.y1));
+      set(grad, "x2", String(arc.grad.x2));
+      set(grad, "y2", String(arc.grad.y2));
+      const stops = nodes.arcStops[i] ?? [];
+      for (let j = 0; j < arc.grad.stops.length; j++) {
+        set(stops[j], "stop-color", arc.grad.stops[j]!);
+      }
+    }
+  }
+  if (nodes.notif) {
+    nodes.notif.style.display = frame.notif ? "" : "none";
+    if (frame.notif) {
+      set(nodes.notif, "cx", String(frame.notif.x));
+      set(nodes.notif, "cy", String(frame.notif.y));
+      set(nodes.notif, "r", String(frame.notif.r));
+    }
+  }
+  if (nodes.accG && nodes.accSvg !== accessorySvg) {
+    nodes.accG.innerHTML = accessorySvg;
+    nodes.accSvg = accessorySvg;
+  }
+}
 
 function FrameSvg({
   frame,
@@ -29,6 +166,7 @@ function FrameSvg({
   uid,
   size,
   accessorySvg,
+  nodes,
 }: {
   frame: BotFrame;
   ink: string;
@@ -39,21 +177,49 @@ function FrameSvg({
    *  string when the bot wears nothing (or the accessory's anchors
    *  are gated off for this state). */
   accessorySvg?: string;
+  /** Live views pass their node registry; frozen views omit it and
+   *  are painted by this render alone. */
+  nodes?: FrameNodes;
 }) {
   const maskId = `bloub-mask-${uid}`;
-  const dot = (d: BotFrame["dots"][number], key: string) => {
+  if (nodes) {
+    nodes.ink = ink;
+    nodes.accSvg = accessorySvg ?? "";
+  }
+  const dot = (d: BotFrame["dots"][number], key: string, index: number) => {
     const fill = d.color ?? ink;
     const opacity = d.depth === undefined ? d.opacity : d.opacity * (1 - d.depth * 0.8);
     return d.d ? (
       <path
         key={key}
+        ref={
+          nodes
+            ? (el) => {
+                nodes.dots[index] = el;
+              }
+            : undefined
+        }
         d={d.d}
         fill={fill}
         opacity={opacity}
         transform={`translate(${d.x} ${d.y}) rotate(${d.rot ?? 0}) scale(${RAYON})`}
       />
     ) : (
-      <circle key={key} cx={d.x} cy={d.y} r={d.r} fill={fill} opacity={opacity} />
+      <circle
+        key={key}
+        ref={
+          nodes
+            ? (el) => {
+                nodes.dots[index] = el;
+              }
+            : undefined
+        }
+        cx={d.x}
+        cy={d.y}
+        r={d.r}
+        fill={fill}
+        opacity={opacity}
+      />
     );
   };
   return (
@@ -73,17 +239,58 @@ function FrameSvg({
           width={DEMI_VIEWBOX * 2}
           height={DEMI_VIEWBOX * 2}
         >
-          <path d={frame.bodyPath} fill="#fff" />
+          <path
+            ref={
+              nodes
+                ? (el) => {
+                    nodes.maskBody = el;
+                  }
+                : undefined
+            }
+            d={frame.bodyPath}
+            fill="#fff"
+          />
           {frame.eyes.map((eye, i) => (
-            <path key={i} d={eye.d} transform={eye.matrix} opacity={eye.alpha} fill="#000" />
+            <path
+              key={i}
+              ref={
+                nodes
+                  ? (el) => {
+                      nodes.eyes[i] = el;
+                    }
+                  : undefined
+              }
+              d={eye.d}
+              transform={eye.matrix}
+              opacity={eye.alpha}
+              fill="#000"
+            />
           ))}
-          {frame.notch && (
-            <circle cx={frame.notch.x} cy={frame.notch.y} r={frame.notch.r} fill="#000" />
-          )}
+          <circle
+            ref={
+              nodes
+                ? (el) => {
+                    nodes.notch = el;
+                  }
+                : undefined
+            }
+            cx={frame.notch?.x ?? 0}
+            cy={frame.notch?.y ?? 0}
+            r={frame.notch?.r ?? 0}
+            fill="#000"
+            style={{ display: frame.notch ? undefined : "none" }}
+          />
         </mask>
-        {frame.arcs.map((arc) => (
+        {frame.arcs.map((arc, ai) => (
           <linearGradient
             key={arc.id}
+            ref={
+              nodes
+                ? (el) => {
+                    nodes.arcGrads[ai] = el;
+                  }
+                : undefined
+            }
             id={`${uid}-${arc.id}`}
             gradientUnits="userSpaceOnUse"
             x1={arc.grad.x1}
@@ -94,6 +301,13 @@ function FrameSvg({
             {arc.grad.stops.map((c, i) => (
               <stop
                 key={i}
+                ref={
+                  nodes
+                    ? (el) => {
+                        (nodes.arcStops[ai] ??= [])[i] = el;
+                      }
+                    : undefined
+                }
                 offset={arc.grad.stops.length > 1 ? i / (arc.grad.stops.length - 1) : 0}
                 stopColor={c}
               />
@@ -104,9 +318,16 @@ function FrameSvg({
 
       {/* Back halves of the orbit rings (occluded by the body). */}
       <g fill="none" strokeLinecap="round">
-        {frame.arcs.map((arc) => (
+        {frame.arcs.map((arc, ai) => (
           <path
             key={`b${arc.id}`}
+            ref={
+              nodes
+                ? (el) => {
+                    nodes.arcBacks[ai] = el;
+                  }
+                : undefined
+            }
             d={arc.back}
             stroke={`url(#${uid}-${arc.id})`}
             strokeWidth={arc.width}
@@ -115,12 +336,28 @@ function FrameSvg({
         ))}
       </g>
 
-      {frame.dotsBehind && <g>{frame.dots.map((d, i) => dot(d, `pb${i}`))}</g>}
+      {frame.dotsBehind && <g>{frame.dots.map((d, i) => dot(d, `pb${i}`, i))}</g>}
 
-      <g opacity={frame.bodyAlpha}>
+      <g
+        ref={
+          nodes
+            ? (el) => {
+                nodes.bodyGroup = el;
+              }
+            : undefined
+        }
+        opacity={frame.bodyAlpha}
+      >
         {/* Paper underlay: the eyes are holes, so whatever sits
             behind the body must not leak through them. */}
         <path
+          ref={
+            nodes
+              ? (el) => {
+                  nodes.body = el;
+                }
+              : undefined
+          }
           d={frame.bodyPath}
           style={{ fill: "var(--bg)" }}
           stroke="rgba(135,135,135,0.28)"
@@ -137,16 +374,34 @@ function FrameSvg({
         </g>
       </g>
 
-      {!frame.dotsBehind && <g>{frame.dots.map((d, i) => dot(d, `pf${i}`))}</g>}
+      {!frame.dotsBehind && <g>{frame.dots.map((d, i) => dot(d, `pf${i}`, i))}</g>}
 
-      {frame.notif && (
-        <circle cx={frame.notif.x} cy={frame.notif.y} r={frame.notif.r} fill={NOTIF_BLUE} />
-      )}
+      <circle
+        ref={
+          nodes
+            ? (el) => {
+                nodes.notif = el;
+              }
+            : undefined
+        }
+        cx={frame.notif?.x ?? 0}
+        cy={frame.notif?.y ?? 0}
+        r={frame.notif?.r ?? 0}
+        fill={NOTIF_BLUE}
+        style={{ display: frame.notif ? undefined : "none" }}
+      />
 
       <g fill="none" strokeLinecap="round">
-        {frame.arcs.map((arc) => (
+        {frame.arcs.map((arc, ai) => (
           <path
             key={`f${arc.id}`}
+            ref={
+              nodes
+                ? (el) => {
+                    nodes.arcFronts[ai] = el;
+                  }
+                : undefined
+            }
             d={arc.front}
             stroke={`url(#${uid}-${arc.id})`}
             strokeWidth={arc.width}
@@ -155,9 +410,16 @@ function FrameSvg({
         ))}
       </g>
 
-      {accessorySvg ? (
-        <g dangerouslySetInnerHTML={{ __html: accessorySvg }} />
-      ) : null}
+      <g
+        ref={
+          nodes
+            ? (el) => {
+                nodes.accG = el;
+              }
+            : undefined
+        }
+        dangerouslySetInnerHTML={{ __html: accessorySvg ?? "" }}
+      />
     </svg>
   );
 }
@@ -191,6 +453,17 @@ export interface BloubViewProps {
   name?: string;
 }
 
+/** Resting-pose sampling cadence: fast enough that the idle wander
+ *  and breath (periods of several seconds) stay smooth, slow enough
+ *  that a standing roster costs a fraction of full rate. Anything
+ *  quicker — a blink, a morph — re-arms full rate through
+ *  BotEngine.activity, with its wakeIn as the exact deadline. */
+const SLOW_SAMPLE_S = 1 / 12;
+
+/** Fixed cadence under prefers-reduced-motion: the avatar still
+ *  reflects state changes, but nothing sweeps or pulses. */
+const REDUCED_SAMPLE_S = 0.25;
+
 export const BloubView = memo(function BloubView({
   ink,
   size,
@@ -207,6 +480,8 @@ export const BloubView = memo(function BloubView({
   const clockRef = useRef(0);
   const stateRef = useRef(state);
   stateRef.current = state;
+  const accessoryRef = useRef(accessory);
+  accessoryRef.current = accessory;
   const frozen = frozenAt !== undefined;
 
   const engineRef = useRef<BotEngine | null>(null);
@@ -217,39 +492,108 @@ export const BloubView = memo(function BloubView({
   };
   if (engineRef.current === null) makeEngine();
 
-  const [frame, setFrame] = useState<BotFrame>(() =>
+  /* Live display driver state: the skeleton React last rendered,
+   * the newest sampled frame (written imperatively), and the
+   * mounted-node registry the writes land on. */
+  const nodesRef = useRef<FrameNodes | null>(null);
+  if (nodesRef.current === null) nodesRef.current = emptyNodes();
+  const latestRef = useRef<{ frame: BotFrame; accessorySvg: string } | null>(null);
+  const sigRef = useRef<string | null>(null);
+  const [skeleton, setSkeleton] = useState<BotFrame>(() =>
     engineRef.current!.sample(frozen ? frozenAt : 0),
   );
+  if (sigRef.current === null) sigRef.current = frameSignature(skeleton);
+
+  const accessoryFor = (f: BotFrame): string =>
+    accessoryRef.current
+      ? accessoryMarkup(f, accessoryRef.current, {
+          eyesVisible: STATE_BY_ID.get(stateRef.current)?.baseFace ?? false,
+        })
+      : "";
 
   /* Frozen rendering: resample once whenever the inputs change. */
   useEffect(() => {
     if (!frozen) return;
     const e = makeEngine();
-    setFrame(e.sample(frozenAt));
+    setSkeleton(e.sample(frozenAt));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [frozen, frozenAt, state, shapeRadii, expression, ink]);
 
-  /* Live loop. Small avatars sample at ~20 fps; heroes full rate. */
+  /* After any React render of a live view (a fresh skeleton, or new
+   * props like ink/size), re-apply the newest sampled frame onto the
+   * mounted nodes before paint — reconciliation restates attributes
+   * from the skeleton frame, which may be older than the last write. */
+  useLayoutEffect(() => {
+    if (frozen || !latestRef.current) return;
+    applyFrame(nodesRef.current!, latestRef.current.frame, latestRef.current.accessorySvg);
+  });
+
+  /* Off-screen views stop sampling (and their clock stops with
+   * them: the engine is a pure function of it, so a view that comes
+   * back resumes exactly where it left off instead of jumping). */
+  const visibleRef = useRef(true);
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        visibleRef.current = entries[0]?.isIntersecting ?? true;
+      },
+      { rootMargin: "64px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  /* Pointer gaze is steered from the live loop below (one aim per
+   * shared beat, not a separate 50 ms interval): the engine restarts
+   * each catch-up from the current value, so aiming every frame is
+   * what makes the follow glide instead of stepping. */
+  const aimRef = useRef<((clock: number) => void) | null>(null);
+
+  /* Live loop on the shared ticker, at the engine's own rate. */
   useEffect(() => {
     if (frozen) return;
     const engine = engineRef.current!;
-    let raf = 0;
+    const nodes = nodesRef.current!;
+    const reduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let last = 0;
-    let acc = 0;
-    const small = size < 56;
+    let nextSampleAt = 0;
     const tick = (ms: number) => {
-      raf = requestAnimationFrame(tick);
       const dt = last ? Math.min((ms - last) / 1000, 0.064) : 0;
       last = ms;
+      if (!visibleRef.current) return;
       clockRef.current += dt;
-      acc += dt;
-      if (small && acc < 0.05) return;
-      acc = 0;
-      setFrame(engine.sample(clockRef.current));
+      const clock = clockRef.current;
+      aimRef.current?.(clock);
+      if (clock < nextSampleAt) return;
+      const frame = engine.sample(clock);
+      const accSvg = accessoryFor(frame);
+      latestRef.current = { frame, accessorySvg: accSvg };
+      const sig = frameSignature(frame);
+      if (sig !== sigRef.current) {
+        sigRef.current = sig;
+        // New structure: React renders the skeleton, the layout
+        // effect above writes this frame onto the fresh nodes.
+        setSkeleton(frame);
+      } else {
+        applyFrame(nodes, frame, accSvg);
+      }
+      if (reduced) {
+        nextSampleAt = clock + REDUCED_SAMPLE_S;
+      } else {
+        const act = engine.activity(clock);
+        nextSampleAt = act.full
+          ? 0
+          : clock + Math.min(Math.max(act.wakeIn, 0), SLOW_SAMPLE_S);
+      }
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [frozen, size]);
+    return subscribeTick(tick);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [frozen]);
 
   /* State changes drive the engine (morphs handled inside). */
   const firstState = useRef(true);
@@ -280,11 +624,16 @@ export const BloubView = memo(function BloubView({
 
   /* Pointer gaze (heroes only; engine ignores it off baseFace). */
   useEffect(() => {
-    if (frozen || !followGaze) return;
+    if (frozen || !followGaze) {
+      aimRef.current = null;
+      return;
+    }
     const engine = engineRef.current!;
     let pointer: { x: number; y: number } | null = null;
     let aiming = false;
     let turnSince = 0;
+    let rect: DOMRect | null = null;
+    let rectAt = -1;
     const onMove = (e: PointerEvent) => {
       if (e.pointerType === "touch") return;
       pointer = { x: e.clientX, y: e.clientY };
@@ -294,8 +643,7 @@ export const BloubView = memo(function BloubView({
     };
     window.addEventListener("pointermove", onMove);
     document.addEventListener("pointerleave", onLeave);
-    const iv = window.setInterval(() => {
-      const clock = clockRef.current;
+    aimRef.current = (clock: number) => {
       if (!STATE_BY_ID.get(engine.state)?.baseFace) {
         if (aiming) {
           engine.setLook(null, clock);
@@ -305,28 +653,39 @@ export const BloubView = memo(function BloubView({
       }
       if (!aiming) turnSince = clock;
       aiming = true;
-      const el = wrapRef.current;
-      const r = el?.getBoundingClientRect();
-      if (!r || r.width === 0) return;
+      // The rect is re-read a few times a second, not per frame:
+      // layouts shift slowly next to a gaze, and a forced layout on
+      // every beat would tax the very frames the gaze should glide on.
+      if (!rect || clock - rectAt > 0.15) {
+        const r = wrapRef.current?.getBoundingClientRect();
+        if (!r || r.width === 0) return;
+        rect = r;
+        rectAt = clock;
+      }
       const nx = pointer
-        ? clamp((pointer.x - (r.left + r.width / 2)) / Math.max(1, window.innerWidth / 2), -1, 1)
+        ? clamp((pointer.x - (rect.left + rect.width / 2)) / Math.max(1, window.innerWidth / 2), -1, 1)
         : 0;
       const ny = pointer
-        ? clamp((pointer.y - (r.top + r.height / 2)) / Math.max(1, window.innerHeight / 2), -1, 1)
+        ? clamp((pointer.y - (rect.top + rect.height / 2)) / Math.max(1, window.innerHeight / 2), -1, 1)
         : 0;
       const tour = easings.easeOutQuint(clamp((clock - turnSince) / 1.1));
       engine.setLook(
         { yaw: nx * 16, pitch: 10 - ny * 13, mix: tour, spin: 0, wander: pointer ? 0 : 1 },
         clock,
       );
-    }, 50);
+    };
     return () => {
       window.removeEventListener("pointermove", onMove);
       document.removeEventListener("pointerleave", onLeave);
-      window.clearInterval(iv);
+      aimRef.current = null;
       engine.setLook(null, clockRef.current);
     };
   }, [frozen, followGaze]);
+
+  const skeletonAccessory = accessoryFor(skeleton);
+  if (!frozen && latestRef.current === null) {
+    latestRef.current = { frame: skeleton, accessorySvg: skeletonAccessory };
+  }
 
   return (
     <span
@@ -338,17 +697,12 @@ export const BloubView = memo(function BloubView({
       title={name}
     >
       <FrameSvg
-        frame={frame}
+        frame={skeleton}
         ink={ink}
         uid={uid}
         size={size}
-        accessorySvg={
-          accessory
-            ? accessoryMarkup(frame, accessory, {
-                eyesVisible: STATE_BY_ID.get(state)?.baseFace ?? false,
-              })
-            : ""
-        }
+        accessorySvg={skeletonAccessory}
+        nodes={frozen ? undefined : nodesRef.current!}
       />
     </span>
   );
