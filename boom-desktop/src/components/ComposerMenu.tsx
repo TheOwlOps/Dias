@@ -27,16 +27,15 @@ function effortLabelKey(id: Effort): string {
 /**
  * Composer "+" button — the only control on the composer bar
  * besides voice and send (pill layout). Its menu carries:
- * add file/folder, switch model, and the active provider's
- * reasoning effort (stored per provider, same config route
- * Settings uses).
+ * add file/folder and the active provider's reasoning effort
+ * (stored per provider, same config route Settings uses).
+ * Model switching is NOT here: the header model pill is the
+ * one place a chat's model changes.
  */
 export function ComposerMenuWithPill() {
   const [open, setOpen] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [activeProvider, setActiveProvider] = useState<string | null>(null);
-  const [activeModel, setActiveModel] = useState<string | null>(null);
-  const [providerName, setProviderName] = useState<string | null>(null);
   const { t } = useLanguage();
   const [switching, setSwitching] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -47,16 +46,7 @@ export function ComposerMenuWithPill() {
     getProvidersState()
       .then((body) => {
         setProviders(body.providers);
-        const activeId = body.active;
-        setActiveProvider(activeId);
-        if (activeId) {
-          const p = body.providers.find((x) => x.id === activeId);
-          setActiveModel(p?.saved_model ?? p?.models[0] ?? null);
-          setProviderName(p?.name ?? null);
-        } else {
-          setActiveModel(null);
-          setProviderName(null);
-        }
+        setActiveProvider(body.active);
       })
       .catch(() => {});
   };
@@ -64,12 +54,7 @@ export function ComposerMenuWithPill() {
   useEffect(() => {
     load();
     const id = setInterval(load, 5000);
-    const onOpenModelMenu = () => setOpen(true);
-    window.addEventListener("boom:open-model-menu", onOpenModelMenu);
-    return () => {
-      clearInterval(id);
-      window.removeEventListener("boom:open-model-menu", onOpenModelMenu);
-    };
+    return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -81,24 +66,6 @@ export function ComposerMenuWithPill() {
     document.addEventListener("mousedown", onClick);
     return () => document.removeEventListener("mousedown", onClick);
   }, [open ]);
-
-  const switchModel = async (providerId: string, model: string) => {
-    if (switching) return;
-    setSwitching(true);
-    try {
-      const ok = await setProviderModel(providerId, model);
-      if (ok) {
-        setActiveProvider(providerId);
-        setActiveModel(model);
-        const p = providers.find((x) => x.id === providerId);
-        setProviderName(p?.name ?? null);
-      }
-    } catch {
-      // ignore
-    } finally {
-      setSwitching(false);
-    }
-  };
 
   // Effort is stored per provider; the config route keeps the saved
   // key/model when only {provider_id, effort} is sent.
@@ -118,11 +85,11 @@ export function ComposerMenuWithPill() {
     providers.find((p) => p.id === activeProvider)?.effort ?? null
   )?.toLowerCase();
 
-  // The "+" menu's attach actions and its model/effort section titles
+  // The "+" menu's attach actions and its effort section title
   // come from the ONE command registry (lib/commands) — no forked
-  // definitions. The provider-grouped model rows and the effort rows
-  // stay component-rendered (they are data, not actions) but every
-  // switch goes through the shared lib/api helpers above.
+  // definitions. The effort rows stay component-rendered (they
+  // are data, not actions) but every switch goes through the
+  // shared lib/api helpers above.
   const composerCommands = buildComposerCommands({
     t,
     onAttachFile: () => fileRef.current?.click(),
@@ -131,9 +98,6 @@ export function ComposerMenuWithPill() {
   const attachCommands = composerCommands.filter((c) =>
     c.id.startsWith("attach-"),
   );
-  const modelSectionTitle =
-    composerCommands.find((c) => c.id === "switch-model")?.title ??
-    t("providers.model");
   const effortSectionTitle =
     composerCommands.find((c) => c.id === "set-effort")?.title ??
     t("composer.effortLevel");
@@ -144,7 +108,7 @@ export function ComposerMenuWithPill() {
         type="button"
         onClick={() => setOpen((o) => !o)}
         className={`gc-plus-btn flex h-8 w-8 items-center justify-center rounded-full border border-transparent bg-[var(--surface-2)] text-[var(--muted)] hover:text-[var(--text)]${open ? " gc-plus-open" : ""}`}
-        aria-label={t("composer.addAttachmentOrChangeModel")}
+        aria-label={t("composer.addAttachment")}
         aria-expanded={open}
       >
         <Plus size={18} aria-hidden="true" />
@@ -211,53 +175,6 @@ export function ComposerMenuWithPill() {
                 </button>
               );
             })}
-          </div>
-
-          <div className="border-t border-[var(--border)]" />
-
-          <div className="px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-            {modelSectionTitle}
-          </div>
-          <div className="max-h-48 overflow-y-auto p-1.5 pt-0">
-            {providers.map((p) => (
-              <div key={p.id}>
-                <div className="px-2.5 pb-0.5 pt-1 text-[11px] font-medium text-[var(--muted)]">
-                  {p.name}
-                </div>
-                {p.models.length === 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => setOpen(false)}
-                    disabled={switching}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-[var(--text)] transition-colors hover:bg-[var(--surface-2)] disabled:opacity-50"
-                  >
-                    <span className="flex-1 truncate font-mono text-[13px]">
-                      {p.id === activeProvider && activeModel ? activeModel : t("composer.notConfigured")}
-                    </span>
-                    {p.id === activeProvider && <Check size={14} aria-hidden="true" className="shrink-0 text-green-500" />}
-                  </button>
-                ) : (
-                  p.models.map((m) => {
-                    const isActive = p.id === activeProvider && m === activeModel;
-                    return (
-                      <button
-                        key={`${p.id}-${m}`}
-                        type="button"
-                        onClick={() => {
-                          void switchModel(p.id, m);
-                          setOpen(false);
-                        }}
-                        disabled={switching}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-[var(--text)] transition-colors hover:bg-[var(--surface-2)] disabled:opacity-50"
-                      >
-                        <span className="flex-1 truncate font-mono text-[13px]">{m}</span>
-                        {isActive && <Check size={14} aria-hidden="true" className="shrink-0 text-green-500" />}
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            ))}
           </div>
 
           <div className="border-t border-[var(--border)]" />
@@ -973,11 +890,11 @@ export function MessageSpeakButton({ text }: { text: string }) {
  * frame, pl-2.5 pr-2, gap-1.5, rounded-full, flat fill + hairline —
  * never a black slab. It shows the ACTIVE BOT's current model (the
  * bot's own pin when it has one, else the global active provider's
- * saved model) and its menu is the same configured-model list the
- * composer "+" menu offers: switching goes through the shared
- * lib/api `setProviderModel` — the exact call the "+" menu makes,
- * one source of truth, no second switch path. Models come only from
- * the Settings-configured provider list; there is no free-text entry.
+ * saved model) and its menu is the configured-model list: switching
+ * goes through the shared lib/api `setProviderModel`. This pill is
+ * the ONLY in-chat model switcher — the composer "+" menu carries
+ * attach + effort only. Models come only from the
+ * Settings-configured provider list; there is no free-text entry.
  */
 export function HeaderModelPill({
   bot,
@@ -1022,7 +939,7 @@ export function HeaderModelPill({
   }, [open ]);
 
   // A switch lands immediately in the label via this local pick; the
-  // 5s providers poll (shared with the "+" menu) confirms it and the
+  // 5s providers poll confirms it and the
   // pick is dropped once the polled state agrees.
   const [localPick, setLocalPick] = useState<{ providerId: string; model: string } | null>(null);
 

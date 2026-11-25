@@ -590,7 +590,7 @@
     "relayCoordination": "새 조정 {count}건"
   },
   "composer": {
-    "addAttachmentOrChangeModel": "첨부 파일 추가 또는 모델 변경",
+    "addAttachment": "첨부 파일 추가",
     "addFile": "파일 추가",
     "imageTooLarge": "이미지가 너무 큽니다(장당 최대 8MB)",
     "tooManyImages": "메시지당 최대 4장",

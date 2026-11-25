@@ -590,7 +590,7 @@
     "relayCoordination": "{count} 条新协调"
   },
   "composer": {
-    "addAttachmentOrChangeModel": "添加附件或更改模型",
+    "addAttachment": "添加附件",
     "addFile": "添加文件",
     "imageTooLarge": "图片太大（每张最大 8MB）",
     "tooManyImages": "每条消息最多 4 张图片",

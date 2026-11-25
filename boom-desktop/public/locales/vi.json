@@ -590,7 +590,7 @@
     "relayCoordination": "{count} điều phối mới"
   },
   "composer": {
-    "addAttachmentOrChangeModel": "Thêm file đính kèm hoặc đổi model",
+    "addAttachment": "Thêm file đính kèm",
     "addFile": "Thêm file",
     "imageTooLarge": "Ảnh quá lớn (tối đa 8MB mỗi ảnh)",
     "tooManyImages": "Tối đa 4 ảnh mỗi tin",

@@ -590,7 +590,7 @@
     "relayCoordination": "{count} neue Koordination"
   },
   "composer": {
-    "addAttachmentOrChangeModel": "Anhang hinzufügen oder Modell wechseln",
+    "addAttachment": "Anhang hinzufügen",
     "addFile": "Datei hinzufügen",
     "imageTooLarge": "Bild zu groß (max. 8 MB)",
     "tooManyImages": "Max. 4 Bilder pro Nachricht",

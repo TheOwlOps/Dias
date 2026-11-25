@@ -590,7 +590,7 @@
     "relayCoordination": "{count} coordinación nueva"
   },
   "composer": {
-    "addAttachmentOrChangeModel": "Añadir un adjunto o cambiar de modelo",
+    "addAttachment": "Añadir un adjunto",
     "addFile": "Añadir archivo",
     "imageTooLarge": "Imagen demasiado grande (máx. 8 MB)",
     "tooManyImages": "Máximo 4 imágenes por mensaje",

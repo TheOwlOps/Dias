@@ -579,8 +579,9 @@ export function buildCommands(ctx: CommandContext): CommandDef[] {
 }
 
 /* ------------------------------------------------------------------ */
-/* Composer subset — the "+" menu reads its attach / model / effort    */
-/* rows from these defs instead of forking its own definitions.        */
+/* Composer subset — the "+" menu reads its attach / effort rows       */
+/* from these defs instead of forking its own definitions. (Model      */
+/* switching is not a composer row: the header pill owns it.)          */
 /* ------------------------------------------------------------------ */
 
 export interface ComposerCommandContext {
@@ -608,15 +609,6 @@ export function buildComposerCommands(
       aliases: ["add folder", "them thu muc", "attach folder"],
       icon: FolderUp,
       run: ctx.onAttachFolder,
-    },
-    {
-      id: "switch-model",
-      section: "actions",
-      title: ctx.t("providers.model"),
-      aliases: ["switch model", "doi model"],
-      icon: Cpu,
-      page: "models",
-      run: () => {},
     },
     {
       id: "set-effort",
