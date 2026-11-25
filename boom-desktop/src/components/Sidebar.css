@@ -17,6 +17,7 @@
 }
 
 .teammate-list {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -378,6 +379,7 @@
 
 /* Collapsed (68px) rail: avatar-only teammates stack. */
 .teammate-rail {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -596,12 +598,55 @@
    (it also carries .sidebar-dragging while a drag is in flight), so the
    grab/grabbing affordance lives on that wrapper. */
 .teammate-list [data-sidebar-key] {
+  position: relative;
+  z-index: 1;
   border-radius: 10px;
   cursor: grab;
 }
 .teammate-list .sidebar-dragging {
   opacity: 0.55;
   cursor: grabbing;
+  z-index: 2;
+}
+
+/* Selection glide pill: ONE painted fill that travels to the
+   active row (transform/opacity only, positioned by
+   useRosterListMotion from layout offsets) instead of each row
+   cross-fading its own background. While the pill is live the
+   list carries .pill-on and the rows' own active fills are
+   suppressed — the pill is the selection paint. The rail variant
+   matches the rail item's radius and fill step. */
+.sidebar-select-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  border-radius: 10px;
+  background: var(--surface-2);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform var(--motion-reveal), opacity var(--motion-enter-sm);
+  will-change: transform;
+}
+
+.sidebar-select-pill-rail {
+  border-radius: var(--radius-control);
+  background: var(--fill-active);
+}
+
+.teammate-rail .teammate-rail-item {
+  z-index: 1;
+}
+
+.teammate-list.pill-on .teammate-item.active,
+.teammate-rail.pill-on .teammate-rail-item.active {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-select-pill {
+    transition: none;
+  }
 }
 
 /* ---- Light theme parity ----

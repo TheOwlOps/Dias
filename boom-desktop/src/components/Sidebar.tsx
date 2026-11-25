@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState, useRef, useEffect } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useState, useRef, useEffect } from "react";
 import { PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, ShieldAlert, Store, Bot as BotIcon, Users, X, Pencil, Crown, Pin, PinOff, Trash2 } from "lucide-react";
 import { isOrphanBotId } from "../lib/approvalPlacement";
 import type { Bot, BotDraft } from "../lib/types";
@@ -82,6 +82,124 @@ export function hasOrphanAttention(
 }
 
 const EMPTY_ATTENTION: ReadonlySet<string> = new Set();
+
+/**
+ * Roster list motion (sidebar smoothness pass): a selection pill
+ * that GLIDES to the active row instead of every row cross-fading
+ * its own background fill, plus a FLIP pass that slides rows into
+ * place on a pure reorder (pin/unpin). Transform/opacity only;
+ * the pill is positioned from layout offsets (transform-immune),
+ * so the two never corrupt each other. Once the pill has been
+ * placed, the list carries `pill-on` and CSS suppresses the rows'
+ * own active fill — exactly one paint of the selection. If no
+ * active row is measurable (jsdom, empty list), the pill stays
+ * invisible and rows keep their own fill: graceful fallback.
+ *
+ * FLIP discipline: only a pure reorder animates — the key set
+ * must be identical before/after (membership changes land in
+ * place), and the pass is suspended while a drag is in flight
+ * and under prefers-reduced-motion.
+ */
+function useRosterListMotion(
+  listRef: React.RefObject<HTMLElement | null>,
+  pillRef: React.RefObject<HTMLDivElement | null>,
+  opts: {
+    itemEls: (list: HTMLElement) => HTMLElement[];
+    activeEl: (list: HTMLElement) => HTMLElement | null;
+    flip: boolean;
+    suspended: () => boolean;
+  },
+) {
+  const prevTopsRef = useRef<Map<string, number> | null>(null);
+  const placedRef = useRef(false);
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+
+  // No dep array: positions are re-measured after every commit —
+  // roster renders are cheap and this keeps the pill correct
+  // across polls, resizes and content swaps without a listener
+  // for each source.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const { itemEls, activeEl, flip, suspended } = optsRef.current;
+    const reduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    if (flip) {
+      const items = itemEls(list);
+      const next = new Map<string, number>();
+      for (const el of items) {
+        const key = el.dataset.sidebarKey;
+        if (key) next.set(key, el.offsetTop);
+      }
+      const prev = prevTopsRef.current;
+      prevTopsRef.current = next;
+      if (
+        !reduced &&
+        !suspended() &&
+        prev &&
+        prev.size === next.size &&
+        [...next.keys()].every((k) => prev.has(k))
+      ) {
+        const moved: HTMLElement[] = [];
+        for (const el of items) {
+          const key = el.dataset.sidebarKey;
+          if (!key) continue;
+          const dy = (prev.get(key) ?? 0) - (next.get(key) ?? 0);
+          if (dy === 0) continue;
+          el.style.transition = "none";
+          el.style.transform = `translateY(${dy}px)`;
+          moved.push(el);
+        }
+        if (moved.length > 0) {
+          // Settle pass: one reflow with the inversion applied,
+          // then release every row into the same transition.
+          void list.offsetHeight;
+          for (const el of moved) {
+            el.style.transition =
+              "transform 240ms cubic-bezier(0.23, 1, 0.32, 1)";
+            el.style.transform = "";
+          }
+          window.setTimeout(() => {
+            for (const el of moved) {
+              el.style.transition = "";
+              el.style.transform = "";
+            }
+          }, 300);
+        }
+      }
+    }
+
+    const pill = pillRef.current;
+    if (!pill) return;
+    const active = activeEl(list);
+    if (!active) {
+      pill.style.opacity = "0";
+      return;
+    }
+    const transform = `translate(${active.offsetLeft}px, ${active.offsetTop}px)`;
+    if (!placedRef.current) {
+      // First placement lands without a glide from the corner.
+      pill.style.transition = "none";
+      pill.style.transform = transform;
+      pill.style.width = `${active.offsetWidth}px`;
+      pill.style.height = `${active.offsetHeight}px`;
+      pill.style.opacity = "1";
+      void pill.offsetHeight;
+      pill.style.transition = "";
+      placedRef.current = true;
+      list.classList.add("pill-on");
+      return;
+    }
+    pill.style.transform = transform;
+    pill.style.width = `${active.offsetWidth}px`;
+    pill.style.height = `${active.offsetHeight}px`;
+    pill.style.opacity = "1";
+  });
+}
 /** Roster attention poll cadence — slower than the ApprovalCard's own
  *  2s card poll; a roster badge does not need card-level freshness. */
 const ATTENTION_POLL_MS = 4000;
@@ -993,6 +1111,37 @@ export default function Sidebar({
     return dragOrder ? sorted : partitionPinned(sorted, pins);
   }, [baseEntries, savedOrder, dragOrder, pins]);
 
+  // Roster list motion: glide pill + pin FLIP for the expanded
+  // list; glide pill only for the two collapsed rails (the rail
+  // never reorders — pins do not partition it).
+  const listRef = useRef<HTMLElement | null>(null);
+  const listPillRef = useRef<HTMLDivElement | null>(null);
+  const botsRailRef = useRef<HTMLDivElement | null>(null);
+  const botsRailPillRef = useRef<HTMLDivElement | null>(null);
+  const groupsRailRef = useRef<HTMLDivElement | null>(null);
+  const groupsRailPillRef = useRef<HTMLDivElement | null>(null);
+  useRosterListMotion(listRef, listPillRef, {
+    itemEls: (list) => [...list.querySelectorAll<HTMLElement>("[data-sidebar-key]")],
+    activeEl: (list) =>
+      list
+        .querySelector(".teammate-item.active")
+        ?.closest<HTMLElement>("[data-sidebar-key]") ?? null,
+    flip: true,
+    suspended: () => dragInfoRef.current != null || dragOrderRef.current != null,
+  });
+  useRosterListMotion(botsRailRef, botsRailPillRef, {
+    itemEls: () => [],
+    activeEl: (list) => list.querySelector<HTMLElement>(".teammate-rail-item.active"),
+    flip: false,
+    suspended: () => false,
+  });
+  useRosterListMotion(groupsRailRef, groupsRailPillRef, {
+    itemEls: () => [],
+    activeEl: (list) => list.querySelector<HTMLElement>(".teammate-rail-item.active"),
+    flip: false,
+    suspended: () => false,
+  });
+
   // Unread predicate — the single source both the group rows and the
   // "More unread" pill read: a group is unread when its latest preview is
   // newer than the last time it was open (and it is not the open one).
@@ -1130,7 +1279,8 @@ export default function Sidebar({
             </div>
           )}
         </div>
-        <div className="teammate-rail" aria-label={t("sidebar.teammates")}>
+        <div ref={botsRailRef} className="teammate-rail" aria-label={t("sidebar.teammates")}>
+          <div ref={botsRailPillRef} className="sidebar-select-pill sidebar-select-pill-rail" aria-hidden="true" />
           {filtered.map((b) => (
             <button
               key={b.id}
@@ -1154,7 +1304,8 @@ export default function Sidebar({
           ))}
         </div>
         {filteredGroups.length > 0 && (
-          <div className="teammate-rail" aria-label={t("sidebar.groups")}>
+          <div ref={groupsRailRef} className="teammate-rail" aria-label={t("sidebar.groups")}>
+            <div ref={groupsRailPillRef} className="sidebar-select-pill sidebar-select-pill-rail" aria-hidden="true" />
             {filteredGroups.map((g) => (
               <button
                 key={g.id}
@@ -1252,7 +1403,8 @@ export default function Sidebar({
         </div>
       )}
 
-      <nav className="teammate-list" role="listbox" aria-label={t("sidebar.chats")} aria-busy={loadingBots || loadingGroups}>
+      <nav ref={listRef} className="teammate-list" role="listbox" aria-label={t("sidebar.chats")} aria-busy={loadingBots || loadingGroups}>
+        <div ref={listPillRef} className="sidebar-select-pill" aria-hidden="true" />
         {/* "More unread" pill: jumps to the first conversation
             with unread activity in the current list order. */}
         {unreadGroupCount > 0 && firstUnreadGroupId && (
