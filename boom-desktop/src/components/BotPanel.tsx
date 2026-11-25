@@ -14,7 +14,7 @@
  * editable here — it is the bot's stored identity.
  */
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft, RotateCw, ChevronRight, FileText, Users, Activity, KeyRound, ClipboardList, Newspaper } from "lucide-react";
+import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft, RotateCw, ChevronRight, FileText, Users, Activity, KeyRound, ClipboardList, ListChecks, Newspaper } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, listPages, deletePage, getBotSubagentJobs, getSessionMessages, getBotDms, getApprovals, getBotTickets, getOsLocation, getBotPriceWatches, markPriceAlertSeen, type BrowserBotStatus, type BotSubagentJob, type SessionMessage, type BotDmView, type ParkQuestionView, type TicketSummary, type PriceAlertView, type PriceWatchView } from "../lib/api";
 import {
@@ -70,6 +70,11 @@ export interface BotPanelProps {
   /** True while THIS bot is mid-turn in the 1:1 chat (App's
    *  turn-active signal). Drives the usage section's live state. */
   botWorking?: boolean;
+  /** Opens the unified Tasks panel (owned by App): the roster-wide
+   *  roll-up of the background work whose per-bot slices live in
+   *  this panel (routines, subagent jobs, goal runs). Optional —
+   *  the nav row renders only when a host wires it. */
+  onOpenTasks?: () => void;
 }
 
 /** Editor field values backing the BotPanel edit form. */
@@ -3628,7 +3633,7 @@ function BotPanelDialog({
   );
 }
 
-export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, routineDraftSignal, routineDraftSignalNonce, botWorking }: BotPanelProps) {
+export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, routineDraftSignal, routineDraftSignalNonce, botWorking, onOpenTasks }: BotPanelProps) {
   const { t } = useLanguage();
   // Identity colour scope for the whole panel: the hero glow and the
   // usage chart read --bot-graphic from the panel root (the resolver
@@ -4118,6 +4123,13 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
                 label={t("botPanel.activity.title")}
                 onClick={() => setPanelDialog("botActivity")}
               />
+              {onOpenTasks && (
+                <BotPanelNavRow
+                  icon={<ListChecks size={15} />}
+                  label={t("tasks.title")}
+                  onClick={() => onOpenTasks()}
+                />
+              )}
               <BotPanelNavRow
                 icon={<KeyRound size={15} />}
                 label={t("botPanel.ssh.title")}

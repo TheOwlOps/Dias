@@ -722,7 +722,6 @@ function AppContent() {
     onOpenSettings: handleOpenSettings,
     onOpenMarketplace: handleOpenMarketplace,
     onOpenConnections: handleOpenConnections,
-    onOpenTasks: handleOpenTasks,
     connectionsOpen,
     workingBotIds,
   };
@@ -801,6 +800,7 @@ function AppContent() {
           <BotPanel
             bot={activeBot}
             botWorking={workingBotId === activeBot.id}
+            onOpenTasks={handleOpenTasks}
             routineDraftSignal={routineDraftSignal}
             routineDraftSignalNonce={routineDraftSignalNonce}
             onClose={() => setBotPanelOpen(false)}
