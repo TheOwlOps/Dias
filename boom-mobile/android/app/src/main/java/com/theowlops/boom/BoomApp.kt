@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,11 +39,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.theowlops.boom.api.BoomApiClient
 import com.theowlops.boom.api.BoomApiService
+import com.theowlops.boom.api.BotInfo
 import com.theowlops.boom.data.DEFAULT_SERVER_URL
 import com.theowlops.boom.data.SettingsRepository
 import com.theowlops.boom.core.ui.motion.BoomEasing
 import com.theowlops.boom.core.ui.motion.BoomMotion
 import com.theowlops.boom.core.ui.motion.motionSpec
+import com.theowlops.boom.feature.bots.BotListScreen
 import com.theowlops.boom.feature.chat.ChatScreen
 import com.theowlops.boom.feature.settings.SettingsScreen
 import com.theowlops.boom.feature.setup.SetupWizard
@@ -64,19 +67,21 @@ private enum class Destination(
     val icon: ImageVector,
 ) {
     CHAT("chat", "Chat", Icons.Filled.Chat),
+    BOTS("bots", "Bot", Icons.Filled.Group),
     SETTINGS("settings", "Settings", Icons.Filled.Settings),
 }
 
 /**
- * App root: dark Material3 theme + animated tab navigation between the chat
- * and settings destinations. Dependencies arrive via CompositionLocals
+ * App root: dark Material3 theme + animated tab navigation between the chat,
+ * roster, and settings destinations. Dependencies arrive via CompositionLocals
  * provided by [MainActivity].
  *
  * Tab switching slides horizontally with a fade (300ms panel token, desktop
  * panel curve; snaps under reduced motion):
- * Chat -> Settings slides left, Settings -> Chat slides right. Both
+ * moving to a later tab slides left, moving back slides right. All
  * destinations stay in the composition at all times, so per-tab state
- * (chat messages, scroll position, form input) is never lost when switching.
+ * (chat messages, scroll position, form input, loaded roster) is never lost
+ * when switching.
  *
  * On first launch ([SettingsRepository.setupComplete] is false) the setup
  * wizard is shown instead of the navigation; once it persists the flag, the
@@ -87,6 +92,9 @@ fun BoomApp() {
     val api = LocalBoomApi.current
     val repository = LocalSettingsRepository.current
     var current by remember { mutableStateOf(Destination.CHAT.route) }
+    // The roster bot the chat tab is scoped to (null = server default).
+    // Set from the Bot tab; the chat header offers the way back.
+    var selectedBot by remember { mutableStateOf<BotInfo?>(null) }
     val setupComplete by repository.setupComplete.collectAsStateWithLifecycle(initialValue = false)
     val haptics = LocalHapticFeedback.current
 
@@ -138,10 +146,27 @@ fun BoomApp() {
                 TabHost(
                     current = current,
                     modifier = Modifier.padding(innerPadding),
-                    chatContent = { ChatScreen(api = api, serverUrl = serverUrl) },
+                    chatContent = {
+                        ChatScreen(
+                            api = api,
+                            serverUrl = serverUrl,
+                            activeBot = selectedBot,
+                            onOpenBotList = { current = Destination.BOTS.route },
+                        )
+                    },
+                    botsContent = {
+                        BotListScreen(
+                            api = api,
+                            selectedBotId = selectedBot?.id,
+                            onBotSelected = { bot ->
+                                selectedBot = bot
+                                current = Destination.CHAT.route
+                            },
+                        )
+                    },
                     // Resetting setup flips setupComplete -> the wizard
                     // shows again automatically; no callback needed.
-                    settingsContent = { SettingsScreen(repository = repository) },
+                    settingsContent = { SettingsScreen(repository = repository, api = api) },
                 )
             }
         }
@@ -184,24 +209,30 @@ private fun AnimatedTabIndicator(selected: Boolean) {
 }
 
 /**
- * Hosts both tab destinations in the composition permanently and cross-slides
- * between them. Because neither screen ever leaves the composition, all
- * remembered state (messages, scroll position, text input) survives tab
- * switches.
+ * Hosts all tab destinations in the composition permanently and cross-slides
+ * between them. Because no screen ever leaves the composition, all
+ * remembered state (messages, scroll position, text input, loaded roster)
+ * survives tab switches.
  *
- * Direction: Chat -> Settings slides left (settings enters from the right);
- * Settings -> Chat slides right (chat enters from the left).
+ * Panels are ordered left-to-right as Chat, Bot, Settings: the current
+ * panel rests at x=0 and the others park one screen-width away per step
+ * (earlier tabs to the left, later tabs to the right).
  */
 @Composable
 private fun TabHost(
     current: String,
     modifier: Modifier = Modifier,
     chatContent: @Composable () -> Unit,
+    botsContent: @Composable () -> Unit,
     settingsContent: @Composable () -> Unit,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val widthPx = with(LocalDensity.current) { maxWidth.toPx() }
-        val showingChat = current == Destination.CHAT.route
+        val currentIndex = when (current) {
+            Destination.BOTS.route -> 1
+            Destination.SETTINGS.route -> 2
+            else -> 0
+        }
         val slideSpec = motionSpec(
             tween<Float>(
                 durationMillis = BoomMotion.Panel,
@@ -209,37 +240,54 @@ private fun TabHost(
             ),
         )
 
-        // Chat rests at x=0, parks fully off-screen to the left.
+        // Chat rests at x=0, parks one screen-width left per step away.
         val chatAlpha by animateFloatAsState(
-            targetValue = if (showingChat) 1f else 0f,
+            targetValue = if (currentIndex == 0) 1f else 0f,
             animationSpec = slideSpec,
             label = "chatTabAlpha",
         )
         val chatOffsetX by animateFloatAsState(
-            targetValue = if (showingChat) 0f else -widthPx,
+            targetValue = (0 - currentIndex) * widthPx,
             animationSpec = slideSpec,
             label = "chatTabOffsetX",
         )
-        // Settings rests at x=0, parks fully off-screen to the right.
+        // Bot list sits between Chat and Settings.
+        val botsAlpha by animateFloatAsState(
+            targetValue = if (currentIndex == 1) 1f else 0f,
+            animationSpec = slideSpec,
+            label = "botsTabAlpha",
+        )
+        val botsOffsetX by animateFloatAsState(
+            targetValue = (1 - currentIndex) * widthPx,
+            animationSpec = slideSpec,
+            label = "botsTabOffsetX",
+        )
+        // Settings rests at x=0, parks one screen-width right per step away.
         val settingsAlpha by animateFloatAsState(
-            targetValue = if (showingChat) 0f else 1f,
+            targetValue = if (currentIndex == 2) 1f else 0f,
             animationSpec = slideSpec,
             label = "settingsTabAlpha",
         )
         val settingsOffsetX by animateFloatAsState(
-            targetValue = if (showingChat) widthPx else 0f,
+            targetValue = (2 - currentIndex) * widthPx,
             animationSpec = slideSpec,
             label = "settingsTabOffsetX",
         )
 
         TabPanel(
-            visible = showingChat,
+            visible = currentIndex == 0,
             alpha = chatAlpha,
             offsetX = chatOffsetX,
             content = chatContent,
         )
         TabPanel(
-            visible = !showingChat,
+            visible = currentIndex == 1,
+            alpha = botsAlpha,
+            offsetX = botsOffsetX,
+            content = botsContent,
+        )
+        TabPanel(
+            visible = currentIndex == 2,
             alpha = settingsAlpha,
             offsetX = settingsOffsetX,
             content = settingsContent,

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -54,6 +55,9 @@ import com.theowlops.boom.core.ui.motion.BoomEasing
 import com.theowlops.boom.core.ui.motion.BoomMotion
 import com.theowlops.boom.core.ui.motion.isReducedMotion
 import com.theowlops.boom.core.ui.motion.motionSpec
+import com.theowlops.boom.core.ui.theme.BoomSuccess
+import com.theowlops.boom.core.ui.theme.BoomWorking
+import com.theowlops.boom.data.ConnectionStatus
 
 /** Khoảng stagger giữa các item khi entrance. */
 private const val STAGGER_MS = 80
@@ -71,6 +75,11 @@ private val SUGGESTIONS = listOf(
  *
  * Entrance: fade in + trượt lên, stagger 80ms giữa các cụm.
  * Self-contained — ChatScreen chỉ cần gọi composable này, không cần biết chi tiết bên trong.
+ *
+ * [onSuggestionClick] fires when a suggestion chip is tapped; ChatScreen
+ * wires it to send the suggestion immediately. [connectionStatus] drives the
+ * server line — it must reflect the real `GET /api/health` probe, never a
+ * hardcoded "connected".
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -78,6 +87,7 @@ fun ChatEmptyState(
     serverUrl: String,
     onSuggestionClick: (String) -> Unit,
     modifier: Modifier = Modifier,
+    connectionStatus: ConnectionStatus = ConnectionStatus.UNKNOWN,
 ) {
     // Trong preview (inspection mode) hiện luôn trạng thái cuối để dễ xem.
     val inPreview = LocalInspectionMode.current
@@ -120,9 +130,9 @@ fun ChatEmptyState(
 
         Spacer(Modifier.height(8.dp))
 
-        // 3. Dòng trạng thái server đang kết nối.
+        // 3. Dòng trạng thái server — phản ánh probe /api/health thật.
         EntranceItem(visible = entered, delayMillis = STAGGER_MS * 2) {
-            ServerStatusLine(serverUrl = serverUrl)
+            ServerStatusLine(serverUrl = serverUrl, connectionStatus = connectionStatus)
         }
 
         Spacer(Modifier.height(24.dp))
@@ -234,9 +244,20 @@ private fun EnteringAvatar() {
     )
 }
 
-/** Dòng nhỏ hiện server đang kết nối, kèm chấm trạng thái. */
+/** Dòng nhỏ hiện trạng thái máy chủ theo probe /api/health thật.
+ *  Không bao giờ khẳng định "đã kết nối" khi chưa probe xong. */
 @Composable
-private fun ServerStatusLine(serverUrl: String) {
+private fun ServerStatusLine(serverUrl: String, connectionStatus: ConnectionStatus) {
+    val (dotColor, text) = when (connectionStatus) {
+        ConnectionStatus.CONNECTED ->
+            BoomSuccess to "Đã kết nối tới $serverUrl"
+        ConnectionStatus.DISCONNECTED ->
+            MaterialTheme.colorScheme.error to "Chưa kết nối tới máy chủ Boom"
+        ConnectionStatus.CHECKING ->
+            BoomWorking to "Đang kiểm tra kết nối…"
+        ConnectionStatus.UNKNOWN ->
+            MaterialTheme.colorScheme.onSurfaceVariant to "Chưa kiểm tra kết nối"
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -245,10 +266,10 @@ private fun ServerStatusLine(serverUrl: String) {
             modifier = Modifier
                 .size(8.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary),
+                .background(dotColor),
         )
         Text(
-            text = "Đã kết nối tới $serverUrl",
+            text = text,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -256,7 +277,8 @@ private fun ServerStatusLine(serverUrl: String) {
     }
 }
 
-/** Suggestion chip với animation scale khi nhấn. */
+/** Suggestion chip với animation scale khi nhấn. Chiều cao chạm tối thiểu
+ *  48dp để dùng được một tay — chip mặc định của Material3 chỉ cao 32dp. */
 @Composable
 private fun PressableSuggestionChip(
     suggestion: Suggestion,
@@ -280,10 +302,12 @@ private fun PressableSuggestionChip(
             )
         },
         interactionSource = interactionSource,
-        modifier = Modifier.graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        },
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
     )
 }
 
@@ -294,6 +318,19 @@ private fun ChatEmptyStatePreview() {
         ChatEmptyState(
             serverUrl = "http://192.168.1.10:18080",
             onSuggestionClick = {},
+            connectionStatus = ConnectionStatus.CONNECTED,
+        )
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun ChatEmptyStateDisconnectedPreview() {
+    MaterialTheme {
+        ChatEmptyState(
+            serverUrl = "http://192.168.1.10:18080",
+            onSuggestionClick = {},
+            connectionStatus = ConnectionStatus.DISCONNECTED,
         )
     }
 }

@@ -78,4 +78,8 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+
+    // Unit tests (pure JVM, no Android framework): junit 4.13.2 is served
+    // from the local mirror like every other dependency on this VM.
+    testImplementation("junit:junit:4.13.2")
 }

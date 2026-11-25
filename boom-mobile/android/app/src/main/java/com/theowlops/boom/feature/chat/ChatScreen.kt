@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,12 +36,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,11 +65,21 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.theowlops.boom.api.ApiResult
 import com.theowlops.boom.api.BoomApiService
+import com.theowlops.boom.api.BotInfo
+import com.theowlops.boom.api.BotsResponse
 import com.theowlops.boom.api.ChatRequest
+import com.theowlops.boom.api.ChatResponse
+import com.theowlops.boom.api.HealthResponse
+import com.theowlops.boom.api.ProviderConfigRequest
+import com.theowlops.boom.api.ProvidersResponse
 import com.theowlops.boom.api.safeCall
+import com.theowlops.boom.core.ui.theme.BoomTheme
+import com.theowlops.boom.data.ConnectionStatus
 import com.theowlops.boom.core.ui.components.BotAvatar
 import com.theowlops.boom.core.ui.components.BotAvatarStatus
 import com.theowlops.boom.core.ui.components.BoomiStatus
@@ -74,6 +88,8 @@ import com.theowlops.boom.core.ui.motion.BoomMotion
 import com.theowlops.boom.core.ui.motion.isReducedMotion
 import com.theowlops.boom.core.ui.motion.motionSpec
 import kotlinx.coroutines.launch
+import retrofit2.HttpException
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -90,9 +106,23 @@ data class ChatMessage(
 /**
  * Main chat screen: message list with bubbles, typing indicator while the
  * backend responds, and an input row at the bottom.
+ *
+ * The server connection is probed up front via `GET /api/health`
+ * (unauthenticated): while [ConnectionStatus.DISCONNECTED] the composer is
+ * disabled and a banner with a retry button is shown instead of letting
+ * the user send into the void. [activeBot] scopes the turn to that roster
+ * bot (`bot_id` in the chat request); null chats the server default.
+ * [onOpenBotList] opens the roster; when null no bot header is shown.
+ * [initialConnectionStatus] only seeds the probe state (previews/tests).
  */
 @Composable
-fun ChatScreen(api: BoomApiService, serverUrl: String) {
+fun ChatScreen(
+    api: BoomApiService,
+    serverUrl: String,
+    activeBot: BotInfo? = null,
+    onOpenBotList: (() -> Unit)? = null,
+    initialConnectionStatus: ConnectionStatus = ConnectionStatus.UNKNOWN,
+) {
     val messages = remember { mutableStateListOf<ChatMessage>() }
     var input by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
@@ -101,6 +131,24 @@ fun ChatScreen(api: BoomApiService, serverUrl: String) {
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
     val reducedMotion = isReducedMotion()
+
+    // Connection probe: the only route under /api/ that needs no token, so it
+    // tells "server reachable" apart from "chat needs auth" (HTTP 401).
+    var connectionStatus by remember { mutableStateOf(initialConnectionStatus) }
+    fun checkConnection() {
+        connectionStatus = ConnectionStatus.CHECKING
+        scope.launch {
+            connectionStatus = when (safeCall { api.health() }) {
+                is ApiResult.Success -> ConnectionStatus.CONNECTED
+                is ApiResult.Failure -> ConnectionStatus.DISCONNECTED
+            }
+        }
+    }
+    LaunchedEffect(serverUrl) { checkConnection() }
+    // Switching bot starts a fresh in-memory transcript: this client stores
+    // no session_id, so the backend keeps no continuity for it — keeping
+    // the old bot's messages would mislead.
+    LaunchedEffect(activeBot?.id) { messages.clear() }
 
     // Track whether the user is parked at the newest message (index 0 in
     // the reversed list). Auto-scroll below only fires while they are —
@@ -130,25 +178,37 @@ fun ChatScreen(api: BoomApiService, serverUrl: String) {
         }
     }
 
-    fun sendMessage() {
-        val text = input.trim()
-        if (text.isBlank() || isLoading) return
+    /** Sends [rawText] as the user's turn, scoped to [activeBot] when set.
+     *  The composer path calls this with the field content; suggestion chips
+     *  call it directly with the suggestion so a tap sends immediately. */
+    fun sendMessage(rawText: String) {
+        val text = rawText.trim()
+        if (text.isBlank() || isLoading || connectionStatus != ConnectionStatus.CONNECTED) return
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         input = ""
         messages.add(ChatMessage(text = text, isUser = true, timestamp = System.currentTimeMillis()))
         isLoading = true
         scope.launch {
-            when (val result = safeCall { api.chat(ChatRequest(message = text)) }) {
+            when (val result = safeCall { api.chat(ChatRequest(message = text, botId = activeBot?.id)) }) {
                 is ApiResult.Success -> {
-                    val reply = result.value.text ?: "No response"
+                    val reply = result.value.text ?: "Không có phản hồi"
                     messages.add(
                         ChatMessage(text = reply, isUser = false, timestamp = System.currentTimeMillis())
                     )
                 }
                 is ApiResult.Failure -> {
+                    // A transport failure means the server went away mid-turn:
+                    // mark it disconnected (banner + retry appear) and put
+                    // the text back in the composer so the user can resend.
+                    // HTTP failures (e.g. 401: no token yet) are not
+                    // disconnects — the server answered, auth is the problem.
+                    if (result.error is IOException) {
+                        connectionStatus = ConnectionStatus.DISCONNECTED
+                        input = text
+                    }
                     messages.add(
                         ChatMessage(
-                            text = "Error: ${result.message}",
+                            text = chatErrorText(result),
                             isUser = false,
                             timestamp = System.currentTimeMillis(),
                             status = BoomiStatus.ERROR,
@@ -161,7 +221,9 @@ fun ChatScreen(api: BoomApiService, serverUrl: String) {
     }
 
     // Send button polish: scale + tint animate on enable/disable.
-    val canSend = input.isNotBlank() && !isLoading
+    // Sending needs a live connection — offline, the button stays dead and
+    // the banner above the composer explains why.
+    val canSend = input.isNotBlank() && !isLoading && connectionStatus == ConnectionStatus.CONNECTED
     val sendScale by animateFloatAsState(
         targetValue = if (canSend) 1f else 0.9f,
         animationSpec = motionSpec(
@@ -199,11 +261,20 @@ fun ChatScreen(api: BoomApiService, serverUrl: String) {
             .fillMaxSize()
             .padding(horizontal = 12.dp),
     ) {
+        // Who this chat is with. Shown only when the roster can be opened.
+        if (onOpenBotList != null) {
+            ActiveBotHeader(
+                activeBot = activeBot,
+                onOpenBotList = onOpenBotList,
+            )
+        }
+
         if (messages.isEmpty() && !isLoading) {
-            // Animated empty state with suggestion chips; tapping a chip fills the input.
+            // Animated empty state; tapping a suggestion sends it straight away.
             ChatEmptyState(
                 serverUrl = serverUrl,
-                onSuggestionClick = { input = it },
+                onSuggestionClick = { sendMessage(it) },
+                connectionStatus = connectionStatus,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -305,6 +376,14 @@ fun ChatScreen(api: BoomApiService, serverUrl: String) {
             }
         }
 
+        // Offline banner: shown instead of letting a send fail.
+        AnimatedVisibility(visible = connectionStatus == ConnectionStatus.DISCONNECTED) {
+            DisconnectedBanner(
+                serverUrl = serverUrl,
+                onRetry = { checkConnection() },
+            )
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -316,29 +395,32 @@ fun ChatScreen(api: BoomApiService, serverUrl: String) {
                 onValueChange = { input = it },
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 48.dp)
                     .onFocusChanged { inputFocused = it.isFocused },
-                placeholder = { Text("Type a message…") },
+                placeholder = { Text("Nhập tin nhắn…") },
                 shape = RoundedCornerShape(24.dp),
                 singleLine = true,
-                enabled = !isLoading,
+                enabled = !isLoading && connectionStatus != ConnectionStatus.DISCONNECTED,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { sendMessage() }),
+                keyboardActions = KeyboardActions(onDone = { sendMessage(input) }),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = inputBorderColor,
                     unfocusedBorderColor = inputBorderColor,
                 ),
             )
             IconButton(
-                onClick = { sendMessage() },
+                onClick = { sendMessage(input) },
                 enabled = canSend,
-                modifier = Modifier.graphicsLayer {
-                    scaleX = sendScale
-                    scaleY = sendScale
-                },
+                modifier = Modifier
+                    .size(48.dp)
+                    .graphicsLayer {
+                        scaleX = sendScale
+                        scaleY = sendScale
+                    },
             ) {
                 Icon(
                     imageVector = Icons.Filled.Send,
-                    contentDescription = "Send message",
+                    contentDescription = "Gửi tin nhắn",
                     tint = sendTint,
                 )
             }
@@ -467,5 +549,152 @@ private fun TypingIndicatorBubble() {
                 }
             }
         }
+    }
+}
+
+/** Row naming the bot this chat is scoped to, with a way back to the roster. */
+@Composable
+private fun ActiveBotHeader(
+    activeBot: BotInfo?,
+    onOpenBotList: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BotAvatar(
+            botId = activeBot?.id ?: "boomi",
+            size = 36.dp,
+            variantName = activeBot?.avatarVariant,
+            colorHex = activeBot?.avatarColor,
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = activeBot?.name ?: "Chat chung",
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = activeBot?.description?.takeIf { it.isNotBlank() }
+                    ?: "Bot mặc định của máy chủ",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        TextButton(
+            onClick = onOpenBotList,
+            modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+            Text("Đổi bot")
+        }
+    }
+}
+
+/** Offline banner: names the problem and offers a retry up front. */
+@Composable
+private fun DisconnectedBanner(
+    serverUrl: String,
+    onRetry: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Chưa kết nối tới máy chủ Boom",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                Text(
+                    text = serverUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = onRetry,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Thử lại")
+            }
+        }
+    }
+}
+
+/** User-facing text for a failed chat turn. A 401 is an auth problem (the
+ *  app holds no API token yet), not a dead server — say so plainly. */
+private fun chatErrorText(result: ApiResult.Failure): String {
+    val code = (result.error as? HttpException)?.code()
+    return when (code) {
+        401 -> "Lỗi 401: máy chủ yêu cầu xác thực. Kiểm tra lại thiết lập máy chủ."
+        404 -> "Lỗi 404: không tìm thấy bot đã chọn. Thử chọn lại bot trong danh sách."
+        else -> "Lỗi: ${result.message}"
+    }
+}
+
+/** Preview-only stand-in for [BoomApiService]; never used at runtime. */
+private class PreviewBoomApi(private val healthy: Boolean) : BoomApiService {
+    override suspend fun health(): HealthResponse {
+        if (!healthy) throw IOException("Không tới được máy chủ")
+        return HealthResponse(status = "ok", model = "claude-sonnet-4-6", version = "0.4.3")
+    }
+
+    override suspend fun chat(req: ChatRequest): ChatResponse =
+        ChatResponse(reply = "Xin chào!")
+
+    override suspend fun providers(): ProvidersResponse = ProvidersResponse()
+
+    override suspend fun saveProvider(req: ProviderConfigRequest): Map<String, Any> = emptyMap()
+
+    override suspend fun bots(): BotsResponse = BotsResponse()
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun ChatScreenPreview() {
+    BoomTheme(darkTheme = true) {
+        ChatScreen(
+            api = PreviewBoomApi(healthy = true),
+            serverUrl = "http://192.168.1.10:18080",
+            activeBot = BotInfo(
+                id = "boomi",
+                name = "Boomi",
+                description = "Bot chính",
+                isActive = true,
+            ),
+            onOpenBotList = {},
+            initialConnectionStatus = ConnectionStatus.CONNECTED,
+        )
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun ChatScreenDisconnectedPreview() {
+    BoomTheme(darkTheme = true) {
+        ChatScreen(
+            api = PreviewBoomApi(healthy = false),
+            serverUrl = "http://192.168.1.10:18080",
+            activeBot = null,
+            onOpenBotList = {},
+            initialConnectionStatus = ConnectionStatus.DISCONNECTED,
+        )
     }
 }

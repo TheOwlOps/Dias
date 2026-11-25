@@ -101,13 +101,19 @@ data class ProviderConfigRequest(
     @SerializedName("base_url") val baseUrl: String? = null
 )
 
-/** One entry of GET /api/bots. */
+/** One entry of GET /api/bots. `avatar_variant` / `avatar_color` / `is_primary`
+ *  come from the same response (see `bot_response_json` in
+ *  `braining/boom-core/src/server/routes/bots.rs`); all three are optional
+ *  so older backends that omit them still parse. */
 data class BotInfo(
     @SerializedName("id") val id: String = "",
     @SerializedName("name") val name: String = "",
     @SerializedName("description") val description: String? = null,
     @SerializedName("avatar_emoji") val avatarEmoji: String? = null,
-    @SerializedName("is_active") val isActive: Boolean = false
+    @SerializedName("avatar_variant") val avatarVariant: String? = null,
+    @SerializedName("avatar_color") val avatarColor: String? = null,
+    @SerializedName("is_active") val isActive: Boolean = false,
+    @SerializedName("is_primary") val isPrimary: Boolean = false
 )
 
 /** GET /api/bots */

@@ -1,6 +1,22 @@
 package com.theowlops.boom.data
 
 /**
+ * Reachability of the Boom backend as observed by the app, via the
+ * unauthenticated `GET /api/health` probe (the only route under `/api/`
+ * that needs no token — see `braining/boom-core/src/server/auth.rs`).
+ *
+ * UNKNOWN means no probe has run yet (e.g. first paint); CHECKING means a
+ * probe is in flight. Chat and roster screens gate sending on CONNECTED
+ * so the user is told up front instead of after a failed send.
+ */
+enum class ConnectionStatus {
+    UNKNOWN,
+    CHECKING,
+    CONNECTED,
+    DISCONNECTED,
+}
+
+/**
  * UI-facing provider entry. [hasKey] and [isActive] are filled in at runtime
  * from the backend's GET /api/providers response; the catalog below only
  * carries static metadata.

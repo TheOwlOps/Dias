@@ -1,6 +1,11 @@
 package com.theowlops.boom.feature.settings
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.background
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -15,7 +20,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -37,15 +44,24 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.theowlops.boom.api.ApiResult
+import com.theowlops.boom.api.BoomApiService
+import com.theowlops.boom.api.HealthResponse
+import com.theowlops.boom.api.safeCall
 import com.theowlops.boom.core.ui.motion.BoomEasing
 import com.theowlops.boom.core.ui.motion.BoomMotion
 import com.theowlops.boom.core.ui.motion.dialogEnterSpec
 import com.theowlops.boom.core.ui.motion.dialogExitSpec
 import com.theowlops.boom.core.ui.motion.isReducedMotion
 import com.theowlops.boom.core.ui.motion.motionSpec
+import com.theowlops.boom.core.ui.theme.BoomSuccess
+import com.theowlops.boom.core.ui.theme.BoomTheme
+import com.theowlops.boom.core.ui.theme.BoomWorking
+import com.theowlops.boom.data.ConnectionStatus
 import com.theowlops.boom.data.DEFAULT_SERVER_URL
 import com.theowlops.boom.data.PROVIDER_CATALOG
 import com.theowlops.boom.data.SettingsRepository
@@ -58,12 +74,15 @@ private const val APP_VERSION = "0.1.0"
  * about info, and a reset action that clears the setup flag — [BoomApp]
  * observes the flag and shows the setup wizard again automatically.
  *
- * [onReshowWizard] is an optional hook for callers that host the wizard
- * themselves; it defaults to a no-op.
+ * The server section shows the live connection status from `GET /api/health`
+ * (probed on open and whenever the URL changes) and a "Kiểm tra kết nối"
+ * button that really calls the API. [onReshowWizard] is an optional hook
+ * for callers that host the wizard themselves; it defaults to a no-op.
  */
 @Composable
 fun SettingsScreen(
     repository: SettingsRepository,
+    api: BoomApiService,
     onReshowWizard: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -75,98 +94,41 @@ fun SettingsScreen(
     var showServerDialog by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
 
-    // Title fades in when the screen opens.
-    var titleVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { titleVisible = true }
-    val titleAlpha by animateFloatAsState(
-        targetValue = if (titleVisible) 1f else 0f,
-        animationSpec = motionSpec(
-            tween(durationMillis = BoomMotion.Enter, easing = BoomEasing.Standard),
-        ),
-        label = "settingsTitleAlpha",
-    )
+    var connectionStatus by remember { mutableStateOf(ConnectionStatus.UNKNOWN) }
+    var health by remember { mutableStateOf<HealthResponse?>(null) }
+    var checking by remember { mutableStateOf(false) }
 
-    // Edit button: M3 ripple stays enabled (default indication, never disabled);
-    // a subtle 0.96x press scale is layered on top via graphicsLayer.
-    val editInteractions = remember { MutableInteractionSource() }
-    val editPressed by editInteractions.collectIsPressedAsState()
-    val editScale by animateFloatAsState(
-        targetValue = if (editPressed) 0.96f else 1f,
-        animationSpec = motionSpec(BoomEasing.springPanel()),
-        label = "editPressScale",
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-    ) {
-        Text(
-            "Settings",
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.graphicsLayer { alpha = titleAlpha },
-        )
-        Spacer(Modifier.height(16.dp))
-
-        // --- Server section -------------------------------------------------
-        AnimatedSectionCard(index = 0, title = "Server") {
-            Text(
-                serverUrl,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
-            Button(
-                onClick = { showServerDialog = true },
-                interactionSource = editInteractions,
-            ) {
-                Text(
-                    "Edit",
-                    modifier = Modifier.graphicsLayer {
-                        scaleX = editScale
-                        scaleY = editScale
-                    },
-                )
+    fun checkConnection() {
+        checking = true
+        connectionStatus = ConnectionStatus.CHECKING
+        scope.launch {
+            when (val result = safeCall { api.health() }) {
+                is ApiResult.Success -> {
+                    health = result.value
+                    connectionStatus = ConnectionStatus.CONNECTED
+                }
+                is ApiResult.Failure -> {
+                    health = null
+                    connectionStatus = ConnectionStatus.DISCONNECTED
+                }
             }
-        }
-        Spacer(Modifier.height(12.dp))
-
-        // --- Provider section -----------------------------------------------
-        AnimatedSectionCard(index = 1, title = "Provider") {
-            val providerName = PROVIDER_CATALOG.firstOrNull { it.id == providerId }?.name
-                ?: providerId
-                ?: "Not set"
-            Text(
-                providerName,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "To change the provider or its API key, re-run the setup wizard.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-
-        // --- About section ---------------------------------------------------
-        AnimatedSectionCard(index = 2, title = "About") {
-            Text("Boom — AI agent harness", style = MaterialTheme.typography.bodyMedium)
-            Text(
-                "Version $APP_VERSION",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.height(24.dp))
-
-        // --- Danger zone ------------------------------------------------------
-        TextButton(onClick = { showResetDialog = true }) {
-            Text("Reset setup", color = MaterialTheme.colorScheme.error)
+            checking = false
         }
     }
+    // Probe on open and whenever the server URL changes (e.g. right after
+    // saving a new address in the dialog below).
+    LaunchedEffect(serverUrl) { checkConnection() }
+
+    SettingsContent(
+        serverUrl = serverUrl,
+        providerId = providerId,
+        connectionStatus = connectionStatus,
+        health = health,
+        checking = checking,
+        onCheckConnection = { checkConnection() },
+        onEditServer = { showServerDialog = true },
+        onReset = { showResetDialog = true },
+    )
 
     if (showServerDialog) {
         ServerUrlDialog(
@@ -403,5 +365,266 @@ private fun ScaleFadeDialog(
         ) {
             content(dismiss)
         }
+    }
+}
+
+/** Pure settings layout: sections, live status, and actions. Previewable without a repository. */
+@Composable
+fun SettingsContent(
+    serverUrl: String,
+    providerId: String?,
+    connectionStatus: ConnectionStatus,
+    health: HealthResponse?,
+    checking: Boolean,
+    onCheckConnection: () -> Unit,
+    onEditServer: () -> Unit,
+    onReset: () -> Unit,
+) {
+    // Title fades in when the screen opens.
+    var titleVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { titleVisible = true }
+    val titleAlpha by animateFloatAsState(
+        targetValue = if (titleVisible) 1f else 0f,
+        animationSpec = motionSpec(
+            tween(durationMillis = BoomMotion.Enter, easing = BoomEasing.Standard),
+        ),
+        label = "settingsTitleAlpha",
+    )
+
+    // Edit button: M3 ripple stays enabled (default indication, never disabled);
+    // a subtle 0.96x press scale is layered on top via graphicsLayer.
+    val editInteractions = remember { MutableInteractionSource() }
+    val editPressed by editInteractions.collectIsPressedAsState()
+    val editScale by animateFloatAsState(
+        targetValue = if (editPressed) 0.96f else 1f,
+        animationSpec = motionSpec(BoomEasing.springPanel()),
+        label = "editPressScale",
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+    ) {
+        Text(
+            "Cài đặt",
+            style = MaterialTheme.typography.headlineMedium,
+            modifier = Modifier.graphicsLayer { alpha = titleAlpha },
+        )
+        Spacer(Modifier.height(16.dp))
+
+        // --- Máy chủ --------------------------------------------------------
+        AnimatedSectionCard(index = 0, title = "Máy chủ") {
+            Text(
+                "Địa chỉ máy chủ Boom mà app đang kết nối.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                serverUrl,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            ConnectionStatusRow(
+                status = connectionStatus,
+                health = health,
+                checking = checking,
+                onCheckConnection = onCheckConnection,
+            )
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = onEditServer,
+                interactionSource = editInteractions,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(
+                    "Đổi địa chỉ",
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = editScale
+                        scaleY = editScale
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+
+        // --- Nhà cung cấp mô hình -------------------------------------------
+        AnimatedSectionCard(index = 1, title = "Nhà cung cấp mô hình") {
+            val providerName = PROVIDER_CATALOG.firstOrNull { it.id == providerId }?.name
+                ?: providerId
+                ?: "Chưa chọn"
+            Text(
+                providerName,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Đổi nhà cung cấp hoặc API key bằng cách chạy lại trình hướng dẫn thiết lập.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+
+        // --- Giới thiệu ------------------------------------------------------
+        AnimatedSectionCard(index = 2, title = "Giới thiệu") {
+            Text("Boom — AI agent harness", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "Phiên bản $APP_VERSION",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(24.dp))
+
+        // --- Vùng nguy hiểm --------------------------------------------------
+        Text(
+            "Vùng nguy hiểm",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        Text(
+            "Xoá thiết lập đã lưu và mở lại trình hướng dẫn.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        TextButton(
+            onClick = onReset,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp),
+        ) {
+            Text("Đặt lại thiết lập", color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+/** Live server status (from the `GET /api/health` probe) + a real re-check button. */
+@Composable
+private fun ConnectionStatusRow(
+    status: ConnectionStatus,
+    health: HealthResponse?,
+    checking: Boolean,
+    onCheckConnection: () -> Unit,
+) {
+    val (dotColor, label) = when (status) {
+        ConnectionStatus.CONNECTED -> BoomSuccess to "Đã kết nối"
+        ConnectionStatus.DISCONNECTED -> MaterialTheme.colorScheme.error to "Mất kết nối"
+        ConnectionStatus.CHECKING -> BoomWorking to "Đang kiểm tra…"
+        ConnectionStatus.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant to "Chưa kiểm tra"
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (status == ConnectionStatus.CONNECTED && health != null) {
+                Text(
+                    text = "Model: ${health.model ?: "—"} · Phiên bản ${health.version ?: "—"} · " +
+                        "Hoạt động ${formatUptime(health.uptimeSec)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (status == ConnectionStatus.DISCONNECTED) {
+                Text(
+                    text = "Kiểm tra địa chỉ máy chủ và mạng LAN rồi thử lại.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    Button(
+        onClick = onCheckConnection,
+        enabled = !checking,
+        modifier = Modifier.heightIn(min = 48.dp),
+    ) {
+        Text(if (checking) "Đang kiểm tra…" else "Kiểm tra kết nối")
+    }
+}
+
+/** "90 giây" / "5 phút" / "2 giờ 10 phút" / "3 ngày 4 giờ". */
+private fun formatUptime(totalSeconds: Long): String {
+    val minutes = totalSeconds / 60
+    val hours = minutes / 60
+    val days = hours / 24
+    return when {
+        days > 0 -> "$days ngày ${hours % 24} giờ"
+        hours > 0 -> "$hours giờ ${minutes % 60} phút"
+        minutes > 0 -> "$minutes phút"
+        else -> "$totalSeconds giây"
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun SettingsContentConnectedPreview() {
+    BoomTheme(darkTheme = true) {
+        SettingsContent(
+            serverUrl = "http://192.168.1.10:18080",
+            providerId = "openai",
+            connectionStatus = ConnectionStatus.CONNECTED,
+            health = HealthResponse(
+                status = "ok",
+                model = "claude-sonnet-4-6",
+                version = "0.4.3",
+                uptimeSec = 7_500,
+                toolsCount = 150,
+                skillsCount = 42,
+            ),
+            checking = false,
+            onCheckConnection = {},
+            onEditServer = {},
+            onReset = {},
+        )
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun SettingsContentDisconnectedPreview() {
+    BoomTheme(darkTheme = true) {
+        SettingsContent(
+            serverUrl = "http://192.168.1.10:18080",
+            providerId = null,
+            connectionStatus = ConnectionStatus.DISCONNECTED,
+            health = null,
+            checking = false,
+            onCheckConnection = {},
+            onEditServer = {},
+            onReset = {},
+        )
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun SettingsContentCheckingPreview() {
+    BoomTheme(darkTheme = true) {
+        SettingsContent(
+            serverUrl = "http://192.168.1.10:18080",
+            providerId = "google",
+            connectionStatus = ConnectionStatus.CHECKING,
+            health = null,
+            checking = true,
+            onCheckConnection = {},
+            onEditServer = {},
+            onReset = {},
+        )
     }
 }
