@@ -1,21 +1,21 @@
 "use strict";
 /*
- * Boom Setup UI — Claude-style splash.
+ * Boom Setup UI — minimal splash.
  * Real mode: window.__TAURI__ exists -> listen for `installer-progress`
  * events from the Rust engine and invoke `start_install` on load.
  * Mock mode (plain browser / web build): simulate the same event shape;
  * ?state=start|mid|details|error|done freezes one state for screenshots.
  *
  * Status line: one line only, "Đang cài đặt… 57% (183 of 318 MB)".
- * MB: bytesDone floored, bytesTotal rounded to nearest (1 MB = 1.000.000
- * byte) — so the real expectedBytes 317.576.861 shows as 318 MB and the
- * payload 122.107.388 as 122 MB, matching the brief. Error shows exactly
- * one sentence, no %/MB. Done shows "Hoàn tất — Đang mở Boom…".
+ * MB: bytesDone and bytesTotal both rounded to the nearest MB
+ * (1 MB = 1.000.000 byte) — so the real expectedBytes 317.576.861
+ * shows as 318 MB and the payload 122.107.388 as 122 MB. Error shows
+ * exactly one sentence, no %/MB. Done shows "Hoàn tất — Đang mở Boom…".
  *
- * Deviation from the original brief, per the Claude reference Son sent:
- * no "Chi tiết" toggle and no log while installing — the log is only
- * reachable from the error state. Live effects (mascot breathe +
- * progress shimmer) run only while installing.
+ * While installing there is no "Chi tiết" toggle and no log on the
+ * splash — the log is only reachable from the error state. Live
+ * effects (mascot breathe + progress shimmer) run only while
+ * installing.
  */
 
 const $ = (id) => document.getElementById(id);
@@ -44,7 +44,6 @@ let lastStatus = null;
 let detailsOpen = false;
 
 const MB = 1000000;
-const floorMB = (bytes) => Math.floor((bytes || 0) / MB);
 const roundMB = (bytes) => Math.round((bytes || 0) / MB);
 
 function setStatus(html) {
@@ -93,7 +92,7 @@ function applyProgress(p) {
   if (p.stage === "done") {
     setStatus('<span class="check">&#10003;</span>Hoàn tất — Đang mở Boom…');
   } else {
-    const doneMB = floorMB(p.bytesDone);
+    const doneMB = roundMB(p.bytesDone);
     const totalMB = roundMB(p.bytesTotal);
     setStatus(`${p.status || ""} ${percent}% (${doneMB} of ${totalMB} MB)`);
   }
@@ -118,7 +117,7 @@ els.details.addEventListener("click", () => setDetails(!detailsOpen));
 const SAMPLE_LOG = [
   "10:24:31 extract — đã giải nén gói cài đặt",
   "10:24:33 install — bắt đầu cài đặt",
-  "10:24:47 install — đã ghi 181 / 317 MB",
+  "10:24:47 install — đã ghi 183 / 318 MB",
 ];
 const SAMPLE_LOG_PATH = "%LOCALAPPDATA%\\Boom\\logs\\installer-shell.log";
 
