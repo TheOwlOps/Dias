@@ -1,10 +1,21 @@
 "use strict";
 /*
- * Boom Setup UI.
+ * Boom Setup UI — Claude-style splash.
  * Real mode: window.__TAURI__ exists -> listen for `installer-progress`
  * events from the Rust engine and invoke `start_install` on load.
  * Mock mode (plain browser / web build): simulate the same event shape;
  * ?state=start|mid|details|error|done freezes one state for screenshots.
+ *
+ * Status line: one line only, "Đang cài đặt… 57% (183 of 318 MB)".
+ * MB: bytesDone floored, bytesTotal rounded to nearest (1 MB = 1.000.000
+ * byte) — so the real expectedBytes 317.576.861 shows as 318 MB and the
+ * payload 122.107.388 as 122 MB, matching the brief. Error shows exactly
+ * one sentence, no %/MB. Done shows "Hoàn tất — Đang mở Boom…".
+ *
+ * Deviation from the original brief, per the Claude reference Son sent:
+ * no "Chi tiết" toggle and no log while installing — the log is only
+ * reachable from the error state. Live effects (mascot breathe +
+ * progress shimmer) run only while installing.
  */
 
 const $ = (id) => document.getElementById(id);
@@ -12,8 +23,7 @@ const els = {
   close: $("btn-close"),
   status: $("status-line"),
   fill: $("fill"),
-  percent: $("percent"),
-  progressRow: $("progress-row"),
+  progress: $("progress"),
   errorBlock: $("error-block"),
   errorText: $("error-text"),
   errorLogPath: $("error-logpath"),
@@ -21,6 +31,9 @@ const els = {
   log: $("log"),
   details: $("btn-details"),
 };
+
+const PAYLOAD_BYTES = 122107388; // Boom_0.4.3_x64-setup.exe
+const EXPECTED_BYTES = 317576861; // installed bytes, from 7z listing
 
 const inTauri = typeof window.__TAURI__ !== "undefined";
 const invoke = inTauri
@@ -30,13 +43,16 @@ const invoke = inTauri
 let lastStatus = null;
 let detailsOpen = false;
 
-function setStatus(html, isDone) {
+const MB = 1000000;
+const floorMB = (bytes) => Math.floor((bytes || 0) / MB);
+const roundMB = (bytes) => Math.round((bytes || 0) / MB);
+
+function setStatus(html) {
   if (html === lastStatus) return;
   lastStatus = html;
   els.status.classList.add("fading");
   setTimeout(() => {
     els.status.innerHTML = html;
-    els.status.classList.toggle("done", !!isDone);
     els.status.classList.remove("fading");
   }, 160);
 }
@@ -50,7 +66,10 @@ function setDetails(open) {
 function applyProgress(p) {
   const percent = Math.max(0, Math.min(100, Math.round(p.percent || 0)));
   els.fill.style.width = percent + "%";
-  els.percent.textContent = percent + "%";
+
+  const installing = p.stage === "extract" || p.stage === "install" || p.stage === "finalize";
+  document.body.classList.toggle("installing", installing);
+  document.body.classList.toggle("state-error", p.stage === "error");
 
   els.close.classList.toggle("locked", p.canClose === false);
 
@@ -60,21 +79,23 @@ function applyProgress(p) {
   }
 
   if (p.stage === "error") {
-    els.progressRow.style.visibility = "hidden";
-    els.status.style.visibility = "hidden";
+    els.progress.hidden = true;
+    els.status.hidden = true;
     els.errorBlock.hidden = false;
     els.errorText.textContent = p.status || "Cài đặt chưa hoàn tất.";
     els.errorLogPath.textContent = p.logPath ? "Nhật ký: " + p.logPath : "";
     return;
   }
   els.errorBlock.hidden = true;
-  els.progressRow.style.visibility = "";
-  els.status.style.visibility = "";
+  els.progress.hidden = false;
+  els.status.hidden = false;
 
   if (p.stage === "done") {
-    setStatus('<span class="check">&#10003;</span>Đang mở Boom…', true);
+    setStatus('<span class="check">&#10003;</span>Hoàn tất — Đang mở Boom…');
   } else {
-    setStatus(p.status || "", false);
+    const doneMB = floorMB(p.bytesDone);
+    const totalMB = roundMB(p.bytesTotal);
+    setStatus(`${p.status || ""} ${percent}% (${doneMB} of ${totalMB} MB)`);
   }
 }
 
@@ -102,16 +123,37 @@ const SAMPLE_LOG = [
 const SAMPLE_LOG_PATH = "%LOCALAPPDATA%\\Boom\\logs\\installer-shell.log";
 
 const FROZEN = {
-  start: { stage: "extract", percent: 2, status: "Đang chuẩn bị…", logLines: SAMPLE_LOG.slice(0, 1), canClose: true },
-  mid: { stage: "install", percent: 57, status: "Đang cài đặt…", logLines: SAMPLE_LOG, canClose: false },
-  details: { stage: "install", percent: 57, status: "Đang cài đặt…", logLines: SAMPLE_LOG, canClose: false },
-  error: {
+  start: {
+    stage: "extract", percent: 2, status: "Đang chuẩn bị…",
+    bytesDone: 2442147, bytesTotal: PAYLOAD_BYTES,
+    logLines: SAMPLE_LOG.slice(0, 1), canClose: true,
+  },
+  mid: {
+    stage: "install", percent: 57, status: "Đang cài đặt…",
+    bytesDone: 183000000, bytesTotal: EXPECTED_BYTES,
+    logLines: SAMPLE_LOG, canClose: false,
+  },
+  // "details" is now the error state with the log open.
+  details: {
     stage: "error", percent: 57,
     status: "Cài đặt chưa hoàn tất — hãy bấm Thử lại để cài lại từ đầu.",
+    bytesDone: 183000000, bytesTotal: EXPECTED_BYTES,
     logLines: SAMPLE_LOG.concat(["10:25:02 error — tiến trình cài đặt thoát, mã 1"]),
     logPath: SAMPLE_LOG_PATH, canClose: true,
   },
-  done: { stage: "done", percent: 100, status: "Hoàn tất", logLines: SAMPLE_LOG.concat(["10:25:40 finalize — hoàn tất, đang mở Boom"]), canClose: true },
+  error: {
+    stage: "error", percent: 57,
+    status: "Cài đặt chưa hoàn tất — hãy bấm Thử lại để cài lại từ đầu.",
+    bytesDone: 183000000, bytesTotal: EXPECTED_BYTES,
+    logLines: SAMPLE_LOG.concat(["10:25:02 error — tiến trình cài đặt thoát, mã 1"]),
+    logPath: SAMPLE_LOG_PATH, canClose: true,
+  },
+  done: {
+    stage: "done", percent: 100, status: "Hoàn tất",
+    bytesDone: EXPECTED_BYTES, bytesTotal: EXPECTED_BYTES,
+    logLines: SAMPLE_LOG.concat(["10:25:40 finalize — hoàn tất, đang mở Boom"]),
+    canClose: true,
+  },
 };
 
 let mockTimer = null;
@@ -128,17 +170,37 @@ function runMockTimeline() {
     let p;
     if (t < 3) {
       pushLine("extract", SAMPLE_LOG[0]);
-      p = { stage: "extract", percent: (t / 3) * 8, status: "Đang chuẩn bị…", logLines: lines.slice(), canClose: true };
+      const pct = (t / 3) * 8;
+      p = {
+        stage: "extract", percent: pct, status: "Đang chuẩn bị…",
+        bytesDone: (pct / 8) * PAYLOAD_BYTES, bytesTotal: PAYLOAD_BYTES,
+        logLines: lines.slice(), canClose: true,
+      };
     } else if (t < 17) {
       pushLine("install", SAMPLE_LOG[1]);
       if (t > 10) pushLine("mid", SAMPLE_LOG[2]);
-      p = { stage: "install", percent: 15 + ((t - 3) / 14) * 73, status: "Đang cài đặt…", logLines: lines.slice(), canClose: false };
+      const pct = 15 + ((t - 3) / 14) * 73;
+      p = {
+        stage: "install", percent: pct, status: "Đang cài đặt…",
+        bytesDone: ((pct - 15) / 73) * EXPECTED_BYTES, bytesTotal: EXPECTED_BYTES,
+        logLines: lines.slice(), canClose: false,
+      };
     } else if (t < 19.5) {
-      p = { stage: "finalize", percent: 88 + ((t - 17) / 2.5) * 12, status: "Sắp xong…", logLines: lines.slice(), canClose: false };
+      const pct = 88 + ((t - 17) / 2.5) * 12;
+      p = {
+        stage: "finalize", percent: pct, status: "Sắp xong…",
+        bytesDone: ((pct - 15) / 73) * EXPECTED_BYTES, bytesTotal: EXPECTED_BYTES,
+        logLines: lines.slice(), canClose: false,
+      };
     } else {
       clearInterval(mockTimer);
       mockTimer = null;
-      p = { stage: "done", percent: 100, status: "Hoàn tất", logLines: lines.concat(["10:25:40 finalize — hoàn tất, đang mở Boom"]), canClose: true };
+      p = {
+        stage: "done", percent: 100, status: "Hoàn tất",
+        bytesDone: EXPECTED_BYTES, bytesTotal: EXPECTED_BYTES,
+        logLines: lines.concat(["10:25:40 finalize — hoàn tất, đang mở Boom"]),
+        canClose: true,
+      };
     }
     applyProgress(p);
   }, 120);

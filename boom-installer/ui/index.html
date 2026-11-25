@@ -18,15 +18,16 @@
         <div class="wordmark">Boom</div>
       </div>
 
-      <div id="status-line" class="status-line">Đang chuẩn bị…</div>
+      <div class="spacer"></div>
 
-      <div id="progress-row" class="progress-row">
-        <div class="track"><div id="fill" class="fill"></div></div>
-        <div id="percent" class="percent">0%</div>
-      </div>
+      <div id="status-line" class="status-line">Đang chuẩn bị…</div>
 
       <div id="error-block" class="error-block" hidden>
         <p id="error-text" class="error-text"></p>
+        <button id="btn-details" class="link-details" type="button" aria-expanded="false">Chi tiết</button>
+        <div id="log-wrap" class="log-wrap" hidden>
+          <pre id="log" class="log"></pre>
+        </div>
         <p id="error-logpath" class="error-logpath"></p>
         <div class="error-actions">
           <button id="btn-retry" class="btn btn-solid" type="button">Thử lại</button>
@@ -34,17 +35,11 @@
           <button id="btn-close2" class="btn btn-ghost" type="button">Đóng</button>
         </div>
       </div>
-
-      <div id="log-wrap" class="log-wrap" hidden>
-        <pre id="log" class="log"></pre>
-      </div>
     </main>
 
-    <footer class="footer">
-      <button id="btn-details" class="btn-details" type="button" aria-expanded="false">
-        <span class="chev" aria-hidden="true">&#8250;</span> Chi tiết
-      </button>
-    </footer>
+    <div id="progress" class="progress">
+      <div id="fill" class="fill"><div class="shimmer" aria-hidden="true"></div></div>
+    </div>
   </div>
   <script src="app.js"></script>
 </body>
