@@ -44,11 +44,15 @@ the uncompressed size and file count of the payload's contents
 Progress is measured, not simulated:
 
 1. **extract (0→8%)** — bytes of payload written to disk.
-2. **install (15→88%)** — every 250 ms, sum the sizes of files under
-   `%LOCALAPPDATA%\Boom` whose mtime is at/after the payload spawn
-   moment ("touched bytes": everything on a fresh install, only
-   rewritten files on an overwrite install), mapped as
-   `15 + 73 × touched/expectedBytes`. When the desktop shortcut
+2. **install (15→88%)** — every 250 ms, measure the install
+   directory `%LOCALAPPDATA%\Boom` two ways and take the stronger
+   signal: **growth** of the directory's total size against the
+   pre-spawn baseline (stamp-independent — NSIS extracts files with
+   their build-time timestamps, so mtimes alone can miss a fresh
+   install), and **touched bytes** (files whose mtime is at/after the
+   payload spawn moment — the signal that moves on an overwrite
+   install, where the total barely changes). Mapped as
+   `15 + 73 × ratio`. When the desktop shortcut
    `%USERPROFILE%\Desktop\Boom.lnk` appears, progress anchors at 94%.
 3. **finalize (100%)** — payload exited 0 **and**
    `%LOCALAPPDATA%\Boom\boom-desktop.exe` exists; then Boom is
@@ -60,9 +64,9 @@ lands; `expectedBytes` comes from the payload listing, so the curve
 is approximate and always clamped to the anchors. Every
 `installer-progress` event also carries `bytesDone`/`bytesTotal`
 (raw bytes): payload bytes written / payload size during extract,
-touched bytes / expectedBytes during install and finalize, so the UI
-can show e.g. "57% (183 of 318 MB)" (1 MB = 1,000,000 bytes, rounded
-down). A 20-minute timeout
+effective installed bytes / expectedBytes during install and
+finalize, so the UI can show e.g. "57% (183 of 318 MB)" (1 MB =
+1,000,000 bytes, rounded to the nearest MB). A 20-minute timeout
 turns a hung install into an error. Failures surface exactly one
 friendly sentence plus the log path
 (`%LOCALAPPDATA%\Boom\logs\installer-shell.log`, fallback `%TEMP%`).

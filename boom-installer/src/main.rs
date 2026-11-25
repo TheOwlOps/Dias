@@ -124,8 +124,9 @@ struct Progress {
     percent: u32,
     /// Raw byte counts so the UI can show e.g. "57% (183 of 318 MB)":
     /// extract = payload bytes written / payload size; install,
-    /// finalize and done = touched bytes / expectedBytes; error = the
-    /// last values measured before the failure.
+    /// finalize and done = effective installed bytes / expectedBytes
+    /// (see the progress-signal note in `run_install_inner`); error =
+    /// the last values measured before the failure.
     bytes_done: u64,
     bytes_total: u64,
     status: String,
@@ -178,12 +179,9 @@ impl InstallError {
             InstallError::PayloadFailed(code) => {
                 format!("Trình cài đặt đã dừng với mã lỗi {code} — hãy thử lại.")
             }
-            InstallError::Timeout => {
-                "Cài đặt quá 20 phút mà chưa xong — hãy thử lại.".to_string()
-            }
+            InstallError::Timeout => "Cài đặt quá 20 phút mà chưa xong — hãy thử lại.".to_string(),
             InstallError::MissingExe => {
-                "Cài đặt xong nhưng không thấy tệp chạy chính của Boom — hãy thử lại."
-                    .to_string()
+                "Cài đặt xong nhưng không thấy tệp chạy chính của Boom — hãy thử lại.".to_string()
             }
         }
     }
@@ -252,11 +250,9 @@ impl Flow {
 // Install flow
 // ---------------------------------------------------------------------------
 
-/// Total size of files under `dir` modified at or after `since`. This is
-/// the honest progress signal for a silent install: on a fresh install
-/// every payload file counts; on an overwrite install only the files
-/// actually rewritten count.
-fn touched_bytes(dir: &Path, since: SystemTime) -> u64 {
+/// Total size of files under `dir`, optionally only those modified at
+/// or after `since`.
+fn sum_file_sizes(dir: &Path, since: Option<SystemTime>) -> u64 {
     let mut total: u64 = 0;
     let mut stack: Vec<PathBuf> = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {
@@ -270,16 +266,26 @@ fn touched_bytes(dir: &Path, since: SystemTime) -> u64 {
             };
             if metadata.is_dir() {
                 stack.push(path);
-            } else if metadata
-                .modified()
-                .map(|mtime| mtime >= since)
-                .unwrap_or(false)
+            } else if since
+                .map(|t| metadata.modified().map(|mtime| mtime >= t).unwrap_or(false))
+                .unwrap_or(true)
             {
                 total += metadata.len();
             }
         }
     }
     total
+}
+
+/// Total size of every file under `dir`, whatever its timestamps.
+fn dir_bytes(dir: &Path) -> u64 {
+    sum_file_sizes(dir, None)
+}
+
+/// Total size of files under `dir` modified at or after `since`: on an
+/// overwrite install, the files actually rewritten.
+fn touched_bytes(dir: &Path, since: SystemTime) -> u64 {
+    sum_file_sizes(dir, Some(since))
 }
 
 fn extract_payload(flow: &mut Flow, version: &str) -> Result<PathBuf, InstallError> {
@@ -345,10 +351,21 @@ fn run_install_inner(flow: &mut Flow) -> Result<(), InstallError> {
     flow.percent = INSTALL_START_PERCENT;
     flow.emit("install", "Đang cài đặt…", false);
     let dir = install_dir();
+    // Bytes already present before the payload runs: ~0 on a fresh
+    // install, ~expectedBytes on an overwrite install.
+    let baseline = dir_bytes(&dir);
+    flow.log(
+        "install",
+        &format!("install-dir baseline: {baseline} bytes"),
+    );
     let spawn_time = SystemTime::now();
     flow.log(
         "install",
-        &format!("spawning {} /S (install dir {})", payload_path.display(), dir.display()),
+        &format!(
+            "spawning {} /S (install dir {})",
+            payload_path.display(),
+            dir.display()
+        ),
     );
     let mut child = std::process::Command::new(&payload_path)
         .arg("/S")
@@ -365,11 +382,29 @@ fn run_install_inner(flow: &mut Flow) -> Result<(), InstallError> {
             return Err(InstallError::Timeout);
         }
 
+        let total_now = dir_bytes(&dir);
         let touched = touched_bytes(&dir, spawn_time);
-        let mut percent = if manifest.expected_bytes > 0 {
-            let ratio = (touched.min(manifest.expected_bytes) as f64
-                / manifest.expected_bytes as f64)
-                .min(1.0);
+        let expected = manifest.expected_bytes;
+        // Progress signal. NSIS extracts files with their build-time
+        // stamps (SetDateSave stays on in the payload template), so
+        // "recently modified" alone can miss a fresh install entirely.
+        // Directory growth against the pre-spawn baseline is
+        // stamp-independent and is the primary signal; the
+        // touched-bytes ratio covers the overwrite case, where the
+        // total barely moves but files are rewritten one by one.
+        let ratio = if expected > 0 {
+            let span = expected.saturating_sub(baseline);
+            let growth = if span > expected / 20 {
+                (total_now.saturating_sub(baseline) as f64 / span as f64).min(1.0)
+            } else {
+                0.0
+            };
+            let touched_ratio = (touched.min(expected) as f64 / expected as f64).min(1.0);
+            growth.max(touched_ratio)
+        } else {
+            0.0
+        };
+        let mut percent = if expected > 0 {
             INSTALL_START_PERCENT + (INSTALL_SPAN_PERCENT as f64 * ratio) as u32
         } else {
             INSTALL_START_PERCENT
@@ -380,11 +415,16 @@ fn run_install_inner(flow: &mut Flow) -> Result<(), InstallError> {
             }
         }
         percent = percent.min(SHORTCUT_ANCHOR_PERCENT);
-        // Bytes for the UI's "N of M MB" readout: touched bytes against
-        // the manifest total, clamped the same way as the percent math.
-        flow.bytes_done = touched.min(manifest.expected_bytes);
-        flow.bytes_total = if manifest.expected_bytes > 0 {
-            manifest.expected_bytes
+        // Bytes for the UI's "N of M MB" readout: effective installed
+        // bytes on the same ratio, so the number and the bar agree.
+        flow.bytes_done = if expected > 0 {
+            let span = expected.saturating_sub(baseline);
+            (baseline + (span as f64 * ratio) as u64).min(expected)
+        } else {
+            total_now
+        };
+        flow.bytes_total = if expected > 0 {
+            expected
         } else {
             PAYLOAD.len() as u64
         };
@@ -393,7 +433,9 @@ fn run_install_inner(flow: &mut Flow) -> Result<(), InstallError> {
             flow.percent = percent;
             flow.log(
                 "install",
-                &format!("touchedBytes={touched} percent={percent}"),
+                &format!(
+                    "dirBytes={total_now} touchedBytes={touched} ratio={ratio:.3} percent={percent}"
+                ),
             );
             flow.emit("install", "Đang cài đặt…", false);
         }
@@ -415,6 +457,10 @@ fn run_install_inner(flow: &mut Flow) -> Result<(), InstallError> {
     }
 
     // Stage 3: finalize — report done, launch Boom, leave quietly.
+    if manifest.expected_bytes > 0 {
+        flow.bytes_done = manifest.expected_bytes;
+        flow.bytes_total = manifest.expected_bytes;
+    }
     flow.percent = 100;
     flow.emit("finalize", "Sắp xong…", false);
     flow.log("finalize", "boom-desktop.exe present; install complete");

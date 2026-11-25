@@ -17,9 +17,7 @@ fn resolve(env_key: &str, fallback: &Path) -> PathBuf {
             let abs = if path.is_absolute() {
                 path
             } else {
-                std::env::current_dir()
-                    .expect("current dir")
-                    .join(&path)
+                std::env::current_dir().expect("current dir").join(&path)
             };
             if !abs.is_file() {
                 panic!("{env_key} points at a missing file: {}", abs.display());

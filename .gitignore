@@ -51,6 +51,7 @@ boom-*/*
 !boom-installer/
 !boom-installer/**
 boom-installer/target/
+boom-installer/gen/
 examples/
 # Skills ship worked examples as support files; the bare pattern above is for dataset dumps.
 !optional-skills/**/examples/
