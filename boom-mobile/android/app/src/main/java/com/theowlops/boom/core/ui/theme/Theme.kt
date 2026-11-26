@@ -35,6 +35,9 @@ val BoomWorking = Color(0xFFA882FF)
 /** Desktop --success. */
 val BoomSuccess = Color(0xFF30D158)
 
+/** Desktop --warning: paused states, non-fatal cautions. */
+val BoomWarning = Color(0xFFFF9F0A)
+
 // --- Dark (default) ---
 private val BoomDarkAccent = Color(0xFFFFFFFF)
 private val BoomDarkOnAccent = Color(0xFF0F0F0F)

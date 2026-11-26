@@ -11,6 +11,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -56,6 +59,7 @@ import com.theowlops.boom.core.ui.motion.BoomMotion
 import com.theowlops.boom.core.ui.motion.isReducedMotion
 import com.theowlops.boom.core.ui.motion.motionSpec
 import com.theowlops.boom.core.ui.theme.BoomSuccess
+import com.theowlops.boom.core.ui.theme.BoomTheme
 import com.theowlops.boom.core.ui.theme.BoomWorking
 import com.theowlops.boom.data.ConnectionStatus
 
@@ -123,6 +127,7 @@ fun ChatEmptyState(
             Text(
                 text = "Boom đây, anh cần gì?",
                 style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
             )
@@ -277,8 +282,10 @@ private fun ServerStatusLine(serverUrl: String, connectionStatus: ConnectionStat
     }
 }
 
-/** Suggestion chip với animation scale khi nhấn. Chiều cao chạm tối thiểu
- *  48dp để dùng được một tay — chip mặc định của Material3 chỉ cao 32dp. */
+/** Suggestion chip with animation scale when pressed. Chiều cao chạm tối thiểu
+ *  48dp để dùng được một tay — chip mặc định của Material3 chỉ cao 32dp.
+ *  Filled --surface-2 with a 9% border, so the chips read as Grok pills
+ *  instead of the default transparent M3 outline chips. */
 @Composable
 private fun PressableSuggestionChip(
     suggestion: Suggestion,
@@ -301,6 +308,12 @@ private fun PressableSuggestionChip(
                 modifier = Modifier.size(18.dp),
             )
         },
+        colors = SuggestionChipDefaults.suggestionChipColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            labelColor = MaterialTheme.colorScheme.onSurface,
+            iconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         interactionSource = interactionSource,
         modifier = Modifier
             .heightIn(min = 48.dp)
@@ -314,7 +327,9 @@ private fun PressableSuggestionChip(
 @Preview(showBackground = true)
 @Composable
 private fun ChatEmptyStatePreview() {
-    MaterialTheme {
+    // BoomTheme, not the bare MaterialTheme: the old preview rendered the
+    // default purple M3 palette, hiding the real dark look.
+    BoomTheme(darkTheme = true) {
         ChatEmptyState(
             serverUrl = "http://192.168.1.10:18080",
             onSuggestionClick = {},
@@ -326,7 +341,7 @@ private fun ChatEmptyStatePreview() {
 @Preview(showBackground = true)
 @Composable
 private fun ChatEmptyStateDisconnectedPreview() {
-    MaterialTheme {
+    BoomTheme(darkTheme = true) {
         ChatEmptyState(
             serverUrl = "http://192.168.1.10:18080",
             onSuggestionClick = {},

@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,14 +38,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,7 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
@@ -126,7 +128,6 @@ fun ChatScreen(
     val messages = remember { mutableStateListOf<ChatMessage>() }
     var input by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
-    var inputFocused by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
@@ -233,7 +234,8 @@ fun ChatScreen(
     )
     val sendTint by animateColorAsState(
         targetValue = if (canSend) {
-            MaterialTheme.colorScheme.primary
+            // Dark arrow on the filled white send circle.
+            MaterialTheme.colorScheme.onPrimary
         } else {
             MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
         },
@@ -241,19 +243,6 @@ fun ChatScreen(
             tween(durationMillis = BoomMotion.EnterSm, easing = BoomEasing.Standard),
         ),
         label = "sendButtonTint",
-    )
-
-    // Input border glows smoothly when focused.
-    val inputBorderColor by animateColorAsState(
-        targetValue = if (inputFocused) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.outlineVariant
-        },
-        animationSpec = motionSpec(
-            tween(durationMillis = BoomMotion.EnterSm, easing = BoomEasing.Standard),
-        ),
-        label = "inputBorderColor",
     )
 
     Column(
@@ -390,24 +379,32 @@ fun ChatScreen(
                 .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedTextField(
+            // Grok-style composer pill: filled --surface-2 (#1a1a1a), no
+            // outline — the field reads as one pill on the black canvas.
+            TextField(
                 value = input,
                 onValueChange = { input = it },
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .onFocusChanged { inputFocused = it.isFocused },
+                    .heightIn(min = 48.dp),
                 placeholder = { Text("Nhập tin nhắn…") },
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(28.dp),
                 singleLine = true,
                 enabled = !isLoading && connectionStatus != ConnectionStatus.DISCONNECTED,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { sendMessage(input) }),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = inputBorderColor,
-                    unfocusedBorderColor = inputBorderColor,
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent,
+                    cursorColor = MaterialTheme.colorScheme.onSurface,
                 ),
             )
+            // Grok-style send: a filled white circle (dark arrow) when the
+            // turn can go out, a bare dimmed arrow otherwise.
             IconButton(
                 onClick = { sendMessage(input) },
                 enabled = canSend,
@@ -418,11 +415,22 @@ fun ChatScreen(
                         scaleY = sendScale
                     },
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Send,
-                    contentDescription = "Gửi tin nhắn",
-                    tint = sendTint,
-                )
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (canSend) MaterialTheme.colorScheme.primary
+                            else Color.Transparent
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Send,
+                        contentDescription = "Gửi tin nhắn",
+                        tint = sendTint,
+                    )
+                }
             }
         }
     }
@@ -431,11 +439,12 @@ fun ChatScreen(
 @Composable
 private fun MessageBubble(message: ChatMessage) {
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    // Desktop --radius-bubble is 18dp; the tail corner stays sharp (6dp).
     val bubbleShape = RoundedCornerShape(
-        topStart = 20.dp,
-        topEnd = 20.dp,
-        bottomStart = if (message.isUser) 20.dp else 6.dp,
-        bottomEnd = if (message.isUser) 6.dp else 20.dp,
+        topStart = 18.dp,
+        topEnd = 18.dp,
+        bottomStart = if (message.isUser) 18.dp else 6.dp,
+        bottomEnd = if (message.isUser) 6.dp else 18.dp,
     )
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -466,10 +475,12 @@ private fun MessageBubble(message: ChatMessage) {
             Text(
                 text = message.text,
                 style = MaterialTheme.typography.bodyMedium,
+                // Bot prose reads in full --text (#f5f5f5), not the 64%
+                // secondary tier — the old tint halated on black.
                 color = if (message.isUser) {
                     MaterialTheme.colorScheme.onPrimaryContainer
                 } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
+                    MaterialTheme.colorScheme.onSurface
                 },
             )
             Spacer(modifier = Modifier.size(4.dp))
@@ -558,45 +569,54 @@ private fun ActiveBotHeader(
     activeBot: BotInfo?,
     onOpenBotList: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        BotAvatar(
-            botId = activeBot?.id ?: "boomi",
-            size = 36.dp,
-            variantName = activeBot?.avatarVariant,
-            colorHex = activeBot?.avatarColor,
-        )
-        Spacer(Modifier.width(8.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = activeBot?.name ?: "Chat chung",
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = activeBot?.description?.takeIf { it.isNotBlank() }
-                    ?: "Bot mặc định của máy chủ",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        TextButton(
-            onClick = onOpenBotList,
-            modifier = Modifier.heightIn(min = 48.dp),
+    // Flat header on the black canvas, closed by a 9% hairline divider.
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Đổi bot")
+            BotAvatar(
+                botId = activeBot?.id ?: "boomi",
+                size = 36.dp,
+                variantName = activeBot?.avatarVariant,
+                colorHex = activeBot?.avatarColor,
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = activeBot?.name ?: "Chat chung",
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = activeBot?.description?.takeIf { it.isNotBlank() }
+                        ?: "Bot mặc định của máy chủ",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(
+                onClick = onOpenBotList,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Đổi bot")
+            }
         }
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant,
+            thickness = 1.dp,
+            modifier = Modifier.padding(top = 4.dp),
+        )
     }
 }
 
-/** Offline banner: names the problem and offers a retry up front. */
+/** Offline banner: a raised --surface-3 card with a 9% border and red
+ *  title — the old M3 errorContainer pink sat outside the Grok palette. */
 @Composable
 private fun DisconnectedBanner(
     serverUrl: String,
@@ -607,7 +627,8 @@ private fun DisconnectedBanner(
             .fillMaxWidth()
             .padding(vertical = 8.dp),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.errorContainer,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -617,12 +638,12 @@ private fun DisconnectedBanner(
                 Text(
                     text = "Chưa kết nối tới máy chủ Boom",
                     style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    color = MaterialTheme.colorScheme.error,
                 )
                 Text(
                     text = serverUrl,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

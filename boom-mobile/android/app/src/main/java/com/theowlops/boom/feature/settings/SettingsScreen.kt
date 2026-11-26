@@ -44,6 +44,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -410,6 +411,7 @@ fun SettingsContent(
         Text(
             "Cài đặt",
             style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
             modifier = Modifier.graphicsLayer { alpha = titleAlpha },
         )
         Spacer(Modifier.height(16.dp))
@@ -538,6 +540,19 @@ private fun ConnectionStatusRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                // Real counts from GET /api/health (0 = older backend that
+                // omits them — hide rather than print a false zero).
+                val counts = buildList {
+                    if (health.toolsCount > 0) add("${health.toolsCount} tools")
+                    if (health.skillsCount > 0) add("${health.skillsCount} skills")
+                }
+                if (counts.isNotEmpty()) {
+                    Text(
+                        text = counts.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             if (status == ConnectionStatus.DISCONNECTED) {
                 Text(

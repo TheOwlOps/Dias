@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -13,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -110,35 +112,47 @@ fun BoomApp() {
                 .collectAsStateWithLifecycle(initialValue = DEFAULT_SERVER_URL)
             Scaffold(
                 bottomBar = {
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                        Destination.entries.forEach { destination ->
-                            val selected = current == destination.route
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = {
-                                    if (!selected) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        current = destination.route
-                                    }
-                                },
-                                icon = {
-                                    // NavigationBarItem has no indicator slot in
-                                    // this Material3 version, so the animated
-                                    // pill is layered behind the icon and the
-                                    // built-in indicator is disabled below.
-                                    Box(contentAlignment = Alignment.Center) {
-                                        AnimatedTabIndicator(selected = selected)
-                                        Icon(
-                                            imageVector = destination.icon,
-                                            contentDescription = destination.label,
-                                        )
-                                    }
-                                },
-                                label = { Text(destination.label) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    indicatorColor = Color.Transparent,
-                                ),
-                            )
+                    // 9% hairline above the bar, so the #0e0e0e bar reads
+                    // as a panel on the black canvas instead of floating.
+                    Column {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            thickness = 1.dp,
+                        )
+                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                            Destination.entries.forEach { destination ->
+                                val selected = current == destination.route
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = {
+                                        if (!selected) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            current = destination.route
+                                        }
+                                    },
+                                    icon = {
+                                        // NavigationBarItem has no indicator slot in
+                                        // this Material3 version, so the animated
+                                        // pill is layered behind the icon and the
+                                        // built-in indicator is disabled below.
+                                        Box(contentAlignment = Alignment.Center) {
+                                            AnimatedTabIndicator(selected = selected)
+                                            Icon(
+                                                imageVector = destination.icon,
+                                                contentDescription = destination.label,
+                                            )
+                                        }
+                                    },
+                                    label = { Text(destination.label) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.onSurface,
+                                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        indicatorColor = Color.Transparent,
+                                    ),
+                                )
+                            }
                         }
                     }
                 },

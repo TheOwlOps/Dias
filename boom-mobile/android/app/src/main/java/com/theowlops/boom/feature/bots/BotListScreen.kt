@@ -1,6 +1,6 @@
 package com.theowlops.boom.feature.bots
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -32,7 +33,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -43,6 +45,7 @@ import com.theowlops.boom.api.safeCall
 import com.theowlops.boom.core.ui.components.BotAvatar
 import com.theowlops.boom.core.ui.components.ShimmerBox
 import com.theowlops.boom.core.ui.theme.BoomTheme
+import com.theowlops.boom.core.ui.theme.BoomWarning
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
 
@@ -117,6 +120,7 @@ fun BotListContent(
         Text(
             text = "Bot",
             style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(top = 16.dp),
         )
         Text(
@@ -124,6 +128,11 @@ fun BotListContent(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp),
+        )
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant,
+            thickness = 1.dp,
+            modifier = Modifier.padding(top = 16.dp),
         )
         Spacer(Modifier.height(16.dp))
 
@@ -133,7 +142,7 @@ fun BotListContent(
             bots.isEmpty() -> RosterEmptyState(onRetry = onRetry)
             else -> LazyColumn(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(bots, key = { it.id }) { bot ->
                     BotRow(
@@ -147,82 +156,90 @@ fun BotListContent(
     }
 }
 
-/** One roster row: 64dp touch target, avatar, name, description, badges. */
+/** One roster row: 64dp touch target, avatar, name, description, badges.
+ *  The selected row carries a --surface-2 fill + 9% border (the desktop
+ *  fill-active wash); unselected rows stay flat on the black canvas. */
 @Composable
 private fun BotRow(
     bot: BotInfo,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    Row(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 64.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .heightIn(min = 64.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
+        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+        onClick = onClick,
     ) {
-        BotAvatar(
-            botId = bot.id,
-            size = 40.dp,
-            variantName = bot.avatarVariant,
-            colorHex = bot.avatarColor,
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = bot.name.ifBlank { bot.id },
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (bot.isPrimary) {
-                    Spacer(Modifier.width(6.dp))
-                    PrimaryBadge()
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BotAvatar(
+                botId = bot.id,
+                size = 40.dp,
+                variantName = bot.avatarVariant,
+                colorHex = bot.avatarColor,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = bot.name.ifBlank { bot.id },
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (bot.isPrimary) {
+                        Spacer(Modifier.width(6.dp))
+                        PrimaryBadge()
+                    }
+                }
+                bot.description?.takeIf { it.isNotBlank() }?.let { description ->
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!bot.isActive) {
+                    Text(
+                        text = "Tạm dừng",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BoomWarning,
+                    )
                 }
             }
-            bot.description?.takeIf { it.isNotBlank() }?.let { description ->
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+            if (selected) {
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = "Đang chọn",
+                    tint = MaterialTheme.colorScheme.primary,
                 )
             }
-            if (!bot.isActive) {
-                Text(
-                    text = "Tạm dừng",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        if (selected) {
-            Spacer(Modifier.width(8.dp))
-            Icon(
-                imageVector = Icons.Filled.Check,
-                contentDescription = "Đang chọn",
-                tint = MaterialTheme.colorScheme.primary,
-            )
         }
     }
 }
 
-/** Small "Chính" chip marking the Primary Bot. */
+/** Small "Chính" chip marking the Primary Bot: a white accent pill with
+ *  dark text, per the desktop --accent / --accent-fg tokens. */
 @Composable
 private fun PrimaryBadge() {
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.primaryContainer,
+        color = MaterialTheme.colorScheme.primary,
     ) {
         Text(
             text = "Chính",
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            color = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
         )
     }
