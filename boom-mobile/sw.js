@@ -5,7 +5,7 @@
  */
 "use strict";
 
-const CACHE = "boom-mobile-v1";
+const CACHE = "boom-mobile-v2";
 const SHELL = [
   "./",
   "./index.html",

@@ -23,6 +23,7 @@
     --radius:16px; --tabbar-h:64px;
   }
   *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  [hidden]{display:none !important;}
   html,body{height:100%;}
   body{
     margin:0; background:var(--bg); color:var(--text);
@@ -30,6 +31,21 @@
     font-size:16px; line-height:1.5;
     padding-bottom:calc(var(--tabbar-h) + env(safe-area-inset-bottom));
   }
+  /* ---------- Login ---------- */
+  #loginView{max-width:420px; margin:0 auto; padding:48px 20px 32px;
+    display:flex; flex-direction:column; align-items:stretch;}
+  #loginView img.login-logo{width:72px; height:72px; border-radius:18px; align-self:center;
+    border:1px solid var(--line); background:var(--card);}
+  #loginView .login-title{font-size:28px; font-weight:700; text-align:center; margin-top:16px;}
+  #loginView .login-sub{color:var(--muted); font-size:14px; text-align:center; margin:4px 0 28px;}
+  .field{margin-bottom:14px;}
+  .field label{display:block; font-size:13px; color:var(--muted); font-weight:600; margin-bottom:6px;}
+  .field input{width:100%; min-height:48px; background:var(--card2); border:1px solid var(--line);
+    border-radius:12px; color:var(--text); font-size:16px; padding:12px 14px; font-family:inherit;}
+  .field input:focus{outline:none; border-color:rgba(255,255,255,.35);}
+  .field input::placeholder{color:var(--muted);}
+  .login-err{color:var(--bad); font-size:14px; margin:0 0 12px;}
+  #loginBtn{width:100%; min-height:48px;}
   /* ---------- Header ---------- */
   header{
     position:sticky; top:0; z-index:10;
@@ -129,6 +145,7 @@
     font-size:14px; flex:none;}
   .btn.ghost{background:transparent; border:1px solid var(--line); color:var(--text);
     font-weight:600;}
+  .btn.logout{color:var(--bad); width:100%;}
   .composer textarea:disabled{opacity:.55; cursor:not-allowed;}
   /* Gợi ý lệnh mẫu (tab Chat trống) + cảnh báo mất kết nối */
   .suggest{display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;}
@@ -141,12 +158,40 @@
   .connwarn{font-size:13px; color:#ffd479; background:rgba(255,178,36,.08);
     border:1px solid rgba(255,178,36,.35); border-radius:12px; padding:10px 12px; margin:10px 0 0;}
   .btn.small{min-height:40px; font-size:14px; padding:0 16px;}
-  .strat{display:flex; gap:8px; margin-bottom:10px; overflow-x:auto; padding-bottom:2px;}
-  .strat button{flex:none; border:1px solid var(--line); background:var(--card2); color:var(--muted);
-    border-radius:999px; padding:8px 14px; font-size:13px; font-weight:600; cursor:pointer;
-    transition:background .15s ease, color .15s ease;}
-  .strat button.active{background:var(--accent); border-color:var(--accent); color:var(--accent-text);}
-  .typing{color:var(--muted); font-size:13px; font-style:italic;}
+  /* Hàng chọn chiến lược gọn phía trên composer */
+  .stratbar{display:flex; align-items:center; gap:10px; margin-bottom:10px;}
+  .stratbar label{font-size:14px; color:var(--muted); font-weight:600;}
+  .stratbar select{background:var(--card2); border:1px solid var(--line); color:var(--text);
+    border-radius:999px; padding:9px 14px; font-size:14px; font-weight:600; min-height:40px;
+    font-family:inherit; cursor:pointer;}
+  .stratbar select:focus{outline:none; border-color:rgba(255,255,255,.35);}
+  /* Typing indicator: 3 chấm pulse trong bong bóng bot */
+  .tdots{display:inline-flex; gap:5px; align-items:center; padding:4px 2px;}
+  .tdots span{width:7px; height:7px; border-radius:50%; background:var(--muted);
+    animation:tdot 1.2s ease-in-out infinite;}
+  .tdots span:nth-child(2){animation-delay:.15s;}
+  .tdots span:nth-child(3){animation-delay:.3s;}
+  @keyframes tdot{0%,60%,100%{opacity:.3; transform:scale(.8)}30%{opacity:1; transform:scale(1.15)}}
+  /* ---------- Tab Bot ---------- */
+  .botrow{display:flex; align-items:center; gap:12px; width:100%; text-align:left;
+    min-height:56px; padding:10px 12px; margin-bottom:8px; cursor:pointer;
+    background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+    color:var(--text); font-family:inherit; transition:border-color .15s ease, background .15s ease;}
+  .botrow.selected{border-color:rgba(255,255,255,.35); background:var(--card2);}
+  .botava{width:44px; height:44px; border-radius:50%; background:var(--card2);
+    border:1px solid var(--line); flex:none; display:flex; align-items:center; justify-content:center;
+    font-size:20px; font-weight:700;}
+  .botrow .botinfo{flex:1; min-width:0;}
+  .botrow .botname{font-size:15px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .botrow .botdesc{font-size:13px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .badge{display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700;
+    background:var(--accent); color:var(--accent-text); margin-left:8px; vertical-align:2px;}
+  .botpaused{font-size:12px; color:var(--muted); flex:none;}
+  .skel{height:64px; border-radius:var(--radius); background:var(--card); border:1px solid var(--line);
+    margin-bottom:8px; animation:skel-pulse 1.2s ease-in-out infinite;}
+  @keyframes skel-pulse{0%,100%{opacity:.45}50%{opacity:1}}
+  .taberr{font-size:14px; color:var(--bad); padding:12px 0;}
+  .tabempty{font-size:14px; color:var(--muted); padding:12px 0;}
   /* ---------- Logs ---------- */
   #logview{background:#000000; border:1px solid var(--line); border-radius:var(--radius);
     padding:12px; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
@@ -169,16 +214,33 @@
 </head>
 <body>
 
-<header>
+<!-- ================= LOGIN ================= -->
+<section id="loginView">
+  <img class="login-logo" src="icons/icon-192.png" alt="Boom logo">
+  <div class="login-title">Boom</div>
+  <p class="login-sub">Điều khiển Boom từ điện thoại</p>
+  <div class="field">
+    <label for="loginServer">Địa chỉ máy chủ</label>
+    <input id="loginServer" type="url" placeholder="http://192.168.1.10:18080" autocomplete="off" autocapitalize="off">
+  </div>
+  <div class="field">
+    <label for="loginToken">Token</label>
+    <input id="loginToken" type="password" placeholder="Token trong file .api_token của máy chủ" autocomplete="off">
+  </div>
+  <p class="login-err" id="loginError" hidden></p>
+  <button class="btn" id="loginBtn">Kết nối</button>
+</section>
+
+<header id="appHeader" hidden>
   <img class="logo" src="icons/icon-192.png" alt="Boom logo">
   <div>
-    <div class="title">Boom Mobile</div>
+    <div class="title" id="headerTitle">Boom</div>
     <div class="sub" id="apiLabel">đang kết nối…</div>
   </div>
   <span id="netwrap"><span id="netlabel">Đang kiểm tra…</span><span id="netdot" title="trạng thái kết nối API"></span></span>
 </header>
 
-<main>
+<main id="appMain" hidden>
   <!-- ================= TAB 1: CHAT ================= -->
   <section class="tab active" id="tab-chat">
     <div id="chatlog"></div>
@@ -187,68 +249,99 @@
       <button data-q="Liệt kê các bot của anh">Liệt kê các bot của anh</button>
       <button data-q="Hôm nay có gì mới?">Hôm nay có gì mới?</button>
     </div>
-    <div class="strat" id="stratRow">
-      <button data-s="auto" class="active">Auto</button>
-      <button data-s="react">ReAct</button>
-      <button data-s="dag">DAG</button>
-      <button data-s="mass">MASS</button>
+    <div class="stratbar">
+      <label for="stratSel">Chiến lược</label>
+      <select id="stratSel">
+        <option value="auto" selected>Auto</option>
+        <option value="react">ReAct</option>
+        <option value="dag">DAG</option>
+        <option value="mass">MASS</option>
+      </select>
     </div>
     <div class="composer">
       <textarea id="chatInput" rows="1" placeholder="Nhập lệnh cho Boom… (Enter để gửi)"></textarea>
       <button class="btn" id="sendBtn" disabled>Gửi</button>
     </div>
-    <p class="connwarn" id="connWarn" hidden>⚠️ Chưa kết nối tới máy chủ Boom — lệnh sẽ không gửi được. Kiểm tra gateway đang chạy / cùng Wi-Fi, rồi bấm Thử lại ở tab Trạng thái.</p>
+    <p class="connwarn" id="connWarn" hidden>⚠️ Chưa kết nối tới máy chủ Boom — lệnh sẽ không gửi được.</p>
   </section>
 
-  <!-- ================= TAB 2: STATUS ================= -->
-  <section class="tab" id="tab-status">
+  <!-- ================= TAB 2: BOT ================= -->
+  <section class="tab" id="tab-bots">
+    <div class="toolbar">
+      <span style="font-weight:700">Danh sách bot</span>
+      <span class="spacer"></span>
+      <button class="btn ghost small" id="botsReload">↻</button>
+    </div>
+    <div id="botList"></div>
+  </section>
+
+  <!-- ================= TAB 3: CÀI ĐẶT ================= -->
+  <section class="tab" id="tab-settings">
     <div class="card">
-      <h3>Sức khỏe hệ thống</h3>
+      <h3>Máy chủ</h3>
       <div id="healthRows"><div class="row"><span class="k">Đang tải…</span></div></div>
     </div>
-    <div class="card">
+    <button class="btn ghost small" id="refreshStatus">↻ Làm mới</button>
+    <div class="card" style="margin-top:12px">
       <h3>Kênh đã kết nối</h3>
       <div id="channelRows"><div class="row"><span class="k">Đang tải…</span></div></div>
     </div>
-    <button class="btn ghost small" id="refreshStatus">↻ Làm mới</button>
-    <p class="hint">Uptime, số tools và số skills lấy trực tiếp từ <code class="inline">/api/health</code>.</p>
-  </section>
-
-  <!-- ================= TAB 3: LOGS ================= -->
-  <section class="tab" id="tab-logs">
-    <div class="toolbar">
-      <label class="switch"><input type="checkbox" id="logAuto" checked> Tự làm mới (5s)</label>
-      <span class="spacer"></span>
-      <button class="btn ghost small" id="logReload">↻ Tải lại</button>
-      <button class="btn ghost small" id="logClear">Xóa màn hình</button>
+    <div class="card">
+      <h3>Nhật ký</h3>
+      <button class="btn ghost small" id="showLogsBtn">Xem logs</button>
+      <div id="logsPanel" hidden style="margin-top:12px">
+        <div class="toolbar">
+          <label class="switch"><input type="checkbox" id="logAuto" checked> Tự làm mới (5s)</label>
+          <span class="spacer"></span>
+          <button class="btn ghost small" id="logReload">↻ Tải lại</button>
+          <button class="btn ghost small" id="logClear">Xóa màn hình</button>
+        </div>
+        <div id="logview" aria-live="polite"></div>
+      </div>
+      <p class="hint">Log trong bộ nhớ gateway, tối đa 200 dòng.</p>
     </div>
-    <div id="logview" aria-live="polite"></div>
-    <p class="hint">Đọc từ <code class="inline">GET /api/logs</code> (bộ nhớ log của gateway, tối đa 200 dòng). Gateway cũ chưa có endpoint này sẽ trả 404 — khi đó log chỉ còn xem được trực tiếp ở output của tiến trình gateway trên máy chạy nó.</p>
+    <button class="btn ghost logout" id="logoutBtn">Đăng xuất</button>
   </section>
 </main>
 
-<nav class="tabbar" role="tablist">
+<nav class="tabbar" role="tablist" id="appTabbar" hidden>
   <button class="active" data-tab="tab-chat" role="tab"><span class="ico">💬</span>Chat</button>
-  <button data-tab="tab-status" role="tab"><span class="ico">📊</span>Trạng thái</button>
-  <button data-tab="tab-logs" role="tab"><span class="ico">🖥️</span>Logs</button>
+  <button data-tab="tab-bots" role="tab"><span class="ico">🤖</span>Bot</button>
+  <button data-tab="tab-settings" role="tab"><span class="ico">⚙️</span>Cài đặt</button>
 </nav>
 
 <script>
 "use strict";
 /* =====================================================================
- * CẤU HÌNH API — sửa 1 chỗ duy nhất tại đây.
- * ""            → gọi API cùng origin (khi PWA được serve chung máy với gateway,
- *                 hoặc qua reverse proxy).
- * "http://IP:18080" → trỏ thẳng tới máy chạy gateway (VD điện thoại & máy tính
- *                 cùng Wi-Fi: "http://192.168.1.10:18080").
- * Lưu ý: gateway/api.py mặc định chỉ bind 127.0.0.1 và chỉ cho phép CORS từ
- * localhost:5173 / localhost:1420 — xem README.md để mở cho điện thoại.
+ * CẤU HÌNH API — địa chỉ máy chủ + token lưu ở localStorage:
+ *   boom_server: "" = cùng origin, hoặc "http://IP:18080" trỏ thẳng tới
+ *                máy chạy gateway (điện thoại & máy tính cùng Wi-Fi).
+ *   boom_token:  token trong file .api_token của máy chủ ($BOOM_HOME),
+ *                gửi qua header Authorization: Bearer <token>.
  * ===================================================================== */
-const API_BASE = "";
+let API_BASE = (localStorage.getItem("boom_server") || "").replace(/\/$/, "");
+let boomToken = localStorage.getItem("boom_token") || "";
 
 const $ = (id) => document.getElementById(id);
 const api = (path) => API_BASE.replace(/\/$/, "") + path;
 $("apiLabel").textContent = API_BASE || "cùng origin";
+
+/* Mọi lời gọi API đều qua helper này: tự gắn Authorization khi có token. */
+function apiFetch(path, opts) {
+  const o = Object.assign({}, opts || {});
+  const headers = Object.assign({}, o.headers || {});
+  if (boomToken) headers["Authorization"] = "Bearer " + boomToken;
+  o.headers = headers;
+  return fetch(api(path), o);
+}
+
+async function apiFetchTimeout(path, ms, opts) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try {
+    return await apiFetch(path, Object.assign({}, opts || {}, {cache: "no-store", signal: ctl.signal}));
+  } finally { clearTimeout(t); }
+}
 
 /* ---------------- Trạng thái kết nối: 3 trạng thái, không kẹt ----------------
  * "checking" (đang kiểm tra, tối đa 8s) → "online" | "offline".
@@ -257,13 +350,6 @@ const HEALTH_TIMEOUT_MS = 8000;
 let netState = "checking"; // "checking" | "online" | "offline"
 let netReason = "";
 const apiOrigin = () => API_BASE || location.origin;
-
-async function fetchWithTimeout(url, ms) {
-  const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), ms);
-  try { return await fetch(url, {cache: "no-store", signal: ctl.signal}); }
-  finally { clearTimeout(t); }
-}
 
 function setNet(state, reason) {
   const changed = state !== netState;
@@ -275,13 +361,13 @@ function setNet(state, reason) {
   dot.title = state === "online" ? "API online"
     : state === "offline" ? "Không kết nối được API: " + netReason : "Đang kiểm tra API…";
   updateComposer();
-  // Đổi trạng thái trong lúc đang xem tab Trạng thái → tải lại nội dung tab.
-  if (changed && state !== "checking" && $("tab-status").classList.contains("active")) loadStatus();
+  // Đổi trạng thái trong lúc đang xem tab Cài đặt → tải lại nội dung tab.
+  if (changed && state !== "checking" && $("tab-settings").classList.contains("active")) loadStatus();
 }
 
 async function ping() {
   try {
-    const r = await fetchWithTimeout(api("/api/health"), HEALTH_TIMEOUT_MS);
+    const r = await apiFetchTimeout("/api/health", HEALTH_TIMEOUT_MS);
     const ok = r.ok && (await r.json()).status === "ok";
     setNet(ok ? "online" : "offline", ok ? "" : "API trả HTTP " + r.status);
   } catch (e) {
@@ -292,44 +378,65 @@ async function ping() {
 }
 
 /* ---------------- Chuyển tab ---------------- */
+function switchTab(tabId) {
+  document.querySelectorAll("nav.tabbar button").forEach((x) =>
+    x.classList.toggle("active", x.dataset.tab === tabId));
+  document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
+  $(tabId).classList.add("active");
+  if (tabId === "tab-settings") loadStatus();
+  if (tabId === "tab-bots") loadBots();
+}
 document.querySelectorAll("nav.tabbar button").forEach((b) => {
-  b.addEventListener("click", () => {
-    document.querySelectorAll("nav.tabbar button").forEach((x) => x.classList.remove("active"));
-    document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
-    b.classList.add("active");
-    $(b.dataset.tab).classList.add("active");
-    if (b.dataset.tab === "tab-status") loadStatus();
-    if (b.dataset.tab === "tab-logs") loadLogs();
-  });
+  b.addEventListener("click", () => switchTab(b.dataset.tab));
 });
 
 /* ---------------- TAB 1: Chat ---------------- */
-let strategy = "auto";
 let sending = false;
+let currentBotId = "";
 let sessionId = localStorage.getItem("boom_session") ||
   ("m_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
 localStorage.setItem("boom_session", sessionId);
-
-document.querySelectorAll("#stratRow button").forEach((b) => {
-  b.addEventListener("click", () => {
-    document.querySelectorAll("#stratRow button").forEach((x) => x.classList.remove("active"));
-    b.classList.add("active");
-    strategy = b.dataset.s;
-  });
-});
+function newSession() {
+  sessionId = "m_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  localStorage.setItem("boom_session", sessionId);
+}
+const strategy = () => $("stratSel").value;
 
 const chatlog = $("chatlog");
 const chatInput = $("chatInput");
 
-function addMsg(text, who, meta) {
+function fmtTime(ts) {
+  if (!ts) return "";
+  const d = new Date(ts);
+  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+}
+
+function addMsg(text, who, meta, ts) {
   const d = document.createElement("div");
   d.className = "msg " + who;
   d.textContent = text;
-  if (meta) {
+  const time = fmtTime(ts);
+  const fullMeta = time ? (meta ? time + " · " + meta : time) : (meta || "");
+  if (fullMeta) {
     const m = document.createElement("span");
-    m.className = "meta"; m.textContent = meta;
+    m.className = "meta"; m.textContent = fullMeta;
     d.appendChild(m);
   }
+  chatlog.appendChild(d);
+  d.scrollIntoView({behavior: "smooth", block: "nearest"});
+  return d;
+}
+
+/* Bong bóng bot với 3 chấm pulse trong lúc chờ trả lời. */
+function showTyping() {
+  const d = document.createElement("div");
+  d.className = "msg bot";
+  const dots = document.createElement("span");
+  dots.className = "tdots";
+  dots.appendChild(document.createElement("span"));
+  dots.appendChild(document.createElement("span"));
+  dots.appendChild(document.createElement("span"));
+  d.appendChild(dots);
   chatlog.appendChild(d);
   d.scrollIntoView({behavior: "smooth", block: "nearest"});
   return d;
@@ -341,13 +448,16 @@ let history = [];
 try { history = JSON.parse(localStorage.getItem(HIST_KEY) || "[]") || []; }
 catch (e) { history = []; }
 if (!Array.isArray(history)) history = [];
-function pushHistory(who, text, meta) {
-  history.push({who, text, meta: meta || ""});
+function pushHistory(who, text, meta, ts) {
+  history.push({who, text, meta: meta || "", ts: ts || 0});
   if (history.length > HIST_MAX) history = history.slice(-HIST_MAX);
   try { localStorage.setItem(HIST_KEY, JSON.stringify(history)); } catch (e) { /* đầy/bị chặn: bỏ qua */ }
 }
-history.forEach((m) => addMsg(m.text, m.who, m.meta || undefined));
-if (!history.length) addMsg("👋 Chào anh! Gõ lệnh bên dưới để điều khiển Boom.", "bot");
+function restoreHistory() {
+  chatlog.innerHTML = "";
+  history.forEach((m) => addMsg(m.text, m.who, m.meta || undefined, m.ts || undefined));
+  if (!history.length) addMsg("👋 Chào anh! Gõ lệnh bên dưới để điều khiển Boom.", "bot");
+}
 
 /* Gợi ý lệnh mẫu: chỉ hiện khi chưa có tin nhắn nào của user; bấm là gửi. */
 function refreshSuggest() {
@@ -360,7 +470,6 @@ document.querySelectorAll("#suggestRow button").forEach((b) => {
     sendChat();
   });
 });
-refreshSuggest();
 
 /* Composer: nút Gửi disable khi ô trống / đang chờ trả lời / mất kết nối;
  * mất kết nối thì khóa luôn ô nhập + hiện cảnh báo, thay vì gửi rồi mới báo lỗi. */
@@ -381,7 +490,7 @@ function fmtErr(status) {
   if (status === 429) return "⚠️ Boom đang bận (turn khác đang chạy). Đợi vài giây rồi gửi lại.";
   if (status === 503) return "⚠️ Brain chưa được cấu hình trên gateway (thiếu provider key?).";
   if (status === 400) return "⚠️ Lệnh trống hoặc sai định dạng.";
-  if (status === 401) return "⚠️ API cần token (HTTP 401) — PWA chưa gửi token (xem README).";
+  if (status === 401) return "⚠️ Token hết hiệu lực (HTTP 401) — đăng xuất rồi đăng nhập lại ở tab Cài đặt.";
   return "⚠️ Lỗi gọi API (HTTP " + status + ").";
 }
 
@@ -396,15 +505,19 @@ async function sendChat() {
   chatInput.value = "";
   chatInput.style.height = "auto";
   updateSendBtn();
-  addMsg(prompt, "user");
-  pushHistory("user", prompt);
+  const strat = strategy();
+  const now = Date.now();
+  addMsg(prompt, "user", undefined, now);
+  pushHistory("user", prompt, "", now);
   refreshSuggest();
-  const typing = addMsg("Boom đang nghĩ…", "bot typing");
+  const typing = showTyping();
   try {
-    const r = await fetch(api("/api/chat"), {
+    const payload = {prompt, strategy: strat, session_id: sessionId};
+    if (currentBotId) payload.bot_id = currentBotId;
+    const r = await apiFetch("/api/chat", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({prompt, strategy, session_id: sessionId}),
+      body: JSON.stringify(payload),
     });
     typing.remove();
     if (!r.ok) {
@@ -417,12 +530,13 @@ async function sendChat() {
     const errs = data.errors && Object.keys(data.errors).length
       ? " (lưu ý: " + Object.keys(data.errors).join(", ") + ")"
       : "";
-    const meta = "chiến lược: " + (data.strategy || strategy) + errs;
-    addMsg(data.reply || "(trống)", "bot", meta);
-    pushHistory("bot", data.reply || "(trống)", meta);
+    const meta = "chiến lược: " + (data.strategy || strat) + errs;
+    const replyTs = Date.now();
+    addMsg(data.reply || "(trống)", "bot", meta, replyTs);
+    pushHistory("bot", data.reply || "(trống)", meta, replyTs);
   } catch (e) {
     typing.remove();
-    addMsg("⚠️ Không kết nối được API. Kiểm tra API_BASE và mạng. (" + e.message + ")", "sys");
+    addMsg("⚠️ Không kết nối được API. Kiểm tra địa chỉ máy chủ và mạng. (" + e.message + ")", "sys");
   } finally {
     sending = false;
     updateSendBtn();
@@ -438,9 +552,100 @@ chatInput.addEventListener("input", () => {
   chatInput.style.height = Math.min(chatInput.scrollHeight, 140) + "px";
   updateSendBtn();
 });
-updateComposer();
 
-/* ---------------- TAB 2: Status ---------------- */
+/* ---------------- TAB 2: Bot ---------------- */
+function selectBot(bot) {
+  currentBotId = bot.id || "";
+  $("headerTitle").textContent = bot.name || "Boom";
+  $("apiLabel").textContent = bot.description || "Bot";
+  // Giống native: chọn bot = cuộc trò chuyện mới — xoá transcript + lịch sử, session mới.
+  chatlog.innerHTML = "";
+  history = [];
+  try { localStorage.setItem(HIST_KEY, JSON.stringify(history)); } catch (e) { /* bỏ qua */ }
+  newSession();
+  switchTab("tab-chat");
+  refreshSuggest();
+}
+
+async function loadBots() {
+  const list = $("botList");
+  list.innerHTML = '<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
+  let r;
+  try {
+    r = await apiFetchTimeout("/api/bots", HEALTH_TIMEOUT_MS);
+  } catch (e) {
+    list.innerHTML = "";
+    const err = document.createElement("p");
+    err.className = "taberr";
+    err.textContent = "Không tới được máy chủ — kiểm tra địa chỉ và mạng.";
+    const btn = document.createElement("button");
+    btn.className = "btn ghost small"; btn.textContent = "↻ Thử lại";
+    btn.addEventListener("click", loadBots);
+    list.appendChild(err); list.appendChild(btn);
+    return;
+  }
+  if (r.status === 401) {
+    list.innerHTML = "";
+    const err = document.createElement("p");
+    err.className = "taberr";
+    err.textContent = "Token hết hiệu lực — đăng nhập lại ở tab Cài đặt.";
+    list.appendChild(err);
+    return;
+  }
+  if (!r.ok) {
+    list.innerHTML = "";
+    const err = document.createElement("p");
+    err.className = "taberr";
+    err.textContent = "Máy chủ trả lỗi HTTP " + r.status + ".";
+    const btn = document.createElement("button");
+    btn.className = "btn ghost small"; btn.textContent = "↻ Thử lại";
+    btn.addEventListener("click", loadBots);
+    list.appendChild(err); list.appendChild(btn);
+    return;
+  }
+  let bots = [];
+  try {
+    const d = await r.json();
+    bots = Array.isArray(d) ? d : (d.bots || []);
+  } catch (e) { bots = []; }
+  list.innerHTML = "";
+  if (!bots.length) {
+    const empty = document.createElement("p");
+    empty.className = "tabempty"; empty.textContent = "Chưa có bot nào.";
+    list.appendChild(empty);
+    return;
+  }
+  bots.forEach((bot) => {
+    const btn = document.createElement("button");
+    btn.className = "botrow" + (bot.id && bot.id === currentBotId ? " selected" : "");
+    const ava = document.createElement("span");
+    ava.className = "botava";
+    ava.textContent = bot.avatar_emoji || (bot.name || "?").charAt(0).toUpperCase();
+    const info = document.createElement("span");
+    info.className = "botinfo";
+    const name = document.createElement("div");
+    name.className = "botname"; name.textContent = bot.name || bot.id || "Bot";
+    if (bot.is_primary) {
+      const badge = document.createElement("span");
+      badge.className = "badge"; badge.textContent = "Chính";
+      name.appendChild(badge);
+    }
+    const desc = document.createElement("div");
+    desc.className = "botdesc"; desc.textContent = bot.description || "";
+    info.appendChild(name); info.appendChild(desc);
+    btn.appendChild(ava); btn.appendChild(info);
+    if (bot.is_active === false) {
+      const paused = document.createElement("span");
+      paused.className = "botpaused"; paused.textContent = "Tạm dừng";
+      btn.appendChild(paused);
+    }
+    btn.addEventListener("click", () => selectBot(bot));
+    list.appendChild(btn);
+  });
+}
+$("botsReload").addEventListener("click", loadBots);
+
+/* ---------------- TAB 3: Cài đặt ---------------- */
 function row(k, vHtml) {
   return '<div class="row"><span class="k">' + k + '</span><span class="v">' + vHtml + "</span></div>";
 }
@@ -461,13 +666,14 @@ function fmtUptime(sec) {
 async function loadStatus() {
   const h = $("healthRows"), c = $("channelRows");
   try {
-    const r = await fetchWithTimeout(api("/api/health"), HEALTH_TIMEOUT_MS);
+    const r = await apiFetchTimeout("/api/health", HEALTH_TIMEOUT_MS);
     if (!r.ok) throw new Error("API trả HTTP " + r.status);
     const d = await r.json();
     h.innerHTML =
+      row("Địa chỉ", '<span class="mono">' + esc(apiOrigin()) + "</span>") +
       row("Trạng thái", d.status === "ok"
         ? '<span class="pill ok">● online</span>' : '<span class="pill bad">● ' + esc(d.status) + "</span>") +
-      row("Phiên bản API", '<span class="mono">' + esc(d.version || "?") + "</span>") +
+      row("Phiên bản", '<span class="mono">' + esc(d.version || "?") + "</span>") +
       row("Model", esc(d.model || "chưa cấu hình")) +
       row("Uptime", esc(fmtUptime(d.uptime_sec))) +
       row("Tools", typeof d.tools_count === "number" ? String(d.tools_count) : "—") +
@@ -477,20 +683,15 @@ async function loadStatus() {
       ? "hết " + (HEALTH_TIMEOUT_MS / 1000) + "s chờ phản hồi"
       : esc(e.message);
     h.innerHTML =
-      row("Kết nối", '<span class="pill bad">● chưa kết nối</span>') +
-      '<p style="margin:10px 0 4px;font-weight:700">Chưa kết nối tới máy chủ Boom</p>' +
-      '<p class="hint" style="margin:0 0 8px">Không tới được API tại <code class="inline">' +
-        esc(apiOrigin()) + "</code> — " + reason + ".</p>" +
-      '<p class="hint" style="margin:0 0 10px">Kiểm tra: gateway đang chạy chưa · ' +
-        "điện thoại và máy chạy gateway cùng Wi-Fi chưa · " +
-        '<code class="inline">API_BASE</code> trong index.html đúng chưa.</p>' +
+      '<p style="margin:4px 0 6px;font-weight:700">Chưa kết nối tới máy chủ Boom</p>' +
+      '<p class="hint" style="margin:0 0 10px">' + reason + "</p>" +
       '<button class="btn ghost small" id="retryStatus">↻ Thử lại</button>';
     $("retryStatus").addEventListener("click", loadStatus);
   }
   try {
-    const r = await fetchWithTimeout(api("/api/channels/status"), HEALTH_TIMEOUT_MS);
+    const r = await apiFetchTimeout("/api/channels/status", HEALTH_TIMEOUT_MS);
     if (!r.ok) throw new Error("HTTP " + r.status +
-      (r.status === 401 ? " — cần token, PWA chưa gửi token (xem README)" : ""));
+      (r.status === 401 ? " — cần đăng nhập lại" : ""));
     const d = await r.json();
     c.innerHTML = (d.channels || []).map((ch) =>
       row(esc(ch.name),
@@ -504,12 +705,22 @@ async function loadStatus() {
   }
 }
 $("refreshStatus").addEventListener("click", loadStatus);
+$("logoutBtn").addEventListener("click", () => {
+  localStorage.removeItem("boom_token"); // giữ boom_server để lần sau khỏi gõ lại địa chỉ
+  location.reload();
+});
 
-/* ---------------- TAB 3: Logs ---------------- */
+/* ---------------- Logs (trong tab Cài đặt) ---------------- */
 const logview = $("logview");
 let logTimer = null;
 let logsDead = false;   // endpoint 404 → dừng tự làm mới, tránh spam cùng 1 dòng
 let lastLogNote = "";   // chống lặp dòng ghi chú lỗi giống nhau
+
+$("showLogsBtn").addEventListener("click", () => {
+  const panel = $("logsPanel");
+  panel.hidden = !panel.hidden;
+  if (!panel.hidden) { loadLogs(true); armLogTimer(); }
+});
 
 function logLine(text, cls) {
   const d = document.createElement("div");
@@ -545,7 +756,7 @@ function renderLogEntries(lines) {
 async function loadLogs(manual) {
   if (logsDead && !manual) return;
   try {
-    const r = await fetchWithTimeout(api("/api/logs?limit=50"), HEALTH_TIMEOUT_MS);
+    const r = await apiFetchTimeout("/api/logs?limit=50", HEALTH_TIMEOUT_MS);
     if (r.status === 404) {
       noteLogOnce("GET /api/logs → 404: API v1 chưa có endpoint logs.", "warn");
       noteLogOnce("Log chỉ nằm trong bộ nhớ gateway — không có file log riêng. " +
@@ -557,7 +768,7 @@ async function loadLogs(manual) {
     }
     if (!r.ok) {
       noteLogOnce("GET /api/logs → HTTP " + r.status +
-        (r.status === 401 ? " (cần token — PWA chưa gửi token, xem README)" : ""), "err");
+        (r.status === 401 ? " (cần đăng nhập lại)" : ""), "err");
       return;
     }
     const d = await r.json();
@@ -581,10 +792,92 @@ $("logReload").addEventListener("click", () => {
   // Tải lại = xem mới từ đầu: xóa màn hình rồi tải, để 1 lỗi chỉ hiện 1 dòng.
   logsDead = false; lastLogNote = ""; logview.innerHTML = ""; loadLogs(true);
 });
-armLogTimer();
+
+/* ---------------- Login ---------------- */
+function showLogin() {
+  $("loginView").hidden = false;
+  $("appHeader").hidden = true;
+  $("appMain").hidden = true;
+  $("appTabbar").hidden = true;
+}
+function showApp() {
+  $("loginView").hidden = true;
+  $("appHeader").hidden = false;
+  $("appMain").hidden = false;
+  $("appTabbar").hidden = false;
+}
+function loginFail(msg) {
+  const err = $("loginError");
+  err.textContent = msg;
+  err.hidden = false;
+}
+
+async function doLogin() {
+  const server = $("loginServer").value.trim().replace(/\/$/, "");
+  const token = $("loginToken").value.trim();
+  $("loginError").hidden = true;
+  if (!token) { loginFail("Hãy nhập token của máy chủ."); return; }
+  const btn = $("loginBtn");
+  btn.disabled = true;
+  btn.textContent = "Đang kết nối…";
+  // Thử với địa chỉ + token vừa nhập; chỉ lưu khi máy chủ xác nhận OK.
+  API_BASE = server;
+  boomToken = token;
+  try {
+    let health;
+    try {
+      health = await apiFetchTimeout("/api/health", HEALTH_TIMEOUT_MS);
+    } catch (e) {
+      loginFail("Không tới được máy chủ — kiểm tra địa chỉ và mạng.");
+      return;
+    }
+    if (!health.ok) { loginFail("Không tới được máy chủ — kiểm tra địa chỉ và mạng."); return; }
+    let bots;
+    try {
+      bots = await apiFetchTimeout("/api/bots", HEALTH_TIMEOUT_MS);
+    } catch (e) {
+      loginFail("Không tới được máy chủ — kiểm tra địa chỉ và mạng.");
+      return;
+    }
+    if (bots.status === 401) {
+      loginFail("Token chưa đúng — kiểm tra lại token (file .api_token trong thư mục .boom của máy chủ).");
+      return;
+    }
+    if (!bots.ok) { loginFail("Máy chủ trả lỗi HTTP " + bots.status + "."); return; }
+    localStorage.setItem("boom_server", server);
+    localStorage.setItem("boom_token", token);
+    showApp();
+    startApp();
+  } finally {
+    // Đăng nhập hỏng thì trả cấu hình trong bộ nhớ về giá trị đã lưu,
+    // để các lần thử sau không dính địa chỉ/token chưa được xác nhận.
+    if (!appStarted) {
+      API_BASE = (localStorage.getItem("boom_server") || "").replace(/\/$/, "");
+      boomToken = localStorage.getItem("boom_token") || "";
+    }
+    btn.disabled = false;
+    btn.textContent = "Kết nối";
+  }
+}
+$("loginBtn").addEventListener("click", doLogin);
+[$("loginServer"), $("loginToken")].forEach((el) =>
+  el.addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); }));
+$("loginServer").value = localStorage.getItem("boom_server") || "";
 
 /* ---------------- Khởi động ---------------- */
-ping(); setInterval(ping, 15000);
+let appStarted = false;
+function startApp() {
+  if (appStarted) return;
+  appStarted = true;
+  restoreHistory();
+  refreshSuggest();
+  updateComposer();
+  armLogTimer();
+  ping(); setInterval(ping, 15000);
+}
+
+if (boomToken) { showApp(); startApp(); }
+else { showLogin(); }
 
 /* ---------------- Service worker ---------------- */
 if ("serviceWorker" in navigator) {
