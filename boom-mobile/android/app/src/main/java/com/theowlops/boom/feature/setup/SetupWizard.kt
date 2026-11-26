@@ -85,6 +85,7 @@ import com.theowlops.boom.data.SettingsRepository
 import com.theowlops.boom.data.UiProvider
 import com.theowlops.boom.data.normalizeBaseUrl
 import kotlinx.coroutines.launch
+import retrofit2.HttpException
 import kotlin.math.roundToInt
 
 private const val STEP_WELCOME = 0
@@ -99,7 +100,12 @@ private const val SHAKE_MS = 300
 private sealed interface ConnCheck {
     data object Idle : ConnCheck
     data object Checking : ConnCheck
-    data class Done(val ok: Boolean, val message: String, val testedUrl: String) : ConnCheck
+    data class Done(
+        val ok: Boolean,
+        val message: String,
+        val testedUrl: String,
+        val testedToken: String,
+    ) : ConnCheck
 }
 
 /**
@@ -112,7 +118,7 @@ private sealed interface ConnCheck {
 @Composable
 fun SetupWizard(
     onComplete: () -> Unit,
-    apiFactory: (String) -> BoomApiService,
+    apiFactory: (String, String?) -> BoomApiService,
     repo: SettingsRepository,
 ) {
     var step by remember { mutableStateOf(STEP_WELCOME) }
@@ -209,11 +215,12 @@ fun SetupWizard(
                 STEP_SERVER -> ServerStep(
                     repo = repo,
                     apiFactory = apiFactory,
-                    onNext = { verifiedUrl ->
+                    onNext = { verifiedUrl, verifiedToken ->
                         goingForward = true
                         scope.launch {
-                            // Persist the verified URL before moving on.
+                            // Persist the verified URL + token before moving on.
                             repo.setServerUrl(verifiedUrl)
+                            repo.setApiToken(verifiedToken.ifBlank { null })
                             step = STEP_PROVIDER
                         }
                     },
@@ -470,27 +477,33 @@ private fun WelcomeStep(onNext: () -> Unit) {
     }
 }
 
-/** Step 1: enter the backend URL, test the connection, continue once it passes. */
+/**
+ * Step 1 (Đăng nhập): enter the server address + its API token, verify both,
+ * continue once they pass. `/api/health` needs no token, so a passing health
+ * check alone proves nothing about auth — the follow-up `bots()` call (a
+ * token-protected endpoint) is what actually validates the token.
+ */
 @Composable
 private fun ServerStep(
     repo: SettingsRepository,
-    apiFactory: (String) -> BoomApiService,
-    onNext: (verifiedUrl: String) -> Unit,
+    apiFactory: (String, String?) -> BoomApiService,
+    onNext: (verifiedUrl: String, verifiedToken: String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val storedUrl by repo.serverUrl.collectAsStateWithLifecycle(initialValue = DEFAULT_SERVER_URL)
+    val storedToken by repo.apiToken.collectAsStateWithLifecycle(initialValue = null)
     var url by remember(storedUrl) { mutableStateOf(storedUrl) }
+    var token by remember(storedToken) { mutableStateOf(storedToken ?: "") }
     var check by remember { mutableStateOf<ConnCheck>(ConnCheck.Idle) }
     var urlError by remember { mutableStateOf<String?>(null) }
     var shakeTrigger by remember { mutableStateOf(0) }
 
     StepEntrance {
         Column(modifier = Modifier.fillMaxSize()) {
-            Text("Connect to your backend", style = MaterialTheme.typography.headlineSmall)
+            Text("Kết nối máy chủ", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Enter the address of the machine running the Boom backend " +
-                    "(gateway on port 18080).",
+                "Nhập địa chỉ máy chạy Boom và token của máy chủ đó.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -502,7 +515,7 @@ private fun ServerStep(
                     url = it
                     urlError = null
                 },
-                label = { Text("Server URL") },
+                label = { Text("Địa chỉ máy chủ") },
                 placeholder = { Text(DEFAULT_SERVER_URL) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
@@ -513,37 +526,72 @@ private fun ServerStep(
             )
             Spacer(Modifier.height(12.dp))
 
+            AnimatedTextField(
+                value = token,
+                onValueChange = { token = it },
+                label = { Text("Token") },
+                placeholder = { Text("Trong file .api_token của máy chủ") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+
             WizardButton(
                 onClick = {
                     if (!isValidServerUrl(url)) {
-                        urlError = "Enter a valid server address, e.g. 192.168.1.10:18080"
+                        urlError = "Nhập địa chỉ máy chủ hợp lệ, ví dụ 192.168.1.10:18080"
                         shakeTrigger++
                         return@WizardButton
                     }
                     val normalized = url.normalizeBaseUrl()
+                    val testedToken = token.trim()
                     check = ConnCheck.Checking
                     scope.launch {
-                        val api = apiFactory(normalized)
-                        check = when (val result = safeCall { api.health() }) {
+                        val api = apiFactory(normalized, testedToken.ifBlank { null })
+                        check = when (val healthResult = safeCall { api.health() }) {
+                            is ApiResult.Failure -> ConnCheck.Done(
+                                ok = false,
+                                message = "Không tới được máy chủ — kiểm tra địa chỉ và mạng.",
+                                testedUrl = normalized,
+                                testedToken = testedToken,
+                            )
                             is ApiResult.Success -> {
-                                val health = result.value
-                                if (health.status == "ok") {
-                                    ConnCheck.Done(
-                                        ok = true,
-                                        message = "Connected — backend v${health.version ?: "?"}; " +
-                                            "model: ${health.model ?: "unconfigured"}",
-                                        testedUrl = normalized,
-                                    )
-                                } else {
+                                val health = healthResult.value
+                                if (health.status != "ok") {
                                     ConnCheck.Done(
                                         ok = false,
-                                        message = "Unexpected status: ${health.status}",
+                                        message = "Máy chủ trả lỗi — kiểm tra rồi thử lại.",
                                         testedUrl = normalized,
+                                        testedToken = testedToken,
                                     )
+                                } else {
+                                    when (val botsResult = safeCall { api.bots() }) {
+                                        is ApiResult.Success -> ConnCheck.Done(
+                                            ok = true,
+                                            message = "Đã kết nối — máy chủ v${health.version ?: "?"}",
+                                            testedUrl = normalized,
+                                            testedToken = testedToken,
+                                        )
+                                        is ApiResult.Failure -> {
+                                            val code =
+                                                (botsResult.error as? HttpException)?.code()
+                                            ConnCheck.Done(
+                                                ok = false,
+                                                message = if (code == 401) {
+                                                    "Token chưa đúng — kiểm tra lại token " +
+                                                        "trong file .api_token."
+                                                } else {
+                                                    "Máy chủ trả lỗi — kiểm tra rồi thử lại."
+                                                },
+                                                testedUrl = normalized,
+                                                testedToken = testedToken,
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                            is ApiResult.Failure ->
-                                ConnCheck.Done(false, result.message, normalized)
                         }
                     }
                 },
@@ -555,13 +603,13 @@ private fun ServerStep(
                         strokeWidth = 2.dp,
                     )
                 }
-                Text("Test connection")
+                Text("Kiểm tra kết nối")
             }
 
             Spacer(Modifier.height(8.dp))
             when (val c = check) {
                 is ConnCheck.Idle -> Unit
-                is ConnCheck.Checking -> Text("Testing…", style = MaterialTheme.typography.bodyMedium)
+                is ConnCheck.Checking -> Text("Đang kiểm tra…", style = MaterialTheme.typography.bodyMedium)
                 is ConnCheck.Done -> Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = if (c.ok) Icons.Filled.CheckCircle else Icons.Filled.Error,
@@ -581,16 +629,19 @@ private fun ServerStep(
 
             Spacer(Modifier.weight(1f))
 
-            // Enabled only after a successful test against the current (normalized) URL.
+            // Enabled only after a successful check against the current
+            // (normalized) URL and the current token input.
             val done = check as? ConnCheck.Done
-            val canContinue = done != null && done.ok && done.testedUrl == url.normalizeBaseUrl()
+            val canContinue = done != null && done.ok &&
+                done.testedUrl == url.normalizeBaseUrl() &&
+                done.testedToken == token.trim()
             WizardButton(
-                onClick = { onNext(url.normalizeBaseUrl()) },
+                onClick = { onNext(url.normalizeBaseUrl(), token.trim()) },
                 enabled = canContinue,
                 primary = true,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Next")
+                Text("Tiếp tục")
             }
         }
     }
@@ -604,13 +655,14 @@ private fun ServerStep(
 @Composable
 private fun ProviderStep(
     repo: SettingsRepository,
-    apiFactory: (String) -> BoomApiService,
+    apiFactory: (String, String?) -> BoomApiService,
     onComplete: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val baseUrl by repo.serverUrl.collectAsStateWithLifecycle(initialValue = DEFAULT_SERVER_URL)
-    // Rebuild the client if the stored URL changes (should not mid-wizard, but safe).
-    val api = remember(baseUrl) { apiFactory(baseUrl) }
+    val token by repo.apiToken.collectAsStateWithLifecycle(initialValue = null)
+    // Rebuild the client if the stored URL/token changes (should not mid-wizard, but safe).
+    val api = remember(baseUrl, token) { apiFactory(baseUrl, token) }
 
     var providers by remember { mutableStateOf<List<UiProvider>>(PROVIDER_CATALOG) }
     var loading by remember { mutableStateOf(true) }

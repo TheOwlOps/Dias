@@ -28,6 +28,7 @@ class SettingsRepository(private val context: Context) {
         val SERVER_URL = stringPreferencesKey("server_url")
         val SETUP_COMPLETE = booleanPreferencesKey("setup_complete")
         val PROVIDER_ID = stringPreferencesKey("provider_id")
+        val API_TOKEN = stringPreferencesKey("api_token")
     }
 
     /** Normalized backend base URL (always has scheme + trailing slash). */
@@ -42,6 +43,10 @@ class SettingsRepository(private val context: Context) {
     val providerId: Flow<String?> =
         context.dataStore.data.map { prefs -> prefs[PROVIDER_ID] }
 
+    /** API token of the Boom server (contents of its `.api_token` file), or null if not signed in. */
+    val apiToken: Flow<String?> =
+        context.dataStore.data.map { prefs -> prefs[API_TOKEN] }
+
     /** Normalizes (trim, scheme, trailing slash) then persists the server URL. */
     suspend fun setServerUrl(url: String) {
         val normalized = url.normalizeBaseUrl()
@@ -55,6 +60,13 @@ class SettingsRepository(private val context: Context) {
     suspend fun setProviderId(id: String?) {
         context.dataStore.edit { prefs ->
             if (id == null) prefs.remove(PROVIDER_ID) else prefs[PROVIDER_ID] = id
+        }
+    }
+
+    /** Persists the server API token; null removes it (sign-out). */
+    suspend fun setApiToken(token: String?) {
+        context.dataStore.edit { prefs ->
+            if (token == null) prefs.remove(API_TOKEN) else prefs[API_TOKEN] = token
         }
     }
 

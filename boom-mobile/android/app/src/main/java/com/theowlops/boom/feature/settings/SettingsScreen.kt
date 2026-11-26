@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.Button
@@ -45,6 +46,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -91,8 +94,11 @@ fun SettingsScreen(
         initialValue = DEFAULT_SERVER_URL,
     )
     val providerId by repository.providerId.collectAsStateWithLifecycle(initialValue = null)
+    val apiToken by repository.apiToken.collectAsStateWithLifecycle(initialValue = null)
 
     var showServerDialog by remember { mutableStateOf(false) }
+    var showTokenDialog by remember { mutableStateOf(false) }
+    var showLogoutDialog by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
 
     var connectionStatus by remember { mutableStateOf(ConnectionStatus.UNKNOWN) }
@@ -123,11 +129,14 @@ fun SettingsScreen(
     SettingsContent(
         serverUrl = serverUrl,
         providerId = providerId,
+        hasToken = !apiToken.isNullOrBlank(),
         connectionStatus = connectionStatus,
         health = health,
         checking = checking,
         onCheckConnection = { checkConnection() },
         onEditServer = { showServerDialog = true },
+        onEditToken = { showTokenDialog = true },
+        onLogout = { showLogoutDialog = true },
         onReset = { showResetDialog = true },
     )
 
@@ -144,11 +153,40 @@ fun SettingsScreen(
         )
     }
 
+    if (showTokenDialog) {
+        TokenDialog(
+            onDismiss = { showTokenDialog = false },
+            onSave = { newToken ->
+                scope.launch {
+                    repository.setApiToken(newToken)
+                    showTokenDialog = false
+                }
+            },
+        )
+    }
+
+    if (showLogoutDialog) {
+        LogoutConfirmDialog(
+            onDismiss = { showLogoutDialog = false },
+            onConfirm = {
+                scope.launch {
+                    // Clearing the token + setup flag signs the app out:
+                    // BoomApp observes the flag and returns to the wizard.
+                    repository.setApiToken(null)
+                    repository.setSetupComplete(false)
+                    onReshowWizard()
+                }
+                showLogoutDialog = false
+            },
+        )
+    }
+
     if (showResetDialog) {
         ResetConfirmDialog(
             onDismiss = { showResetDialog = false },
             onConfirm = {
                 scope.launch {
+                    repository.setApiToken(null)
                     repository.setSetupComplete(false)
                     onReshowWizard()
                 }
@@ -246,6 +284,75 @@ private fun ServerUrlDialog(
                     enabled = url.isNotBlank(),
                 ) {
                     Text("Save")
+                }
+            },
+        )
+    }
+}
+
+/**
+ * Dialog to replace the saved API token. The current token is never shown —
+ * the field starts empty and only the new value is written.
+ */
+@Composable
+private fun TokenDialog(
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var token by remember { mutableStateOf("") }
+
+    ScaleFadeDialog(onDismissRequest = onDismiss) { dismiss ->
+        DialogPanel(
+            title = "Đổi token",
+            body = {
+                OutlinedTextField(
+                    value = token,
+                    onValueChange = { token = it },
+                    label = { Text("Token") },
+                    placeholder = { Text("Trong file .api_token của máy chủ") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            buttons = {
+                TextButton(onClick = { dismiss(onDismiss) }) {
+                    Text("Huỷ")
+                }
+                TextButton(
+                    onClick = { dismiss { onSave(token.trim()) } },
+                    enabled = token.isNotBlank(),
+                ) {
+                    Text("Lưu")
+                }
+            },
+        )
+    }
+}
+
+/** Confirmation dialog shown before signing out (clears token + setup). */
+@Composable
+private fun LogoutConfirmDialog(
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    ScaleFadeDialog(onDismissRequest = onDismiss) { dismiss ->
+        DialogPanel(
+            title = "Đăng xuất?",
+            body = {
+                Text(
+                    "Token đã lưu sẽ bị xoá và app quay lại trình hướng dẫn thiết lập.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            buttons = {
+                TextButton(onClick = { dismiss(onDismiss) }) {
+                    Text("Huỷ")
+                }
+                TextButton(onClick = { dismiss(onConfirm) }) {
+                    Text("Đăng xuất", color = MaterialTheme.colorScheme.error)
                 }
             },
         )
@@ -374,11 +481,14 @@ private fun ScaleFadeDialog(
 fun SettingsContent(
     serverUrl: String,
     providerId: String?,
+    hasToken: Boolean,
     connectionStatus: ConnectionStatus,
     health: HealthResponse?,
     checking: Boolean,
     onCheckConnection: () -> Unit,
     onEditServer: () -> Unit,
+    onEditToken: () -> Unit,
+    onLogout: () -> Unit,
     onReset: () -> Unit,
 ) {
     // Title fades in when the screen opens.
@@ -472,8 +582,35 @@ fun SettingsContent(
         }
         Spacer(Modifier.height(12.dp))
 
+        // --- Đăng nhập -------------------------------------------------------
+        // Token status only: the token value itself is never displayed.
+        AnimatedSectionCard(index = 2, title = "Đăng nhập") {
+            Text(
+                if (hasToken) "Đã lưu token ••••" else "Chưa có token",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = onEditToken,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Đổi token")
+                }
+                Spacer(Modifier.width(8.dp))
+                TextButton(
+                    onClick = onLogout,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Đăng xuất", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+
         // --- Giới thiệu ------------------------------------------------------
-        AnimatedSectionCard(index = 2, title = "Giới thiệu") {
+        AnimatedSectionCard(index = 3, title = "Giới thiệu") {
             Text("Boom — AI agent harness", style = MaterialTheme.typography.bodyMedium)
             Text(
                 "Phiên bản $APP_VERSION",
@@ -602,9 +739,12 @@ private fun SettingsContentConnectedPreview() {
                 toolsCount = 150,
                 skillsCount = 42,
             ),
+            hasToken = true,
             checking = false,
             onCheckConnection = {},
             onEditServer = {},
+            onEditToken = {},
+            onLogout = {},
             onReset = {},
         )
     }
@@ -619,9 +759,12 @@ private fun SettingsContentDisconnectedPreview() {
             providerId = null,
             connectionStatus = ConnectionStatus.DISCONNECTED,
             health = null,
+            hasToken = true,
             checking = false,
             onCheckConnection = {},
             onEditServer = {},
+            onEditToken = {},
+            onLogout = {},
             onReset = {},
         )
     }
@@ -636,9 +779,12 @@ private fun SettingsContentCheckingPreview() {
             providerId = "google",
             connectionStatus = ConnectionStatus.CHECKING,
             health = null,
+            hasToken = false,
             checking = true,
             onCheckConnection = {},
             onEditServer = {},
+            onEditToken = {},
+            onLogout = {},
             onReset = {},
         )
     }

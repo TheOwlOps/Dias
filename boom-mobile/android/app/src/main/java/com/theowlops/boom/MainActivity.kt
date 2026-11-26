@@ -31,7 +31,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val serverUrl by settingsRepository.serverUrl
                 .collectAsStateWithLifecycle(initialValue = DEFAULT_SERVER_URL)
-            val api = remember(serverUrl) { BoomApiClient.create(serverUrl) }
+            val apiToken by settingsRepository.apiToken
+                .collectAsStateWithLifecycle(initialValue = null)
+            val api = remember(serverUrl, apiToken) { BoomApiClient.create(serverUrl, apiToken) }
 
             CompositionLocalProvider(
                 LocalBoomApi provides api,

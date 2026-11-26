@@ -13,11 +13,14 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
- * Data models for the Boom Python backend REST API.
+ * Data models for the Boom Rust core REST API.
  *
- * Backend source of truth: gateway/api.py (plain stdlib HTTP server,
- * served at http://<server>:18080). All JSON uses snake_case keys, so
- * every multi-word field is mapped with @SerializedName.
+ * Backend source of truth: the local HTTP API in `braining/boom-core`
+ * (`server/`), served at http://<server>:18080. Every endpoint except
+ * `GET /api/health` requires the per-install token from
+ * `$BOOM_HOME/.api_token`, sent as `Authorization: Bearer <token>`.
+ * All JSON uses snake_case keys, so every multi-word field is mapped
+ * with @SerializedName.
  *
  * Verified endpoint contracts:
  * - GET  /api/health            -> {status, version, model, uptime_sec, tools_count, skills_count}
@@ -177,20 +180,33 @@ object BoomApiClient {
     /**
      * Creates a [BoomApiService] for the given base URL.
      * A trailing slash is appended when missing (Retrofit requires one).
+     * When [apiToken] is non-blank, an interceptor attaches it as
+     * `Authorization: Bearer <token>` — the core rejects token-protected
+     * endpoints (chat, bots, providers) with 401 without it.
      */
-    fun create(baseUrl: String): BoomApiService {
+    fun create(baseUrl: String, apiToken: String? = null): BoomApiService {
         val normalized = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
 
         val logging = HttpLoggingInterceptor().apply {
             level = HttpLoggingInterceptor.Level.BASIC
         }
 
-        val okHttp = OkHttpClient.Builder()
+        val okHttpBuilder = OkHttpClient.Builder()
             .connectTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .addInterceptor(logging)
-            .build()
+
+        if (!apiToken.isNullOrBlank()) {
+            okHttpBuilder.addInterceptor { chain ->
+                val request = chain.request().newBuilder()
+                    .header("Authorization", "Bearer $apiToken")
+                    .build()
+                chain.proceed(request)
+            }
+        }
+
+        val okHttp = okHttpBuilder.build()
 
         return Retrofit.Builder()
             .baseUrl(normalized)

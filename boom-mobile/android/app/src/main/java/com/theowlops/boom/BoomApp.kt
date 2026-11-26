@@ -104,7 +104,7 @@ fun BoomApp() {
         if (!setupComplete) {
             SetupWizard(
                 onComplete = { /* setupComplete flow flips -> main UI shows */ },
-                apiFactory = BoomApiClient::create,
+                apiFactory = { url: String, token: String? -> BoomApiClient.create(url, token) },
                 repo = repository,
             )
         } else {

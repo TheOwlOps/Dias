@@ -16,6 +16,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,6 +81,8 @@ import com.theowlops.boom.api.HealthResponse
 import com.theowlops.boom.api.ProviderConfigRequest
 import com.theowlops.boom.api.ProvidersResponse
 import com.theowlops.boom.api.safeCall
+import com.theowlops.boom.core.ui.theme.BoomBubbleUser
+import com.theowlops.boom.core.ui.theme.BoomBubbleUserInk
 import com.theowlops.boom.core.ui.theme.BoomTheme
 import com.theowlops.boom.data.ConnectionStatus
 import com.theowlops.boom.core.ui.components.BotAvatar
@@ -201,7 +204,7 @@ fun ChatScreen(
                     // A transport failure means the server went away mid-turn:
                     // mark it disconnected (banner + retry appear) and put
                     // the text back in the composer so the user can resend.
-                    // HTTP failures (e.g. 401: no token yet) are not
+                    // HTTP failures (e.g. 401: token wrong/stale) are not
                     // disconnects — the server answered, auth is the problem.
                     if (result.error is IOException) {
                         connectionStatus = ConnectionStatus.DISCONNECTED
@@ -439,6 +442,9 @@ fun ChatScreen(
 @Composable
 private fun MessageBubble(message: ChatMessage) {
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    // Mobile-only user bubble: white/black in dark theme (matching the
+    // PWA); light theme keeps the shared primaryContainer tokens.
+    val darkTheme = isSystemInDarkTheme()
     // Desktop --radius-bubble is 18dp; the tail corner stays sharp (6dp).
     val bubbleShape = RoundedCornerShape(
         topStart = 18.dp,
@@ -465,7 +471,8 @@ private fun MessageBubble(message: ChatMessage) {
                 .clip(bubbleShape)
                 .background(
                     if (message.isUser) {
-                        MaterialTheme.colorScheme.primaryContainer
+                        if (darkTheme) BoomBubbleUser
+                        else MaterialTheme.colorScheme.primaryContainer
                     } else {
                         MaterialTheme.colorScheme.surfaceVariant
                     }
@@ -478,7 +485,8 @@ private fun MessageBubble(message: ChatMessage) {
                 // Bot prose reads in full --text (#f5f5f5), not the 64%
                 // secondary tier — the old tint halated on black.
                 color = if (message.isUser) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
+                    if (darkTheme) BoomBubbleUserInk
+                    else MaterialTheme.colorScheme.onPrimaryContainer
                 } else {
                     MaterialTheme.colorScheme.onSurface
                 },
@@ -488,7 +496,8 @@ private fun MessageBubble(message: ChatMessage) {
                 text = timeFormat.format(Date(message.timestamp)),
                 style = MaterialTheme.typography.labelSmall,
                 color = if (message.isUser) {
-                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.6f)
+                    if (darkTheme) BoomBubbleUserInk.copy(alpha = 0.55f)
+                    else MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.6f)
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                 },
@@ -659,12 +668,12 @@ private fun DisconnectedBanner(
     }
 }
 
-/** User-facing text for a failed chat turn. A 401 is an auth problem (the
- *  app holds no API token yet), not a dead server — say so plainly. */
+/** User-facing text for a failed chat turn. A 401 is an auth problem
+ *  (the saved token is wrong or stale), not a dead server — say so plainly. */
 private fun chatErrorText(result: ApiResult.Failure): String {
     val code = (result.error as? HttpException)?.code()
     return when (code) {
-        401 -> "Lỗi 401: máy chủ yêu cầu xác thực. Kiểm tra lại thiết lập máy chủ."
+        401 -> "Lỗi 401: token chưa đúng hoặc đã thay đổi. Vào Cài đặt để nhập lại token."
         404 -> "Lỗi 404: không tìm thấy bot đã chọn. Thử chọn lại bot trong danh sách."
         else -> "Lỗi: ${result.message}"
     }

@@ -38,6 +38,18 @@ val BoomSuccess = Color(0xFF30D158)
 /** Desktop --warning: paused states, non-fatal cautions. */
 val BoomWarning = Color(0xFFFF9F0A)
 
+/**
+ * Mobile user chat bubble (dark theme): white bubble with black ink,
+ * matching the PWA per Son's decision 2026-11-26. This is a mobile-only
+ * decision — the desktop --bubble-user token stays #5a5a5a, and the
+ * shared [primaryContainer] token (also used for the selected provider
+ * card) is deliberately left unchanged.
+ */
+val BoomBubbleUser = Color(0xFFF5F5F5)
+
+/** Ink (text) color on [BoomBubbleUser]. */
+val BoomBubbleUserInk = Color(0xFF000000)
+
 // --- Dark (default) ---
 private val BoomDarkAccent = Color(0xFFFFFFFF)
 private val BoomDarkOnAccent = Color(0xFF0F0F0F)
