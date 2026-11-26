@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0b0f14">
+<meta name="theme-color" content="#000000">
 <meta name="description" content="Boom Mobile — điều khiển trợ lý Boom từ điện thoại">
 <title>Boom Mobile</title>
 <link rel="manifest" href="manifest.json">
@@ -14,10 +14,13 @@
 <meta name="apple-mobile-web-app-title" content="Boom">
 <style>
   :root{
-    --bg:#0b0f14; --card:#12181f; --card2:#161d26; --line:#232c38;
-    --text:#e8eef5; --muted:#8b98a8; --accent:#4da3ff; --accent-d:#2b6fd6;
+    /* Token dark Grok — Son chốt 2026-10-25, giữ trong theme.css desktop:
+       nền #000000, panel #0e0e0e, lớp nổi #1a1a1a, viền trắng 9%,
+       chữ #f5f5f5, accent trắng. */
+    --bg:#000000; --card:#0e0e0e; --card2:#1a1a1a; --line:rgba(255,255,255,.09);
+    --text:#f5f5f5; --muted:rgba(245,245,245,.55); --accent:#f5f5f5; --accent-text:#000000;
     --ok:#34d17b; --bad:#ff5d5d; --warn:#ffb224;
-    --radius:14px; --tabbar-h:64px;
+    --radius:16px; --tabbar-h:64px;
   }
   *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
   html,body{height:100%;}
@@ -32,18 +35,25 @@
     position:sticky; top:0; z-index:10;
     display:flex; align-items:center; gap:10px;
     padding:calc(10px + env(safe-area-inset-top)) 16px 10px;
-    background:rgba(11,15,20,.92); backdrop-filter:blur(10px);
+    background:rgba(0,0,0,.85); backdrop-filter:blur(12px);
+    -webkit-backdrop-filter:blur(12px);
     border-bottom:1px solid var(--line);
   }
-  header img.logo{width:34px; height:34px; border-radius:9px;}
+  header img.logo{width:36px; height:36px; border-radius:10px;
+    border:1px solid var(--line); background:var(--card);}
   header .title{font-weight:700; font-size:18px; letter-spacing:.2px;}
   header .sub{font-size:12px; color:var(--muted);}
-  #netwrap{margin-left:auto; display:flex; align-items:center; gap:7px; flex:none;}
-  #netlabel{font-size:12px; color:var(--muted); font-weight:600; white-space:nowrap;}
-  #netdot{width:12px; height:12px; border-radius:50%;
+  /* Pill trạng thái kết nối: chấm + chữ trong một pill viền mờ. */
+  #netwrap{margin-left:auto; display:flex; align-items:center; gap:7px; flex:none;
+    background:var(--card2); border:1px solid var(--line); border-radius:999px;
+    padding:5px 11px 5px 9px;}
+  #netlabel{font-size:12px; color:var(--text); font-weight:600; white-space:nowrap;}
+  #netdot{width:8px; height:8px; border-radius:50%;
     background:var(--warn); box-shadow:0 0 8px currentColor; flex:none;}
   #netdot.ok{background:var(--ok); color:var(--ok);}
   #netdot.bad{background:var(--bad); color:var(--bad);}
+  #netdot:not(.ok):not(.bad){animation:pulse 1.4s ease-in-out infinite;}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
   /* ---------- Tabs ---------- */
   main{max-width:720px; margin:0 auto; padding:12px 12px 24px;}
   .tab{display:none;}
@@ -51,73 +61,94 @@
   @keyframes fade{from{opacity:.4}to{opacity:1}}
   nav.tabbar{
     position:fixed; left:0; right:0; bottom:0; z-index:10;
-    display:flex; background:#0e1319; border-top:1px solid var(--line);
+    display:flex; background:#000000; border-top:1px solid var(--line);
     padding-bottom:env(safe-area-inset-bottom); height:calc(var(--tabbar-h) + env(safe-area-inset-bottom));
   }
   nav.tabbar button{
     flex:1; border:0; background:none; color:var(--muted);
-    font-size:12px; font-weight:600; cursor:pointer;
+    font-size:12px; font-weight:600; cursor:pointer; position:relative;
     display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
-    min-height:56px;
+    min-height:56px; transition:color .15s ease;
   }
-  nav.tabbar button .ico{font-size:20px; line-height:1;}
-  nav.tabbar button.active{color:var(--accent);}
+  nav.tabbar button .ico{font-size:20px; line-height:1; filter:grayscale(1); opacity:.75;}
+  nav.tabbar button.active{color:var(--text);}
+  nav.tabbar button.active .ico{filter:none; opacity:1;}
+  /* Vạch trắng nhỏ trên đầu tab đang chọn — dấu hiệu duy nhất của tab active. */
+  nav.tabbar button.active::before{
+    content:""; position:absolute; top:0; left:50%; transform:translateX(-50%);
+    width:24px; height:3px; border-radius:0 0 3px 3px; background:var(--accent);
+  }
   /* ---------- Cards ---------- */
   .card{background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
-    padding:14px; margin-bottom:12px;}
-  .card h3{margin:0 0 8px; font-size:14px; color:var(--muted); text-transform:uppercase; letter-spacing:.6px;}
-  .row{display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 0;
+    padding:16px; margin-bottom:12px;}
+  .card h3{margin:0 0 8px; font-size:13px; color:var(--muted); text-transform:uppercase; letter-spacing:.8px; font-weight:700;}
+  .row{display:flex; justify-content:space-between; align-items:center; gap:10px; padding:9px 0;
     border-bottom:1px solid var(--line);}
   .row:last-child{border-bottom:0;}
   .row .k{color:var(--muted); font-size:14px;}
   .row .v{font-size:14px; text-align:right; word-break:break-word;}
   .pill{display:inline-block; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:700;}
-  .pill.ok{background:rgba(52,209,123,.15); color:var(--ok);}
-  .pill.bad{background:rgba(255,93,93,.15); color:var(--bad);}
+  .pill.ok{background:rgba(52,209,123,.14); color:var(--ok);}
+  .pill.bad{background:rgba(255,93,93,.14); color:var(--bad);}
   .dot{width:9px; height:9px; border-radius:50%; display:inline-block; margin-right:8px; vertical-align:1px;}
   .dot.ok{background:var(--ok);} .dot.bad{background:var(--bad);}
   .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}
   /* ---------- Chat ---------- */
   #chatlog{display:flex; flex-direction:column; gap:10px; margin-bottom:12px;}
-  .msg{max-width:88%; padding:10px 13px; border-radius:16px; font-size:15px;
-    white-space:pre-wrap; word-break:break-word;}
-  .msg.user{align-self:flex-end; background:var(--accent-d); color:#fff;
-    border-bottom-right-radius:5px;}
+  .msg{max-width:88%; padding:11px 14px; border-radius:20px; font-size:15px;
+    white-space:pre-wrap; word-break:break-word;
+    animation:msg-in .18s ease;}
+  @keyframes msg-in{from{opacity:0; transform:translateY(6px)}to{opacity:1; transform:none}}
+  /* Tin user: bong bóng trắng, chữ đen — điểm nhấn sáng duy nhất trong luồng chat. */
+  .msg.user{align-self:flex-end; background:var(--accent); color:var(--accent-text);
+    border-bottom-right-radius:6px;}
   .msg.bot{align-self:flex-start; background:var(--card2); border:1px solid var(--line);
-    border-bottom-left-radius:5px;}
+    border-bottom-left-radius:6px;}
   .msg.sys{align-self:center; background:none; color:var(--muted); font-size:13px;
-    border:1px dashed var(--line); border-radius:10px;}
+    border:1px dashed var(--line); border-radius:12px;}
   .msg .meta{display:block; font-size:11px; color:var(--muted); margin-top:6px;}
+  .msg.user .meta{color:rgba(0,0,0,.55);}
   .composer{position:sticky; bottom:calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 8px);
     display:flex; gap:8px; align-items:flex-end;}
   .composer textarea{
     flex:1; resize:none; min-height:48px; max-height:140px;
-    background:var(--card2); border:1px solid var(--line); border-radius:14px;
-    color:var(--text); font-size:16px; padding:12px 14px; font-family:inherit;
+    background:var(--card2); border:1px solid var(--line); border-radius:24px;
+    color:var(--text); font-size:16px; padding:12px 16px; font-family:inherit;
+    transition:border-color .15s ease;
   }
-  .composer textarea:focus{outline:none; border-color:var(--accent);}
-  .btn{border:0; border-radius:14px; background:var(--accent); color:#fff;
-    font-size:16px; font-weight:700; padding:0 20px; min-height:48px; min-width:64px; cursor:pointer;}
+  .composer textarea:focus{outline:none; border-color:rgba(255,255,255,.35);}
+  .composer textarea::placeholder{color:var(--muted);}
+  /* Nút chính: pill trắng, chữ đen. Nút tròn trong composer. */
+  .btn{border:0; border-radius:999px; background:var(--accent); color:var(--accent-text);
+    font-size:16px; font-weight:700; padding:0 20px; min-height:48px; min-width:64px; cursor:pointer;
+    transition:transform .12s ease, opacity .15s ease;}
   .btn:active{transform:scale(.97);}
-  .btn:disabled{opacity:.5; cursor:not-allowed;}
+  .btn:disabled{opacity:.35; cursor:not-allowed;}
   .btn:disabled:active{transform:none;}
+  .composer .btn{border-radius:50%; min-width:48px; width:48px; height:48px; padding:0;
+    font-size:14px; flex:none;}
+  .btn.ghost{background:transparent; border:1px solid var(--line); color:var(--text);
+    font-weight:600;}
   .composer textarea:disabled{opacity:.55; cursor:not-allowed;}
   /* Gợi ý lệnh mẫu (tab Chat trống) + cảnh báo mất kết nối */
   .suggest{display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;}
   .suggest[hidden]{display:none;} /* display:flex thắng [hidden] nếu không có dòng này */
   .connwarn[hidden]{display:none;}
   .suggest button{border:1px solid var(--line); background:var(--card2); color:var(--text);
-    border-radius:999px; padding:10px 14px; font-size:14px; cursor:pointer; min-height:44px;}
-  .connwarn{font-size:13px; color:var(--warn); background:rgba(255,178,36,.08);
-    border:1px solid rgba(255,178,36,.35); border-radius:10px; padding:9px 12px; margin:10px 0 0;}
-  .btn.small{min-height:40px; font-size:14px; padding:0 14px;}
+    border-radius:999px; padding:10px 16px; font-size:14px; cursor:pointer; min-height:44px;
+    transition:transform .12s ease, border-color .15s ease;}
+  .suggest button:active{transform:scale(.97);}
+  .connwarn{font-size:13px; color:#ffd479; background:rgba(255,178,36,.08);
+    border:1px solid rgba(255,178,36,.35); border-radius:12px; padding:10px 12px; margin:10px 0 0;}
+  .btn.small{min-height:40px; font-size:14px; padding:0 16px;}
   .strat{display:flex; gap:8px; margin-bottom:10px; overflow-x:auto; padding-bottom:2px;}
   .strat button{flex:none; border:1px solid var(--line); background:var(--card2); color:var(--muted);
-    border-radius:999px; padding:8px 14px; font-size:13px; font-weight:600; cursor:pointer;}
-  .strat button.active{background:var(--accent-d); border-color:var(--accent-d); color:#fff;}
+    border-radius:999px; padding:8px 14px; font-size:13px; font-weight:600; cursor:pointer;
+    transition:background .15s ease, color .15s ease;}
+  .strat button.active{background:var(--accent); border-color:var(--accent); color:var(--accent-text);}
   .typing{color:var(--muted); font-size:13px; font-style:italic;}
   /* ---------- Logs ---------- */
-  #logview{background:#05080b; border:1px solid var(--line); border-radius:var(--radius);
+  #logview{background:#000000; border:1px solid var(--line); border-radius:var(--radius);
     padding:12px; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
     font-size:12.5px; line-height:1.6; height:55vh; overflow-y:auto; white-space:pre-wrap;
     word-break:break-all; color:#9fd6a4;}
@@ -129,6 +160,11 @@
   .hint{font-size:13px; color:var(--muted); margin-top:8px;}
   code.inline{background:var(--card2); border:1px solid var(--line); border-radius:6px;
     padding:1px 6px; font-size:13px;}
+  /* Tôn trọng prefers-reduced-motion: mọi motion chỉ còn transform/opacity,
+     và tắt hẳn khi người dùng yêu cầu giảm chuyển động. */
+  @media (prefers-reduced-motion: reduce){
+    *, *::before, *::after{animation:none !important; transition:none !important;}
+  }
 </style>
 </head>
 <body>
@@ -175,7 +211,7 @@
       <div id="channelRows"><div class="row"><span class="k">Đang tải…</span></div></div>
     </div>
     <button class="btn ghost small" id="refreshStatus">↻ Làm mới</button>
-    <p class="hint">API còn công bố uptime, số tools, số skills — sẽ hiện thêm ở bản cập nhật sau.</p>
+    <p class="hint">Uptime, số tools và số skills lấy trực tiếp từ <code class="inline">/api/health</code>.</p>
   </section>
 
   <!-- ================= TAB 3: LOGS ================= -->
@@ -411,6 +447,17 @@ function row(k, vHtml) {
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>
   ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 
+/* Định dạng uptime_sec thành "5s" / "3m 12s" / "2h 5m" / "1d 3h". */
+function fmtUptime(sec) {
+  if (typeof sec !== "number" || sec < 0) return "—";
+  if (sec < 60) return sec + "s";
+  const m = Math.floor(sec / 60);
+  if (m < 60) return m + "m " + (sec % 60) + "s";
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + "h " + (m % 60) + "m";
+  return Math.floor(h / 24) + "d " + (h % 24) + "h";
+}
+
 async function loadStatus() {
   const h = $("healthRows"), c = $("channelRows");
   try {
@@ -421,7 +468,10 @@ async function loadStatus() {
       row("Trạng thái", d.status === "ok"
         ? '<span class="pill ok">● online</span>' : '<span class="pill bad">● ' + esc(d.status) + "</span>") +
       row("Phiên bản API", '<span class="mono">' + esc(d.version || "?") + "</span>") +
-      row("Model", esc(d.model || "chưa cấu hình"));
+      row("Model", esc(d.model || "chưa cấu hình")) +
+      row("Uptime", esc(fmtUptime(d.uptime_sec))) +
+      row("Tools", typeof d.tools_count === "number" ? String(d.tools_count) : "—") +
+      row("Skills", typeof d.skills_count === "number" ? String(d.skills_count) : "—");
   } catch (e) {
     const reason = e.name === "AbortError"
       ? "hết " + (HEALTH_TIMEOUT_MS / 1000) + "s chờ phản hồi"
