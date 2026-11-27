@@ -179,8 +179,12 @@
     color:var(--text); font-family:inherit; transition:border-color .15s ease, background .15s ease;}
   .botrow.selected{border-color:rgba(255,255,255,.35); background:var(--card2);}
   .botava{width:44px; height:44px; border-radius:50%; background:var(--card2);
-    border:1px solid var(--line); flex:none; display:flex; align-items:center; justify-content:center;
-    font-size:20px; font-weight:700;}
+    border:1px solid var(--line); flex:none; display:flex; align-items:center; justify-content:center;}
+  /* Avatar bot động (engine JS thuần trong trang, look giống desktop) */
+  .bava{display:inline-flex; flex:none; line-height:0;}
+  .bava svg{display:block;}
+  .msgrow{display:flex; gap:8px; align-self:flex-start; max-width:96%; align-items:flex-start;}
+  .msgrow .msg{max-width:none; flex:1; min-width:0;}
   .botrow .botinfo{flex:1; min-width:0;}
   .botrow .botname{font-size:15px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
   .botrow .botdesc{font-size:13px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
@@ -232,6 +236,7 @@
 </section>
 
 <header id="appHeader" hidden>
+  <span id="headerAva" hidden></span>
   <img class="logo" src="icons/icon-192.png" alt="Boom logo">
   <div>
     <div class="title" id="headerTitle">Boom</div>
@@ -390,9 +395,339 @@ document.querySelectorAll("nav.tabbar button").forEach((b) => {
   b.addEventListener("click", () => switchTab(b.dataset.tab));
 });
 
+
+/* =====================================================================
+ * AVATAR ENGINE (PWA) — renderer JS thuần, 0 dependency, look cùng
+ * desktop (BotAvatar.tsx + lib/botPalette.ts): variant
+ * "<shape>[.<face>[.<accessory>]]", màu hex thắng, không có thì hash
+ * djb2 % 12 màu đầu. SVG inline viewBox 64, silhouette sinh từ profile
+ * bán kính theo góc + làm mượt Catmull-Rom. Bảng tham số mắt theo face
+ * là BẢN RÚT GỌN có chủ đích (xấp xỉ desktop, không chép engine bloub).
+ * Motion: MỘT rAF ticker chung — thở, chớp mắt vô hạn lệch phase theo
+ * bot, liếc idle; thinking = mắt đảo nhanh + lắc nhẹ. Không bounce/hop.
+ * ===================================================================== */
+const BAVA_COLORS = ["#0a0a0c", "#8b5e3c", "#e8483f", "#f08a24", "#f0b429", "#3ecf8e",
+  "#2fbfa0", "#3b93f0", "#8b5cf6", "#e152b0", "#a3a3a3", "#f1efe9"];
+const BAVA_SHAPES = ["blob", "pebble", "squircle", "tablet", "capsule", "cylinder", "hex", "dome", "arch",
+  "nova", "square", "diamond", "pentagon", "octagon", "heart", "sun", "bloom", "ellipse", "pill", "pear", "goo"];
+const BAVA_FACES = ["neutral", "attentive", "surprised", "excited", "happy", "laughing", "angry", "sad",
+  "scared", "suspicious", "confused", "curious", "proud", "shy", "unimpressed", "sleepy", "playful",
+  "celebrate", "inlove", "amazed", "furious", "disgusted", "sly", "dreamy", "sick", "panicked", "zen",
+  "dazzled", "mocking", "determined"];
+const BAVA_ACCESSORIES = ["none", "cap", "crown", "party", "bow", "headphones", "halo", "antenna", "glasses", "shades"];
+const BAVA_LEGACY_SHAPE = {circle: "blob", triangle: "hex", hexagon: "hex", droplet: "dome", amoeba: "pebble",
+  wave: "pebble", puff: "blob", oval: "capsule", drop: "dome", hat: "blob", flower: "blob", star: "blob",
+  robot: "squircle", clapper: "squircle", camera: "blob", ghost: "dome", flame: "dome", bell: "blob",
+  play: "hex", scissors: "hex", chart: "squircle", pen: "capsule", music: "blob", smile: "blob",
+  grin: "blob", sleepy: "blob", happy: "blob", bean: "blob", egg: "dome", gem: "squircle",
+  crystal: "tablet", wedge: "hex", shield: "blob", cloud: "blob", teardrop: "dome", leaf: "dome"};
+const BAVA_LEGACY_FACE = {smile: "happy", grin: "laughing", sleepy: "sleepy", happy: "happy"};
+const BAVA_STOCK_EMOJI = new Set(["\u{1F989}", "\u{1F916}"]); // owl, robot = stock -> dung avatar
+const BAVA_REDUCED = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function botHue(id) {
+  let h = 5381;
+  const str = String(id || "");
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+  return Math.abs(h);
+}
+function bavaBotColor(bot) {
+  const o = bot && bot.avatar_color;
+  if (o && /^#[0-9a-fA-F]{6}$/.test(o)) return o;
+  return BAVA_COLORS[botHue(bot && bot.id) % 12];
+}
+/* Look đầy đủ: variant hợp lệ thắng; shape lạ -> hash fallback
+ * (shape = SHAPES[hue % 9], face = FACES[floor(hue/9) % 18]);
+ * accessory CHỈ từ segment 3, không bao giờ hash. */
+function bavaResolveLook(bot) {
+  const id = (bot && bot.id) || "boomi";
+  const hue = botHue(id);
+  const hashFace = BAVA_FACES[Math.floor(hue / 9) % 18];
+  const v = bot && bot.avatar_variant;
+  if (typeof v === "string" && v) {
+    const parts = v.split(".");
+    const head = parts[0], tail = parts[1], acc = parts[2];
+    const shape = BAVA_SHAPES.includes(head) ? head : BAVA_LEGACY_SHAPE[head];
+    if (shape) {
+      let face;
+      if (!v.includes(".")) face = hashFace; // bare shape: giữ face hash như desktop
+      else if (BAVA_FACES.includes(tail)) face = tail;
+      else face = BAVA_LEGACY_FACE[head] || "neutral";
+      return {shape, face, accessory: BAVA_ACCESSORIES.includes(acc) ? acc : "none"};
+    }
+  }
+  return {shape: BAVA_SHAPES[hue % 9], face: hashFace, accessory: "none"};
+}
+function bavaShade(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  if (f >= 0) { r += (255 - r) * f; g += (255 - g) * f; b += (255 - b) * f; }
+  else { r *= 1 + f; g *= 1 + f; b *= 1 + f; }
+  return "rgb(" + Math.round(r) + "," + Math.round(g) + "," + Math.round(b) + ")";
+}
+function bavaEyeColor(bodyHex) {
+  const n = parseInt(bodyHex.slice(1), 16);
+  const lum = (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
+  return lum > 0.55 ? "#18181B" : "#FAFAFA";
+}
+function bavaRng(seed) {
+  let a = seed | 0;
+  return function () {
+    a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+/* Điểm silhouette (tọa độ đơn vị, tâm 0,0) cho từng shape. */
+function bavaShapePoints(shape, hue) {
+  const pts = [];
+  const TAU = Math.PI * 2;
+  const polar = (n, fn) => { for (let i = 0; i < n; i++) { const t = i / n * TAU; const r = fn(t); pts.push([Math.cos(t) * r, Math.sin(t) * r]); } };
+  const poly = (n, rot) => {
+    const v = [];
+    for (let i = 0; i < n; i++) { const t = rot + i / n * TAU; v.push([Math.cos(t), Math.sin(t)]); }
+    for (let i = 0; i < n; i++) {
+      const a = v[i], b = v[(i + 1) % n];
+      for (let k = 0; k < 6; k++) pts.push([a[0] + (b[0] - a[0]) * k / 6, a[1] + (b[1] - a[1]) * k / 6]);
+    }
+  };
+  const star = (n, inner) => {
+    const v = [];
+    for (let i = 0; i < 2 * n; i++) { const t = -Math.PI / 2 + i / (2 * n) * TAU; const r = i % 2 ? inner : 1; v.push([Math.cos(t) * r, Math.sin(t) * r]); }
+    for (let i = 0; i < v.length; i++) {
+      const a = v[i], b = v[(i + 1) % v.length];
+      for (let k = 0; k < 3; k++) pts.push([a[0] + (b[0] - a[0]) * k / 3, a[1] + (b[1] - a[1]) * k / 3]);
+    }
+  };
+  const superPts = (n, rx, ry) => {
+    for (let i = 0; i < 56; i++) {
+      const t = i / 56 * TAU, c = Math.cos(t), sn = Math.sin(t), e = 2 / n;
+      pts.push([rx * Math.sign(c) * Math.pow(Math.abs(c), e), ry * Math.sign(sn) * Math.pow(Math.abs(sn), e)]);
+    }
+  };
+  const wave = (a1, a2, ry) => {
+    const p1 = (hue % 628) / 100, p2 = (hue % 314) / 100;
+    polar(56, (t) => 1 + a1 * Math.sin(3 * t + p1) + a2 * Math.sin(5 * t + p2));
+    for (let i = 0; i < pts.length; i++) pts[i][1] *= ry;
+  };
+  switch (shape) {
+    case "hex": poly(6, -Math.PI / 2); break;
+    case "pentagon": poly(5, -Math.PI / 2); break;
+    case "octagon": poly(8, Math.PI / 8); break;
+    case "diamond": poly(4, -Math.PI / 2); break;
+    case "square": superPts(6, 0.92, 0.92); break;
+    case "tablet": superPts(3, 0.98, 0.8); break;
+    case "squircle": superPts(4, 0.95, 0.95); break;
+    case "cylinder": superPts(3.5, 0.86, 0.98); break;
+    case "nova": star(5, 0.6); break;
+    case "sun": star(12, 0.78); break;
+    case "bloom": star(8, 0.68); break;
+    case "heart":
+      for (let i = 0; i < 56; i++) {
+        const t = i / 56 * TAU;
+        pts.push([16 * Math.pow(Math.sin(t), 3) / 17,
+          -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 17]);
+      }
+      break;
+    case "capsule": case "pill": superPts(3, 0.7, 1); break;
+    case "ellipse": polar(56, () => 1); for (let i = 0; i < pts.length; i++) pts[i][1] *= 0.76; break;
+    case "dome":
+      polar(56, () => 1);
+      for (let i = 0; i < pts.length; i++) { if (pts[i][1] < 0) pts[i][0] *= 0.76; pts[i][1] *= 0.96; }
+      break;
+    case "arch":
+      polar(56, () => 1);
+      for (let i = 0; i < pts.length; i++) { const y = pts[i][1]; pts[i][0] *= y < 0 ? 0.68 : 0.94; }
+      break;
+    case "pear":
+      polar(56, () => 1);
+      for (let i = 0; i < pts.length; i++) { const y = pts[i][1]; pts[i][0] *= 0.6 + 0.45 * ((y + 1) / 2); pts[i][1] *= 1.02; }
+      break;
+    case "pebble": wave(0.05, 0.03, 0.84); break;
+    case "goo": wave(0.1, 0.06, 1.04); break;
+    case "blob": default: wave(0.07, 0.04, 0.97); break;
+  }
+  return pts;
+}
+/* Catmull-Rom -> path Bezier đóng, tâm (32,34), bán kính 24.5. */
+function bavaSilhouettePath(shape, hue) {
+  const pts = bavaShapePoints(shape, hue);
+  let max = 0.001;
+  pts.forEach((pt) => { max = Math.max(max, Math.abs(pt[0]), Math.abs(pt[1])); });
+  const k = 24.5 / max, cx = 32, cy = 34;
+  const P = pts.map((pt) => [cx + pt[0] * k, cy + pt[1] * k]);
+  const n = P.length;
+  let d = "M" + P[0][0].toFixed(2) + " " + P[0][1].toFixed(2);
+  for (let i = 0; i < n; i++) {
+    const p0 = P[(i - 1 + n) % n], p1 = P[i], p2 = P[(i + 1) % n], p3 = P[(i + 2) % n];
+    d += "C" + (p1[0] + (p2[0] - p0[0]) / 6).toFixed(2) + " " + (p1[1] + (p2[1] - p0[1]) / 6).toFixed(2) +
+      " " + (p2[0] - (p3[0] - p1[0]) / 6).toFixed(2) + " " + (p2[1] - (p3[1] - p1[1]) / 6).toFixed(2) +
+      " " + p2[0].toFixed(2) + " " + p2[1].toFixed(2);
+  }
+  return d + "Z";
+}
+/* Bảng mắt RÚT GỌN theo face: w/h = cỡ pill, tilt = độ nghiêng hội tụ
+ * (dương = đầu trong chúi xuống kiểu giận), open = độ mở mí, type =
+ * pill | heart | star, asym = lệch mở hai mắt. */
+const BAVA_FACE_EYES = {
+  neutral: {w: 3.1, h: 4.6, tilt: 0, open: 1},
+  attentive: {w: 3.3, h: 5, tilt: 0, open: 1.05},
+  surprised: {w: 4.1, h: 5.9, tilt: 0, open: 1.15},
+  excited: {w: 3.4, h: 3.4, tilt: 10, open: 0.95},
+  happy: {w: 3.3, h: 3, tilt: 12, open: 0.9},
+  laughing: {w: 3.4, h: 2.6, tilt: 14, open: 0.8},
+  angry: {w: 3.2, h: 4.2, tilt: 20, open: 0.85},
+  sad: {w: 3.1, h: 4.4, tilt: -14, open: 0.9},
+  scared: {w: 4.2, h: 6, tilt: -6, open: 1.15},
+  suspicious: {w: 3.4, h: 3.4, tilt: 8, open: 0.45},
+  confused: {w: 3.2, h: 4.4, tilt: 6, open: 1, asym: 0.5},
+  curious: {w: 3.4, h: 5.2, tilt: -4, open: 1.05, asym: 0.75},
+  proud: {w: 3.2, h: 3.8, tilt: 4, open: 0.7},
+  shy: {w: 3, h: 4, tilt: -8, open: 0.75},
+  unimpressed: {w: 3.4, h: 3.2, tilt: 2, open: 0.42},
+  sleepy: {w: 3.2, h: 4.2, tilt: 0, open: 0.16},
+  playful: {w: 3.3, h: 3.2, tilt: 10, open: 0.9, asym: 0.25},
+  celebrate: {w: 3.4, h: 2.8, tilt: 13, open: 0.85},
+  inlove: {w: 4, h: 4, tilt: 0, open: 1, type: "heart"},
+  amazed: {w: 4.2, h: 6, tilt: 0, open: 1.15},
+  furious: {w: 3.3, h: 4, tilt: 27, open: 0.8},
+  disgusted: {w: 3.3, h: 3.4, tilt: 12, open: 0.5, asym: 0.7},
+  sly: {w: 3.4, h: 3.4, tilt: 9, open: 0.48, asym: 0.8},
+  dreamy: {w: 3.2, h: 4.2, tilt: -4, open: 0.2},
+  sick: {w: 3.2, h: 3.8, tilt: -9, open: 0.5},
+  panicked: {w: 4.3, h: 6.1, tilt: -8, open: 1.18},
+  zen: {w: 3.2, h: 4.2, tilt: 0, open: 0.18},
+  dazzled: {w: 4.1, h: 4.1, tilt: 0, open: 1.1, type: "star"},
+  mocking: {w: 3.4, h: 3.3, tilt: 7, open: 0.46, asym: 0.65},
+  determined: {w: 3.2, h: 4, tilt: 13, open: 0.85},
+};
+function bavaEyeShape(fp, ink) {
+  if (fp.type === "heart")
+    return '<path d="M0 3.4 C-0.6 1.6 -3.4 -0.4 -3.4 -2.2 C-3.4 -4 -0.9 -4.6 0 -2.9 C0.9 -4.6 3.4 -4 3.4 -2.2 C3.4 -0.4 0.6 1.6 0 3.4 Z" fill="' + ink + '"/>';
+  if (fp.type === "star")
+    return '<path d="M0 -4.4 L1.2 -1.2 L4.4 0 L1.2 1.2 L0 4.4 L-1.2 1.2 L-4.4 0 L-1.2 -1.2 Z" fill="' + ink + '"/>';
+  return '<rect x="' + (-fp.w / 2) + '" y="' + (-fp.h / 2) + '" width="' + fp.w + '" height="' + fp.h + '" rx="' + (fp.w / 2) + '" fill="' + ink + '"/>';
+}
+function bavaAccessorySvg(acc, ink) {
+  switch (acc) {
+    case "crown": return '<path d="M21 13 L23 4 L28 9.5 L32 3 L36 9.5 L41 4 L43 13 Z" fill="#f0b429" stroke="#c9a227" stroke-width="0.8"/>';
+    case "cap": return '<path d="M20.5 13.5 A11.5 9.5 0 0 1 43.5 13.5 Z" fill="#3b93f0"/><rect x="30" y="12.4" width="17" height="2.8" rx="1.4" fill="#2b6cb8"/>';
+    case "party": return '<path d="M32 0.5 L25.5 14 L38.5 14 Z" fill="#e152b0"/><circle cx="32" cy="1.8" r="2" fill="#f0b429"/>';
+    case "bow": return '<path d="M32 8 L23.5 3.8 L23.5 12.2 Z M32 8 L40.5 3.8 L40.5 12.2 Z" fill="#e8483f"/><circle cx="32" cy="8" r="2.1" fill="#c73329"/>';
+    case "headphones": return '<path d="M17.5 32 A14.5 14.5 0 0 1 46.5 32" fill="none" stroke="' + ink + '" stroke-width="3"/><rect x="14.6" y="27" width="5.4" height="10" rx="2.4" fill="' + ink + '"/><rect x="44" y="27" width="5.4" height="10" rx="2.4" fill="' + ink + '"/>';
+    case "halo": return '<ellipse cx="32" cy="3.6" rx="9" ry="2.7" fill="none" stroke="#f0b429" stroke-width="2"/>';
+    case "antenna": return '<line x1="32" y1="10" x2="32" y2="3.4" stroke="' + ink + '" stroke-width="1.8"/><circle cx="32" cy="2.6" r="2.2" fill="#f0b429"/>';
+    case "glasses": return '<g fill="none" stroke="' + ink + '" stroke-width="1.8"><circle cx="23.5" cy="34" r="6.2"/><circle cx="40.5" cy="34" r="6.2"/><path d="M29.7 33 L34.3 33"/></g>';
+    case "shades": return '<g fill="#18181B"><rect x="17.6" y="30.2" width="11.6" height="7" rx="3"/><rect x="34.8" y="30.2" width="11.6" height="7" rx="3"/><rect x="28.6" y="32" width="6.8" height="2.2"/></g>';
+    default: return "";
+  }
+}
+/* --- Ticker chung: một rAF cho mọi avatar trên trang --- */
+const bavaInstances = new Set();
+let bavaRafId = 0;
+function bavaTick(now) {
+  bavaInstances.forEach((inst) => {
+    if (!inst.el.isConnected) { bavaInstances.delete(inst); return; }
+    const t = now / 1000;
+    let scale, rot, gx, gy;
+    if (inst.status === "thinking") {
+      scale = 1.015 + 0.012 * Math.sin(t * 5.2 + inst.phase);
+      rot = 2.4 * Math.sin(t * 3.4 + inst.phase);
+      gx = 4.4 * Math.sin(t * 7.5 + inst.phase); gy = 0;
+    } else {
+      scale = 1.015 + 0.015 * Math.sin(t * (Math.PI * 2 / 3.2) + inst.phase); // thở ~3.2s, 1 <-> 1.03
+      rot = 1.1 * Math.sin(t * 1.3 + inst.phase);
+      gx = 1.7 * Math.sin(t * 1.6 + inst.phase * 2.1);
+      gy = 0.8 * Math.sin(t * 1.1 + inst.phase);
+    }
+    inst.sway.setAttribute("transform",
+      "translate(32 34) scale(" + scale.toFixed(4) + ") rotate(" + rot.toFixed(3) + ") translate(-32 -34)");
+    /* Chớp mắt: lịch riêng từng bot (2.2–6.5s), chạy vô hạn. */
+    if (now >= inst.nextBlink) { inst.blinkT0 = now; inst.nextBlink = now + 2200 + inst.rand() * 4300; }
+    let blink = 1;
+    const bp = (now - inst.blinkT0) / 180;
+    if (bp >= 0 && bp < 1) blink = bp < 0.5 ? 1 - 0.92 * (bp * 2) : 0.08 + 0.92 * ((bp - 0.5) * 2);
+    const openY = Math.max(0.05, inst.faceOpen * blink);
+    inst.eyes.setAttribute("transform",
+      "translate(" + gx.toFixed(2) + " " + gy.toFixed(2) + ") translate(32 34) scale(1 " + openY.toFixed(3) + ") translate(-32 -34)");
+  });
+  bavaRafId = bavaInstances.size ? requestAnimationFrame(bavaTick) : 0;
+}
+function bavaRegister(inst) {
+  if (BAVA_REDUCED) return; // reduced motion: tĩnh 1 frame, không ticker
+  bavaInstances.add(inst);
+  if (!bavaRafId) bavaRafId = requestAnimationFrame(bavaTick);
+}
+let bavaGradSeq = 0;
+/* API: makeBotAvatar(bot, sizePx, status) -> <span class="bava"> chứa SVG;
+ * setAvatarStatus(el, status) đổi trạng thái (vd "thinking"). */
+function makeBotAvatar(bot, sizePx, status) {
+  const b = bot || {id: "boomi"};
+  const size = sizePx || 36;
+  const el = document.createElement("span");
+  el.className = "bava";
+  el.dataset.botAvatar = "1";
+  const emoji = b.avatar_emoji;
+  if (emoji && !BAVA_STOCK_EMOJI.has(emoji)) {
+    /* Emoji khác stock = icon đã chọn: giữ nguyên emoji (luật desktop). */
+    el.dataset.variant = "emoji";
+    el.style.width = size + "px"; el.style.height = size + "px";
+    el.style.alignItems = "center"; el.style.justifyContent = "center";
+    el.style.fontSize = Math.round(size * 0.52) + "px"; el.style.lineHeight = "1";
+    el.textContent = emoji;
+    return el;
+  }
+  const look = bavaResolveLook(b);
+  const variant = look.shape + "." + look.face + "." + look.accessory;
+  el.dataset.variant = variant;
+  el.dataset.status = status || "idle";
+  const body = bavaBotColor(b);
+  const ink = bavaEyeColor(body);
+  const fp = BAVA_FACE_EYES[look.face] || BAVA_FACE_EYES.neutral;
+  const gid = "bavag" + (++bavaGradSeq);
+  const eyeOne = (cx, tiltDeg, openMul) =>
+    '<g transform="translate(' + cx + ' 34) rotate(' + tiltDeg + ') scale(1 ' + openMul.toFixed(2) + ')">' +
+    bavaEyeShape(fp, ink) + "</g>";
+  el.innerHTML =
+    '<svg width="' + size + '" height="' + size + '" viewBox="0 0 64 64" aria-hidden="true">' +
+    '<defs><radialGradient id="' + gid + '" cx="35%" cy="30%" r="85%">' +
+    '<stop offset="0%" stop-color="' + bavaShade(body, 0.42) + '"/>' +
+    '<stop offset="55%" stop-color="' + body + '"/>' +
+    '<stop offset="100%" stop-color="' + bavaShade(body, -0.22) + '"/></radialGradient></defs>' +
+    '<g class="bava-sway">' +
+    '<path d="' + bavaSilhouettePath(look.shape, botHue(b.id)) + '" fill="url(#' + gid + ')"/>' +
+    '<g class="bava-eyes">' + eyeOne(23.5, fp.tilt, fp.asym || 1) + eyeOne(40.5, -fp.tilt, 1) + "</g>" +
+    bavaAccessorySvg(look.accessory, ink) +
+    "</g></svg>";
+  const inst = {
+    el, status: status || "idle",
+    sway: el.querySelector(".bava-sway"), eyes: el.querySelector(".bava-eyes"),
+    phase: (botHue(b.id) % 628) / 100,
+    rand: bavaRng(botHue(b.id) ^ 0x9e3779b9),
+    faceOpen: fp.open, blinkT0: -1e9, nextBlink: 0,
+  };
+  inst.nextBlink = performance.now() + 600 + inst.rand() * 3200;
+  el._bava = inst;
+  bavaRegister(inst);
+  return el;
+}
+function setAvatarStatus(el, status) {
+  if (!el) return;
+  el.dataset.status = status || "idle";
+  if (el._bava) el._bava.status = status || "idle";
+}
+
 /* ---------------- TAB 1: Chat ---------------- */
 let sending = false;
 let currentBotId = "";
+/* Bot đang chọn, khôi phục từ localStorage "boom_bot" (look mới nhất
+ * được loadBots cập nhật lại khi danh sách bot khớp id). */
+let currentBot = null;
+try {
+  const savedBot = JSON.parse(localStorage.getItem("boom_bot") || "null");
+  if (savedBot && savedBot.id) { currentBot = savedBot; currentBotId = savedBot.id; }
+} catch (e) { /* JSON hỏng: bỏ qua, giữ trạng thái đầu */ }
 let sessionId = localStorage.getItem("boom_session") ||
   ("m_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
 localStorage.setItem("boom_session", sessionId);
@@ -422,6 +757,16 @@ function addMsg(text, who, meta, ts) {
     m.className = "meta"; m.textContent = fullMeta;
     d.appendChild(m);
   }
+  if (who === "bot") {
+    /* Tin bot đi kèm avatar động 28px của bot đang chat. */
+    const rowEl = document.createElement("div");
+    rowEl.className = "msgrow";
+    rowEl.appendChild(makeBotAvatar(currentBot || {id: "boomi"}, 28));
+    rowEl.appendChild(d);
+    chatlog.appendChild(rowEl);
+    rowEl.scrollIntoView({behavior: "smooth", block: "nearest"});
+    return d;
+  }
   chatlog.appendChild(d);
   d.scrollIntoView({behavior: "smooth", block: "nearest"});
   return d;
@@ -437,9 +782,15 @@ function showTyping() {
   dots.appendChild(document.createElement("span"));
   dots.appendChild(document.createElement("span"));
   d.appendChild(dots);
-  chatlog.appendChild(d);
-  d.scrollIntoView({behavior: "smooth", block: "nearest"});
-  return d;
+  const rowEl = document.createElement("div");
+  rowEl.className = "msgrow";
+  const ava = makeBotAvatar(currentBot || {id: "boomi"}, 28, "thinking");
+  rowEl.appendChild(ava);
+  rowEl.appendChild(d);
+  chatlog.appendChild(rowEl);
+  rowEl.scrollIntoView({behavior: "smooth", block: "nearest"});
+  /* sendChat gọi typing.remove(): gỡ cả hàng (avatar + bong bóng). */
+  return {remove: () => rowEl.remove()};
 }
 
 /* Lịch sử chat: tối đa 50 tin gần nhất, khôi phục khi mở lại. */
@@ -554,8 +905,26 @@ chatInput.addEventListener("input", () => {
 });
 
 /* ---------------- TAB 2: Bot ---------------- */
+/* Header: có bot đang chọn thì hiện avatar động của bot, ẩn logo. */
+function renderHeaderAvatar() {
+  const wrap = $("headerAva");
+  const logo = document.querySelector("header img.logo");
+  if (!currentBot) { wrap.hidden = true; if (logo) logo.hidden = false; return; }
+  wrap.innerHTML = "";
+  wrap.appendChild(makeBotAvatar(currentBot, 36));
+  wrap.hidden = false;
+  if (logo) logo.hidden = true;
+  $("headerTitle").textContent = currentBot.name || "Boom";
+  $("apiLabel").textContent = currentBot.description || "Bot";
+}
+
 function selectBot(bot) {
   currentBotId = bot.id || "";
+  currentBot = {id: bot.id || "", name: bot.name || "", description: bot.description || "",
+    avatar_variant: bot.avatar_variant || "", avatar_color: bot.avatar_color || "",
+    avatar_emoji: bot.avatar_emoji || ""};
+  try { localStorage.setItem("boom_bot", JSON.stringify(currentBot)); } catch (e) { /* bỏ qua */ }
+  renderHeaderAvatar();
   $("headerTitle").textContent = bot.name || "Boom";
   $("apiLabel").textContent = bot.description || "Bot";
   // Giống native: chọn bot = cuộc trò chuyện mới — xoá transcript + lịch sử, session mới.
@@ -615,12 +984,23 @@ async function loadBots() {
     list.appendChild(empty);
     return;
   }
+  /* Bot đang chọn có trong danh sách: cập nhật look mới nhất của nó. */
+  if (currentBotId) {
+    const fresh = bots.find((x) => x.id === currentBotId);
+    if (fresh) {
+      currentBot = {id: fresh.id || "", name: fresh.name || "", description: fresh.description || "",
+        avatar_variant: fresh.avatar_variant || "", avatar_color: fresh.avatar_color || "",
+        avatar_emoji: fresh.avatar_emoji || ""};
+      try { localStorage.setItem("boom_bot", JSON.stringify(currentBot)); } catch (e) { /* bỏ qua */ }
+      renderHeaderAvatar();
+    }
+  }
   bots.forEach((bot) => {
     const btn = document.createElement("button");
     btn.className = "botrow" + (bot.id && bot.id === currentBotId ? " selected" : "");
     const ava = document.createElement("span");
     ava.className = "botava";
-    ava.textContent = bot.avatar_emoji || (bot.name || "?").charAt(0).toUpperCase();
+    ava.appendChild(makeBotAvatar(bot, 44));
     const info = document.createElement("span");
     info.className = "botinfo";
     const name = document.createElement("div");
@@ -869,6 +1249,7 @@ let appStarted = false;
 function startApp() {
   if (appStarted) return;
   appStarted = true;
+  if (currentBot) renderHeaderAvatar();
   restoreHistory();
   refreshSuggest();
   updateComposer();
