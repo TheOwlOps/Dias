@@ -327,7 +327,7 @@ fun ChatScreen(
                             )
                         },
                     ) {
-                        TypingIndicatorBubble()
+                        TypingIndicatorBubble(bot = activeBot)
                     }
                 }
                 items(messages.asReversed(), key = { it.timestamp }) { message ->
@@ -362,7 +362,7 @@ fun ChatScreen(
                             )
                         },
                     ) {
-                        MessageBubble(message)
+                        MessageBubble(message, bot = activeBot)
                     }
                 }
             }
@@ -440,7 +440,7 @@ fun ChatScreen(
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage) {
+private fun MessageBubble(message: ChatMessage, bot: BotInfo? = null) {
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     // Mobile-only user bubble: white/black in dark theme (matching the
     // PWA); light theme keeps the shared primaryContainer tokens.
@@ -456,9 +456,16 @@ private fun MessageBubble(message: ChatMessage) {
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (message.isUser) Arrangement.End else Arrangement.Start,
     ) {
-        // Boomi's avatar leads every bot message.
+        // The active bot's own avatar leads every bot message (its
+        // stored variant + color, not a hardcoded mascot).
         if (!message.isUser) {
-            BotAvatar(botId = "boomi", size = 36.dp, status = if (message.status == BoomiStatus.THINKING) BotAvatarStatus.THINKING else BotAvatarStatus.IDLE)
+            BotAvatar(
+                botId = bot?.id ?: "boomi",
+                size = 36.dp,
+                status = if (message.status == BoomiStatus.THINKING) BotAvatarStatus.THINKING else BotAvatarStatus.IDLE,
+                variantName = bot?.avatarVariant,
+                colorHex = bot?.avatarColor,
+            )
             Spacer(Modifier.width(8.dp))
         }
         Column(
@@ -528,14 +535,20 @@ private fun TypingDot(pulse: Float) {
 }
 
 @Composable
-private fun TypingIndicatorBubble() {
+private fun TypingIndicatorBubble(bot: BotInfo? = null) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Boomi pulses while thinking.
-        BotAvatar(botId = "boomi", size = 36.dp, status = BotAvatarStatus.THINKING)
+        // The active bot pulses while thinking.
+        BotAvatar(
+            botId = bot?.id ?: "boomi",
+            size = 36.dp,
+            status = BotAvatarStatus.THINKING,
+            variantName = bot?.avatarVariant,
+            colorHex = bot?.avatarColor,
+        )
         Spacer(Modifier.width(8.dp))
         Row(
             modifier = Modifier
