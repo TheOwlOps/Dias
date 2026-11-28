@@ -275,6 +275,16 @@
     "waitingForBrowser": "Waiting for browser confirmation…",
     "cancel": "Cancel",
     "keySaved": "Key saved",
+    "health": {
+      "failing": "Error",
+      "auth": "The provider rejected the API key — check this provider's key.",
+      "quota": "Out of quota or rate limited — wait a bit, or switch provider or model.",
+      "network": "Can't reach the provider — check the network connection.",
+      "server": "The provider is erroring on its side — try again shortly.",
+      "model": "The selected model is unavailable at this provider — pick another model.",
+      "generic": "The last request to this provider failed.",
+      "errorsCount": "{count} failed requests"
+    },
     "liveList": "Live from provider",
     "searchPlaceholder": "Search providers…",
     "configuredOf": "{configured} of {total} configured",

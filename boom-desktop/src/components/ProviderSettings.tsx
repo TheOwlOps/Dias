@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, Loader2, Search, Settings2 } from "lucide-react";
+import { AlertTriangle, ChevronLeft, Loader2, Search, Settings2 } from "lucide-react";
 import { API_BASE, apiAuthHeaders, getOllamaStatus } from "../lib/api";
+import {
+  healthState,
+  humanizeProviderError,
+  useProviderHealth,
+  type ProviderHealthEntry,
+} from "../lib/providerHealth";
 import { useLanguage } from "../lib/language";
 import ProviderLogo from "./ProviderLogo";
 import {
@@ -117,6 +123,7 @@ function VendorDetail({
   ollamaRunning,
   oauthConnected,
   oauthExpiresAt,
+  healthEntry,
   showBack,
   onBack,
 }: {
@@ -132,6 +139,7 @@ function VendorDetail({
   ollamaRunning: boolean | null;
   oauthConnected: boolean;
   oauthExpiresAt: number | undefined;
+  healthEntry: ProviderHealthEntry | undefined;
   showBack: boolean;
   onBack: () => void;
 }) {
@@ -182,6 +190,24 @@ function VendorDetail({
           )}
         </span>
       </div>
+
+      {/* Realtime health (desktop-polish): the core's proxy stats say
+          this provider's most recent call failed. One actionable
+          sentence; the raw recorded error rides the tooltip only. */}
+      {healthEntry && healthState(healthEntry) === "failing" && (
+        <p
+          role="alert"
+          title={healthEntry.lastError ?? undefined}
+          className="flex shrink-0 items-start gap-2 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--danger)_8%,transparent)] px-5 py-2.5 text-[13px] leading-snug text-[var(--danger)]"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 flex-none" aria-hidden="true" />
+          <span>
+            {humanizeProviderError(healthEntry.lastError, t)}
+            {" · "}
+            {t("providers.health.errorsCount", { count: healthEntry.errors })}
+          </span>
+        </p>
+      )}
 
       {vendor.methods.length > 1 && (
         <div className="shrink-0 border-b border-[var(--border)] px-5 py-3">
@@ -280,6 +306,9 @@ export function ProviderSettings() {
   const mounted = useRef(true);
   // Display-only extras (DESIGN §4.1): Ollama daemon state + OAuth
   // sign-in expiry, probed when the relevant method is selected.
+  // Realtime per-provider health from the core's proxy stats,
+  // polled while this console is mounted (desktop-polish).
+  const health = useProviderHealth();
   const [ollamaRunning, setOllamaRunning] = useState<boolean | null>(null);
   const [oauthProbe, setOauthProbe] = useState<{
     id: string;
@@ -607,6 +636,9 @@ export function ProviderSettings() {
           const selected = vendor.id === selectedVendorId;
           const caption = vendorCaption(vendor);
           const dirty = vendor.methods.some(rowDirty);
+          const failing = vendor.methods.some(
+            (m) => healthState(health[m.id]) === "failing",
+          );
           return (
             <li key={vendor.id}>
               <button
@@ -647,6 +679,12 @@ export function ProviderSettings() {
                     not squeezed out by pill + badge together. */}
                 {mode !== "compact" && vendorIsActive(vendor, activeId) && (
                   <ActiveBadge />
+                )}
+                {failing && (
+                  <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-[var(--danger)]">
+                    <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-[var(--danger)]" />
+                    {mode !== "compact" && t("providers.health.failing")}
+                  </span>
                 )}
                 <StatusBadge kind={vendorBadgeKind(vendor)} compact={mode === "compact"} />
               </button>
@@ -742,6 +780,7 @@ export function ProviderSettings() {
                       ? oauthProbe.expiresAt
                       : undefined
                   }
+                  healthEntry={health[selectedMethodMeta.id]}
                   showBack={mode === "drill"}
                   onBack={() => setDrillOpen(false)}
                 />

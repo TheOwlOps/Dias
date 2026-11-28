@@ -275,6 +275,16 @@
     "waitingForBrowser": "Warten auf Bestätigung im Browser …",
     "cancel": "Abbrechen",
     "keySaved": "Schlüssel gespeichert",
+    "health": {
+      "failing": "Fehler",
+      "auth": "Der Anbieter hat den API-Schlüssel abgelehnt — prüfen Sie den Schlüssel dieses Anbieters.",
+      "quota": "Kontingent erschöpft oder Ratenlimit erreicht — kurz warten oder Anbieter bzw. Modell wechseln.",
+      "network": "Der Anbieter ist nicht erreichbar — prüfen Sie die Netzwerkverbindung.",
+      "server": "Der Anbieter meldet serverseitige Fehler — versuchen Sie es in Kürze erneut.",
+      "model": "Das gewählte Modell ist bei diesem Anbieter nicht verfügbar — wählen Sie ein anderes Modell.",
+      "generic": "Die letzte Anfrage an diesen Anbieter ist fehlgeschlagen.",
+      "errorsCount": "{count} fehlgeschlagene Anfragen"
+    },
     "liveList": "Live vom Anbieter",
     "searchPlaceholder": "Anbieter suchen…",
     "configuredOf": "{configured} von {total} konfiguriert",

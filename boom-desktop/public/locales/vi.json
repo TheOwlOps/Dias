@@ -275,6 +275,16 @@
     "waitingForBrowser": "Đang chờ xác nhận trên trình duyệt…",
     "cancel": "Hủy",
     "keySaved": "Đã lưu key",
+    "health": {
+      "failing": "Lỗi",
+      "auth": "Provider từ chối API key — hãy kiểm tra lại key của provider này.",
+      "quota": "Hết quota hoặc bị giới hạn tốc độ — chờ một lát, hoặc đổi provider hay model.",
+      "network": "Không kết nối được tới provider — kiểm tra lại mạng.",
+      "server": "Provider đang lỗi ở phía họ — thử lại sau ít phút.",
+      "model": "Model đã chọn không có ở provider này — hãy chọn model khác.",
+      "generic": "Yêu cầu gần nhất tới provider này đã thất bại.",
+      "errorsCount": "{count} yêu cầu thất bại"
+    },
     "liveList": "Live từ provider",
     "searchPlaceholder": "Tìm nhà cung cấp…",
     "configuredOf": "{configured}/{total} đã cấu hình",

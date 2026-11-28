@@ -275,6 +275,16 @@
     "waitingForBrowser": "等待浏览器确认…",
     "cancel": "取消",
     "keySaved": "已保存密钥",
+    "health": {
+      "failing": "错误",
+      "auth": "提供商拒绝了 API 密钥 — 请检查此提供商的密钥。",
+      "quota": "配额已用完或被限速 — 请稍等，或切换提供商或模型。",
+      "network": "无法连接提供商 — 请检查网络连接。",
+      "server": "提供商那边出错了 — 请稍后再试。",
+      "model": "所选模型在此提供商不可用 — 请选择其他模型。",
+      "generic": "对此提供商的最近一次请求失败了。",
+      "errorsCount": "{count} 次请求失败"
+    },
     "liveList": "来自服务商的实时列表",
     "searchPlaceholder": "搜索提供商…",
     "configuredOf": "已配置 {configured}/{total}",

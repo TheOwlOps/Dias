@@ -7,6 +7,7 @@ import {
   type ProviderInfo,
 } from "../lib/api";
 import { buildComposerCommands } from "../lib/commands";
+import { healthState, useProviderHealth } from "../lib/providerHealth";
 import { useLanguage } from "../lib/language";
 import ProviderLogo from "./ProviderLogo";
 import {
@@ -911,6 +912,9 @@ export function HeaderModelPill({
   const [open, setOpen] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [activeProvider, setActiveProvider] = useState<string | null>(null);
+  // Realtime provider health (desktop-polish): a red dot on the pill
+  // when the effective provider's most recent call failed.
+  const health = useProviderHealth();
   const { t } = useLanguage();
   const [switching, setSwitching] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -985,6 +989,13 @@ export function HeaderModelPill({
       >
         <ProviderLogo providerId={effectiveProviderId} size={14} className="shrink-0 rounded-full" />
         <span className="max-w-[160px] truncate font-medium">{effectiveModel}</span>
+        {healthState(health[effectiveProviderId]) === "failing" && (
+          <span
+            role="img"
+            aria-label={t("providers.health.failing")}
+            className="h-2 w-2 shrink-0 rounded-full bg-[var(--danger)]"
+          />
+        )}
         <ChevronDown size={14} aria-hidden="true" className="shrink-0 text-[var(--muted)]" />
       </button>
 
@@ -1004,8 +1015,14 @@ export function HeaderModelPill({
                 <div className="flex items-center gap-1.5 px-2.5 pb-0.5 pt-1">
                   <ProviderLogo providerId={p.id} size={14} className="shrink-0 rounded-full" />
                   <span className="flex-1 truncate text-[11px] font-medium text-[var(--muted)]">{p.name}</span>
-                  {p.has_key && (
-                    <span className="shrink-0 text-[11px] text-[var(--muted)]">{t("providers.connected")}</span>
+                  {healthState(health[p.id]) === "failing" ? (
+                    <span className="shrink-0 text-[11px] font-medium text-[var(--danger)]">
+                      {t("providers.health.failing")}
+                    </span>
+                  ) : (
+                    p.has_key && (
+                      <span className="shrink-0 text-[11px] text-[var(--muted)]">{t("providers.connected")}</span>
+                    )
                   )}
                 </div>
                 {p.models.length === 0 ? (

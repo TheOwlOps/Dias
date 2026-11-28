@@ -275,6 +275,16 @@
     "waitingForBrowser": "En attente de confirmation dans le navigateur…",
     "cancel": "Annuler",
     "keySaved": "Clé enregistrée",
+    "health": {
+      "failing": "Erreur",
+      "auth": "Le fournisseur a refusé la clé API — vérifiez la clé de ce fournisseur.",
+      "quota": "Quota épuisé ou limite de débit atteinte — patientez un peu, ou changez de fournisseur ou de modèle.",
+      "network": "Impossible de joindre le fournisseur — vérifiez la connexion réseau.",
+      "server": "Le fournisseur renvoie des erreurs de son côté — réessayez sous peu.",
+      "model": "Le modèle sélectionné est indisponible chez ce fournisseur — choisissez un autre modèle.",
+      "generic": "La dernière requête vers ce fournisseur a échoué.",
+      "errorsCount": "{count} requêtes échouées"
+    },
     "liveList": "En direct du fournisseur",
     "searchPlaceholder": "Rechercher un fournisseur…",
     "configuredOf": "{configured} sur {total} configurés",

@@ -275,6 +275,16 @@
     "waitingForBrowser": "Esperando confirmación en el navegador…",
     "cancel": "Cancelar",
     "keySaved": "Clave guardada",
+    "health": {
+      "failing": "Error",
+      "auth": "El proveedor rechazó la clave API: revisa la clave de este proveedor.",
+      "quota": "Sin cuota o con límite de velocidad: espera un poco o cambia de proveedor o modelo.",
+      "network": "No se puede contactar al proveedor: comprueba la conexión de red.",
+      "server": "El proveedor está fallando en su lado: inténtalo de nuevo en breve.",
+      "model": "El modelo seleccionado no está disponible en este proveedor: elige otro modelo.",
+      "generic": "La última solicitud a este proveedor falló.",
+      "errorsCount": "{count} solicitudes fallidas"
+    },
     "liveList": "En vivo desde el proveedor",
     "searchPlaceholder": "Buscar proveedores…",
     "configuredOf": "{configured} de {total} configurados",
