@@ -23,7 +23,9 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,12 +43,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.theowlops.boom.api.BoomApiClient
 import com.theowlops.boom.api.BoomApiService
+import com.theowlops.boom.api.BoomSseClient
 import com.theowlops.boom.api.BotInfo
 import com.theowlops.boom.data.DEFAULT_SERVER_URL
 import com.theowlops.boom.data.SettingsRepository
 import com.theowlops.boom.core.ui.motion.BoomEasing
 import com.theowlops.boom.core.ui.motion.BoomMotion
+import com.theowlops.boom.core.ui.motion.isReducedMotion
 import com.theowlops.boom.core.ui.motion.motionSpec
+import com.theowlops.boom.feature.activity.BotActivityScreen
 import com.theowlops.boom.feature.bots.BotListScreen
 import com.theowlops.boom.feature.chat.ChatScreen
 import com.theowlops.boom.feature.settings.SettingsScreen
@@ -100,8 +105,15 @@ fun BoomApp() {
     // The roster bot the pushed chat is scoped to (null = no chat open).
     // Set from the roster; the chat header and system back clear it.
     var selectedBot by remember { mutableStateOf<BotInfo?>(null) }
+    // The Activity layer (R9) pushed over the chat: live browser view +
+    // step feed for the selected bot. Back closes it before the chat.
+    var activityOpen by remember { mutableStateOf(false) }
+    // Step labels of the chat's current turn, shared with the Activity
+    // screen's feed (recorded by ChatScreen from the SSE status stream).
+    val turnSteps = remember { mutableStateListOf<String>() }
     val setupComplete by repository.setupComplete.collectAsStateWithLifecycle(initialValue = false)
     val haptics = LocalHapticFeedback.current
+    val reducedMotion = isReducedMotion()
 
     BoomTheme {
         if (!setupComplete) {
@@ -113,10 +125,18 @@ fun BoomApp() {
         } else {
             val serverUrl by repository.serverUrl
                 .collectAsStateWithLifecycle(initialValue = DEFAULT_SERVER_URL)
+            val apiToken by repository.apiToken
+                .collectAsStateWithLifecycle(initialValue = null)
+            // SSE client for chat streaming (R4) + the Activity frame
+            // stream (R9); rebuilt when the server or token changes.
+            val sseClient = remember(serverUrl, apiToken) { BoomSseClient(serverUrl, apiToken) }
             val chatOpen = selectedBot != null
-            // System back while a chat is pushed returns to the roster
-            // instead of finishing the activity.
-            BackHandler(enabled = chatOpen) { selectedBot = null }
+            // System back: Activity layer first, then the chat, both
+            // returning one layer up instead of finishing the activity.
+            BackHandler(enabled = chatOpen && !activityOpen) {
+                selectedBot = null
+            }
+            BackHandler(enabled = activityOpen) { activityOpen = false }
             Scaffold(
                 bottomBar = {
                     // The pushed chat owns the whole screen — no bottom bar.
@@ -167,32 +187,136 @@ fun BoomApp() {
                     }
                 },
             ) { innerPadding ->
-                if (chatOpen) {
-                    // Pushed chat: replaces the tab host entirely; the
-                    // header tap and system back both return to the roster.
-                    Box(modifier = Modifier.padding(innerPadding)) {
-                        ChatScreen(
-                            api = api,
-                            serverUrl = serverUrl,
-                            activeBot = selectedBot,
-                            onOpenBotList = { selectedBot = null },
+                // Pushed layers (R2, STUDY M2/M3): tabs -> chat -> activity.
+                // Like TabHost, layers stay composed while visible so the
+                // chat transcript survives a peek at the Activity screen;
+                // a closing layer stays mounted for its pop animation and
+                // unmounts when the progress reaches rest.
+                var chatBot by remember { mutableStateOf<BotInfo?>(null) }
+                LaunchedEffect(selectedBot) {
+                    if (selectedBot != null) {
+                        chatBot = selectedBot
+                    } else {
+                        kotlinx.coroutines.delay(BoomMotion.Pop.toLong())
+                        chatBot = null
+                        activityOpen = false
+                    }
+                }
+                var activityMounted by remember { mutableStateOf(false) }
+                LaunchedEffect(activityOpen) {
+                    if (activityOpen) {
+                        activityMounted = true
+                    } else {
+                        kotlinx.coroutines.delay(BoomMotion.Pop.toLong())
+                        activityMounted = false
+                    }
+                }
+                val chatProgress by animateFloatAsState(
+                    targetValue = if (selectedBot != null) 1f else 0f,
+                    animationSpec = motionSpec(
+                        tween(
+                            durationMillis = if (selectedBot != null) BoomMotion.Push else BoomMotion.Pop,
+                            easing = if (selectedBot != null) BoomEasing.Decelerate else BoomEasing.Exit,
+                        ),
+                    ),
+                    label = "chatLayerProgress",
+                )
+                val actProgress by animateFloatAsState(
+                    targetValue = if (activityOpen) 1f else 0f,
+                    animationSpec = motionSpec(
+                        tween(
+                            durationMillis = if (activityOpen) BoomMotion.Push else BoomMotion.Pop,
+                            easing = if (activityOpen) BoomEasing.Decelerate else BoomEasing.Exit,
+                        ),
+                    ),
+                    label = "activityLayerProgress",
+                )
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .padding(innerPadding)
+                        .fillMaxSize(),
+                ) {
+                    val widthPx = with(LocalDensity.current) { maxWidth.toPx() }
+                    // Base layer: the tab host, parallaxed slightly left
+                    // and dimmed while the chat is pushed over it (M2).
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = 1f - 0.4f * chatProgress
+                                translationX = -widthPx / 24f * chatProgress
+                            }
+                            .then(
+                                if (selectedBot == null) Modifier
+                                else Modifier.clearAndSetSemantics { }
+                            ),
+                    ) {
+                        TabHost(
+                            current = current,
+                            botsContent = {
+                                BotListScreen(
+                                    api = api,
+                                    selectedBotId = selectedBot?.id,
+                                    onBotSelected = { bot -> selectedBot = bot },
+                                )
+                            },
+                            // Resetting setup flips setupComplete -> the
+                            // wizard shows again automatically.
+                            settingsContent = {
+                                SettingsScreen(repository = repository, api = api)
+                            },
                         )
                     }
-                } else {
-                    TabHost(
-                        current = current,
-                        modifier = Modifier.padding(innerPadding),
-                        botsContent = {
-                            BotListScreen(
+                    // Chat layer: slides in from +1/12 width with a fade.
+                    val botForChat = chatBot
+                    if (botForChat != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    alpha = chatProgress
+                                    translationX = (1f - chatProgress) * widthPx / 12f
+                                }
+                                .then(
+                                    if (selectedBot != null) Modifier
+                                    else Modifier.clearAndSetSemantics { }
+                                ),
+                        ) {
+                            ChatScreen(
                                 api = api,
-                                selectedBotId = selectedBot?.id,
-                                onBotSelected = { bot -> selectedBot = bot },
+                                serverUrl = serverUrl,
+                                activeBot = botForChat,
+                                onOpenBotList = { selectedBot = null },
+                                sseClient = sseClient,
+                                onOpenActivity = { activityOpen = true },
+                                turnSteps = turnSteps,
                             )
-                        },
-                        // Resetting setup flips setupComplete -> the wizard
-                        // shows again automatically; no callback needed.
-                        settingsContent = { SettingsScreen(repository = repository, api = api) },
-                    )
+                        }
+                    }
+                    // Activity layer (R9) over the chat, same push motion.
+                    if (activityMounted && botForChat != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                                .graphicsLayer {
+                                    alpha = actProgress
+                                    translationX = (1f - actProgress) * widthPx / 12f
+                                }
+                                .then(
+                                    if (activityOpen) Modifier
+                                    else Modifier.clearAndSetSemantics { }
+                                ),
+                        ) {
+                            BotActivityScreen(
+                                api = api,
+                                sseClient = sseClient,
+                                bot = botForChat,
+                                steps = turnSteps,
+                                onBack = { activityOpen = false },
+                            )
+                        }
+                    }
                 }
             }
         }

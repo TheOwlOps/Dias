@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -58,6 +59,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +75,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.theowlops.boom.api.ApiResult
 import com.theowlops.boom.api.BoomApiService
+import com.theowlops.boom.api.BoomSseClient
 import com.theowlops.boom.api.BotInfo
 import com.theowlops.boom.api.BotsResponse
 import com.theowlops.boom.api.ChatRequest
@@ -88,11 +91,15 @@ import com.theowlops.boom.data.ConnectionStatus
 import com.theowlops.boom.core.ui.components.BotAvatar
 import com.theowlops.boom.core.ui.components.BotAvatarStatus
 import com.theowlops.boom.core.ui.components.BoomiStatus
+import com.theowlops.boom.core.ui.components.MarkdownText
 import com.theowlops.boom.core.ui.motion.BoomEasing
 import com.theowlops.boom.core.ui.motion.BoomMotion
 import com.theowlops.boom.core.ui.motion.isReducedMotion
 import com.theowlops.boom.core.ui.motion.motionSpec
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import okhttp3.Call
+import org.json.JSONObject
 import retrofit2.HttpException
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -106,19 +113,49 @@ data class ChatMessage(
     val timestamp: Long,
     /** Reflects in the bot avatar; user messages ignore it. Defaults to [BoomiStatus.IDLE]. */
     val status: BoomiStatus = BoomiStatus.IDLE,
+    /** True while this bot message is still receiving streamed tokens. */
+    val streaming: Boolean = false,
 )
 
 /**
- * Main chat screen: message list with bubbles, typing indicator while the
- * backend responds, and an input row at the bottom.
+ * Short Vietnamese label for one turn phase of the SSE `status` stream —
+ * the same mapping the PWA uses for its Activity step feed (R9), so both
+ * clients describe a step identically. Token phases carry no label.
+ */
+fun stepLabelFor(phase: String, detail: String?, obj: String?): String? {
+    val tool = detail?.substringBefore(" · ")?.substringBefore(":")?.trim().orEmpty()
+    return when (phase) {
+        "thinking" -> "Đang suy nghĩ"
+        "reasoning" -> "Đang lập luận"
+        "tool_call" -> "Dùng công cụ $tool".trim()
+        "searching" -> if (obj != null) "Tìm kiếm · $obj" else "Tìm kiếm"
+        "tool_result" -> "Xong bước $tool".trim()
+        "writing" -> "Đang viết trả lời"
+        "done" -> "Hoàn tất"
+        else -> null
+    }
+}
+
+/**
+ * Main chat screen: message list, typing indicator while the backend
+ * responds, and an input row at the bottom.
+ *
+ * Replies STREAM for real (R4/Q2): when [sseClient] is present the turn
+ * runs over `POST /api/chat` with `Accept: text/event-stream` on the
+ * core's existing SSE wire — `status` events with phase "token" append
+ * to the live bot message, and the terminal `message` event settles the
+ * server's cleaned final text. Without an [sseClient] (previews) the
+ * old whole-reply Retrofit call is the fallback. Turn phases are also
+ * recorded into [turnSteps] for the Activity screen's step feed (R9).
  *
  * The server connection is probed up front via `GET /api/health`
- * (unauthenticated): while [ConnectionStatus.DISCONNECTED] the composer is
- * disabled and a banner with a retry button is shown instead of letting
- * the user send into the void. [activeBot] scopes the turn to that roster
- * bot (`bot_id` in the chat request); null chats the server default.
- * [onOpenBotList] opens the roster; when null no bot header is shown.
- * [initialConnectionStatus] only seeds the probe state (previews/tests).
+ * (unauthenticated): while [ConnectionStatus.DISCONNECTED] the composer
+ * is disabled and a banner with a retry button is shown instead of
+ * letting the user send into the void. [activeBot] scopes the turn to
+ * that roster bot (`bot_id` in the chat request); null chats the server
+ * default. [onOpenBotList] opens the roster; when null no bot header is
+ * shown. [initialConnectionStatus] only seeds the probe state
+ * (previews/tests).
  */
 @Composable
 fun ChatScreen(
@@ -127,10 +164,20 @@ fun ChatScreen(
     activeBot: BotInfo? = null,
     onOpenBotList: (() -> Unit)? = null,
     initialConnectionStatus: ConnectionStatus = ConnectionStatus.UNKNOWN,
+    sseClient: BoomSseClient? = null,
+    onOpenActivity: (() -> Unit)? = null,
+    turnSteps: SnapshotStateList<String> = remember { mutableStateListOf() },
 ) {
     val messages = remember { mutableStateListOf<ChatMessage>() }
     var input by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
+    // Index of the bot message currently receiving tokens (-1 = none),
+    // plus whether any token has arrived yet (typing dots show until then).
+    var streamingIndex by remember { mutableStateOf(-1) }
+    var awaitingFirstToken by remember { mutableStateOf(false) }
+    // The in-flight SSE call, so switching bots cancels the old turn's
+    // stream instead of letting it write into the new transcript.
+    var activeCall by remember { mutableStateOf<Call?>(null) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
@@ -152,12 +199,15 @@ fun ChatScreen(
     // Switching bot starts a fresh in-memory transcript: this client stores
     // no session_id, so the backend keeps no continuity for it — keeping
     // the old bot's messages would mislead.
-    LaunchedEffect(activeBot?.id) { messages.clear() }
+    LaunchedEffect(activeBot?.id) {
+        activeCall?.cancel()
+        activeCall = null
+        messages.clear()
+        turnSteps.clear()
+    }
 
     // Track whether the user is parked at the newest message (index 0 in
-    // the reversed list). Auto-scroll below only fires while they are —
-    // previously every arriving reply yanked the list to the bottom even
-    // when the user had scrolled up to read history.
+    // the reversed list). Auto-scroll below only fires while they are.
     var atBottom by remember { mutableStateOf(true) }
     LaunchedEffect(listState) {
         snapshotFlow {
@@ -168,9 +218,8 @@ fun ChatScreen(
     }
 
     // Newest message sits at the bottom; keep it in view when the user is
-    // already there, or when the new message is their own. Under reduced
-    // motion the scroll is instant instead of animated.
-    LaunchedEffect(messages.size) {
+    // already there, or when the new message is their own.
+    LaunchedEffect(messages.size, messages.lastOrNull()?.text) {
         if (messages.isEmpty()) return@LaunchedEffect
         val lastIsOwn = messages.lastOrNull()?.isUser == true
         if (atBottom || lastIsOwn) {
@@ -182,9 +231,15 @@ fun ChatScreen(
         }
     }
 
-    /** Sends [rawText] as the user's turn, scoped to [activeBot] when set.
-     *  The composer path calls this with the field content; suggestion chips
-     *  call it directly with the suggestion so a tap sends immediately. */
+    fun recordStep(phase: String, detail: String?, obj: String?) {
+        val label = stepLabelFor(phase, detail, obj) ?: return
+        if (turnSteps.lastOrNull() == label) return
+        turnSteps.add(label)
+        if (turnSteps.size > 60) turnSteps.removeRange(0, turnSteps.size - 60)
+    }
+
+    /** Streaming send over the core's SSE wire (R4). Falls back to the
+     *  whole-reply call when no SSE client is wired. */
     fun sendMessage(rawText: String) {
         val text = rawText.trim()
         if (text.isBlank() || isLoading || connectionStatus != ConnectionStatus.CONNECTED) return
@@ -192,41 +247,151 @@ fun ChatScreen(
         input = ""
         messages.add(ChatMessage(text = text, isUser = true, timestamp = System.currentTimeMillis()))
         isLoading = true
-        scope.launch {
-            when (val result = safeCall { api.chat(ChatRequest(message = text, botId = activeBot?.id)) }) {
-                is ApiResult.Success -> {
-                    val reply = result.value.text ?: "Không có phản hồi"
-                    messages.add(
-                        ChatMessage(text = reply, isUser = false, timestamp = System.currentTimeMillis())
-                    )
-                }
-                is ApiResult.Failure -> {
-                    // A transport failure means the server went away mid-turn:
-                    // mark it disconnected (banner + retry appear) and put
-                    // the text back in the composer so the user can resend.
-                    // HTTP failures (e.g. 401: token wrong/stale) are not
-                    // disconnects — the server answered, auth is the problem.
-                    if (result.error is IOException) {
-                        connectionStatus = ConnectionStatus.DISCONNECTED
-                        input = text
-                    }
-                    messages.add(
-                        ChatMessage(
-                            text = chatErrorText(result),
-                            isUser = false,
-                            timestamp = System.currentTimeMillis(),
-                            status = BoomiStatus.ERROR,
+        turnSteps.clear()
+
+        if (sseClient == null) {
+            scope.launch {
+                when (val result = safeCall { api.chat(ChatRequest(message = text, botId = activeBot?.id)) }) {
+                    is ApiResult.Success -> {
+                        val reply = result.value.text ?: "Không có phản hồi"
+                        messages.add(
+                            ChatMessage(text = reply, isUser = false, timestamp = System.currentTimeMillis())
                         )
-                    )
+                    }
+                    is ApiResult.Failure -> {
+                        if (result.error is IOException) {
+                            connectionStatus = ConnectionStatus.DISCONNECTED
+                            input = text
+                        }
+                        messages.add(
+                            ChatMessage(
+                                text = chatErrorText(result),
+                                isUser = false,
+                                timestamp = System.currentTimeMillis(),
+                                status = BoomiStatus.ERROR,
+                            )
+                        )
+                    }
                 }
+                isLoading = false
             }
-            isLoading = false
+            return
         }
+
+        // --- SSE path: tokens append to a live placeholder message. ---
+        awaitingFirstToken = true
+        val tokenBuf = StringBuilder()
+        var finalText: String? = null
+        var streamError: String? = null
+
+        // Flush the token buffer into the message at ~20fps so bursts of
+        // tokens grow the text continuously instead of per-token recompose.
+        val flushJob = scope.launch {
+            while (true) {
+                delay(50)
+                val idx = streamingIndex
+                if (idx >= 0 && idx < messages.size) {
+                    val snapshot = tokenBuf.toString()
+                    if (messages[idx].text != snapshot) {
+                        messages[idx] = messages[idx].copy(text = snapshot)
+                    }
+                }
+                if (!isLoading) break
+            }
+        }
+
+        activeCall = sseClient.streamChat(
+            ChatRequest(message = text, botId = activeBot?.id),
+            object : BoomSseClient.Listener {
+                override fun onEvent(name: String, data: JSONObject) {
+                    when (name) {
+                        "status" -> {
+                            val phase = data.optString("phase")
+                            if (phase == "token") {
+                                val chunk = data.optString("detail")
+                                if (chunk.isNotEmpty()) {
+                                    if (awaitingFirstToken) {
+                                        awaitingFirstToken = false
+                                        messages.add(
+                                            ChatMessage(
+                                                text = "",
+                                                isUser = false,
+                                                timestamp = System.currentTimeMillis(),
+                                                streaming = true,
+                                            )
+                                        )
+                                        streamingIndex = messages.lastIndex
+                                    }
+                                    tokenBuf.append(chunk)
+                                }
+                            } else if (phase != "reasoning_token") {
+                                recordStep(
+                                    phase,
+                                    data.optString("detail").ifEmpty { null },
+                                    data.optString("object").ifEmpty { null },
+                                )
+                            }
+                        }
+                        "message" -> finalText = data.optString("text")
+                        "error" -> streamError = data.optString("error")
+                    }
+                }
+
+                override fun onFailure(error: Throwable, httpCode: Int?) {
+                    streamError = when (httpCode) {
+                        401 -> "Lỗi 401: token chưa đúng hoặc đã thay đổi. Vào Cài đặt để nhập lại token."
+                        429 -> "Boom đang bận (lượt khác đang chạy). Đợi vài giây rồi gửi lại."
+                        503 -> "Brain chưa được cấu hình trên gateway (thiếu provider key?)."
+                        null -> "Không kết nối được API. Kiểm tra địa chỉ máy chủ và mạng."
+                        else -> "Lỗi gọi API (HTTP $httpCode)."
+                    }
+                    if (error is IOException && httpCode == null) {
+                        connectionStatus = ConnectionStatus.DISCONNECTED
+                    }
+                }
+
+                override fun onClosed() {
+                    scope.launch {
+                        flushJob.cancel()
+                        val reply = finalText ?: tokenBuf.toString()
+                        val idx = streamingIndex
+                        when {
+                            idx >= 0 && idx < messages.size -> {
+                                messages[idx] = messages[idx].copy(
+                                    text = reply.ifEmpty { "(trống)" },
+                                    streaming = false,
+                                )
+                            }
+                            streamError == null -> messages.add(
+                                ChatMessage(
+                                    text = reply.ifEmpty { "(trống)" },
+                                    isUser = false,
+                                    timestamp = System.currentTimeMillis(),
+                                )
+                            )
+                        }
+                        if (streamError != null && reply.isEmpty()) {
+                            messages.add(
+                                ChatMessage(
+                                    text = streamError!!,
+                                    isUser = false,
+                                    timestamp = System.currentTimeMillis(),
+                                    status = BoomiStatus.ERROR,
+                                )
+                            )
+                        }
+                        if (streamError == null) recordStep("done", null, null)
+                        streamingIndex = -1
+                        awaitingFirstToken = false
+                        activeCall = null
+                        isLoading = false
+                    }
+                }
+            },
+        )
     }
 
     // Send button polish: scale + tint animate on enable/disable.
-    // Sending needs a live connection — offline, the button stays dead and
-    // the banner above the composer explains why.
     val canSend = input.isNotBlank() && !isLoading && connectionStatus == ConnectionStatus.CONNECTED
     val sendScale by animateFloatAsState(
         targetValue = if (canSend) 1f else 0.9f,
@@ -237,7 +402,6 @@ fun ChatScreen(
     )
     val sendTint by animateColorAsState(
         targetValue = if (canSend) {
-            // Dark arrow on the filled white send circle.
             MaterialTheme.colorScheme.onPrimary
         } else {
             MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
@@ -251,13 +415,14 @@ fun ChatScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 16.dp),
     ) {
         // Who this chat is with. Shown only when the roster can be opened.
         if (onOpenBotList != null) {
             ActiveBotHeader(
                 activeBot = activeBot,
                 onOpenBotList = onOpenBotList,
+                onOpenActivity = onOpenActivity,
             )
         }
 
@@ -282,59 +447,40 @@ fun ChatScreen(
             ) {
                 // With reverseLayout, index 0 sits at the bottom: the typing
                 // indicator goes first so it hugs the newest message, then
-                // messages newest-first.
+                // messages newest-first. Typing dots show only until the
+                // first streamed token lands (M7 crossfade to the answer).
                 item(key = "typing") {
                     AnimatedVisibility(
-                        visible = isLoading,
-                        enter = if (reducedMotion) {
-                            fadeIn(
-                                animationSpec = tween(
-                                    durationMillis = BoomMotion.EnterSm,
-                                    easing = LinearEasing,
-                                ),
-                            )
-                        } else {
-                            fadeIn(
-                                animationSpec = tween(
-                                    durationMillis = BoomMotion.EnterSm,
-                                    easing = BoomEasing.Standard,
-                                ),
-                            ) + expandVertically(
-                                animationSpec = tween(
-                                    durationMillis = BoomMotion.Enter,
-                                    easing = BoomEasing.Standard,
-                                ),
-                            )
-                        },
-                        exit = if (reducedMotion) {
-                            fadeOut(
-                                animationSpec = tween(
-                                    durationMillis = BoomMotion.ExitSm,
-                                    easing = LinearEasing,
-                                ),
-                            )
-                        } else {
-                            fadeOut(
-                                animationSpec = tween(
-                                    durationMillis = BoomMotion.ExitSm,
-                                    easing = BoomEasing.Exit,
-                                ),
-                            ) + shrinkVertically(
-                                animationSpec = tween(
-                                    durationMillis = BoomMotion.ExitSm,
-                                    easing = BoomEasing.Exit,
-                                ),
-                            )
-                        },
+                        visible = isLoading && awaitingFirstToken,
+                        enter = fadeIn(
+                            animationSpec = tween(
+                                durationMillis = BoomMotion.EnterSm,
+                                easing = BoomEasing.Standard,
+                            ),
+                        ) + expandVertically(
+                            animationSpec = tween(
+                                durationMillis = BoomMotion.Enter,
+                                easing = BoomEasing.Standard,
+                            ),
+                        ),
+                        exit = fadeOut(
+                            animationSpec = tween(
+                                durationMillis = BoomMotion.ExitSm,
+                                easing = BoomEasing.Exit,
+                            ),
+                        ) + shrinkVertically(
+                            animationSpec = tween(
+                                durationMillis = BoomMotion.ExitSm,
+                                easing = BoomEasing.Exit,
+                            ),
+                        ),
                     ) {
                         TypingIndicatorBubble(bot = activeBot)
                     }
                 }
                 items(messages.asReversed(), key = { it.timestamp }) { message ->
                     // Each new bubble rises 24dp and fades in over the shared
-                    // 250ms entrance token. rememberSaveable keeps the
-                    // animation from replaying on scroll. Under reduced
-                    // motion only a plain fade remains.
+                    // 250ms entrance token.
                     val risePx = with(LocalDensity.current) { 24.dp.roundToPx() }
                     var itemVisible by rememberSaveable { mutableStateOf(false) }
                     LaunchedEffect(Unit) { itemVisible = true }
@@ -380,19 +526,21 @@ fun ChatScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Bottom,
         ) {
             // Grok-style composer pill: filled --surface-2 (#1a1a1a), no
             // outline — the field reads as one pill on the black canvas.
+            // Multi-line (R8): grows to 5 lines instead of singleLine.
             TextField(
                 value = input,
                 onValueChange = { input = it },
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 48.dp),
-                placeholder = { Text("Nhập tin nhắn…") },
-                shape = RoundedCornerShape(28.dp),
-                singleLine = true,
+                    .heightIn(min = 48.dp, max = 132.dp),
+                placeholder = { Text("Nhắn cho ${activeBot?.name ?: "Boom"}…") },
+                shape = RoundedCornerShape(24.dp),
+                singleLine = false,
+                maxLines = 5,
                 enabled = !isLoading && connectionStatus != ConnectionStatus.DISCONNECTED,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { sendMessage(input) }),
@@ -445,72 +593,70 @@ private fun MessageBubble(message: ChatMessage, bot: BotInfo? = null) {
     // Mobile-only user bubble: white/black in dark theme (matching the
     // PWA); light theme keeps the shared primaryContainer tokens.
     val darkTheme = isSystemInDarkTheme()
-    // Desktop --radius-bubble is 18dp; the tail corner stays sharp (6dp).
-    val bubbleShape = RoundedCornerShape(
-        topStart = 18.dp,
-        topEnd = 18.dp,
-        bottomStart = if (message.isUser) 18.dp else 6.dp,
-        bottomEnd = if (message.isUser) 6.dp else 18.dp,
-    )
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (message.isUser) Arrangement.End else Arrangement.Start,
-    ) {
-        // The active bot's own avatar leads every bot message (its
-        // stored variant + color, not a hardcoded mascot).
-        if (!message.isUser) {
-            BotAvatar(
-                botId = bot?.id ?: "boomi",
-                size = 36.dp,
-                status = if (message.status == BoomiStatus.THINKING) BotAvatarStatus.THINKING else BotAvatarStatus.IDLE,
-                variantName = bot?.avatarVariant,
-                colorHex = bot?.avatarColor,
-            )
-            Spacer(Modifier.width(8.dp))
-        }
+    if (message.isUser) {
+        // User: white bubble, radius 20 with a 6dp tail corner, max 78%
+        // width; the time sits UNDER the bubble (STUDY §4.3), not in it.
+        val bubbleShape = RoundedCornerShape(
+            topStart = 20.dp,
+            topEnd = 20.dp,
+            bottomStart = 20.dp,
+            bottomEnd = 6.dp,
+        )
         Column(
-            modifier = Modifier
-                .widthIn(max = 300.dp)
-                .shadow(
-                    elevation = if (message.isUser) 3.dp else 0.dp,
-                    shape = bubbleShape,
-                )
-                .clip(bubbleShape)
-                .background(
-                    if (message.isUser) {
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.End,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 300.dp)
+                    .shadow(elevation = 3.dp, shape = bubbleShape)
+                    .clip(bubbleShape)
+                    .background(
                         if (darkTheme) BoomBubbleUser
                         else MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    }
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (darkTheme) BoomBubbleUserInk
+                    else MaterialTheme.colorScheme.onPrimaryContainer,
                 )
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-        ) {
-            Text(
-                text = message.text,
-                style = MaterialTheme.typography.bodyMedium,
-                // Bot prose reads in full --text (#f5f5f5), not the 64%
-                // secondary tier — the old tint halated on black.
-                color = if (message.isUser) {
-                    if (darkTheme) BoomBubbleUserInk
-                    else MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-            )
-            Spacer(modifier = Modifier.size(4.dp))
+            }
             Text(
                 text = timeFormat.format(Date(message.timestamp)),
                 style = MaterialTheme.typography.labelSmall,
-                color = if (message.isUser) {
-                    if (darkTheme) BoomBubbleUserInk.copy(alpha = 0.55f)
-                    else MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.6f)
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                },
-                modifier = Modifier.align(Alignment.End),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.padding(top = 4.dp, end = 2.dp),
             )
         }
+        return
+    }
+    // Bot (Q1): NO bubble — the bot's avatar (28dp) plus a plain-text
+    // markdown column at the chat body size, like the PWA.
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Start,
+        verticalAlignment = Alignment.Top,
+    ) {
+        BotAvatar(
+            botId = bot?.id ?: "boomi",
+            size = 28.dp,
+            status = if (message.status == BoomiStatus.THINKING || message.streaming) {
+                BotAvatarStatus.THINKING
+            } else {
+                BotAvatarStatus.IDLE
+            },
+            variantName = bot?.avatarVariant,
+            colorHex = bot?.avatarColor,
+        )
+        Spacer(Modifier.width(10.dp))
+        MarkdownText(
+            text = message.text,
+            streaming = message.streaming,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -541,22 +687,20 @@ private fun TypingIndicatorBubble(bot: BotInfo? = null) {
         horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // The active bot pulses while thinking.
+        // The active bot pulses while thinking. No bubble behind the
+        // dots — bot content has no bubble anymore (Q1).
         BotAvatar(
             botId = bot?.id ?: "boomi",
-            size = 36.dp,
+            size = 28.dp,
             status = BotAvatarStatus.THINKING,
             variantName = bot?.avatarVariant,
             colorHex = bot?.avatarColor,
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(10.dp))
         Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(20.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(vertical = 10.dp),
         ) {
             if (isReducedMotion()) {
                 // Reduced motion: the dots sit still at mid-pulse.
@@ -588,44 +732,61 @@ private fun TypingIndicatorBubble(bot: BotInfo? = null) {
 /**
  * Row naming the bot this chat is scoped to. The whole header (avatar +
  * name) is the way back to the roster — there is no separate switch-bot
- * button.
+ * button. The monitor icon at the right opens the bot's Activity screen
+ * (R9: live browser view + step feed).
  */
 @Composable
 private fun ActiveBotHeader(
     activeBot: BotInfo?,
     onOpenBotList: () -> Unit,
+    onOpenActivity: (() -> Unit)? = null,
 ) {
     // Flat header on the black canvas, closed by a 9% hairline divider.
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onOpenBotList)
                 .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BotAvatar(
-                botId = activeBot?.id ?: "boomi",
-                size = 36.dp,
-                variantName = activeBot?.avatarVariant,
-                colorHex = activeBot?.avatarColor,
-            )
-            Spacer(Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = activeBot?.name ?: "Chat chung",
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onOpenBotList),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BotAvatar(
+                    botId = activeBot?.id ?: "boomi",
+                    size = 36.dp,
+                    variantName = activeBot?.avatarVariant,
+                    colorHex = activeBot?.avatarColor,
                 )
-                Text(
-                    text = activeBot?.description?.takeIf { it.isNotBlank() }
-                        ?: "Bot mặc định của máy chủ",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = activeBot?.name ?: "Chat chung",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = activeBot?.description?.takeIf { it.isNotBlank() }
+                            ?: "Bot mặc định của máy chủ",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (onOpenActivity != null) {
+                IconButton(onClick = onOpenActivity) {
+                    Icon(
+                        imageVector = Icons.Filled.DesktopWindows,
+                        contentDescription = "Hoạt động của bot",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
         }
         HorizontalDivider(

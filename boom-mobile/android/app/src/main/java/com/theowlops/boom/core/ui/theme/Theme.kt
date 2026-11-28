@@ -154,8 +154,10 @@ val BoomBubbleShape = RoundedCornerShape(20.dp)
 val BoomCardShape = RoundedCornerShape(16.dp)
 
 // ---------------------------------------------------------------------------
-// Typography — Material3 defaults with slightly taller body line height
-// for comfortable chat reading.
+// Typography — Boom's own type scale (STUDY mobile-ux-redesign §4.0),
+// one source of truth shared with the PWA: screen titles 20sp/700,
+// roster names 16sp/600, chat body 16sp at line-height 1.55, secondary
+// 13.5sp, section labels 12sp/600 uppercase, captions 11.5sp.
 // ---------------------------------------------------------------------------
 private val BoomTypography: Typography
     @Composable
@@ -168,15 +170,31 @@ private val BoomTypography: Typography
             headlineLarge = base.headlineLarge,
             headlineMedium = base.headlineMedium,
             headlineSmall = base.headlineSmall,
-            titleLarge = base.titleLarge,
-            titleMedium = base.titleMedium,
+            titleLarge = androidx.compose.ui.text.TextStyle(
+                fontSize = 20.sp,
+                lineHeight = 25.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                letterSpacing = (-0.2).sp,
+            ),
+            titleMedium = base.titleMedium.copy(
+                fontSize = 16.sp,
+                lineHeight = 21.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+            ),
             titleSmall = base.titleSmall,
-            bodyLarge = base.bodyLarge.copy(lineHeight = 24.sp),
-            bodyMedium = base.bodyMedium.copy(lineHeight = 22.sp),
-            bodySmall = base.bodySmall.copy(lineHeight = 18.sp),
+            bodyLarge = androidx.compose.ui.text.TextStyle(
+                fontSize = 16.sp,
+                lineHeight = (16 * 1.55).sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Normal,
+            ),
+            bodyMedium = base.bodyMedium.copy(fontSize = 14.5.sp, lineHeight = 21.sp),
+            bodySmall = base.bodySmall.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
             labelLarge = base.labelLarge,
-            labelMedium = base.labelMedium,
-            labelSmall = base.labelSmall,
+            labelMedium = base.labelMedium.copy(
+                fontSize = 12.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+            ),
+            labelSmall = base.labelSmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
         )
     }
 

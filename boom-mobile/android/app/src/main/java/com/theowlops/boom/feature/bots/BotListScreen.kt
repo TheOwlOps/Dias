@@ -1,7 +1,13 @@
 package com.theowlops.boom.feature.bots
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,14 +19,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,8 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -44,26 +50,31 @@ import com.theowlops.boom.api.BotInfo
 import com.theowlops.boom.api.safeCall
 import com.theowlops.boom.core.ui.components.BotAvatar
 import com.theowlops.boom.core.ui.components.ShimmerBox
+import com.theowlops.boom.core.ui.motion.BoomEasing
+import com.theowlops.boom.core.ui.motion.BoomMotion
 import com.theowlops.boom.core.ui.theme.BoomTheme
 import com.theowlops.boom.core.ui.theme.BoomWarning
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
 
 /**
- * Roster screen: the bot list from `GET /api/bots`, backed by the real
- * endpoint (verified against `list_bots` in
+ * Roster screen (home): the bot list from `GET /api/bots`, backed by the
+ * real endpoint (verified against `list_bots` in
  * `braining/boom-core/src/server/routes/bots.rs` — `{bots, count}` with
- * `description` / `avatar_emoji` / `is_active` / `is_primary`).
+ * `description` / `avatar_emoji` / `is_active` / `is_primary` / `status`).
  *
- * Tapping a bot selects it for the Chat tab ([onBotSelected]); the chat
- * then sends `bot_id` with every turn. No bot is ever invented here:
- * an empty roster, a load failure, and the loading state each render
- * honestly instead of showing placeholder bots.
+ * Redesign (STUDY mobile-ux-redesign §4.2, R6): full-bleed rows (no card
+ * chrome) separated by avatar-inset hairlines, 48dp avatars, and under
+ * each name a LIVE status line from the API's `status` field (Q3) —
+ * "Đang làm việc" while the server holds a turn for that bot, else its
+ * description or "Đang rảnh". Rows enter with a 40ms stagger (M9). The
+ * roster quietly re-polls every 12s so the status line stays truthful
+ * while the owner watches.
  *
- * Auth note: `/api/bots` requires the per-install token and this app
- * holds none yet (per-device pairing lands with phone-protocol W4), so
- * against the current core the list fails with 401 — surfaced as an
- * error state with a retry, not a fake empty roster.
+ * Tapping a bot selects it for the pushed chat ([onBotSelected]). No bot
+ * is ever invented here: an empty roster, a load failure, and the
+ * loading state each render honestly instead of placeholder bots.
  */
 @Composable
 fun BotListScreen(
@@ -88,7 +99,22 @@ fun BotListScreen(
             loading = false
         }
     }
+
+    /** Silent refresh for the status poll: no skeleton, no error swap. */
+    fun refreshBotsQuietly() {
+        scope.launch {
+            val result = safeCall { api.bots() }
+            if (result is ApiResult.Success) bots = result.value.bots
+        }
+    }
+
     LaunchedEffect(Unit) { loadBots() }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(12_000)
+            refreshBotsQuietly()
+        }
+    }
 
     BotListContent(
         bots = bots,
@@ -117,37 +143,40 @@ fun BotListContent(
             .fillMaxSize()
             .padding(horizontal = 16.dp),
     ) {
-        Text(
-            text = "Bot",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(top = 16.dp),
-        )
-        Text(
-            text = "Chọn một bot để trò chuyện. Bot được chọn sẽ trả lời trong tab Chat.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-        HorizontalDivider(
-            color = MaterialTheme.colorScheme.outlineVariant,
-            thickness = 1.dp,
-            modifier = Modifier.padding(top = 16.dp),
-        )
-        Spacer(Modifier.height(16.dp))
+        // Section row (STUDY §4.2): small uppercase label + a 40dp ghost
+        // refresh icon button — no toolbar bar, no headline block.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 16.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "BOT CỦA ANH",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onRetry, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = "Làm mới danh sách bot",
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
 
         when {
             loading -> LoadingRows()
             error != null -> RosterErrorState(message = error, onRetry = onRetry)
             bots.isEmpty() -> RosterEmptyState(onRetry = onRetry)
-            else -> LazyColumn(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(bots, key = { it.id }) { bot ->
+            else -> LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                itemsIndexed(bots, key = { _, bot -> bot.id }) { index, bot ->
                     BotRow(
                         bot = bot,
                         selected = bot.id == selectedBotId,
+                        index = index,
+                        showDivider = index < bots.lastIndex,
                         onClick = { onBotSelected(bot) },
                     )
                 }
@@ -156,75 +185,127 @@ fun BotListContent(
     }
 }
 
-/** One roster row: 64dp touch target, avatar, name, description, badges.
- *  The selected row carries a --surface-2 fill + 9% border (the desktop
- *  fill-active wash); unselected rows stay flat on the black canvas. */
+/**
+ * One roster row: 72dp full-bleed, 48dp avatar, name 16/600, live
+ * status line under the name. Entrance: rise 12dp + fade over 240ms,
+ * staggered 40ms for the first six rows (M9). The hairline under a row
+ * is inset to the text column (avatar 48 + gap 12).
+ */
 @Composable
 private fun BotRow(
     bot: BotInfo,
     selected: Boolean,
+    index: Int,
+    showDivider: Boolean,
     onClick: () -> Unit,
 ) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 64.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
-        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
-        onClick = onClick,
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(
+            animationSpec = tween(
+                durationMillis = 240,
+                delayMillis = if (index < 6) index * BoomMotion.StaggerStepSm else 0,
+                easing = BoomEasing.Standard,
+            ),
+        ) + slideInVertically(
+            animationSpec = tween(
+                durationMillis = 240,
+                delayMillis = if (index < 6) index * BoomMotion.StaggerStepSm else 0,
+                easing = BoomEasing.Standard,
+            ),
+            initialOffsetY = { 24 },
+        ),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    if (selected) MaterialTheme.colorScheme.surface
+                    else MaterialTheme.colorScheme.background
+                ),
         ) {
-            BotAvatar(
-                botId = bot.id,
-                size = 40.dp,
-                variantName = bot.avatarVariant,
-                colorHex = bot.avatarColor,
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = bot.name.ifBlank { bot.id },
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (bot.isPrimary) {
-                        Spacer(Modifier.width(6.dp))
-                        PrimaryBadge()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 72.dp)
+                    .clickable(onClick = onClick)
+                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BotAvatar(
+                    botId = bot.id,
+                    size = 48.dp,
+                    variantName = bot.avatarVariant,
+                    colorHex = bot.avatarColor,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = bot.name.ifBlank { bot.id },
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (bot.isPrimary) {
+                            Spacer(Modifier.width(6.dp))
+                            PrimaryBadge()
+                        }
                     }
-                }
-                bot.description?.takeIf { it.isNotBlank() }?.let { description ->
-                    Text(
-                        text = description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (!bot.isActive) {
-                    Text(
-                        text = "Tạm dừng",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = BoomWarning,
-                    )
+                    BotStatusLine(bot = bot)
                 }
             }
-            if (selected) {
-                Spacer(Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.Filled.Check,
-                    contentDescription = "Đang chọn",
-                    tint = MaterialTheme.colorScheme.primary,
+            if (showDivider) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                    thickness = 1.dp,
+                    modifier = Modifier.padding(start = 64.dp),
                 )
             }
         }
+    }
+}
+
+/**
+ * The line under a roster bot's name (Q3): the bot's REAL state from
+ * the API `status` field. Working wins over everything; a paused bot
+ * says so; an idle bot shows its description, falling back to
+ * "Đang rảnh". Older servers without the field degrade to description.
+ */
+@Composable
+private fun BotStatusLine(bot: BotInfo) {
+    val working = bot.status?.isWorking == true
+    val text = when {
+        working -> "Đang làm việc"
+        !bot.isActive -> "Tạm dừng"
+        !bot.description.isNullOrBlank() -> bot.description!!
+        bot.status != null -> "Đang rảnh"
+        else -> ""
+    }
+    if (text.isEmpty() && !working) return
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(top = 2.dp),
+    ) {
+        if (working) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(BoomWarning),
+            )
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -245,16 +326,22 @@ private fun PrimaryBadge() {
     }
 }
 
-/** Three shimmer rows while the roster loads. */
+/** Three shimmer rows while the roster loads (M8: real shimmer sweep). */
 @Composable
 private fun LoadingRows() {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column {
         repeat(3) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ShimmerBox(modifier = Modifier.size(40.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 72.dp)
+                    .padding(horizontal = 4.dp, vertical = 10.dp),
+            ) {
+                ShimmerBox(modifier = Modifier.size(48.dp))
                 Spacer(Modifier.width(12.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ShimmerBox(modifier = Modifier.size(width = 120.dp, height = 16.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ShimmerBox(modifier = Modifier.size(width = 120.dp, height = 14.dp))
                     ShimmerBox(modifier = Modifier.size(width = 200.dp, height = 12.dp))
                 }
             }
@@ -297,19 +384,23 @@ private fun RosterErrorState(
 @Composable
 private fun RosterEmptyState(onRetry: () -> Unit) {
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        BotAvatar(botId = "boomi", size = 56.dp)
         Text(
             text = "Chưa có bot nào",
             style = MaterialTheme.typography.titleMedium,
         )
         Text(
-            text = "Tạo bot mới trên máy tính rồi quay lại đây.",
+            text = "Tạo bot đầu tiên trong app Boom trên máy tính.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Spacer(Modifier.height(4.dp))
         Button(
             onClick = onRetry,
             modifier = Modifier.heightIn(min = 48.dp),

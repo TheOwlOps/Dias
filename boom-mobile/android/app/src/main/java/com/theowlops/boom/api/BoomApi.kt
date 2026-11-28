@@ -104,6 +104,19 @@ data class ProviderConfigRequest(
     @SerializedName("base_url") val baseUrl: String? = null
 )
 
+/**
+ * Live working status of a bot (`status` in GET /api/bots), derived by
+ * the server from its own turn locks — never from model self-report.
+ * `state` is "working" while a 1:1 turn runs for the bot, else "idle";
+ * `via` says which rail holds the turn ("chat" | "bot" | null).
+ */
+data class BotStatus(
+    @SerializedName("state") val state: String = "idle",
+    @SerializedName("via") val via: String? = null
+) {
+    val isWorking: Boolean get() = state == "working"
+}
+
 /** One entry of GET /api/bots. `avatar_variant` / `avatar_color` / `is_primary`
  *  come from the same response (see `bot_response_json` in
  *  `braining/boom-core/src/server/routes/bots.rs`); all three are optional
@@ -116,7 +129,8 @@ data class BotInfo(
     @SerializedName("avatar_variant") val avatarVariant: String? = null,
     @SerializedName("avatar_color") val avatarColor: String? = null,
     @SerializedName("is_active") val isActive: Boolean = false,
-    @SerializedName("is_primary") val isPrimary: Boolean = false
+    @SerializedName("is_primary") val isPrimary: Boolean = false,
+    @SerializedName("status") val status: BotStatus? = null
 )
 
 /** GET /api/bots */

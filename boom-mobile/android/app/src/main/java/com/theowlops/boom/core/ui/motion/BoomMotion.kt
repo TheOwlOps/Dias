@@ -44,6 +44,13 @@ object BoomMotion {
     /** Panels and tab/screen switches. */
     const val Panel = 300
 
+    /** Pushed screen entrance (roster -> chat/activity), M3 emphasized
+     *  decelerate — mirrors the PWA `--m-push` token (STUDY M2). */
+    const val Push = 320
+
+    /** Pushed screen exit / pop back, shorter and accelerating (STUDY M3). */
+    const val Pop = 260
+
     /** Dialog entrance. */
     const val Modal = 300
 
@@ -55,6 +62,9 @@ object BoomMotion {
 
     /** Delay step between staggered list-item entrances. */
     const val StaggerStep = 60
+
+    /** Tighter stagger for roster/settings rows (STUDY M9: 40ms). */
+    const val StaggerStepSm = 40
 
     /** One full sweep of the shimmer loading effect. */
     const val Shimmer = 1200
@@ -75,6 +85,11 @@ object BoomEasing {
 
     /** Panel / screen-switch easing. */
     val Panel: Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
+    /** M3 emphasized decelerate for pushed screens entering
+     *  (`cubic-bezier(0.05, 0.7, 0.1, 1)`, STUDY M2) — mirrors the PWA
+     *  `--ease-dec` token. */
+    val Decelerate: Easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 
     /**
      * The desktop panel spring as a Compose spring: visual duration ≈0.35s
