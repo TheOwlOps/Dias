@@ -398,6 +398,329 @@ pub(crate) fn group_count(groups: &[usize]) -> usize {
     groups.iter().collect::<HashSet<_>>().len()
 }
 
+// ---------------------------------------------------------------------------
+// Source classification (deterministic rule table — no LLM)
+// ---------------------------------------------------------------------------
+
+/// Reliability class of a source, from its host only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceClass {
+    /// Primary/official: government, standards bodies, papers,
+    /// official project/vendor hosts.
+    A,
+    /// Reputable secondary: major press, encyclopedias, edited
+    /// reference/synthesis outlets.
+    B,
+    /// Community: forums, social networks, personal blogs.
+    C,
+    /// Unknown / unclassified.
+    U,
+}
+
+impl SourceClass {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            SourceClass::A => "A",
+            SourceClass::B => "B",
+            SourceClass::C => "C",
+            SourceClass::U => "U",
+        }
+    }
+}
+
+/// Class-A hosts (exact host or any subdomain of the entry).
+const A_DOMAINS: &[&str] = &[
+    "arxiv.org", "w3.org", "ietf.org", "iso.org", "who.int", "un.org",
+    "worldbank.org", "imf.org", "oecd.org", "doi.org", "pubmed.ncbi.nlm.nih.gov",
+    "europa.eu",
+];
+
+/// Class-B hosts (exact host or any subdomain of the entry).
+const B_DOMAINS: &[&str] = &[
+    "wikipedia.org", "britannica.com", "reuters.com", "apnews.com",
+    "bbc.com", "bbc.co.uk", "nytimes.com", "theguardian.com",
+    "bloomberg.com", "ft.com", "wsj.com", "economist.com",
+    "nature.com", "science.org", "nationalgeographic.com",
+    "vnexpress.net", "tuoitre.vn", "thanhnien.vn", "vietnamnet.vn",
+    "dantri.com.vn", "nhandan.vn", "baochinhphu.vn",
+];
+
+/// Class-C host fragments (substring match on the host).
+const C_HOST_FRAGMENTS: &[&str] = &[
+    "reddit.", "facebook.", "twitter.", "forum", "medium.com",
+    "substack.", "blogspot.", "wordpress.", "quora.", "tiktok.",
+    "youtube.", "instagram.", "threads.", "discord.",
+];
+
+fn host_matches(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{domain}"))
+}
+
+/// Classify one source URL by the rule table above. Suffix rules for
+/// government/military/academic hosts run first (a `.gov.vn` agency
+/// page is primary even when a press-like name appears in the path).
+pub(crate) fn classify_source(url: &str) -> SourceClass {
+    let raw = host_of(url);
+    let host = raw.strip_prefix("www.").unwrap_or(&raw);
+    if host.ends_with(".gov")
+        || host.contains(".gov.")
+        || host.ends_with(".mil")
+        || host.ends_with(".edu")
+    {
+        return SourceClass::A;
+    }
+    if A_DOMAINS.iter().any(|d| host_matches(host, d)) {
+        return SourceClass::A;
+    }
+    if B_DOMAINS.iter().any(|d| host_matches(host, d)) {
+        return SourceClass::B;
+    }
+    if host == "x.com" || host.ends_with(".x.com") {
+        return SourceClass::C;
+    }
+    if C_HOST_FRAGMENTS.iter().any(|f| host.contains(f)) {
+        return SourceClass::C;
+    }
+    SourceClass::U
+}
+
+// ---------------------------------------------------------------------------
+// Cross-source verdicts
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClaimVerdict {
+    Verified,
+    Supported,
+    Contested,
+    SingleSource,
+    UnverifiedQuote,
+}
+
+impl ClaimVerdict {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            ClaimVerdict::Verified => "VERIFIED",
+            ClaimVerdict::Supported => "SUPPORTED",
+            ClaimVerdict::Contested => "CONTESTED",
+            ClaimVerdict::SingleSource => "SINGLE_SOURCE",
+            ClaimVerdict::UnverifiedQuote => "UNVERIFIED_QUOTE",
+        }
+    }
+}
+
+/// One checked claim with its verdict and the evidence behind it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct VerdictedClaim {
+    pub claim: CheckedClaim,
+    pub verdict: ClaimVerdict,
+    pub group_id: usize,
+    pub class: SourceClass,
+    /// Distinct independence groups agreeing with this claim
+    /// (for CONTESTED: groups on all sides of the topic).
+    pub topic_groups: usize,
+    /// Source indices (0-based) whose claims contest this one.
+    pub opposing_sources: Vec<usize>,
+    /// The opposing claims themselves ("[n] text"), so a CONTESTED
+    /// entry in the pack shows both sides, not just a source name.
+    pub opposing_texts: Vec<String>,
+}
+
+fn is_year_like(n: &str) -> bool {
+    n.len() == 4
+        && n.chars().all(|c| c.is_ascii_digit())
+        && (1900..=2099).contains(&n.parse::<i32>().unwrap_or(0))
+}
+
+/// Salient figures: everything except bare years. Years/dates anchor
+/// a topic (two claims about 2024 revenue) but agreeing on the year
+/// alone is not agreeing on the fact.
+fn salient(numbers: &[String]) -> HashSet<String> {
+    numbers.iter().filter(|n| !is_year_like(n)).cloned().collect()
+}
+
+fn word_set(text: &str) -> HashSet<String> {
+    fingerprint_words(text).into_iter().collect()
+}
+
+/// Cross-check checked claims against each other. Conservative topic
+/// matching: claims share a topic only when they share a salient
+/// figure (agreement) or share a date anchor / near-identical wording
+/// while their salient figures differ (contestation). Anything unsure
+/// stays ungrouped — a claim would rather be SINGLE_SOURCE than be
+/// merged into the wrong topic.
+pub(crate) fn evaluate_claims(
+    claims: &[CheckedClaim],
+    sources: &[SourceDigest],
+    groups: &[usize],
+) -> Vec<VerdictedClaim> {
+    let classes: Vec<SourceClass> = sources.iter().map(|s| classify_source(&s.url)).collect();
+    claims
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let group_id = groups.get(c.source_index).copied().unwrap_or(usize::MAX);
+            let class = classes
+                .get(c.source_index)
+                .copied()
+                .unwrap_or(SourceClass::U);
+            if !c.quote_ok {
+                return VerdictedClaim {
+                    claim: c.clone(),
+                    verdict: ClaimVerdict::UnverifiedQuote,
+                    group_id,
+                    class,
+                    topic_groups: 1,
+                    opposing_sources: Vec::new(),
+                    opposing_texts: Vec::new(),
+                };
+            }
+            let my_salient = salient(&c.numbers);
+            let my_words = word_set(&c.text);
+            let mut agreeing: Vec<usize> = Vec::new(); // claim indices
+            let mut opposing: Vec<usize> = Vec::new();
+            for (j, other) in claims.iter().enumerate() {
+                if j == i || !other.quote_ok || other.source_index == c.source_index {
+                    continue;
+                }
+                let other_group = groups.get(other.source_index).copied().unwrap_or(usize::MAX);
+                if other_group == group_id {
+                    continue; // same independence group never corroborates itself
+                }
+                let other_salient = salient(&other.numbers);
+                if !my_salient.is_empty() && !my_salient.is_disjoint(&other_salient) {
+                    agreeing.push(j);
+                } else if !my_salient.is_empty()
+                    && !other_salient.is_empty()
+                    && my_salient.is_disjoint(&other_salient)
+                    && (c.numbers.iter().any(|n| other.numbers.contains(n))
+                        || jaccard(&my_words, &word_set(&other.text)) >= 0.4)
+                {
+                    opposing.push(j);
+                }
+            }
+            if !opposing.is_empty() {
+                let mut gs: HashSet<usize> = HashSet::from([group_id]);
+                for j in agreeing.iter().chain(opposing.iter()) {
+                    if let Some(g) = groups.get(claims[*j].source_index) {
+                        gs.insert(*g);
+                    }
+                }
+                return VerdictedClaim {
+                    claim: c.clone(),
+                    verdict: ClaimVerdict::Contested,
+                    group_id,
+                    class,
+                    topic_groups: gs.len(),
+                    opposing_sources: opposing
+                        .iter()
+                        .map(|j| claims[*j].source_index)
+                        .collect::<HashSet<_>>()
+                        .into_iter()
+                        .collect(),
+                    opposing_texts: opposing
+                        .iter()
+                        .map(|j| {
+                            format!(
+                                "[{}] {}",
+                                claims[*j].source_index + 1,
+                                claims[*j].text
+                            )
+                        })
+                        .collect(),
+                };
+            }
+            let mut gs: HashSet<usize> = HashSet::from([group_id]);
+            for j in &agreeing {
+                if let Some(g) = groups.get(claims[*j].source_index) {
+                    gs.insert(*g);
+                }
+            }
+            let verdict = if gs.len() >= 2 {
+                let any_ab = class == SourceClass::A
+                    || class == SourceClass::B
+                    || agreeing.iter().any(|j| {
+                        classes
+                            .get(claims[*j].source_index)
+                            .map(|cl| *cl == SourceClass::A || *cl == SourceClass::B)
+                            .unwrap_or(false)
+                    });
+                if any_ab {
+                    ClaimVerdict::Verified
+                } else {
+                    ClaimVerdict::Supported
+                }
+            } else {
+                ClaimVerdict::SingleSource
+            };
+            VerdictedClaim {
+                claim: c.clone(),
+                verdict,
+                group_id,
+                class,
+                topic_groups: gs.len(),
+                opposing_sources: Vec::new(),
+                opposing_texts: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Verdict pack
+// ---------------------------------------------------------------------------
+
+/// QA runs by default in deep mode, and in any mode once the pack has
+/// at least 2 independence groups to cross-check against each other.
+pub(crate) fn qa_enabled(deep: bool, groups: &[usize]) -> bool {
+    deep || group_count(groups) >= 2
+}
+
+/// Render the "KIỂM CHỨNG (QA)" section appended to the evidence pack:
+/// every claim with its verdict, its source marker, how many
+/// independent groups stand behind it, and the source class. Contested
+/// claims name the opposing side; single-source and unverified claims
+/// carry an explicit flag.
+pub(crate) fn render_qa_section(
+    verdicts: &[VerdictedClaim],
+    _sources: &[SourceDigest],
+) -> String {
+    let mut out = String::new();
+    out.push_str("KIỂM CHỨNG (QA)\n");
+    out.push_str(
+        "Verdicts are machine-assigned: VERIFIED = 2+ independent groups agree incl. \
+         an A/B-class source; SUPPORTED = 2+ independent groups agree; CONTESTED = \
+         independent groups disagree; SINGLE_SOURCE = only one independent group; \
+         UNVERIFIED_QUOTE = the claim's quote was not found verbatim in its source.\n",
+    );
+    for v in verdicts {
+        let n = v.claim.source_index + 1;
+        out.push_str(&format!(
+            "- [{}] {} — [{}] (nhóm độc lập #{}, lớp nguồn {}, {} nhóm độc lập trong chủ đề)\n",
+            v.verdict.label(),
+            v.claim.text,
+            n,
+            v.group_id + 1,
+            v.class.label(),
+            v.topic_groups,
+        ));
+        if v.verdict == ClaimVerdict::Contested {
+            for opp_text in &v.opposing_texts {
+                out.push_str(&format!("    Phía đối lập: {opp_text}\n"));
+            }
+        }
+        if v.verdict == ClaimVerdict::SingleSource {
+            out.push_str("    ⚠ Cờ: chỉ một nhóm nguồn độc lập — chưa được đối chiếu.\n");
+        }
+        if v.verdict == ClaimVerdict::UnverifiedQuote {
+            out.push_str(
+                "    ⚠ Cờ: quote không xuất hiện nguyên văn trong nguồn — claim bị loại khỏi tập đã kiểm.\n",
+            );
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,5 +865,161 @@ mod tests {
         assert!(jaccard(&a, &b) >= SYNDICATION_JACCARD);
         let c = shingles("totally unrelated words about cooking food recipes kitchen");
         assert!(jaccard(&a, &c) < 0.1);
+    }
+
+    // -- classification (P2) ------------------------------------------
+
+    #[test]
+    fn classification_rule_table_covers_a_b_c_u() {
+        // A: government + primary/official + papers/standards.
+        assert_eq!(classify_source("https://www.gso.gov.vn/du-lieu/"), SourceClass::A);
+        assert_eq!(classify_source("https://data.gov.uk/x"), SourceClass::A);
+        assert_eq!(classify_source("https://arxiv.org/abs/1234.5678"), SourceClass::A);
+        assert_eq!(classify_source("https://www.w3.org/TR/html/"), SourceClass::A);
+        // B: reputable secondary.
+        assert_eq!(classify_source("https://www.reuters.com/world/x"), SourceClass::B);
+        assert_eq!(classify_source("https://en.wikipedia.org/wiki/Gold"), SourceClass::B);
+        assert_eq!(classify_source("https://vnexpress.net/tin-tuc"), SourceClass::B);
+        assert_eq!(classify_source("https://www.bbc.co.uk/news/x"), SourceClass::B);
+        // C: community / social / personal blog.
+        assert_eq!(classify_source("https://www.reddit.com/r/gold/comments/x"), SourceClass::C);
+        assert_eq!(classify_source("https://x.com/someone/status/1"), SourceClass::C);
+        assert_eq!(classify_source("https://forum.example.org/thread/1"), SourceClass::C);
+        assert_eq!(classify_source("https://someone.substack.com/p/post"), SourceClass::C);
+        // U: everything else.
+        assert_eq!(classify_source("https://random-shop.example.com/item"), SourceClass::U);
+        assert_eq!(classify_source("https://one.com/a"), SourceClass::U);
+    }
+
+    // -- verdicts (P2) --------------------------------------------------
+
+    fn checked(text: &str, numbers: &[&str], source_index: usize, quote_ok: bool) -> CheckedClaim {
+        CheckedClaim {
+            text: text.to_string(),
+            quote: String::new(),
+            numbers: numbers.iter().map(|n| n.to_string()).collect(),
+            source_index,
+            quote_ok,
+        }
+    }
+
+    #[test]
+    fn verdict_verified_when_two_groups_agree_with_a_class() {
+        let sources = vec![
+            src("https://www.gso.gov.vn/a", "t1"),
+            src("https://other-press.net/b", "t2"),
+        ];
+        let groups = vec![0, 1];
+        let claims = vec![
+            checked("Revenue was 100 billion in 2024", &["100", "2024"], 0, true),
+            checked("Revenue reached 100 billion in 2024", &["100", "2024"], 1, true),
+        ];
+        let v = evaluate_claims(&claims, &sources, &groups);
+        assert_eq!(v[0].verdict, ClaimVerdict::Verified);
+        assert_eq!(v[1].verdict, ClaimVerdict::Verified);
+        assert_eq!(v[0].topic_groups, 2);
+    }
+
+    #[test]
+    fn verdict_supported_when_two_community_groups_agree() {
+        let sources = vec![
+            src("https://www.reddit.com/r/a", "t1"),
+            src("https://forum.example.org/t", "t2"),
+        ];
+        let groups = vec![0, 1];
+        let claims = vec![
+            checked("The fee is 50 dollars", &["50"], 0, true),
+            checked("Fee charged: 50 dollars", &["50"], 1, true),
+        ];
+        let v = evaluate_claims(&claims, &sources, &groups);
+        assert_eq!(v[0].verdict, ClaimVerdict::Supported);
+        assert_eq!(v[0].class, SourceClass::C);
+    }
+
+    #[test]
+    fn verdict_contested_when_groups_disagree_on_figures() {
+        let sources = vec![
+            src("https://www.reuters.com/a", "t1"),
+            src("https://www.bbc.com/b", "t2"),
+        ];
+        let groups = vec![0, 1];
+        let claims = vec![
+            checked("Revenue was 100 billion in 2024", &["100", "2024"], 0, true),
+            checked("Revenue was 120 billion in 2024", &["120", "2024"], 1, true),
+        ];
+        let v = evaluate_claims(&claims, &sources, &groups);
+        assert_eq!(v[0].verdict, ClaimVerdict::Contested);
+        assert_eq!(v[1].verdict, ClaimVerdict::Contested);
+        assert_eq!(v[0].opposing_sources, vec![1]);
+        assert!(v[0].opposing_texts[0].contains("120 billion"));
+    }
+
+    #[test]
+    fn verdict_single_source_and_unverified_quote() {
+        let sources = vec![
+            src("https://www.reuters.com/a", "t1"),
+            src("https://www.bbc.com/b", "t2"),
+        ];
+        let groups = vec![0, 1];
+        let claims = vec![
+            checked("Only here: fee is 77 dollars", &["77"], 0, true),
+            checked("Fabricated: fee is 88 dollars", &["88"], 1, false),
+        ];
+        let v = evaluate_claims(&claims, &sources, &groups);
+        assert_eq!(v[0].verdict, ClaimVerdict::SingleSource);
+        assert_eq!(v[1].verdict, ClaimVerdict::UnverifiedQuote);
+    }
+
+    #[test]
+    fn verdict_same_group_never_corroborates_itself() {
+        // Two URLs, one syndication group: agreement inside the group
+        // must NOT upgrade the verdict.
+        let sources = vec![
+            src("https://a-news.com/1", "t1"),
+            src("https://mirror.net/2", "t2"),
+        ];
+        let groups = vec![0, 0];
+        let claims = vec![
+            checked("Revenue was 100 billion", &["100"], 0, true),
+            checked("Revenue was 100 billion", &["100"], 1, true),
+        ];
+        let v = evaluate_claims(&claims, &sources, &groups);
+        assert_eq!(v[0].verdict, ClaimVerdict::SingleSource);
+        assert_eq!(v[0].topic_groups, 1);
+    }
+
+    // -- verdict pack (P2) ----------------------------------------------
+
+    #[test]
+    fn qa_enablement_follows_deep_or_two_groups() {
+        assert!(qa_enabled(true, &[0]));
+        assert!(qa_enabled(false, &[0, 1]));
+        assert!(!qa_enabled(false, &[0, 0]));
+        assert!(!qa_enabled(false, &[]));
+    }
+
+    #[test]
+    fn qa_section_renders_verdicts_and_flags() {
+        let sources = vec![
+            src("https://www.reuters.com/a", "t1"),
+            src("https://www.bbc.com/b", "t2"),
+        ];
+        let groups = vec![0, 1];
+        let claims = vec![
+            checked("Revenue was 100 billion in 2024", &["100", "2024"], 0, true),
+            checked("Revenue was 120 billion in 2024", &["120", "2024"], 1, true),
+            checked("Lonely fee is 77 dollars", &["77"], 0, true),
+            checked("Made up fee is 88 dollars", &["88"], 1, false),
+        ];
+        let verdicts = evaluate_claims(&claims, &sources, &groups);
+        let section = render_qa_section(&verdicts, &sources);
+        assert!(section.contains("KIỂM CHỨNG (QA)"), "section: {section}");
+        assert!(section.contains("[CONTESTED] Revenue was 100 billion"));
+        assert!(section.contains("Phía đối lập: [2] Revenue was 120 billion"));
+        assert!(section.contains("[SINGLE_SOURCE] Lonely fee"));
+        assert!(section.contains("chỉ một nhóm nguồn độc lập"));
+        assert!(section.contains("[UNVERIFIED_QUOTE] Made up fee"));
+        assert!(section.contains("không xuất hiện nguyên văn"));
+        assert!(section.contains("lớp nguồn B"));
     }
 }

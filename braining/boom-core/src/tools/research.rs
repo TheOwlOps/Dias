@@ -193,6 +193,19 @@ pub(crate) fn render_pack(
     sources: &[SourceDigest],
     notes: &[String],
 ) -> String {
+    render_pack_with_qa(question, sub_queries, sources, notes, None)
+}
+
+/// [`render_pack`] plus an optional research-QA verdict section,
+/// inserted after the evidence and before the citation instruction
+/// (which always stays last, unchanged).
+pub(crate) fn render_pack_with_qa(
+    question: &str,
+    sub_queries: &[String],
+    sources: &[SourceDigest],
+    notes: &[String],
+    qa_section: Option<&str>,
+) -> String {
     let mut out = String::new();
     out.push_str("RESEARCH EVIDENCE PACK\n");
     out.push_str(&format!("Question: {question}\n"));
@@ -208,6 +221,10 @@ pub(crate) fn render_pack(
     }
     for n in notes {
         out.push_str(&format!("Note: {n}\n"));
+    }
+    if let Some(qa) = qa_section {
+        out.push_str("\n");
+        out.push_str(qa);
     }
     out.push_str(
         "\nAnswer the user's question from THIS evidence. Prefer facts supported by 2+ \
@@ -507,8 +524,36 @@ impl Tool for DeepResearch {
             }
         }
 
-        // 6. Pack.
-        let report = render_pack(&question, &sub_queries, &sources, &notes);
+        // 6. Claim-level QA (research-QA P2): only over sources already
+        // digested — no extra fetching, one extraction call per source.
+        // Runs by default in deep mode, or whenever the pack holds 2+
+        // independence groups. Any extraction failure degrades to the
+        // plain pack, never to a failed tool call.
+        let mut qa_section: Option<String> = None;
+        if have_llm {
+            let groups = super::research_qa::group_sources(&sources);
+            if super::research_qa::qa_enabled(deep, &groups) {
+                let extracted =
+                    super::research_qa::extract_claims(&question, &sources).await;
+                if !extracted.is_empty() {
+                    let checked = super::research_qa::check_claims(extracted, &sources);
+                    let verdicts =
+                        super::research_qa::evaluate_claims(&checked, &sources, &groups);
+                    qa_section = Some(super::research_qa::render_qa_section(
+                        &verdicts, &sources,
+                    ));
+                }
+            }
+        }
+
+        // 7. Pack.
+        let report = render_pack_with_qa(
+            &question,
+            &sub_queries,
+            &sources,
+            &notes,
+            qa_section.as_deref(),
+        );
         // Record what this execution actually did into the turn's
         // retrieval collector (no-op outside a chat turn): the
         // sub-queries searched (gap round included — `sub_queries`
@@ -598,6 +643,26 @@ mod tests {
         assert!(pack.contains("[1] Example — https://example.com"));
         assert!(pack.contains("Fact one."));
         assert!(pack.contains("2+ independent sources"));
+    }
+
+    #[test]
+    fn verdict_pack_inserts_qa_before_citation_instruction() {
+        let sources = vec![SourceDigest {
+            title: "Example".to_string(),
+            url: "https://example.com".to_string(),
+            via: vec!["q".to_string()],
+            digest: "Fact one.".to_string(),
+            fetched_text: "Fact one.".to_string(),
+        }];
+        let qa = "KIỂM CHỨNG (QA)\n- [VERIFIED] Fact one. — [1]\n";
+        let pack = render_pack_with_qa("Q?", &["q".to_string()], &sources, &[], Some(qa));
+        let qa_pos = pack.find("KIỂM CHỨNG (QA)").expect("qa section present");
+        let cite_pos = pack.find("Answer the user's question").expect("instruction present");
+        assert!(qa_pos < cite_pos, "QA section must precede the citation instruction");
+        assert!(pack.contains("[VERIFIED] Fact one."));
+        // Standard pack (no QA) carries no QA section at all.
+        let plain = render_pack("Q?", &["q".to_string()], &sources, &[]);
+        assert!(!plain.contains("KIỂM CHỨNG"));
     }
 
     #[test]
