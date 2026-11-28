@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 
 /// `GET /api/proxy/stats` →
 /// `{providers: {<id>: {calls, errors, total_latency_ms, avg_latency_ms,
-/// last_error?, last_call_ts}}, total_calls, total_errors}`.
+/// last_error?, last_call_ts, last_error_ts, last_ok_ts, quota_skips,
+/// parked}}, total_calls, total_errors}`.
 pub async fn stats() -> Json<Value> {
     let Some(state) = crate::proxy::current_state() else {
         return Json(json!({
@@ -38,6 +39,10 @@ pub async fn stats() -> Json<Value> {
                 "avg_latency_ms": avg,
                 "last_error": s.last_error,
                 "last_call_ts": s.last_call_ts,
+                "last_error_ts": s.last_error_ts,
+                "last_ok_ts": s.last_ok_ts,
+                "quota_skips": s.quota_skips,
+                "parked": s.parked,
             }),
         );
     }

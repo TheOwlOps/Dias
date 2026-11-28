@@ -271,6 +271,15 @@ pub struct ProviderStats {
     pub last_error: Option<String>,
     #[serde(default)]
     pub last_call_ts: u64,
+    /// Epoch secs of the most recent FAILED call (0 = never failed).
+    /// Paired with `last_ok_ts` this lets a reader tell "the last call
+    /// failed" apart from "failed once, long ago" — `last_error` alone
+    /// is never cleared by a later success.
+    #[serde(default)]
+    pub last_error_ts: u64,
+    /// Epoch secs of the most recent SUCCESSFUL call (0 = never).
+    #[serde(default)]
+    pub last_ok_ts: u64,
     /// Calls refused BEFORE dialling because plan-usage signals said
     /// the provider/model was already quota-exhausted.
     #[serde(default)]
@@ -356,9 +365,12 @@ impl SharedState {
             s.calls += 1;
             s.total_latency_ms = s.total_latency_ms.saturating_add(entry.latency_ms);
             s.last_call_ts = entry.ts;
-            if !entry.ok {
+            if entry.ok {
+                s.last_ok_ts = entry.ts;
+            } else {
                 s.errors += 1;
                 s.last_error = entry.error.clone();
+                s.last_error_ts = entry.ts;
             }
         }
         if self.config.log_requests {
@@ -396,6 +408,7 @@ impl SharedState {
             s.quota_skips += 1;
             s.errors += 1;
             s.last_call_ts = now_epoch_secs();
+            s.last_error_ts = s.last_call_ts;
             s.last_error = Some(detail.to_string());
         }
         if self.config.log_requests {
@@ -855,6 +868,43 @@ mod tests {
         assert_eq!(stats["test-proxy"].calls, 1);
         assert_eq!(stats["test-proxy"].errors, 1);
         assert!(stats["test-proxy"].last_error.is_some());
+    }
+
+    #[test]
+    fn stats_track_last_error_and_last_ok_timestamps() {
+        // The desktop's realtime provider-health reader decides
+        // "failing" as last_error_ts >= last_ok_ts; pin that contract.
+        let state = SharedState::new(
+            ProxyConfig::default(),
+            Arc::new(SharedInner::default()),
+        );
+        let entry = |ts: u64, ok: bool| LogEntry {
+            ts,
+            provider: "p".to_string(),
+            model: "m".to_string(),
+            messages: 1,
+            streaming: false,
+            latency_ms: 5,
+            ok,
+            error: if ok { None } else { Some("HTTP 401".to_string()) },
+            attempts: 1,
+            bodies: None,
+        };
+        state.record(entry(100, false));
+        let s = state.stats_snapshot();
+        assert_eq!(s["p"].last_error_ts, 100);
+        assert_eq!(s["p"].last_ok_ts, 0);
+        // A later success must NOT clear last_error, only outrank it.
+        state.record(entry(150, true));
+        let s = state.stats_snapshot();
+        assert_eq!(s["p"].last_error_ts, 100);
+        assert_eq!(s["p"].last_ok_ts, 150);
+        assert!(s["p"].last_error.is_some());
+        // A quota skip counts as a fresh failure.
+        state.record_quota_skip("p", "m", "quota exhausted");
+        let s = state.stats_snapshot();
+        assert!(s["p"].last_error_ts >= s["p"].last_ok_ts);
+        assert_eq!(s["p"].quota_skips, 1);
     }
 
     #[tokio::test]
