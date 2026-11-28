@@ -61,3 +61,68 @@ async fn lavfi_video_probes_and_samples() {
         assert!(f.path.is_file(), "frame file must exist: {:?}", f.path);
     }
 }
+
+#[tokio::test]
+async fn solid_colour_scenes_are_not_deduped() {
+    let (Some(ffmpeg), Some(_ffprobe)) = (
+        boom_video::discover_ffmpeg(),
+        boom_video::discover_ffprobe(),
+    ) else {
+        eprintln!("ffmpeg/ffprobe not found — skipping integration test");
+        return;
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("colours.mp4");
+    // 24s synthetic clip: 8s solid blue, 8s solid lime, 8s solid
+    // red, concatenated. Every solid frame has the same all-ones
+    // aHash, so hash-only dedupe collapses the whole clip to one
+    // frame; the mean-brightness term must keep all three scenes
+    // (luma means ≈29 / ≈150 / ≈76 — pairwise far apart).
+    let status = tokio::process::Command::new(&ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x0000FF:size=320x240:rate=10:duration=8",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x00FF00:size=320x240:rate=10:duration=8",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0xFF0000:size=320x240:rate=10:duration=8",
+            "-filter_complex",
+            "[0:v][1:v][2:v]concat=n=3:v=1:a=0[out]",
+            "-map",
+            "[out]",
+            "-y",
+            video.to_str().unwrap(),
+        ])
+        .status()
+        .await
+        .expect("run ffmpeg to generate colour clip");
+    assert!(status.success(), "colour clip generation failed");
+
+    // Deep spec: 5s floor over [0, 24) samples at 0, 5, 10, 15, 20
+    // (plus scene points at ~8 / ~16) — safely inside each colour
+    // segment, not just on the cut boundaries. Exactly one frame
+    // per colour must survive dedupe.
+    let frames_dir = dir.path().join("frames");
+    let frames = sample_frames(&video, 0.0, 24.0, &Tier::Deep.spec(), &frames_dir)
+        .await
+        .expect("sample frames");
+    assert_eq!(
+        frames.len(),
+        3,
+        "expected one kept frame per solid-colour scene, got timestamps {:?}",
+        frames.iter().map(|f| f.ts_s).collect::<Vec<_>>()
+    );
+    for f in &frames {
+        assert!(f.path.is_file(), "frame file must exist: {:?}", f.path);
+    }
+}

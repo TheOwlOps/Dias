@@ -780,7 +780,7 @@ pub fn ahash(gray16x16: &[u8]) -> [u64; 4] {
     let mut px = [0u8; 256];
     let n = gray16x16.len().min(256);
     px[..n].copy_from_slice(&gray16x16[..n]);
-    let mean = px.iter().map(|&v| v as u32).sum::<u32>() / 256;
+    let mean = gray_mean(&px);
     let mut hash = [0u64; 4];
     for (i, &v) in px.iter().enumerate() {
         if v as u32 >= mean {
@@ -790,9 +790,31 @@ pub fn ahash(gray16x16: &[u8]) -> [u64; 4] {
     hash
 }
 
+/// Mean brightness of a 16×16 grayscale frame (0–255). Pure over
+/// the raw gray bytes; extra bytes are ignored, missing bytes read
+/// as 0 — the same padding rule as [`ahash`].
+pub fn gray_mean(gray16x16: &[u8]) -> u32 {
+    let n = gray16x16.len().min(256);
+    let sum: u32 = gray16x16[..n].iter().map(|&v| v as u32).sum();
+    sum / 256
+}
+
 /// Hamming distance between two aHashes (0–256).
 pub fn hamming(a: &[u64; 4], b: &[u64; 4]) -> u32 {
     a.iter().zip(b.iter()).map(|(x, y)| (x ^ y).count_ones()).sum()
+}
+
+/// Near-duplicate predicate for frame dedupe: the aHashes must be
+/// close (hamming ≤ 6 of 256) AND the mean brightness must be
+/// close (|Δmean| ≤ 8). The mean term is essential: aHash alone
+/// collapses every solid-colour frame to the all-ones hash
+/// (every pixel ≥ the mean), so a blue scene, a green scene and a
+/// red scene would all look identical. Solid colours differ
+/// widely in mean (≈29 / ≈150 / ≈76 for blue / lime / red), while
+/// two frames of the same static scene share almost the same
+/// mean, so genuine near-duplicates are still dropped. Pure.
+pub fn near_duplicate(h1: &[u64; 4], m1: u32, h2: &[u64; 4], m2: u32) -> bool {
+    hamming(h1, h2) <= 6 && m1.abs_diff(m2) <= 8
 }
 
 /// Reduce a frame to its 16×16 gray raw bytes via ffmpeg.
@@ -821,8 +843,9 @@ async fn frame_gray16(
 
 /// Sample frames for `[start_s, end_s)`: plan timestamps from scene
 /// changes + the tier floor, extract each as JPEG (768 px wide) into
-/// `out_dir`, then drop near-duplicates (aHash hamming ≤ 6 of 256
-/// against the last kept frame). A frame that fails to extract or
+/// `out_dir`, then drop near-duplicates (see [`near_duplicate`]:
+/// aHash hamming ≤ 6 of 256 AND mean brightness within 8, against
+/// the last kept frame). A frame that fails to extract or
 /// hash is skipped, never fatal to the whole sampling.
 pub async fn sample_frames(
     path: &Path,
@@ -838,7 +861,7 @@ pub async fn sample_frames(
         .unwrap_or_default();
     let times = plan_frame_times(start_s, end_s, &scenes, spec);
     let mut frames: Vec<SampledFrame> = Vec::new();
-    let mut last_hash: Option<[u64; 4]> = None;
+    let mut last_hash: Option<([u64; 4], u32)> = None;
     for ts in times {
         let file = out_dir.join(format!("frame_{:08.2}.jpg", ts));
         if extract_frame(path, ts, 768, &file).await.is_err() {
@@ -847,13 +870,14 @@ pub async fn sample_frames(
         match frame_gray16(&ffmpeg, &file).await {
             Ok(gray) if gray.len() >= 256 => {
                 let h = ahash(&gray);
-                if let Some(prev) = last_hash {
-                    if hamming(&h, &prev) <= 6 {
+                let mean = gray_mean(&gray);
+                if let Some((prev_h, prev_mean)) = last_hash {
+                    if near_duplicate(&h, mean, &prev_h, prev_mean) {
                         let _ = tokio::fs::remove_file(&file).await;
                         continue;
                     }
                 }
-                last_hash = Some(h);
+                last_hash = Some((h, mean));
             }
             _ => { /* hash unavailable: keep the frame */ }
         }
@@ -1139,6 +1163,42 @@ mod tests {
             }
         }
         assert_eq!(hamming(&h_half, &ahash(&inv)), 256);
+    }
+
+    #[test]
+    fn near_duplicate_rejects_solid_colours_with_different_brightness() {
+        // Solid frames at different gray levels: aHash is all-ones
+        // for both (every pixel >= mean), so hash-only dedupe would
+        // call them duplicates. The mean term must save them.
+        let dark = [30u8; 256];
+        let bright = [150u8; 256];
+        assert_eq!(hamming(&ahash(&dark), &ahash(&bright)), 0);
+        assert_eq!(gray_mean(&dark), 30);
+        assert_eq!(gray_mean(&bright), 150);
+        assert!(
+            !near_duplicate(&ahash(&dark), gray_mean(&dark), &ahash(&bright), gray_mean(&bright)),
+            "solid frames with means 30 vs 150 must not be near-duplicates"
+        );
+    }
+
+    #[test]
+    fn near_duplicate_accepts_almost_identical_frames() {
+        // Alternating dark/bright pattern; the second buffer nudges
+        // two dark pixels by +5 (still below the mean, so the hash
+        // is unchanged) — a genuine near-duplicate of a static scene.
+        let mut a = [0u8; 256];
+        for (i, v) in a.iter_mut().enumerate() {
+            *v = if i % 2 == 0 { 50 } else { 200 };
+        }
+        let mut b = a;
+        b[0] = 55;
+        b[2] = 55;
+        assert!(hamming(&ahash(&a), &ahash(&b)) <= 6);
+        assert!(gray_mean(&a).abs_diff(gray_mean(&b)) <= 8);
+        assert!(
+            near_duplicate(&ahash(&a), gray_mean(&a), &ahash(&b), gray_mean(&b)),
+            "frames differing by a few pixels and <=8 mean must be near-duplicates"
+        );
     }
 
     #[test]
