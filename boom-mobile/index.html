@@ -20,7 +20,16 @@
     --bg:#000000; --card:#0e0e0e; --card2:#1a1a1a; --line:rgba(255,255,255,.09);
     --text:#f5f5f5; --muted:rgba(245,245,245,.55); --accent:#f5f5f5; --accent-text:#000000;
     --ok:#34d17b; --bad:#ff5d5d; --warn:#ffb224;
-    --radius:16px; --tabbar-h:64px;
+    /* Lưới nhịp (STUDY mobile-ux-redesign §4.0): đơn vị 4px, padding trang 16px. */
+    --pad:16px;
+    /* Token motion thống nhất với native BoomMotion (STUDY §4.0):
+       chỉ transform + opacity; vào = decelerate, ra = accelerate ngắn hơn. */
+    --ease-out:cubic-bezier(.23,1,.32,1);
+    --ease-dec:cubic-bezier(.05,.7,.1,1);
+    --ease-acc:cubic-bezier(.3,0,.8,.15);
+    --ease-std:cubic-bezier(.2,0,0,1);
+    --m-press:120ms; --m-tab:280ms; --m-push:320ms; --m-pop:260ms;
+    --tabbar-h:56px;
   }
   *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
   [hidden]{display:none !important;}
@@ -29,42 +38,55 @@
     margin:0; background:var(--bg); color:var(--text);
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
     font-size:16px; line-height:1.5;
-    padding-bottom:calc(var(--tabbar-h) + env(safe-area-inset-bottom));
+    overflow:hidden;
   }
-  /* ---------- Login ---------- */
-  #loginView{max-width:420px; margin:0 auto; padding:48px 20px 32px;
-    display:flex; flex-direction:column; align-items:stretch;}
-  #loginView img.login-logo{width:72px; height:72px; border-radius:18px; align-self:center;
-    border:1px solid var(--line); background:var(--card);}
-  #loginView .login-title{font-size:28px; font-weight:700; text-align:center; margin-top:16px;}
+  /* Vỏ app: cột dọc cao đúng viewport nhìn thấy (visualViewport cập nhật
+     --app-h khi bàn phím mở để composer bám theo, STUDY §4.4). */
+  #appShell{display:flex; flex-direction:column; height:100dvh; height:var(--app-h,100dvh);}
+  /* ---------- Login (STUDY §4.1): khối căn giữa dọc, entrance M14 ---------- */
+  #loginView{flex:1; display:flex; flex-direction:column; justify-content:center;
+    max-width:420px; width:100%; margin:0 auto; padding:24px 20px 40px;}
+  #loginView img.login-logo{width:64px; height:64px; border-radius:16px; align-self:center;}
+  #loginView .login-title{font-size:24px; font-weight:700; text-align:center; margin-top:14px; letter-spacing:-.2px;}
   #loginView .login-sub{color:var(--muted); font-size:14px; text-align:center; margin:4px 0 28px;}
-  .field{margin-bottom:14px;}
+  .field{margin-bottom:12px;}
   .field label{display:block; font-size:13px; color:var(--muted); font-weight:600; margin-bottom:6px;}
-  .field input{width:100%; min-height:48px; background:var(--card2); border:1px solid var(--line);
-    border-radius:12px; color:var(--text); font-size:16px; padding:12px 14px; font-family:inherit;}
+  .field input{width:100%; height:52px; background:var(--card2); border:1px solid var(--line);
+    border-radius:14px; color:var(--text); font-size:16px; padding:0 14px; font-family:inherit;}
   .field input:focus{outline:none; border-color:rgba(255,255,255,.35);}
   .field input::placeholder{color:var(--muted);}
-  .login-err{color:var(--bad); font-size:14px; margin:0 0 12px;}
-  #loginBtn{width:100%; min-height:48px;}
-  /* ---------- Header ---------- */
+  .login-err{color:var(--bad); font-size:13.5px; margin:2px 0 12px; animation:fade-in 150ms var(--ease-std);}
+  #loginBtn{width:100%; height:52px; margin-top:8px; display:flex; align-items:center; justify-content:center; gap:9px;}
+  .spinner{width:16px; height:16px; border-radius:50%; flex:none;
+    border:2px solid rgba(0,0,0,.25); border-top-color:#000; animation:spin .7s linear infinite;}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  @keyframes fade-in{from{opacity:0}to{opacity:1}}
+  /* Entrance login M14: trồi 12px + fade, stagger 50ms. */
+  .rise{animation:rise-in 300ms var(--ease-out) both;}
+  @keyframes rise-in{from{opacity:0; transform:translateY(12px)}to{opacity:1; transform:none}}
+  /* M13: app hiện sau login — fade + scale .98 -> 1. */
+  .app-enter{animation:app-in 300ms var(--ease-dec) both;}
+  @keyframes app-in{from{opacity:0; transform:scale(.98)}to{opacity:1; transform:none}}
+  /* ---------- Header (STUDY §4.6) ---------- */
   header{
-    position:sticky; top:0; z-index:10;
+    flex:none; z-index:10;
     display:flex; align-items:center; gap:10px;
-    padding:calc(10px + env(safe-area-inset-top)) 16px 10px;
+    padding:calc(10px + env(safe-area-inset-top)) var(--pad) 10px;
     background:rgba(0,0,0,.85); backdrop-filter:blur(12px);
     -webkit-backdrop-filter:blur(12px);
     border-bottom:1px solid var(--line);
   }
-  header img.logo{width:36px; height:36px; border-radius:10px;
-    border:1px solid var(--line); background:var(--card);}
-  header .title{font-weight:700; font-size:18px; letter-spacing:.2px;}
+  header img.logo{width:32px; height:32px; border-radius:9px;}
+  header .title{font-weight:700; font-size:20px; letter-spacing:-.2px; line-height:1.25;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
   #headerAva{display:inline-flex; flex:none; line-height:0;}
   /* Đang ở chat: chạm avatar/tên bot ở header = quay về roster. */
   header.in-chat #headerAva, header.in-chat .title{cursor:pointer;}
-  /* Pill trạng thái kết nối: chấm + chữ trong một pill viền mờ. */
-  #netwrap{margin-left:auto; display:flex; align-items:center; gap:7px; flex:none;
+  header .hbtn{margin-left:2px;}
+  /* Pill trạng thái kết nối thu gọn: chấm 8px + chữ 12px, padding 4x10. */
+  #netwrap{margin-left:auto; display:flex; align-items:center; gap:6px; flex:none;
     background:var(--card2); border:1px solid var(--line); border-radius:999px;
-    padding:5px 11px 5px 9px;}
+    padding:4px 10px;}
   #netlabel{font-size:12px; color:var(--text); font-weight:600; white-space:nowrap;}
   #netdot{width:8px; height:8px; border-radius:50%;
     background:var(--warn); box-shadow:0 0 8px currentColor; flex:none;}
@@ -72,203 +94,334 @@
   #netdot.bad{background:var(--bad); color:var(--bad);}
   #netdot:not(.ok):not(.bad){animation:pulse 1.4s ease-in-out infinite;}
   @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
-  /* ---------- Tabs ---------- */
-  main{max-width:720px; margin:0 auto; padding:12px 12px 24px;}
-  .tab{display:none;}
-  .tab.active{display:block; animation:fade .18s ease;}
-  @keyframes fade{from{opacity:.4}to{opacity:1}}
+  /* Nút icon ghost 40px (làm mới, hoạt động, quay lại). */
+  .iconbtn{width:40px; height:40px; flex:none; border:0; border-radius:50%;
+    background:transparent; color:var(--text); cursor:pointer;
+    display:inline-flex; align-items:center; justify-content:center;
+    transition:transform var(--m-press) var(--ease-out), background var(--m-press) var(--ease-out);}
+  .iconbtn:active{transform:scale(.94); background:rgba(255,255,255,.08);}
+  .iconbtn svg{display:block;}
+  /* ---------- Khung view + chuyển cảnh (STUDY §4.0, M2/M3/M4) ---------- */
+  main{flex:1; position:relative; overflow:hidden;}
+  .panel{position:absolute; inset:0; display:none; flex-direction:column; background:var(--bg);}
+  .panel.active{display:flex;}
+  @keyframes push-in{from{transform:translateX(24px); opacity:0}to{transform:none; opacity:1}}
+  @keyframes push-out{from{transform:none; opacity:1}to{transform:translateX(-8px); opacity:.6}}
+  @keyframes pop-in{from{transform:translateX(-24px); opacity:0}to{transform:none; opacity:1}}
+  @keyframes pop-out{from{transform:none; opacity:1}to{transform:translateX(24px); opacity:0}}
+  @keyframes tab-in-r{from{transform:translateX(16px); opacity:0}to{transform:none; opacity:1}}
+  @keyframes tab-in-l{from{transform:translateX(-16px); opacity:0}to{transform:none; opacity:1}}
+  .panel.anim-push-in{animation:push-in var(--m-push) var(--ease-dec) both;}
+  .panel.anim-push-out{animation:push-out var(--m-push) var(--ease-dec) both;}
+  .panel.anim-pop-in{animation:pop-in var(--m-pop) var(--ease-acc) both;}
+  .panel.anim-pop-out{animation:pop-out var(--m-pop) var(--ease-acc) both;}
+  .panel.anim-tab-r{animation:tab-in-r var(--m-tab) var(--ease-std) both;}
+  .panel.anim-tab-l{animation:tab-in-l var(--m-tab) var(--ease-std) both;}
+  .scroll{flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain;}
+  /* ---------- Tab bar (STUDY §4.6): pill 64x32 sau icon ---------- */
   nav.tabbar{
-    position:fixed; left:0; right:0; bottom:0; z-index:10;
+    flex:none; z-index:10;
     display:flex; background:#000000; border-top:1px solid var(--line);
     padding-bottom:env(safe-area-inset-bottom); height:calc(var(--tabbar-h) + env(safe-area-inset-bottom));
   }
   nav.tabbar button{
     flex:1; border:0; background:none; color:var(--muted);
-    font-size:12px; font-weight:600; cursor:pointer; position:relative;
-    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
+    font-size:12px; font-weight:500; cursor:pointer; position:relative;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px;
     min-height:56px; transition:color .15s ease;
   }
-  nav.tabbar button .ico{font-size:20px; line-height:1; opacity:.75;}
-  nav.tabbar button .ico svg{display:block; width:22px; height:22px;}
-  nav.tabbar button.active{color:var(--text);}
+  nav.tabbar button .pillbg{position:absolute; top:6px; left:50%; width:64px; height:32px;
+    border-radius:999px; background:var(--card2);
+    transform:translateX(-50%) scale(.6); opacity:0;
+    transition:transform 200ms var(--ease-out), opacity 150ms var(--ease-out);}
+  nav.tabbar button.active .pillbg{transform:translateX(-50%) scale(1); opacity:1;}
+  nav.tabbar button .ico{position:relative; line-height:0; opacity:.75;}
+  nav.tabbar button .ico svg{display:block; width:24px; height:24px;}
+  nav.tabbar button .tlabel{position:relative;}
+  nav.tabbar button.active{color:var(--text); font-weight:600;}
   nav.tabbar button.active .ico{opacity:1;}
-  /* Vạch trắng nhỏ trên đầu tab đang chọn — dấu hiệu duy nhất của tab active. */
-  nav.tabbar button.active::before{
-    content:""; position:absolute; top:0; left:50%; transform:translateX(-50%);
-    width:24px; height:3px; border-radius:0 0 3px 3px; background:var(--accent);
-  }
-  /* ---------- Cards ---------- */
-  .card{background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
-    padding:16px; margin-bottom:12px;}
-  .card h3{margin:0 0 8px; font-size:13px; color:var(--muted); text-transform:uppercase; letter-spacing:.8px; font-weight:700;}
-  .row{display:flex; justify-content:space-between; align-items:center; gap:10px; padding:9px 0;
-    border-bottom:1px solid var(--line);}
-  .row:last-child{border-bottom:0;}
-  .row .k{color:var(--muted); font-size:14px;}
-  .row .v{font-size:14px; text-align:right; word-break:break-word;}
+  nav.tabbar button:active .pillbg{background:rgba(255,255,255,.14);}
+  /* ---------- Nút chính ---------- */
+  .btn{border:0; border-radius:999px; background:var(--accent); color:var(--accent-text);
+    font-size:16px; font-weight:700; padding:0 20px; min-height:48px; cursor:pointer;
+    transition:transform var(--m-press) var(--ease-out), opacity .15s ease;}
+  .btn:active{transform:scale(.97);}
+  .btn:disabled{opacity:.35; cursor:not-allowed;}
+  .btn:disabled:active{transform:none;}
+  .btn.ghost{background:transparent; border:1px solid var(--line); color:var(--text); font-weight:600;}
+  .btn.small{min-height:40px; font-size:14px; padding:0 16px;}
   .pill{display:inline-block; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:700;}
   .pill.ok{background:rgba(52,209,123,.14); color:var(--ok);}
   .pill.bad{background:rgba(255,93,93,.14); color:var(--bad);}
   .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}
-  /* ---------- Chat ---------- */
-  #chatlog{display:flex; flex-direction:column; gap:10px; margin-bottom:12px;}
-  .msg{max-width:88%; padding:11px 14px; border-radius:20px; font-size:15px;
-    white-space:pre-wrap; word-break:break-word;
-    animation:msg-in .18s ease;}
-  @keyframes msg-in{from{opacity:0; transform:translateY(6px)}to{opacity:1; transform:none}}
-  /* Tin user: bong bóng trắng, chữ đen — điểm nhấn sáng duy nhất trong luồng chat. */
-  .msg.user{align-self:flex-end; background:var(--accent); color:var(--accent-text);
-    border-bottom-right-radius:6px;}
-  .msg.bot{align-self:flex-start; background:var(--card2); border:1px solid var(--line);
-    border-bottom-left-radius:6px;}
+  .hint{font-size:13px; color:var(--muted); margin-top:8px;}
+  /* ---------- Roster (STUDY §4.2): hàng full-bleed, hairline thụt lề ---------- */
+  .sectrow{display:flex; align-items:center; padding:16px var(--pad) 8px;}
+  .sectlabel{font-size:12px; font-weight:600; text-transform:uppercase;
+    letter-spacing:.08em; color:var(--muted);}
+  .sectrow .spacer{flex:1;}
+  #botList{padding:0 var(--pad) 24px;}
+  .botrow{display:flex; align-items:center; gap:12px; width:100%; text-align:left;
+    min-height:72px; padding:10px 4px; cursor:pointer;
+    background:transparent; border:0; border-bottom:1px solid var(--line);
+    color:var(--text); font-family:inherit; position:relative;
+    transition:background var(--m-press) var(--ease-out), transform var(--m-press) var(--ease-out);}
+  /* Hairline thụt theo avatar: đường kẻ bắt đầu sau cột avatar. */
+  .botrow::after{content:""; position:absolute; left:64px; right:0; bottom:-1px; height:1px; background:var(--bg);}
+  .botrow:last-child{border-bottom:0;}
+  .botrow:last-child::after{display:none;}
+  .botrow:active{background:rgba(255,255,255,.06); transform:scale(.99);}
+  .botrow.selected{background:var(--card);}
+  .botava{width:48px; height:48px; flex:none; display:flex; align-items:center; justify-content:center;}
+  .botrow .botinfo{flex:1; min-width:0;}
+  .botrow .botname{font-size:16px; font-weight:600; line-height:1.3; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .botrow .botstatus{font-size:13.5px; line-height:1.4; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:flex; align-items:center; gap:6px;}
+  .workdot{width:7px; height:7px; border-radius:50%; background:var(--warn); flex:none; animation:pulse 1.2s ease-in-out infinite;}
+  .badge{display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700;
+    background:var(--accent); color:var(--accent-text); margin-left:8px; vertical-align:2px;}
+  /* Entrance danh sách M9: trồi 12px + fade, stagger 40ms (JS gán delay). */
+  .row-in{animation:row-in 240ms var(--ease-out) both;}
+  @keyframes row-in{from{opacity:0; transform:translateY(12px)}to{opacity:1; transform:none}}
+  /* Skeleton shimmer M8: vệt sáng chạy ngang, chu kỳ 1200ms như native. */
+  .skelrow{display:flex; align-items:center; gap:12px; min-height:72px; padding:10px 4px;
+    border-bottom:1px solid var(--line); position:relative; overflow:hidden;}
+  .skelrow .sk{border-radius:8px; background:var(--card2);}
+  .skelrow .skava{width:48px; height:48px; border-radius:50%; flex:none;}
+  .skelrow .sklines{flex:1; display:flex; flex-direction:column; gap:8px;}
+  .skelrow .skline1{height:14px; width:45%;}
+  .skelrow .skline2{height:12px; width:70%;}
+  .skelrow::after{content:""; position:absolute; inset:0;
+    background:linear-gradient(100deg, transparent 30%, rgba(255,255,255,.07) 50%, transparent 70%);
+    transform:translateX(-100%); animation:shimmer 1200ms linear infinite;}
+  @keyframes shimmer{to{transform:translateX(100%)}}
+  .taberr{font-size:14px; color:var(--bad); padding:16px 0 8px;}
+  .roster-empty{display:flex; flex-direction:column; align-items:center; text-align:center;
+    padding:64px 32px 0; gap:6px;}
+  .roster-empty .t{font-size:16px; font-weight:600;}
+  .roster-empty .s{font-size:14px; color:var(--muted);}
+  /* ---------- Chat (STUDY §4.3): neo đáy, bot chữ thuần + markdown ---------- */
+  #chatScroll{padding:8px var(--pad) 12px; display:flex; flex-direction:column;}
+  #chatlog{display:flex; flex-direction:column; justify-content:flex-end; flex:1; min-height:100%;}
+  .msgwrap{display:flex; flex-direction:column; margin-top:14px;}
+  .msgwrap.cluster{margin-top:2px;}
+  .msgwrap:first-child{margin-top:0;}
+  /* M5: tin user vào — trồi 8px + fade 200ms. */
+  .msg-in{animation:msg-in 200ms var(--ease-out) both;}
+  @keyframes msg-in{from{opacity:0; transform:translateY(8px)}to{opacity:1; transform:none}}
+  .msg.user{align-self:flex-end; max-width:78%; background:var(--accent); color:var(--accent-text);
+    padding:10px 14px; border-radius:20px; border-bottom-right-radius:6px;
+    font-size:16px; line-height:1.55; white-space:pre-wrap; word-break:break-word;}
+  .msgtime{align-self:flex-end; font-size:11.5px; color:var(--muted); margin-top:4px; padding-right:2px;}
+  /* Tin bot: KHÔNG bong bóng — avatar 28px + cột chữ thuần (Q1). */
+  .msgrow{display:flex; gap:10px; align-self:stretch; align-items:flex-start;}
+  .msgrow .botava28{width:28px; height:28px; flex:none; margin-top:2px;}
+  .bottext{flex:1; min-width:0; font-size:16px; line-height:1.55; word-break:break-word;}
+  .bottext > :first-child{margin-top:0;}
+  .bottext p{margin:0 0 10px;}
+  .bottext h1,.bottext h2,.bottext h3{font-weight:600; line-height:1.3; margin:16px 0 8px;}
+  .bottext h1{font-size:20px;} .bottext h2{font-size:18px;} .bottext h3{font-size:17px;}
+  .bottext ul,.bottext ol{margin:0 0 10px; padding-left:18px;}
+  .bottext li{margin:2px 0;}
+  .bottext code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    background:var(--card2); border-radius:6px; padding:1px 5px; font-size:13.5px;}
+  .bottext pre{background:var(--card); border:1px solid var(--line); border-radius:12px;
+    padding:12px; overflow-x:auto; margin:0 0 10px;}
+  .bottext pre code{background:none; padding:0; font-size:13px; line-height:1.5; display:block;}
+  .bottext a{color:var(--text); text-decoration:underline;}
+  .bottext blockquote{margin:0 0 10px; padding-left:12px; border-left:2px solid var(--line); color:var(--muted);}
+  .bottext table{border-collapse:collapse; margin:0 0 10px; font-size:14px; display:block; overflow-x:auto;}
+  .bottext th,.bottext td{border:1px solid var(--line); padding:6px 9px; text-align:left;}
+  .bottext hr{border:0; border-top:1px solid var(--line); margin:14px 0;}
+  /* Con trỏ streaming ▍ nhấp nháy 1s (M6). */
+  .cursor{display:inline-block; width:8px; height:1.05em; margin-left:2px; vertical-align:text-bottom;
+    background:var(--text); animation:cursor-blink 1s step-end infinite;}
+  @keyframes cursor-blink{0%,100%{opacity:1}50%{opacity:0}}
   .msg.sys{align-self:center; background:none; color:var(--muted); font-size:13px;
-    border:1px dashed var(--line); border-radius:12px;}
-  .msg .meta{display:block; font-size:11px; color:var(--muted); margin-top:6px;}
-  .msg.user .meta{color:rgba(0,0,0,.55);}
-  .composer{position:sticky; bottom:calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 8px);
-    display:flex; gap:8px; align-items:flex-end;}
-  .composer textarea{
-    flex:1; resize:none; min-height:48px; max-height:140px;
-    background:var(--card2); border:1px solid var(--line); border-radius:24px;
-    color:var(--text); font-size:16px; padding:12px 16px; font-family:inherit;
-    transition:border-color .15s ease;
-  }
-  .composer textarea:focus{outline:none; border-color:rgba(255,255,255,.35);}
-  .composer textarea::placeholder{color:var(--muted);}
-  /* Nút chính: pill trắng, chữ đen. Nút tròn trong composer. */
-  .btn{border:0; border-radius:999px; background:var(--accent); color:var(--accent-text);
-    font-size:16px; font-weight:700; padding:0 20px; min-height:48px; min-width:64px; cursor:pointer;
-    transition:transform .12s ease, opacity .15s ease;}
-  .btn:active{transform:scale(.97);}
-  .btn:disabled{opacity:.35; cursor:not-allowed;}
-  .btn:disabled:active{transform:none;}
-  .composer .btn{border-radius:50%; min-width:48px; width:48px; height:48px; padding:0;
-    font-size:14px; flex:none;}
-  .btn.ghost{background:transparent; border:1px solid var(--line); color:var(--text);
-    font-weight:600;}
-  .btn.logout{color:var(--bad); width:100%;}
-  .composer textarea:disabled{opacity:.55; cursor:not-allowed;}
-  /* Gợi ý lệnh mẫu (tab Chat trống) + cảnh báo mất kết nối */
-  .suggest{display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;}
-  .suggest[hidden]{display:none;} /* display:flex thắng [hidden] nếu không có dòng này */
-  .connwarn[hidden]{display:none;}
-  .suggest button{border:1px solid var(--line); background:var(--card2); color:var(--text);
-    border-radius:999px; padding:10px 16px; font-size:14px; cursor:pointer; min-height:44px;
-    transition:transform .12s ease, border-color .15s ease;}
-  .suggest button:active{transform:scale(.97);}
-  .connwarn{font-size:13px; color:#ffd479; background:rgba(255,178,36,.08);
-    border:1px solid rgba(255,178,36,.35); border-radius:12px; padding:10px 12px; margin:10px 0 0;}
-  .btn.small{min-height:40px; font-size:14px; padding:0 16px;}
-  /* Typing indicator: 3 chấm pulse trong bong bóng bot */
-  .tdots{display:inline-flex; gap:5px; align-items:center; padding:4px 2px;}
+    border:1px dashed var(--line); border-radius:12px; padding:8px 12px; max-width:88%;}
+  /* Typing indicator: 3 chấm trong hàng bot (M7 crossfade khi token đầu tới). */
+  .tdots{display:inline-flex; gap:5px; align-items:center; padding:10px 2px;}
   .tdots span{width:7px; height:7px; border-radius:50%; background:var(--muted);
     animation:tdot 1.2s ease-in-out infinite;}
   .tdots span:nth-child(2){animation-delay:.15s;}
   .tdots span:nth-child(3){animation-delay:.3s;}
   @keyframes tdot{0%,60%,100%{opacity:.3; transform:scale(.8)}30%{opacity:1; transform:scale(1.15)}}
-  /* ---------- Tab Bot ---------- */
-  .botrow{display:flex; align-items:center; gap:12px; width:100%; text-align:left;
-    min-height:56px; padding:10px 12px; margin-bottom:8px; cursor:pointer;
-    background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
-    color:var(--text); font-family:inherit; transition:border-color .15s ease, background .15s ease;}
-  .botrow.selected{border-color:rgba(255,255,255,.35); background:var(--card2);}
-  .botava{width:44px; height:44px; border-radius:50%; background:var(--card2);
-    border:1px solid var(--line); flex:none; display:flex; align-items:center; justify-content:center;}
-  /* Avatar bot động (engine JS thuần trong trang, look giống desktop) */
-  .bava{display:inline-flex; flex:none; line-height:0;}
-  .bava svg{display:block;}
-  .msgrow{display:flex; gap:8px; align-self:flex-start; max-width:96%; align-items:flex-start;}
-  .msgrow .msg{max-width:none; flex:1; min-width:0;}
-  .botrow .botinfo{flex:1; min-width:0;}
-  .botrow .botname{font-size:15px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
-  .botrow .botdesc{font-size:13px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
-  .badge{display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700;
-    background:var(--accent); color:var(--accent-text); margin-left:8px; vertical-align:2px;}
-  .botpaused{font-size:12px; color:var(--muted); flex:none;}
-  .skel{height:64px; border-radius:var(--radius); background:var(--card); border:1px solid var(--line);
-    margin-bottom:8px; animation:skel-pulse 1.2s ease-in-out infinite;}
-  @keyframes skel-pulse{0%,100%{opacity:.45}50%{opacity:1}}
-  .taberr{font-size:14px; color:var(--bad); padding:12px 0;}
-  .tabempty{font-size:14px; color:var(--muted); padding:12px 0;}
-  .toolbar{display:flex; gap:8px; align-items:center; margin-bottom:10px; flex-wrap:wrap;}
-  .toolbar .spacer{flex:1;}
-  .hint{font-size:13px; color:var(--muted); margin-top:8px;}
-  code.inline{background:var(--card2); border:1px solid var(--line); border-radius:6px;
-    padding:1px 6px; font-size:13px;}
-  /* Tôn trọng prefers-reduced-motion: mọi motion chỉ còn transform/opacity,
-     và tắt hẳn khi người dùng yêu cầu giảm chuyển động. */
+  .fade-swap{animation:fade-in 180ms var(--ease-std) both;}
+  /* Chat trống (parity native): avatar lớn giữa vùng chat + chip trên composer. */
+  .chatempty{margin:auto; display:flex; flex-direction:column; align-items:center; text-align:center;
+    gap:6px; padding:32px 24px;}
+  .chatempty .t{font-size:17px; font-weight:600;}
+  .chatempty .s{font-size:14px; color:var(--muted);}
+  .suggest{display:flex; gap:8px; overflow-x:auto; padding:8px var(--pad) 2px; flex:none;
+    scrollbar-width:none;}
+  .suggest::-webkit-scrollbar{display:none;}
+  .suggest[hidden]{display:none;}
+  .suggest button{flex:none; border:1px solid var(--line); background:var(--card); color:var(--text);
+    border-radius:999px; height:36px; padding:0 14px; font-size:13.5px; cursor:pointer;
+    transition:transform var(--m-press) var(--ease-out);}
+  .suggest button:active{transform:scale(.97);}
+  /* Nút cuộn xuống tin mới nhất, nổi trên composer. */
+  #scrollDownBtn{position:absolute; right:16px; bottom:86px; z-index:5;
+    width:40px; height:40px; border-radius:50%; border:1px solid var(--line);
+    background:var(--card2); color:var(--text); cursor:pointer; font-size:17px;
+    display:flex; align-items:center; justify-content:center;
+    box-shadow:0 4px 14px rgba(0,0,0,.5); animation:fade-in 150ms var(--ease-std);}
+  /* ---------- Composer (STUDY §4.4): dock đáy, nút gửi icon ---------- */
+  .composer{flex:none; display:flex; gap:8px; align-items:flex-end;
+    padding:8px 12px calc(8px + env(safe-area-inset-bottom));
+    background:rgba(0,0,0,.85); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px);
+    border-top:1px solid var(--line);}
+  .composer textarea{
+    flex:1; resize:none; min-height:48px; max-height:120px;
+    background:var(--card2); border:0; border-radius:24px;
+    color:var(--text); font-size:16px; line-height:1.4; padding:13px 16px; font-family:inherit;}
+  .composer textarea:focus{outline:none;}
+  .composer textarea::placeholder{color:var(--muted);}
+  .composer textarea:disabled{opacity:.55; cursor:not-allowed;}
+  #sendBtn{width:40px; height:40px; flex:none; border:0; border-radius:50%; cursor:pointer;
+    background:transparent; color:rgba(245,245,245,.3);
+    display:flex; align-items:center; justify-content:center; margin-bottom:4px;
+    transition:background 150ms var(--ease-out), color 150ms var(--ease-out), transform 150ms var(--ease-out);}
+  #sendBtn.ready{background:var(--accent); color:var(--accent-text); transform:scale(1);}
+  #sendBtn:not(.ready){transform:scale(.9);}
+  #sendBtn:active{transform:scale(.94);}
+  #sendBtn:disabled{cursor:not-allowed;}
+  .connwarn{font-size:13px; color:#ffd479; background:rgba(255,178,36,.08);
+    border-top:1px solid rgba(255,178,36,.35); padding:8px 16px; flex:none;}
+  .connwarn[hidden]{display:none;}
+  /* ---------- Settings (STUDY §4.5): card hàng 52px ---------- */
+  .setcard{background:var(--card); border:1px solid var(--line); border-radius:16px;
+    margin:16px var(--pad) 12px; overflow:hidden;}
+  .setcard .cardhead{display:flex; align-items:center; padding:12px 16px 4px;}
+  .setcard .cardhead h3{margin:0; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.08em; font-weight:600; flex:1;}
+  .srow{display:flex; justify-content:space-between; align-items:center; gap:10px;
+    min-height:52px; padding:8px 16px; position:relative;}
+  .srow + .srow::before{content:""; position:absolute; top:0; left:16px; right:0; height:1px; background:var(--line);}
+  .srow .k{color:var(--muted); font-size:15px;}
+  .srow .v{font-size:15px; text-align:right; word-break:break-word;}
+  .srow.clickable{cursor:pointer; width:100%; background:none; border:0; color:var(--text); font-family:inherit; text-align:left;}
+  .srow.clickable:active{background:rgba(255,255,255,.05);}
+  .srow .danger{color:var(--bad); font-size:15px;}
+  /* ---------- Hoạt động / máy ảo (R9) ---------- */
+  #actFrameWrap{position:relative; margin:12px var(--pad) 0; border-radius:14px; overflow:hidden;
+    background:var(--card); border:1px solid var(--line); aspect-ratio:16/10; flex:none;}
+  #actFrame{width:100%; height:100%; object-fit:contain; display:block; background:#0a0a0a;}
+  #actFrameState{position:absolute; inset:0; display:flex; flex-direction:column; gap:6px;
+    align-items:center; justify-content:center; text-align:center; padding:20px;
+    color:var(--muted); font-size:14px; background:var(--card);}
+  #actFrameState .t{color:var(--text); font-size:15px; font-weight:600;}
+  .actstatus{display:flex; align-items:center; gap:8px; padding:12px var(--pad) 4px; font-size:14px;}
+  .actstatus .dot{width:8px; height:8px; border-radius:50%; background:var(--muted); flex:none;}
+  .actstatus.working .dot{background:var(--warn); animation:pulse 1.2s ease-in-out infinite;}
+  .actstatus .sub{color:var(--muted); font-size:12.5px; margin-left:auto; flex:none;}
+  #actFeed{padding:8px var(--pad) 24px; display:flex; flex-direction:column; gap:2px;}
+  .actstep{display:flex; gap:10px; padding:7px 0; border-bottom:1px solid rgba(255,255,255,.05);
+    font-size:13.5px; align-items:baseline; animation:fade-in 180ms var(--ease-std) both;}
+  .actstep:last-child{border-bottom:0;}
+  .actstep .tm{color:var(--muted); font-size:11.5px; flex:none; font-family:ui-monospace,Menlo,monospace;}
+  .actstep .lb{flex:1; min-width:0; word-break:break-word;}
+  .actstep .lb .obj{color:var(--muted);}
+  .actempty{color:var(--muted); font-size:13.5px; padding:12px 0;}
+  /* Tôn trọng prefers-reduced-motion: chuyển cảnh -> fade 120ms, tắt stagger. */
   @media (prefers-reduced-motion: reduce){
-    *, *::before, *::after{animation:none !important; transition:none !important;}
+    *, *::before, *::after{animation-duration:.12s !important; transition-duration:.12s !important;}
+    .panel.anim-push-in,.panel.anim-pop-in,.panel.anim-tab-r,.panel.anim-tab-l{animation-name:fade-in !important;}
+    .skelrow::after{animation:none !important;}
   }
 </style>
 </head>
 <body>
-
+<div id="appShell">
 <!-- ================= LOGIN ================= -->
 <section id="loginView">
-  <img class="login-logo" src="icons/icon-192.png" alt="Boom logo">
-  <div class="login-title">Boom</div>
-  <p class="login-sub">Điều khiển Boom từ điện thoại</p>
-  <div class="field">
+  <img class="login-logo rise" src="icons/icon-192.png" alt="Boom logo">
+  <div class="login-title rise" style="animation-delay:50ms">Boom</div>
+  <p class="login-sub rise" style="animation-delay:100ms">Điều khiển Boom từ điện thoại</p>
+  <div class="field rise" style="animation-delay:150ms">
     <label for="loginServer">Địa chỉ máy chủ</label>
     <input id="loginServer" type="url" placeholder="http://192.168.1.10:18080" autocomplete="off" autocapitalize="off">
   </div>
-  <div class="field">
+  <div class="field rise" style="animation-delay:200ms">
     <label for="loginToken">Token</label>
     <input id="loginToken" type="password" placeholder="Token trong file .api_token của máy chủ" autocomplete="off">
   </div>
   <p class="login-err" id="loginError" hidden></p>
-  <button class="btn" id="loginBtn">Kết nối</button>
+  <button class="btn rise" id="loginBtn" style="animation-delay:250ms">Kết nối</button>
 </section>
 
 <header id="appHeader" hidden>
+  <button class="iconbtn" id="backBtn" hidden aria-label="Quay lại"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
   <span id="headerAva" hidden></span>
-  <img class="logo" src="icons/icon-192.png" alt="Boom logo">
+  <img class="logo" id="headerLogo" src="icons/icon-192.png" alt="Boom logo">
   <div class="title" id="headerTitle">Boom</div>
+  <button class="iconbtn hbtn" id="activityBtn" hidden aria-label="Hoạt động của bot"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 4 12L16 12h5"/></svg></button>
   <span id="netwrap"><span id="netlabel">Đang kiểm tra…</span><span id="netdot" title="trạng thái kết nối API"></span></span>
 </header>
 
 <main id="appMain" hidden>
-  <!-- ================= VIEW CHAT (chỉ hiện khi đã chọn bot ở roster) ================= -->
-  <section class="tab" id="tab-chat">
-    <div id="chatlog"></div>
+  <!-- ================= ROSTER (home) ================= -->
+  <section class="panel" id="tab-bots">
+    <div class="scroll">
+      <div class="sectrow">
+        <span class="sectlabel">Bot của anh</span>
+        <span class="spacer"></span>
+        <button class="iconbtn" id="botsReload" aria-label="Làm mới danh sách bot"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+      </div>
+      <div id="botList"></div>
+    </div>
+  </section>
+
+  <!-- ================= CÀI ĐẶT ================= -->
+  <section class="panel" id="tab-settings">
+    <div class="scroll">
+      <div class="setcard row-in">
+        <div class="cardhead"><h3>Máy chủ</h3>
+          <button class="iconbtn" id="refreshStatus" aria-label="Làm mới trạng thái máy chủ"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+        </div>
+        <div id="healthRows"><div class="srow"><span class="k">Đang tải…</span></div></div>
+      </div>
+      <div class="setcard row-in" style="animation-delay:40ms">
+        <button class="srow clickable" id="logoutBtn"><span class="danger">Đăng xuất</span></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= CHAT (màn đẩy từ roster) ================= -->
+  <section class="panel" id="tab-chat">
+    <div class="scroll" id="chatScroll">
+      <div id="chatlog"></div>
+    </div>
+    <button id="scrollDownBtn" hidden aria-label="Tới tin mới nhất">↓</button>
     <div class="suggest" id="suggestRow">
       <button data-q="Boom đang làm gì thế?">Boom đang làm gì thế?</button>
       <button data-q="Liệt kê các bot của anh">Liệt kê các bot của anh</button>
       <button data-q="Hôm nay có gì mới?">Hôm nay có gì mới?</button>
     </div>
+    <p class="connwarn" id="connWarn" hidden>Chưa kết nối tới máy chủ Boom — lệnh sẽ không gửi được.</p>
     <div class="composer">
-      <textarea id="chatInput" rows="1" placeholder="Nhập lệnh cho Boom… (Enter để gửi)"></textarea>
-      <button class="btn" id="sendBtn" disabled>Gửi</button>
+      <textarea id="chatInput" rows="1" placeholder="Nhắn cho Boom…"></textarea>
+      <button id="sendBtn" disabled aria-label="Gửi"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg></button>
     </div>
-    <p class="connwarn" id="connWarn" hidden>⚠️ Chưa kết nối tới máy chủ Boom — lệnh sẽ không gửi được.</p>
   </section>
 
-  <!-- ================= TAB 1: BOT (roster = home) ================= -->
-  <section class="tab active" id="tab-bots">
-    <div class="toolbar">
-      <span style="font-weight:700">Danh sách bot</span>
-      <span class="spacer"></span>
-      <button class="btn ghost small" id="botsReload">↻</button>
+  <!-- ================= HOẠT ĐỘNG / MÁY ẢO (R9, màn đẩy từ chat) ================= -->
+  <section class="panel" id="tab-activity">
+    <div id="actFrameWrap">
+      <img id="actFrame" alt="Màn hình trình duyệt của bot" hidden>
+      <div id="actFrameState"><div class="t">Đang nối tới trình duyệt của bot…</div><div>Chỉ xem — không điều khiển từ điện thoại.</div></div>
     </div>
-    <div id="botList"></div>
-  </section>
-
-  <!-- ================= TAB 2: CÀI ĐẶT ================= -->
-  <section class="tab" id="tab-settings">
-    <div class="card">
-      <h3>Máy chủ</h3>
-      <div id="healthRows"><div class="row"><span class="k">Đang tải…</span></div></div>
+    <div class="actstatus" id="actStatus"><span class="dot"></span><span id="actStatusText">Đang kiểm tra trạng thái…</span><span class="sub" id="actFrameMeta"></span></div>
+    <div class="scroll">
+      <div class="sectrow" style="padding-top:8px"><span class="sectlabel">Các bước đang chạy</span></div>
+      <div id="actFeed"><p class="actempty">Chưa có bước nào trong lượt này.</p></div>
     </div>
-    <button class="btn ghost small" id="refreshStatus">↻ Làm mới</button>
-    <button class="btn ghost logout" id="logoutBtn" style="margin-top:12px">Đăng xuất</button>
   </section>
 </main>
 
 <nav class="tabbar" role="tablist" id="appTabbar" hidden>
-  <button class="active" data-tab="tab-bots" role="tab"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V5"/><circle cx="12" cy="3.4" r="1.1"/><rect x="4" y="8" width="16" height="11" rx="3"/><circle cx="9" cy="13" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="13" r="1" fill="currentColor" stroke="none"/><path d="M9.5 16.5h5"/></svg></span>Bot</button>
-  <button data-tab="tab-settings" role="tab"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.9M12 18.3v2.9M2.8 12h2.9M18.3 12h2.9M5.2 5.2l2 2M16.8 16.8l2 2M18.8 5.2l-2 2M7.2 16.8l-2 2"/></svg></span>Cài đặt</button>
+  <button class="active" data-tab="tab-bots" role="tab"><span class="pillbg"></span><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V5"/><circle cx="12" cy="3.4" r="1.1"/><rect x="4" y="8" width="16" height="11" rx="3"/><circle cx="9" cy="13" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="13" r="1" fill="currentColor" stroke="none"/><path d="M9.5 16.5h5"/></svg></span><span class="tlabel">Bot</span></button>
+  <button data-tab="tab-settings" role="tab"><span class="pillbg"></span><span class="ico"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.11-1.65c.19-.15.24-.42.12-.64l-2-3.46c-.12-.22-.39-.3-.61-.22l-2.49 1c-.52-.4-1.08-.73-1.69-.98L14.4 2.42C14.37 2.19 14.18 2 13.95 2h-3.9C8.82 2 8.63 2.19 8.6 2.42l-.38 2.65c-.61.25-1.17.59-1.69.98l-2.49-1c-.23-.09-.49 0-.61.22l-2 3.46C.69 6.68.74 6.95.93 7.1l2.11 1.65C3 8.06 3 8.36 3 8.68c0 .32.02.64.07.94L.93 11.34c-.19.15-.24.42-.12.64l2 3.46c.12.22.39.3.61.22l2.49-1c.52.4 1.08.73 1.69.98l.38 2.65c.03.23.22.42.45.42h3.9c.28 0 .47-.19.5-.42l.38-2.65c.61-.25 1.17-.59 1.69-.98l2.49 1c.23.09.49 0 .61-.22l2-3.46c.12-.22.07-.49-.12-.64l-2.11-1.66zM12 15.6c-1.98 0-3.6-1.61-3.6-3.6 0-1.98 1.61-3.6 3.6-3.6 1.98 0 3.6 1.61 3.6 3.6 0 1.98-1.62 3.6-3.6 3.6z"/></svg></span><span class="tlabel">Cài đặt</span></button>
 </nav>
+</div>
 
 <script>
 "use strict";
@@ -284,6 +437,7 @@ let boomToken = localStorage.getItem("boom_token") || "";
 
 const $ = (id) => document.getElementById(id);
 const api = (path) => API_BASE.replace(/\/$/, "") + path;
+const REDUCED = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /* Mọi lời gọi API đều qua helper này: tự gắn Authorization khi có token. */
 function apiFetch(path, opts) {
@@ -302,9 +456,37 @@ async function apiFetchTimeout(path, ms, opts) {
   } finally { clearTimeout(t); }
 }
 
-/* ---------------- Trạng thái kết nối: 3 trạng thái, không kẹt ----------------
- * "checking" (đang kiểm tra, tối đa 8s) → "online" | "offline".
- * Header hiện cả chấm VÀ chữ, để không phải đoán màu. */
+/* Đọc một response SSE (fetch stream) — EventSource không gắn được
+ * Authorization header nên cả chat (R4) lẫn khung hình máy ảo (R9) đều
+ * đi qua helper này. onEvent(name, dataObject) được gọi theo thời gian
+ * thật khi từng sự kiện tới. Trả về khi stream đóng hoặc bị abort. */
+async function readSse(response, signal, onEvent) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, {stream: true});
+    let idx;
+    while ((idx = buf.indexOf("\n\n")) >= 0) {
+      const raw = buf.slice(0, idx);
+      buf = buf.slice(idx + 2);
+      let name = "message", data = "";
+      raw.split("\n").forEach((line) => {
+        if (line.startsWith("event:")) name = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+      });
+      if (!data) continue;
+      let parsed = null;
+      try { parsed = JSON.parse(data); } catch (e) { /* sự kiện không phải JSON: bỏ qua */ }
+      if (parsed) onEvent(name, parsed);
+    }
+    if (signal && signal.aborted) break;
+  }
+}
+
+/* ---------------- Trạng thái kết nối: 3 trạng thái, không kẹt ---------------- */
 const HEALTH_TIMEOUT_MS = 8000;
 let netState = "checking"; // "checking" | "online" | "offline"
 let netReason = "";
@@ -320,8 +502,7 @@ function setNet(state, reason) {
   dot.title = state === "online" ? "API online"
     : state === "offline" ? "Không kết nối được API: " + netReason : "Đang kiểm tra API…";
   updateComposer();
-  // Đổi trạng thái trong lúc đang xem tab Cài đặt → tải lại nội dung tab.
-  if (changed && state !== "checking" && $("tab-settings").classList.contains("active")) loadStatus();
+  if (changed && state !== "checking" && currentView === "tab-settings") loadStatus();
 }
 
 async function ping() {
@@ -336,30 +517,172 @@ async function ping() {
   }
 }
 
-/* ---------------- Chuyển view ----------------
- * Roster (tab-bots) là home. View chat không còn là tab: chỉ hiện khi đã
- * chọn bot ở roster; trên tab bar, ngữ cảnh của chat vẫn là nút Bot. */
-function switchTab(tabId) {
-  const barTab = tabId === "tab-chat" ? "tab-bots" : tabId;
+/* ---------------- Quản lý view + chuyển cảnh (M2/M3/M4/M11) ----------------
+ * Roster (tab-bots) là home. Chat và Hoạt động là màn ĐẨY chồng lên ngữ
+ * cảnh tab Bot; Cài đặt là tab ngang. currentView là panel đang hiện. */
+let currentView = "tab-bots";
+let viewBusy = false;
+const PANEL_MS = {push: 320, pop: 260, tab: 280};
+
+function showPanel(id, animIn) {
+  const next = $(id), prev = $(currentView);
+  if (next === prev) { updateHeader(); return; }
   document.querySelectorAll("nav.tabbar button").forEach((x) =>
-    x.classList.toggle("active", x.dataset.tab === barTab));
-  document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
-  $(tabId).classList.add("active");
+    x.classList.toggle("active", x.dataset.tab === (id === "tab-settings" ? "tab-settings" : "tab-bots")));
+  if (REDUCED || !animIn) {
+    prev.classList.remove("active");
+    next.classList.add("active");
+    currentView = id;
+    updateHeader();
+    return;
+  }
+  viewBusy = true;
+  const outCls = animIn === "anim-push-in" ? "anim-push-out"
+    : animIn === "anim-pop-in" ? "anim-pop-out" : "";
+  next.classList.add("active", animIn);
+  if (outCls) prev.classList.add(outCls);
+  const ms = animIn === "anim-push-in" ? PANEL_MS.push : animIn === "anim-pop-in" ? PANEL_MS.pop : PANEL_MS.tab;
+  setTimeout(() => {
+    prev.classList.remove("active", outCls);
+    next.classList.remove(animIn);
+    viewBusy = false;
+  }, ms + 30);
+  currentView = id;
   updateHeader();
+}
+
+function switchTab(tabId) {
+  if (tabId === currentView) return;
+  const dirRight = tabId === "tab-settings";
+  closeActivity();
+  showPanel(tabId, dirRight ? "anim-tab-r" : "anim-tab-l");
   if (tabId === "tab-settings") loadStatus();
   if (tabId === "tab-bots") loadBots();
 }
 document.querySelectorAll("nav.tabbar button").forEach((b) => {
-  b.addEventListener("click", () => switchTab(b.dataset.tab));
+  b.addEventListener("click", () => { if (!viewBusy) switchTab(b.dataset.tab); });
 });
-/* Đang ở chat: chạm avatar/tên bot ở header → quay về roster. */
+
+function openChatView() { showPanel("tab-chat", "anim-push-in"); }
 function backToRoster() {
-  if ($("tab-chat").classList.contains("active")) switchTab("tab-bots");
+  if (currentView === "tab-activity") { closeActivity(); showPanel("tab-chat", "anim-pop-in"); return; }
+  if (currentView === "tab-chat") showPanel("tab-bots", "anim-pop-in");
 }
-$("headerAva").addEventListener("click", backToRoster);
-$("headerTitle").addEventListener("click", backToRoster);
+$("backBtn").addEventListener("click", backToRoster);
+$("headerAva").addEventListener("click", () => { if (currentView === "tab-chat") backToRoster(); });
+$("headerTitle").addEventListener("click", () => { if (currentView === "tab-chat") backToRoster(); });
 
+/* Header theo view (M11: avatar + tên crossfade qua .fade-swap):
+ * chat/hoạt động → avatar động + tên bot (chạm = quay lại); còn lại → logo + "Boom". */
+function updateHeader() {
+  const wrap = $("headerAva"), logo = $("headerLogo"), title = $("headerTitle");
+  const inChat = currentView === "tab-chat" || currentView === "tab-activity";
+  $("backBtn").hidden = currentView !== "tab-activity";
+  $("activityBtn").hidden = currentView !== "tab-chat";
+  if (inChat && currentBot) {
+    wrap.innerHTML = "";
+    wrap.appendChild(makeBotAvatar(currentBot, 32));
+    wrap.hidden = false;
+    logo.hidden = true;
+    title.textContent = currentView === "tab-activity"
+      ? "Hoạt động · " + (currentBot.name || "Bot") : (currentBot.name || "Boom");
+    title.classList.remove("fade-swap"); void title.offsetWidth; title.classList.add("fade-swap");
+    $("appHeader").classList.add("in-chat");
+  } else {
+    wrap.innerHTML = "";
+    wrap.hidden = true;
+    logo.hidden = false;
+    title.textContent = "Boom";
+    $("appHeader").classList.remove("in-chat");
+  }
+}
 
+/* Bàn phím mở: co vỏ app theo visualViewport để composer bám trên bàn phím. */
+if (window.visualViewport) {
+  const fit = () => {
+    const vv = window.visualViewport;
+    document.documentElement.style.setProperty("--app-h", vv.height + "px");
+    if (currentView === "tab-chat") scrollChatToBottom(false);
+  };
+  window.visualViewport.addEventListener("resize", fit);
+}
+
+/* ---------------- Markdown renderer rút gọn cho tin bot (R3) ----------------
+ * Subset theo STUDY §4.3: heading, list, bold/italic, code inline + block,
+ * link http(s), bảng đơn giản, blockquote, hr. Escape HTML trước, chỉ
+ * chèn thẻ do chính renderer sinh — đáp án của bot không bao giờ thành
+ * HTML thô. Fence chưa đóng (đang stream) được coi như đóng ở cuối. */
+const escHtml = (s) => String(s).replace(/[&<>"]/g, (c) =>
+  ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+function mdInline(s) {
+  const codes = [];
+  s = s.replace(/`([^`\n]+)`/g, (m, c) => { codes.push(c); return "\u0001" + (codes.length - 1) + "\u0001"; });
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g,
+    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  s = s.replace(/\u0001(\d+)\u0001/g, (m, i) => "<code>" + codes[Number(i)] + "</code>");
+  return s;
+}
+
+function renderMarkdown(src) {
+  const lines = escHtml(src || "").split("\n");
+  const out = [];
+  let i = 0, listType = null, para = [];
+  const flushPara = () => {
+    if (para.length) { out.push("<p>" + mdInline(para.join(" ")) + "</p>"); para = []; }
+  };
+  const closeList = () => { if (listType) { out.push(listType === "ul" ? "</ul>" : "</ol>"); listType = null; } };
+  while (i < lines.length) {
+    const line = lines[i];
+    const fence = line.match(/^```(\w*)\s*$/);
+    if (fence) {
+      flushPara(); closeList();
+      const buf = [];
+      i++;
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) { buf.push(lines[i]); i++; }
+      i++; // bỏ fence đóng (hoặc chạy quá cuối khi đang stream)
+      out.push("<pre><code>" + buf.join("\n") + "</code></pre>");
+      continue;
+    }
+    const h = line.match(/^(#{1,3})\s+(.*)$/);
+    if (h) { flushPara(); closeList(); out.push("<h" + h[1].length + ">" + mdInline(h[2]) + "</h" + h[1].length + ">"); i++; continue; }
+    if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) { flushPara(); closeList(); out.push("<hr>"); i++; continue; }
+    if (/^\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
+      flushPara(); closeList();
+      const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const head = cells(line);
+      i += 2;
+      let body = "";
+      while (i < lines.length && /^\|.*\|\s*$/.test(lines[i])) {
+        body += "<tr>" + cells(lines[i]).map((c) => "<td>" + mdInline(c) + "</td>").join("") + "</tr>";
+        i++;
+      }
+      out.push("<table><thead><tr>" + head.map((c) => "<th>" + mdInline(c) + "</th>").join("") +
+        "</tr></thead><tbody>" + body + "</tbody></table>");
+      continue;
+    }
+    const ul = line.match(/^\s*[-*+]\s+(.*)$/);
+    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (ul || ol) {
+      flushPara();
+      const t = ul ? "ul" : "ol";
+      if (listType !== t) { closeList(); out.push("<" + t + ">"); listType = t; }
+      out.push("<li>" + mdInline((ul || ol)[1]) + "</li>");
+      i++; continue;
+    }
+    const bq = line.match(/^&gt;\s?(.*)$/);
+    if (bq) { flushPara(); closeList(); out.push("<blockquote>" + mdInline(bq[1]) + "</blockquote>"); i++; continue; }
+    if (!line.trim()) { flushPara(); closeList(); i++; continue; }
+    closeList();
+    para.push(line.trim());
+    i++;
+  }
+  flushPara(); closeList();
+  return out.join("");
+}
 /* =====================================================================
  * AVATAR ENGINE (PWA) — renderer JS thuần, 0 dependency, look cùng
  * desktop (BotAvatar.tsx + lib/botPalette.ts): variant
@@ -691,7 +1014,7 @@ let currentBot = null;
 try {
   const savedBot = JSON.parse(localStorage.getItem("boom_bot") || "null");
   if (savedBot && savedBot.id) { currentBot = savedBot; currentBotId = savedBot.id; }
-} catch (e) { /* JSON hỏng: bỏ qua, giữ trạng thái đầu */ }
+} catch (e) { /* JSON hỏng: bỏ qua */ }
 let sessionId = localStorage.getItem("boom_session") ||
   ("m_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
 localStorage.setItem("boom_session", sessionId);
@@ -700,6 +1023,7 @@ function newSession() {
   localStorage.setItem("boom_session", sessionId);
 }
 const chatlog = $("chatlog");
+const chatScroll = $("chatScroll");
 const chatInput = $("chatInput");
 
 function fmtTime(ts) {
@@ -708,51 +1032,114 @@ function fmtTime(ts) {
   return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
 }
 
-function addMsg(text, who, meta, ts) {
-  const d = document.createElement("div");
-  d.className = "msg " + who;
-  d.textContent = text;
-  const time = fmtTime(ts);
-  const fullMeta = time ? (meta ? time + " · " + meta : time) : (meta || "");
-  if (fullMeta) {
-    const m = document.createElement("span");
-    m.className = "meta"; m.textContent = fullMeta;
-    d.appendChild(m);
-  }
-  if (who === "bot") {
-    /* Tin bot đi kèm avatar động 28px của bot đang chat. */
-    const rowEl = document.createElement("div");
-    rowEl.className = "msgrow";
-    rowEl.appendChild(makeBotAvatar(currentBot || {id: "boomi"}, 28));
-    rowEl.appendChild(d);
-    chatlog.appendChild(rowEl);
-    rowEl.scrollIntoView({behavior: "smooth", block: "nearest"});
-    return d;
-  }
-  chatlog.appendChild(d);
-  d.scrollIntoView({behavior: "smooth", block: "nearest"});
-  return d;
+/* Neo đáy: chỉ tự cuộn khi người dùng đang ở gần đáy (<80px). */
+let stickBottom = true;
+chatScroll.addEventListener("scroll", () => {
+  stickBottom = chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight < 80;
+  $("scrollDownBtn").hidden = stickBottom;
+});
+function scrollChatToBottom(smooth) {
+  if (!stickBottom) return;
+  chatScroll.scrollTo({top: chatScroll.scrollHeight, behavior: smooth && !REDUCED ? "smooth" : "auto"});
+}
+$("scrollDownBtn").addEventListener("click", () => {
+  stickBottom = true;
+  $("scrollDownBtn").hidden = true;
+  chatScroll.scrollTo({top: chatScroll.scrollHeight, behavior: REDUCED ? "auto" : "smooth"});
+});
+
+/* Cụm tin: tin cùng người gửi trong 120s đi sát nhau (2px); giờ chỉ
+ * hiện dưới tin user CUỐI của cụm (STUDY §4.3). */
+let lastWrap = null; // {who, ts, wrap, timeEl}
+function refreshClusterTimes() {
+  const wraps = chatlog.querySelectorAll(".msgwrap");
+  wraps.forEach((w, idx) => {
+    const t = w.querySelector(".msgtime");
+    if (!t) return;
+    const next = wraps[idx + 1];
+    t.style.display = next && next.dataset.who === "user" && next.classList.contains("cluster") ? "none" : "";
+  });
 }
 
-/* Bong bóng bot với 3 chấm pulse trong lúc chờ trả lời. */
+function addMsg(text, who, ts, opts) {
+  opts = opts || {};
+  const wrap = document.createElement("div");
+  wrap.className = "msgwrap" + (opts.animate ? " msg-in" : "");
+  wrap.dataset.who = who;
+  const clustered = lastWrap && lastWrap.who === who && ts && lastWrap.ts && (ts - lastWrap.ts) < 120000
+    && who !== "sys";
+  if (clustered) wrap.classList.add("cluster");
+  let botTextEl = null;
+  if (who === "bot") {
+    const rowEl = document.createElement("div");
+    rowEl.className = "msgrow";
+    const avaBox = document.createElement("span");
+    avaBox.className = "botava28";
+    avaBox.appendChild(makeBotAvatar(currentBot || {id: "boomi"}, 28, opts.status || "idle"));
+    botTextEl = document.createElement("div");
+    botTextEl.className = "bottext";
+    botTextEl.innerHTML = renderMarkdown(text);
+    rowEl.appendChild(avaBox);
+    rowEl.appendChild(botTextEl);
+    wrap.appendChild(rowEl);
+  } else if (who === "user") {
+    const d = document.createElement("div");
+    d.className = "msg user";
+    d.textContent = text;
+    wrap.appendChild(d);
+    const t = document.createElement("div");
+    t.className = "msgtime";
+    t.textContent = fmtTime(ts);
+    wrap.appendChild(t);
+  } else {
+    const d = document.createElement("div");
+    d.className = "msg sys";
+    d.textContent = text;
+    wrap.appendChild(d);
+  }
+  chatlog.appendChild(wrap);
+  lastWrap = {who, ts: ts || 0, wrap};
+  refreshClusterTimes();
+  scrollChatToBottom(true);
+  return {wrap, botTextEl};
+}
+
+/* Hàng bot đang chờ token đầu: avatar thinking + 3 chấm (M7: token đầu
+ * tới thì crossfade sang nội dung stream). */
 function showTyping() {
-  const d = document.createElement("div");
-  d.className = "msg bot";
+  const wrap = document.createElement("div");
+  wrap.className = "msgwrap";
+  wrap.dataset.who = "bot";
+  const rowEl = document.createElement("div");
+  rowEl.className = "msgrow";
+  const avaBox = document.createElement("span");
+  avaBox.className = "botava28";
+  const ava = makeBotAvatar(currentBot || {id: "boomi"}, 28, "thinking");
+  avaBox.appendChild(ava);
+  const dotsBox = document.createElement("div");
   const dots = document.createElement("span");
   dots.className = "tdots";
   dots.appendChild(document.createElement("span"));
   dots.appendChild(document.createElement("span"));
   dots.appendChild(document.createElement("span"));
-  d.appendChild(dots);
-  const rowEl = document.createElement("div");
-  rowEl.className = "msgrow";
-  const ava = makeBotAvatar(currentBot || {id: "boomi"}, 28, "thinking");
-  rowEl.appendChild(ava);
-  rowEl.appendChild(d);
-  chatlog.appendChild(rowEl);
-  rowEl.scrollIntoView({behavior: "smooth", block: "nearest"});
-  /* sendChat gọi typing.remove(): gỡ cả hàng (avatar + bong bóng). */
-  return {remove: () => rowEl.remove()};
+  dotsBox.appendChild(dots);
+  rowEl.appendChild(avaBox);
+  rowEl.appendChild(dotsBox);
+  wrap.appendChild(rowEl);
+  chatlog.appendChild(wrap);
+  scrollChatToBottom(true);
+  return {
+    wrap, ava,
+    /* Token đầu tiên: thay 3 chấm bằng cột chữ stream (crossfade 180ms). */
+    beginStream() {
+      const bt = document.createElement("div");
+      bt.className = "bottext fade-swap";
+      dotsBox.replaceWith(bt);
+      setAvatarStatus(ava, "idle");
+      return bt;
+    },
+    remove() { wrap.remove(); if (lastWrap && lastWrap.wrap === wrap) lastWrap = null; },
+  };
 }
 
 /* Lịch sử chat: tối đa 50 tin gần nhất, khôi phục khi mở lại. */
@@ -761,20 +1148,37 @@ let history = [];
 try { history = JSON.parse(localStorage.getItem(HIST_KEY) || "[]") || []; }
 catch (e) { history = []; }
 if (!Array.isArray(history)) history = [];
-function pushHistory(who, text, meta, ts) {
-  history.push({who, text, meta: meta || "", ts: ts || 0});
+function pushHistory(who, text, ts) {
+  history.push({who, text, ts: ts || 0});
   if (history.length > HIST_MAX) history = history.slice(-HIST_MAX);
   try { localStorage.setItem(HIST_KEY, JSON.stringify(history)); } catch (e) { /* đầy/bị chặn: bỏ qua */ }
 }
+function showChatEmpty() {
+  const d = document.createElement("div");
+  d.className = "chatempty";
+  d.id = "chatEmpty";
+  d.appendChild(makeBotAvatar(currentBot || {id: "boomi"}, 72));
+  const t = document.createElement("div");
+  t.className = "t";
+  t.textContent = "Chào anh, em là " + ((currentBot && currentBot.name) || "Boom");
+  const s = document.createElement("div");
+  s.className = "s";
+  s.textContent = "Nhắn một lệnh để bắt đầu — em trả lời trực tiếp tại đây.";
+  d.appendChild(t); d.appendChild(s);
+  chatlog.appendChild(d);
+}
 function restoreHistory() {
   chatlog.innerHTML = "";
-  history.forEach((m) => addMsg(m.text, m.who, m.meta || undefined, m.ts || undefined));
-  if (!history.length) addMsg("👋 Chào anh! Gõ lệnh bên dưới để điều khiển Boom.", "bot");
+  lastWrap = null;
+  history.forEach((m) => addMsg(m.text, m.who, m.ts || undefined));
+  if (!history.length) showChatEmpty();
+  stickBottom = true;
+  scrollChatToBottom(false);
 }
 
 /* Gợi ý lệnh mẫu: chỉ hiện khi chưa có tin nhắn nào của user; bấm là gửi. */
 function refreshSuggest() {
-  $("suggestRow").hidden = !!chatlog.querySelector(".msg.user");
+  $("suggestRow").hidden = !!chatlog.querySelector('.msgwrap[data-who="user"]');
 }
 document.querySelectorAll("#suggestRow button").forEach((b) => {
   b.addEventListener("click", () => {
@@ -784,10 +1188,60 @@ document.querySelectorAll("#suggestRow button").forEach((b) => {
   });
 });
 
-/* Composer: nút Gửi disable khi ô trống / đang chờ trả lời / mất kết nối;
- * mất kết nối thì khóa luôn ô nhập + hiện cảnh báo, thay vì gửi rồi mới báo lỗi. */
+/* ---------------- Feed các bước của lượt (dùng cho màn Hoạt động R9) ----------------
+ * Nguồn: chính các sự kiện status của lượt chat đang chạy — bước thật,
+ * không trang trí. Nhãn rút gọn cho mobile từ phase/detail của server. */
+let turnSteps = [];
+let turnRunning = false;
+function stepLabel(phase, detail, object) {
+  const tool = detail ? detail.split(" · ")[0].split(":")[0].trim() : "";
+  switch (phase) {
+    case "thinking": return "Đang suy nghĩ";
+    case "reasoning": return "Đang lập luận";
+    case "tool_call": return "Dùng công cụ " + (tool || "");
+    case "searching": return "Tìm kiếm" + (object ? " · " + object : "");
+    case "tool_result": return "Xong bước " + (tool || "");
+    case "writing": return "Đang viết trả lời";
+    case "done": return "Hoàn tất";
+    default: return "";
+  }
+}
+function recordStep(phase, detail, object) {
+  const label = stepLabel(phase, detail, object);
+  if (!label) return;
+  const last = turnSteps[turnSteps.length - 1];
+  if (last && last.label === label) return; // gộp bước lặp liên tiếp
+  turnSteps.push({ts: Date.now(), label});
+  if (turnSteps.length > 60) turnSteps = turnSteps.slice(-60);
+  renderSteps();
+}
+function renderSteps() {
+  const feed = $("actFeed");
+  if (!feed) return;
+  if (!turnSteps.length) {
+    feed.innerHTML = '<p class="actempty">Chưa có bước nào trong lượt này.</p>';
+    return;
+  }
+  feed.innerHTML = "";
+  turnSteps.forEach((s) => {
+    const row = document.createElement("div");
+    row.className = "actstep";
+    const tm = document.createElement("span");
+    tm.className = "tm"; tm.textContent = fmtTime(s.ts);
+    const lb = document.createElement("span");
+    lb.className = "lb"; lb.textContent = s.label;
+    row.appendChild(tm); row.appendChild(lb);
+    feed.appendChild(row);
+  });
+}
+
+/* Composer: nút Gửi chỉ "sẵn sàng" (tròn trắng, M10) khi có chữ + online
+ * + không đang chờ; mất kết nối thì khóa ô nhập + hiện cảnh báo. */
 function updateSendBtn() {
-  $("sendBtn").disabled = sending || !chatInput.value.trim() || netState === "offline";
+  const btn = $("sendBtn");
+  const ready = !sending && !!chatInput.value.trim() && netState !== "offline";
+  btn.classList.toggle("ready", ready);
+  btn.disabled = sending || netState === "offline" || !chatInput.value.trim();
 }
 function updateComposer() {
   const offline = netState === "offline";
@@ -795,63 +1249,133 @@ function updateComposer() {
   chatInput.disabled = offline;
   chatInput.placeholder = offline
     ? "Chưa kết nối — lệnh sẽ không gửi được"
-    : "Nhập lệnh cho Boom… (Enter để gửi)";
+    : "Nhắn cho " + ((currentBot && currentBot.name) || "Boom") + "…";
   updateSendBtn();
 }
 
 function fmtErr(status) {
-  if (status === 429) return "⚠️ Boom đang bận (turn khác đang chạy). Đợi vài giây rồi gửi lại.";
-  if (status === 503) return "⚠️ Brain chưa được cấu hình trên gateway (thiếu provider key?).";
-  if (status === 400) return "⚠️ Lệnh trống hoặc sai định dạng.";
-  if (status === 401) return "⚠️ Token hết hiệu lực (HTTP 401) — đăng xuất rồi đăng nhập lại ở tab Cài đặt.";
-  return "⚠️ Lỗi gọi API (HTTP " + status + ").";
+  if (status === 429) return "Boom đang bận (lượt khác đang chạy). Đợi vài giây rồi gửi lại.";
+  if (status === 503) return "Brain chưa được cấu hình trên gateway (thiếu provider key?).";
+  if (status === 400) return "Lệnh trống hoặc sai định dạng.";
+  if (status === 401) return "Token hết hiệu lực (HTTP 401) — đăng xuất rồi đăng nhập lại ở tab Cài đặt.";
+  return "Lỗi gọi API (HTTP " + status + ").";
 }
 
+/* Gửi tin — STREAMING THẬT từ gateway (R4/Q2): POST /api/chat với
+ * Accept: text/event-stream trên chính đường SSE core đã có. Token tới
+ * theo thời gian thật (sự kiện status phase "token"), vẽ lại tối đa 1
+ * lần/frame; sự kiện message chốt văn bản cuối (đã làm sạch phía server). */
+let chatCtl = null;
 async function sendChat() {
   const prompt = chatInput.value.trim();
   if (!prompt || sending) return;
   if (netState === "offline") {
-    addMsg("⚠️ Chưa kết nối tới máy chủ Boom — lệnh không gửi được. Kiểm tra gateway rồi thử lại.", "sys");
+    addMsg("Chưa kết nối tới máy chủ Boom — lệnh không gửi được. Kiểm tra gateway rồi thử lại.", "sys", Date.now(), {animate: true});
     return;
   }
   sending = true;
+  turnRunning = true;
+  turnSteps = [];
+  renderSteps();
   chatInput.value = "";
   chatInput.style.height = "auto";
   updateSendBtn();
-  const strat = "auto"; // mobile không chọn chiến lược nữa — luôn để server tự quyết
   const now = Date.now();
-  addMsg(prompt, "user", undefined, now);
-  pushHistory("user", prompt, "", now);
+  const emptyEl = $("chatEmpty");
+  if (emptyEl) emptyEl.remove();
+  addMsg(prompt, "user", now, {animate: true});
+  pushHistory("user", prompt, now);
   refreshSuggest();
   const typing = showTyping();
+  let botTextEl = null, buf = "", finalText = "", rafId = 0, streamErr = "";
+  const flush = () => {
+    rafId = 0;
+    if (!botTextEl) return;
+    botTextEl.innerHTML = renderMarkdown(buf);
+    const c = document.createElement("span");
+    c.className = "cursor";
+    botTextEl.appendChild(c);
+    scrollChatToBottom(false);
+  };
+  chatCtl = new AbortController();
   try {
-    const payload = {prompt, strategy: strat, session_id: sessionId};
+    const payload = {prompt, strategy: "auto", session_id: sessionId};
     if (currentBotId) payload.bot_id = currentBotId;
     const r = await apiFetch("/api/chat", {
       method: "POST",
-      headers: {"Content-Type": "application/json"},
+      headers: {"Content-Type": "application/json", "Accept": "text/event-stream"},
       body: JSON.stringify(payload),
+      signal: chatCtl.signal,
     });
-    typing.remove();
     if (!r.ok) {
       let srv = "";
       try { srv = (await r.json()).error || ""; } catch (e) { /* bỏ qua */ }
-      addMsg(fmtErr(r.status) + (srv ? " Chi tiết: " + srv : ""), "sys");
+      typing.remove();
+      addMsg(fmtErr(r.status) + (srv ? " Chi tiết: " + srv : ""), "sys", Date.now());
       return;
     }
-    const data = await r.json();
-    const errs = data.errors && Object.keys(data.errors).length
-      ? " (lưu ý: " + Object.keys(data.errors).join(", ") + ")"
-      : "";
-    const meta = "chiến lược: " + (data.strategy || strat) + errs;
+    const ctype = r.headers.get("content-type") || "";
+    if (!ctype.includes("text/event-stream")) {
+      /* Server không stream (bản cũ): nhận JSON trọn gói như trước. */
+      const data = await r.json();
+      typing.remove();
+      const replyTs = Date.now();
+      addMsg(data.reply || "(trống)", "bot", replyTs, {animate: true});
+      pushHistory("bot", data.reply || "(trống)", replyTs);
+      return;
+    }
+    await readSse(r, chatCtl.signal, (name, data) => {
+      if (name === "status") {
+        if (data.phase === "token" && data.detail) {
+          if (!botTextEl) botTextEl = typing.beginStream();
+          buf += data.detail;
+          if (!rafId) rafId = requestAnimationFrame(flush);
+        } else if (data.phase !== "reasoning_token") {
+          recordStep(data.phase, data.detail, data.object);
+        }
+      } else if (name === "message") {
+        finalText = data.text || "";
+      } else if (name === "error") {
+        streamErr = data.error || "Lỗi không rõ từ gateway.";
+      }
+    });
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    const reply = finalText || buf;
     const replyTs = Date.now();
-    addMsg(data.reply || "(trống)", "bot", meta, replyTs);
-    pushHistory("bot", data.reply || "(trống)", meta, replyTs);
+    if (botTextEl) {
+      /* Đã stream: chốt văn bản cuối NGAY TẠI bong bóng đang stream —
+       * không xoá/tạo lại (tránh chớp), chỉ bỏ con trỏ + render bản sạch. */
+      botTextEl.innerHTML = renderMarkdown(reply || "(trống)");
+      lastWrap = {who: "bot", ts: replyTs, wrap: typing.wrap};
+      if (reply) pushHistory("bot", reply, replyTs);
+      if (streamErr) addMsg(streamErr, "sys", Date.now());
+    } else {
+      typing.remove();
+      if (streamErr && !reply) {
+        addMsg(streamErr, "sys", Date.now());
+      } else {
+        addMsg(reply || "(trống)", "bot", replyTs, {animate: true});
+        pushHistory("bot", reply || "(trống)", replyTs);
+        if (streamErr) addMsg(streamErr, "sys", Date.now());
+      }
+    }
+    recordStep("done");
   } catch (e) {
-    typing.remove();
-    addMsg("⚠️ Không kết nối được API. Kiểm tra địa chỉ máy chủ và mạng. (" + e.message + ")", "sys");
+    if (rafId) cancelAnimationFrame(rafId);
+    if (botTextEl && buf) {
+      /* Stream đứt giữa chừng: giữ phần chữ đã tới, bỏ con trỏ. */
+      botTextEl.innerHTML = renderMarkdown(buf);
+      lastWrap = {who: "bot", ts: Date.now(), wrap: typing.wrap};
+    } else {
+      typing.remove();
+    }
+    if (e.name !== "AbortError") {
+      addMsg("Không kết nối được API. Kiểm tra địa chỉ máy chủ và mạng. (" + e.message + ")", "sys", Date.now());
+    }
   } finally {
     sending = false;
+    turnRunning = false;
+    chatCtl = null;
     updateSendBtn();
   }
 }
@@ -862,66 +1386,67 @@ chatInput.addEventListener("keydown", (e) => {
 });
 chatInput.addEventListener("input", () => {
   chatInput.style.height = "auto";
-  chatInput.style.height = Math.min(chatInput.scrollHeight, 140) + "px";
+  chatInput.style.height = Math.min(chatInput.scrollHeight, 120) + "px";
   updateSendBtn();
 });
 
-/* ---------------- TAB 1: Bot (roster) ---------------- */
-/* Header theo view: ở chat → avatar động + tên bot đang chọn (chạm để về
- * roster); ở roster/cài đặt → logo + "Boom" như mặc định. */
-function updateHeader() {
-  const wrap = $("headerAva");
-  const logo = document.querySelector("header img.logo");
-  const inChat = $("tab-chat").classList.contains("active");
-  if (inChat && currentBot) {
-    wrap.innerHTML = "";
-    wrap.appendChild(makeBotAvatar(currentBot, 36));
-    wrap.hidden = false;
-    if (logo) logo.hidden = true;
-    $("headerTitle").textContent = currentBot.name || "Boom";
-    $("appHeader").classList.add("in-chat");
-  } else {
-    wrap.innerHTML = "";
-    wrap.hidden = true;
-    if (logo) logo.hidden = false;
-    $("headerTitle").textContent = "Boom";
-    $("appHeader").classList.remove("in-chat");
-  }
-}
-
+/* ---------------- Roster (R5/R6 + dòng trạng thái Q3) ---------------- */
 function selectBot(bot) {
+  if (chatCtl) chatCtl.abort();
   currentBotId = bot.id || "";
   currentBot = {id: bot.id || "", name: bot.name || "", description: bot.description || "",
     avatar_variant: bot.avatar_variant || "", avatar_color: bot.avatar_color || "",
     avatar_emoji: bot.avatar_emoji || ""};
   try { localStorage.setItem("boom_bot", JSON.stringify(currentBot)); } catch (e) { /* bỏ qua */ }
-  // Giống native: chọn bot = cuộc trò chuyện mới — xoá transcript + lịch sử, session mới.
+  // Chọn bot = cuộc trò chuyện mới — xoá transcript + lịch sử, session mới.
   chatlog.innerHTML = "";
+  lastWrap = null;
   history = [];
   try { localStorage.setItem(HIST_KEY, JSON.stringify(history)); } catch (e) { /* bỏ qua */ }
   newSession();
-  switchTab("tab-chat");
+  turnSteps = [];
+  renderSteps();
+  showChatEmpty();
+  stickBottom = true;
+  openChatView();
   refreshSuggest();
+  updateComposer();
 }
 
-async function loadBots() {
+/* Dòng dưới tên bot = trạng thái THẬT từ field `status` của API (Q3):
+ * đang có lượt chạy → "Đang làm việc"; tạm dừng → "Tạm dừng"; rảnh thì
+ * hiện mô tả bot (hoặc "Đang rảnh"). Không có field (server cũ) → mô tả. */
+function botStatusLine(bot) {
+  if (bot.is_active === false) return {text: "Tạm dừng", working: false};
+  const st = bot.status && bot.status.state;
+  if (st === "working") return {text: "Đang làm việc", working: true};
+  if (bot.description) return {text: bot.description, working: false};
+  return {text: st === "idle" ? "Đang rảnh" : "", working: false};
+}
+
+async function loadBots(silent) {
   const list = $("botList");
-  list.innerHTML = '<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
+  if (!silent) {
+    list.innerHTML = '<div class="skelrow"><span class="sk skava"></span><span class="sklines"><span class="sk skline1"></span><span class="sk skline2"></span></span></div>' +
+      '<div class="skelrow"><span class="sk skava"></span><span class="sklines"><span class="sk skline1"></span><span class="sk skline2"></span></span></div>';
+  }
   let r;
   try {
     r = await apiFetchTimeout("/api/bots", HEALTH_TIMEOUT_MS);
   } catch (e) {
+    if (silent) return;
     list.innerHTML = "";
     const err = document.createElement("p");
     err.className = "taberr";
     err.textContent = "Không tới được máy chủ — kiểm tra địa chỉ và mạng.";
     const btn = document.createElement("button");
-    btn.className = "btn ghost small"; btn.textContent = "↻ Thử lại";
-    btn.addEventListener("click", loadBots);
+    btn.className = "btn ghost small"; btn.textContent = "Thử lại";
+    btn.addEventListener("click", () => loadBots());
     list.appendChild(err); list.appendChild(btn);
     return;
   }
   if (r.status === 401) {
+    if (silent) return;
     list.innerHTML = "";
     const err = document.createElement("p");
     err.className = "taberr";
@@ -930,13 +1455,14 @@ async function loadBots() {
     return;
   }
   if (!r.ok) {
+    if (silent) return;
     list.innerHTML = "";
     const err = document.createElement("p");
     err.className = "taberr";
     err.textContent = "Máy chủ trả lỗi HTTP " + r.status + ".";
     const btn = document.createElement("button");
-    btn.className = "btn ghost small"; btn.textContent = "↻ Thử lại";
-    btn.addEventListener("click", loadBots);
+    btn.className = "btn ghost small"; btn.textContent = "Thử lại";
+    btn.addEventListener("click", () => loadBots());
     list.appendChild(err); list.appendChild(btn);
     return;
   }
@@ -945,13 +1471,6 @@ async function loadBots() {
     const d = await r.json();
     bots = Array.isArray(d) ? d : (d.bots || []);
   } catch (e) { bots = []; }
-  list.innerHTML = "";
-  if (!bots.length) {
-    const empty = document.createElement("p");
-    empty.className = "tabempty"; empty.textContent = "Chưa có bot nào.";
-    list.appendChild(empty);
-    return;
-  }
   /* Bot đang chọn có trong danh sách: cập nhật look mới nhất của nó. */
   if (currentBotId) {
     const fresh = bots.find((x) => x.id === currentBotId);
@@ -960,15 +1479,32 @@ async function loadBots() {
         avatar_variant: fresh.avatar_variant || "", avatar_color: fresh.avatar_color || "",
         avatar_emoji: fresh.avatar_emoji || ""};
       try { localStorage.setItem("boom_bot", JSON.stringify(currentBot)); } catch (e) { /* bỏ qua */ }
-      updateHeader();
+      if (currentView === "tab-chat" || currentView === "tab-activity") updateHeader();
     }
   }
-  bots.forEach((bot) => {
+  list.innerHTML = "";
+  if (!bots.length) {
+    const empty = document.createElement("div");
+    empty.className = "roster-empty";
+    empty.appendChild(makeBotAvatar({id: "boomi"}, 56));
+    const t = document.createElement("div");
+    t.className = "t"; t.textContent = "Chưa có bot nào";
+    const s = document.createElement("div");
+    s.className = "s"; s.textContent = "Tạo bot đầu tiên trong app Boom trên máy tính.";
+    empty.appendChild(t); empty.appendChild(s);
+    list.appendChild(empty);
+    return;
+  }
+  bots.forEach((bot, idx) => {
     const btn = document.createElement("button");
     btn.className = "botrow" + (bot.id && bot.id === currentBotId ? " selected" : "");
+    if (!silent && !REDUCED && idx < 6) {
+      btn.classList.add("row-in");
+      btn.style.animationDelay = (idx * 40) + "ms"; // M9 stagger 40ms, tối đa 6 hàng đầu
+    }
     const ava = document.createElement("span");
     ava.className = "botava";
-    ava.appendChild(makeBotAvatar(bot, 44));
+    ava.appendChild(makeBotAvatar(bot, 48));
     const info = document.createElement("span");
     info.className = "botinfo";
     const name = document.createElement("div");
@@ -978,24 +1514,32 @@ async function loadBots() {
       badge.className = "badge"; badge.textContent = "Chính";
       name.appendChild(badge);
     }
-    const desc = document.createElement("div");
-    desc.className = "botdesc"; desc.textContent = bot.description || "";
-    info.appendChild(name); info.appendChild(desc);
-    btn.appendChild(ava); btn.appendChild(info);
-    if (bot.is_active === false) {
-      const paused = document.createElement("span");
-      paused.className = "botpaused"; paused.textContent = "Tạm dừng";
-      btn.appendChild(paused);
+    const st = botStatusLine(bot);
+    const status = document.createElement("div");
+    status.className = "botstatus";
+    if (st.working) {
+      const dot = document.createElement("span");
+      dot.className = "workdot";
+      status.appendChild(dot);
     }
+    const stText = document.createElement("span");
+    stText.textContent = st.text;
+    status.appendChild(stText);
+    info.appendChild(name); info.appendChild(status);
+    btn.appendChild(ava); btn.appendChild(info);
     btn.addEventListener("click", () => selectBot(bot));
     list.appendChild(btn);
   });
 }
-$("botsReload").addEventListener("click", loadBots);
+$("botsReload").addEventListener("click", () => loadBots());
+/* Đang ở roster: tự làm mới trạng thái bot mỗi 12s (không skeleton). */
+setInterval(() => {
+  if (appStarted && currentView === "tab-bots" && netState === "online") loadBots(true);
+}, 12000);
 
-/* ---------------- TAB 2: Cài đặt ---------------- */
-function row(k, vHtml) {
-  return '<div class="row"><span class="k">' + k + '</span><span class="v">' + vHtml + "</span></div>";
+/* ---------------- Cài đặt (R7) ---------------- */
+function srow(k, vHtml) {
+  return '<div class="srow"><span class="k">' + k + '</span><span class="v">' + vHtml + "</span></div>";
 }
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>
   ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
@@ -1008,19 +1552,17 @@ async function loadStatus() {
     if (!r.ok) throw new Error("API trả HTTP " + r.status);
     const d = await r.json();
     h.innerHTML =
-      row("Trạng thái", d.status === "ok"
+      srow("Trạng thái", d.status === "ok"
         ? '<span class="pill ok">● online</span>' : '<span class="pill bad">● ' + esc(d.status) + "</span>") +
-      row("Phiên bản", '<span class="mono">' + esc(d.version || "?") + "</span>") +
-      row("Model", esc(d.model || "chưa cấu hình"));
+      srow("Phiên bản", '<span class="mono">' + esc(d.version || "?") + "</span>") +
+      srow("Model", esc(d.model || "chưa cấu hình"));
   } catch (e) {
     const reason = e.name === "AbortError"
       ? "hết " + (HEALTH_TIMEOUT_MS / 1000) + "s chờ phản hồi"
       : esc(e.message);
     h.innerHTML =
-      '<p style="margin:4px 0 6px;font-weight:700">Chưa kết nối tới máy chủ Boom</p>' +
-      '<p class="hint" style="margin:0 0 10px">' + reason + "</p>" +
-      '<button class="btn ghost small" id="retryStatus">↻ Thử lại</button>';
-    $("retryStatus").addEventListener("click", loadStatus);
+      '<div class="srow"><span style="font-weight:700">Chưa kết nối tới máy chủ Boom</span></div>' +
+      '<div class="srow"><span class="k">' + reason + "</span></div>";
   }
 }
 $("refreshStatus").addEventListener("click", loadStatus);
@@ -1028,6 +1570,97 @@ $("logoutBtn").addEventListener("click", () => {
   localStorage.removeItem("boom_token"); // giữ boom_server để lần sau khỏi gõ lại địa chỉ
   location.reload();
 });
+
+/* ---------------- Màn Hoạt động / máy ảo (R9) ----------------
+ * Chỉ XEM: khung hình lấy từ SSE GET /api/browser/view?bot_id= — đúng
+ * nguồn phát hình desktop đang dùng (frame {jpeg_base64,width,height});
+ * mobile không bao giờ gọi /view/input hay /control. Bước hoạt động lấy
+ * từ feed lượt chat (recordStep) + trạng thái thật qua GET /api/bots. */
+let actCtl = null;
+let actStatusTimer = 0;
+let actFrameCount = 0;
+let actFrameTimes = [];
+window.__actBench = {frames: 0, times: [], openedAt: 0};
+
+async function refreshActStatus() {
+  if (!currentBotId) return;
+  try {
+    const r = await apiFetchTimeout("/api/bots", HEALTH_TIMEOUT_MS);
+    if (!r.ok) return;
+    const d = await r.json();
+    const bots = Array.isArray(d) ? d : (d.bots || []);
+    const bot = bots.find((x) => x.id === currentBotId);
+    if (!bot) return;
+    const working = bot.status && bot.status.state === "working";
+    const box = $("actStatus");
+    box.classList.toggle("working", !!working);
+    $("actStatusText").textContent = working
+      ? (currentBot.name || "Bot") + " đang làm việc"
+      : (currentBot.name || "Bot") + " đang rảnh — không thao tác lúc này";
+    if (!actFrameCount) {
+      const st = $("actFrameState");
+      st.querySelector(".t").textContent = working
+        ? "Đang chờ khung hình đầu tiên…" : "Bot đang rảnh";
+    }
+  } catch (e) { /* giữ trạng thái cũ, lần poll sau thử lại */ }
+}
+
+function openActivity() {
+  if (!currentBotId) return;
+  showPanel("tab-activity", "anim-push-in");
+  renderSteps();
+  actFrameCount = 0;
+  actFrameTimes = [];
+  window.__actBench = {frames: 0, times: [], openedAt: performance.now()};
+  const img = $("actFrame"), st = $("actFrameState");
+  img.hidden = true;
+  st.hidden = false;
+  st.querySelector(".t").textContent = "Đang nối tới trình duyệt của bot…";
+  $("actFrameMeta").textContent = "";
+  refreshActStatus();
+  actStatusTimer = setInterval(refreshActStatus, 4000);
+  actCtl = new AbortController();
+  (async () => {
+    try {
+      const r = await apiFetch("/api/browser/view?bot_id=" + encodeURIComponent(currentBotId), {
+        headers: {"Accept": "text/event-stream"},
+        signal: actCtl.signal,
+      });
+      if (!r.ok) {
+        st.querySelector(".t").textContent = "Không mở được hình trình duyệt (HTTP " + r.status + ")";
+        return;
+      }
+      await readSse(r, actCtl.signal, (name, data) => {
+        if (name === "frame" && data.jpeg_base64) {
+          const now = performance.now();
+          actFrameCount++;
+          actFrameTimes.push(now);
+          window.__actBench.frames = actFrameCount;
+          window.__actBench.times = actFrameTimes.slice(-120);
+          img.src = "data:image/jpeg;base64," + data.jpeg_base64;
+          img.hidden = false;
+          st.hidden = true;
+          if (data.width && data.height) {
+            $("actFrameMeta").textContent = data.width + "×" + data.height;
+          }
+        } else if (name === "error") {
+          st.hidden = false;
+          st.querySelector(".t").textContent = "Trình duyệt của bot chưa chạy";
+        }
+      });
+    } catch (e) {
+      if (e.name !== "AbortError") {
+        st.querySelector(".t").textContent = "Mất kết nối hình trình duyệt";
+      }
+    }
+  })();
+}
+
+function closeActivity() {
+  if (actCtl) { actCtl.abort(); actCtl = null; }
+  if (actStatusTimer) { clearInterval(actStatusTimer); actStatusTimer = 0; }
+}
+$("activityBtn").addEventListener("click", openActivity);
 
 /* ---------------- Login ---------------- */
 function showLogin() {
@@ -1041,10 +1674,13 @@ function showApp() {
   $("appHeader").hidden = false;
   $("appMain").hidden = false;
   $("appTabbar").hidden = false;
+  /* M13: app hiện với fade + scale .98 -> 1. */
+  $("appMain").classList.remove("app-enter"); void $("appMain").offsetWidth;
+  $("appMain").classList.add("app-enter");
 }
 function loginFail(msg) {
   const err = $("loginError");
-  err.textContent = msg;
+  err.textContent = "⚠ " + msg;
   err.hidden = false;
 }
 
@@ -1055,8 +1691,7 @@ async function doLogin() {
   if (!token) { loginFail("Hãy nhập token của máy chủ."); return; }
   const btn = $("loginBtn");
   btn.disabled = true;
-  btn.textContent = "Đang kết nối…";
-  // Thử với địa chỉ + token vừa nhập; chỉ lưu khi máy chủ xác nhận OK.
+  btn.innerHTML = '<span class="spinner"></span>Đang kết nối…';
   API_BASE = server;
   boomToken = token;
   try {
@@ -1085,8 +1720,7 @@ async function doLogin() {
     showApp();
     startApp();
   } finally {
-    // Đăng nhập hỏng thì trả cấu hình trong bộ nhớ về giá trị đã lưu,
-    // để các lần thử sau không dính địa chỉ/token chưa được xác nhận.
+    // Đăng nhập hỏng thì trả cấu hình trong bộ nhớ về giá trị đã lưu.
     if (!appStarted) {
       API_BASE = (localStorage.getItem("boom_server") || "").replace(/\/$/, "");
       boomToken = localStorage.getItem("boom_token") || "";
@@ -1108,7 +1742,11 @@ function startApp() {
   restoreHistory();
   refreshSuggest();
   updateComposer();
-  switchTab("tab-bots"); // roster-first: mở app là vào thẳng danh sách bot
+  /* Roster-first: mở app là vào thẳng danh sách bot, không animation. */
+  $("tab-bots").classList.add("active");
+  currentView = "tab-bots";
+  updateHeader();
+  loadBots();
   ping(); setInterval(ping, 15000);
 }
 
