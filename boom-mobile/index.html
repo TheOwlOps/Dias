@@ -58,7 +58,9 @@
   header img.logo{width:36px; height:36px; border-radius:10px;
     border:1px solid var(--line); background:var(--card);}
   header .title{font-weight:700; font-size:18px; letter-spacing:.2px;}
-  header .sub{font-size:12px; color:var(--muted);}
+  #headerAva{display:inline-flex; flex:none; line-height:0;}
+  /* Đang ở chat: chạm avatar/tên bot ở header = quay về roster. */
+  header.in-chat #headerAva, header.in-chat .title{cursor:pointer;}
   /* Pill trạng thái kết nối: chấm + chữ trong một pill viền mờ. */
   #netwrap{margin-left:auto; display:flex; align-items:center; gap:7px; flex:none;
     background:var(--card2); border:1px solid var(--line); border-radius:999px;
@@ -86,9 +88,10 @@
     display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
     min-height:56px; transition:color .15s ease;
   }
-  nav.tabbar button .ico{font-size:20px; line-height:1; filter:grayscale(1); opacity:.75;}
+  nav.tabbar button .ico{font-size:20px; line-height:1; opacity:.75;}
+  nav.tabbar button .ico svg{display:block; width:22px; height:22px;}
   nav.tabbar button.active{color:var(--text);}
-  nav.tabbar button.active .ico{filter:none; opacity:1;}
+  nav.tabbar button.active .ico{opacity:1;}
   /* Vạch trắng nhỏ trên đầu tab đang chọn — dấu hiệu duy nhất của tab active. */
   nav.tabbar button.active::before{
     content:""; position:absolute; top:0; left:50%; transform:translateX(-50%);
@@ -106,8 +109,6 @@
   .pill{display:inline-block; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:700;}
   .pill.ok{background:rgba(52,209,123,.14); color:var(--ok);}
   .pill.bad{background:rgba(255,93,93,.14); color:var(--bad);}
-  .dot{width:9px; height:9px; border-radius:50%; display:inline-block; margin-right:8px; vertical-align:1px;}
-  .dot.ok{background:var(--ok);} .dot.bad{background:var(--bad);}
   .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}
   /* ---------- Chat ---------- */
   #chatlog{display:flex; flex-direction:column; gap:10px; margin-bottom:12px;}
@@ -158,13 +159,6 @@
   .connwarn{font-size:13px; color:#ffd479; background:rgba(255,178,36,.08);
     border:1px solid rgba(255,178,36,.35); border-radius:12px; padding:10px 12px; margin:10px 0 0;}
   .btn.small{min-height:40px; font-size:14px; padding:0 16px;}
-  /* Hàng chọn chiến lược gọn phía trên composer */
-  .stratbar{display:flex; align-items:center; gap:10px; margin-bottom:10px;}
-  .stratbar label{font-size:14px; color:var(--muted); font-weight:600;}
-  .stratbar select{background:var(--card2); border:1px solid var(--line); color:var(--text);
-    border-radius:999px; padding:9px 14px; font-size:14px; font-weight:600; min-height:40px;
-    font-family:inherit; cursor:pointer;}
-  .stratbar select:focus{outline:none; border-color:rgba(255,255,255,.35);}
   /* Typing indicator: 3 chấm pulse trong bong bóng bot */
   .tdots{display:inline-flex; gap:5px; align-items:center; padding:4px 2px;}
   .tdots span{width:7px; height:7px; border-radius:50%; background:var(--muted);
@@ -196,16 +190,8 @@
   @keyframes skel-pulse{0%,100%{opacity:.45}50%{opacity:1}}
   .taberr{font-size:14px; color:var(--bad); padding:12px 0;}
   .tabempty{font-size:14px; color:var(--muted); padding:12px 0;}
-  /* ---------- Logs ---------- */
-  #logview{background:#000000; border:1px solid var(--line); border-radius:var(--radius);
-    padding:12px; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-    font-size:12.5px; line-height:1.6; height:55vh; overflow-y:auto; white-space:pre-wrap;
-    word-break:break-all; color:#9fd6a4;}
-  #logview .err{color:#ff8a8a;} #logview .warn{color:#ffd479;}
   .toolbar{display:flex; gap:8px; align-items:center; margin-bottom:10px; flex-wrap:wrap;}
   .toolbar .spacer{flex:1;}
-  .switch{display:flex; align-items:center; gap:8px; font-size:14px; color:var(--muted); cursor:pointer;}
-  .switch input{width:20px; height:20px; accent-color:var(--accent);}
   .hint{font-size:13px; color:var(--muted); margin-top:8px;}
   code.inline{background:var(--card2); border:1px solid var(--line); border-radius:6px;
     padding:1px 6px; font-size:13px;}
@@ -238,30 +224,18 @@
 <header id="appHeader" hidden>
   <span id="headerAva" hidden></span>
   <img class="logo" src="icons/icon-192.png" alt="Boom logo">
-  <div>
-    <div class="title" id="headerTitle">Boom</div>
-    <div class="sub" id="apiLabel">đang kết nối…</div>
-  </div>
+  <div class="title" id="headerTitle">Boom</div>
   <span id="netwrap"><span id="netlabel">Đang kiểm tra…</span><span id="netdot" title="trạng thái kết nối API"></span></span>
 </header>
 
 <main id="appMain" hidden>
-  <!-- ================= TAB 1: CHAT ================= -->
-  <section class="tab active" id="tab-chat">
+  <!-- ================= VIEW CHAT (chỉ hiện khi đã chọn bot ở roster) ================= -->
+  <section class="tab" id="tab-chat">
     <div id="chatlog"></div>
     <div class="suggest" id="suggestRow">
       <button data-q="Boom đang làm gì thế?">Boom đang làm gì thế?</button>
       <button data-q="Liệt kê các bot của anh">Liệt kê các bot của anh</button>
       <button data-q="Hôm nay có gì mới?">Hôm nay có gì mới?</button>
-    </div>
-    <div class="stratbar">
-      <label for="stratSel">Chiến lược</label>
-      <select id="stratSel">
-        <option value="auto" selected>Auto</option>
-        <option value="react">ReAct</option>
-        <option value="dag">DAG</option>
-        <option value="mass">MASS</option>
-      </select>
     </div>
     <div class="composer">
       <textarea id="chatInput" rows="1" placeholder="Nhập lệnh cho Boom… (Enter để gửi)"></textarea>
@@ -270,8 +244,8 @@
     <p class="connwarn" id="connWarn" hidden>⚠️ Chưa kết nối tới máy chủ Boom — lệnh sẽ không gửi được.</p>
   </section>
 
-  <!-- ================= TAB 2: BOT ================= -->
-  <section class="tab" id="tab-bots">
+  <!-- ================= TAB 1: BOT (roster = home) ================= -->
+  <section class="tab active" id="tab-bots">
     <div class="toolbar">
       <span style="font-weight:700">Danh sách bot</span>
       <span class="spacer"></span>
@@ -280,39 +254,20 @@
     <div id="botList"></div>
   </section>
 
-  <!-- ================= TAB 3: CÀI ĐẶT ================= -->
+  <!-- ================= TAB 2: CÀI ĐẶT ================= -->
   <section class="tab" id="tab-settings">
     <div class="card">
       <h3>Máy chủ</h3>
       <div id="healthRows"><div class="row"><span class="k">Đang tải…</span></div></div>
     </div>
     <button class="btn ghost small" id="refreshStatus">↻ Làm mới</button>
-    <div class="card" style="margin-top:12px">
-      <h3>Kênh đã kết nối</h3>
-      <div id="channelRows"><div class="row"><span class="k">Đang tải…</span></div></div>
-    </div>
-    <div class="card">
-      <h3>Nhật ký</h3>
-      <button class="btn ghost small" id="showLogsBtn">Xem logs</button>
-      <div id="logsPanel" hidden style="margin-top:12px">
-        <div class="toolbar">
-          <label class="switch"><input type="checkbox" id="logAuto" checked> Tự làm mới (5s)</label>
-          <span class="spacer"></span>
-          <button class="btn ghost small" id="logReload">↻ Tải lại</button>
-          <button class="btn ghost small" id="logClear">Xóa màn hình</button>
-        </div>
-        <div id="logview" aria-live="polite"></div>
-      </div>
-      <p class="hint">Log trong bộ nhớ gateway, tối đa 200 dòng.</p>
-    </div>
-    <button class="btn ghost logout" id="logoutBtn">Đăng xuất</button>
+    <button class="btn ghost logout" id="logoutBtn" style="margin-top:12px">Đăng xuất</button>
   </section>
 </main>
 
 <nav class="tabbar" role="tablist" id="appTabbar" hidden>
-  <button class="active" data-tab="tab-chat" role="tab"><span class="ico">💬</span>Chat</button>
-  <button data-tab="tab-bots" role="tab"><span class="ico">🤖</span>Bot</button>
-  <button data-tab="tab-settings" role="tab"><span class="ico">⚙️</span>Cài đặt</button>
+  <button class="active" data-tab="tab-bots" role="tab"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V5"/><circle cx="12" cy="3.4" r="1.1"/><rect x="4" y="8" width="16" height="11" rx="3"/><circle cx="9" cy="13" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="13" r="1" fill="currentColor" stroke="none"/><path d="M9.5 16.5h5"/></svg></span>Bot</button>
+  <button data-tab="tab-settings" role="tab"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.9M12 18.3v2.9M2.8 12h2.9M18.3 12h2.9M5.2 5.2l2 2M16.8 16.8l2 2M18.8 5.2l-2 2M7.2 16.8l-2 2"/></svg></span>Cài đặt</button>
 </nav>
 
 <script>
@@ -329,7 +284,6 @@ let boomToken = localStorage.getItem("boom_token") || "";
 
 const $ = (id) => document.getElementById(id);
 const api = (path) => API_BASE.replace(/\/$/, "") + path;
-$("apiLabel").textContent = API_BASE || "cùng origin";
 
 /* Mọi lời gọi API đều qua helper này: tự gắn Authorization khi có token. */
 function apiFetch(path, opts) {
@@ -382,18 +336,28 @@ async function ping() {
   }
 }
 
-/* ---------------- Chuyển tab ---------------- */
+/* ---------------- Chuyển view ----------------
+ * Roster (tab-bots) là home. View chat không còn là tab: chỉ hiện khi đã
+ * chọn bot ở roster; trên tab bar, ngữ cảnh của chat vẫn là nút Bot. */
 function switchTab(tabId) {
+  const barTab = tabId === "tab-chat" ? "tab-bots" : tabId;
   document.querySelectorAll("nav.tabbar button").forEach((x) =>
-    x.classList.toggle("active", x.dataset.tab === tabId));
+    x.classList.toggle("active", x.dataset.tab === barTab));
   document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
   $(tabId).classList.add("active");
+  updateHeader();
   if (tabId === "tab-settings") loadStatus();
   if (tabId === "tab-bots") loadBots();
 }
 document.querySelectorAll("nav.tabbar button").forEach((b) => {
   b.addEventListener("click", () => switchTab(b.dataset.tab));
 });
+/* Đang ở chat: chạm avatar/tên bot ở header → quay về roster. */
+function backToRoster() {
+  if ($("tab-chat").classList.contains("active")) switchTab("tab-bots");
+}
+$("headerAva").addEventListener("click", backToRoster);
+$("headerTitle").addEventListener("click", backToRoster);
 
 
 /* =====================================================================
@@ -718,7 +682,7 @@ function setAvatarStatus(el, status) {
   if (el._bava) el._bava.status = status || "idle";
 }
 
-/* ---------------- TAB 1: Chat ---------------- */
+/* ---------------- View Chat ---------------- */
 let sending = false;
 let currentBotId = "";
 /* Bot đang chọn, khôi phục từ localStorage "boom_bot" (look mới nhất
@@ -735,8 +699,6 @@ function newSession() {
   sessionId = "m_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   localStorage.setItem("boom_session", sessionId);
 }
-const strategy = () => $("stratSel").value;
-
 const chatlog = $("chatlog");
 const chatInput = $("chatInput");
 
@@ -856,7 +818,7 @@ async function sendChat() {
   chatInput.value = "";
   chatInput.style.height = "auto";
   updateSendBtn();
-  const strat = strategy();
+  const strat = "auto"; // mobile không chọn chiến lược nữa — luôn để server tự quyết
   const now = Date.now();
   addMsg(prompt, "user", undefined, now);
   pushHistory("user", prompt, "", now);
@@ -904,18 +866,27 @@ chatInput.addEventListener("input", () => {
   updateSendBtn();
 });
 
-/* ---------------- TAB 2: Bot ---------------- */
-/* Header: có bot đang chọn thì hiện avatar động của bot, ẩn logo. */
-function renderHeaderAvatar() {
+/* ---------------- TAB 1: Bot (roster) ---------------- */
+/* Header theo view: ở chat → avatar động + tên bot đang chọn (chạm để về
+ * roster); ở roster/cài đặt → logo + "Boom" như mặc định. */
+function updateHeader() {
   const wrap = $("headerAva");
   const logo = document.querySelector("header img.logo");
-  if (!currentBot) { wrap.hidden = true; if (logo) logo.hidden = false; return; }
-  wrap.innerHTML = "";
-  wrap.appendChild(makeBotAvatar(currentBot, 36));
-  wrap.hidden = false;
-  if (logo) logo.hidden = true;
-  $("headerTitle").textContent = currentBot.name || "Boom";
-  $("apiLabel").textContent = currentBot.description || "Bot";
+  const inChat = $("tab-chat").classList.contains("active");
+  if (inChat && currentBot) {
+    wrap.innerHTML = "";
+    wrap.appendChild(makeBotAvatar(currentBot, 36));
+    wrap.hidden = false;
+    if (logo) logo.hidden = true;
+    $("headerTitle").textContent = currentBot.name || "Boom";
+    $("appHeader").classList.add("in-chat");
+  } else {
+    wrap.innerHTML = "";
+    wrap.hidden = true;
+    if (logo) logo.hidden = false;
+    $("headerTitle").textContent = "Boom";
+    $("appHeader").classList.remove("in-chat");
+  }
 }
 
 function selectBot(bot) {
@@ -924,9 +895,6 @@ function selectBot(bot) {
     avatar_variant: bot.avatar_variant || "", avatar_color: bot.avatar_color || "",
     avatar_emoji: bot.avatar_emoji || ""};
   try { localStorage.setItem("boom_bot", JSON.stringify(currentBot)); } catch (e) { /* bỏ qua */ }
-  renderHeaderAvatar();
-  $("headerTitle").textContent = bot.name || "Boom";
-  $("apiLabel").textContent = bot.description || "Bot";
   // Giống native: chọn bot = cuộc trò chuyện mới — xoá transcript + lịch sử, session mới.
   chatlog.innerHTML = "";
   history = [];
@@ -992,7 +960,7 @@ async function loadBots() {
         avatar_variant: fresh.avatar_variant || "", avatar_color: fresh.avatar_color || "",
         avatar_emoji: fresh.avatar_emoji || ""};
       try { localStorage.setItem("boom_bot", JSON.stringify(currentBot)); } catch (e) { /* bỏ qua */ }
-      renderHeaderAvatar();
+      updateHeader();
     }
   }
   bots.forEach((bot) => {
@@ -1025,39 +993,25 @@ async function loadBots() {
 }
 $("botsReload").addEventListener("click", loadBots);
 
-/* ---------------- TAB 3: Cài đặt ---------------- */
+/* ---------------- TAB 2: Cài đặt ---------------- */
 function row(k, vHtml) {
   return '<div class="row"><span class="k">' + k + '</span><span class="v">' + vHtml + "</span></div>";
 }
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>
   ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 
-/* Định dạng uptime_sec thành "5s" / "3m 12s" / "2h 5m" / "1d 3h". */
-function fmtUptime(sec) {
-  if (typeof sec !== "number" || sec < 0) return "—";
-  if (sec < 60) return sec + "s";
-  const m = Math.floor(sec / 60);
-  if (m < 60) return m + "m " + (sec % 60) + "s";
-  const h = Math.floor(m / 60);
-  if (h < 24) return h + "h " + (m % 60) + "m";
-  return Math.floor(h / 24) + "d " + (h % 24) + "h";
-}
-
+/* Card Máy chủ rút gọn: chỉ trạng thái + phiên bản + model. */
 async function loadStatus() {
-  const h = $("healthRows"), c = $("channelRows");
+  const h = $("healthRows");
   try {
     const r = await apiFetchTimeout("/api/health", HEALTH_TIMEOUT_MS);
     if (!r.ok) throw new Error("API trả HTTP " + r.status);
     const d = await r.json();
     h.innerHTML =
-      row("Địa chỉ", '<span class="mono">' + esc(apiOrigin()) + "</span>") +
       row("Trạng thái", d.status === "ok"
         ? '<span class="pill ok">● online</span>' : '<span class="pill bad">● ' + esc(d.status) + "</span>") +
       row("Phiên bản", '<span class="mono">' + esc(d.version || "?") + "</span>") +
-      row("Model", esc(d.model || "chưa cấu hình")) +
-      row("Uptime", esc(fmtUptime(d.uptime_sec))) +
-      row("Tools", typeof d.tools_count === "number" ? String(d.tools_count) : "—") +
-      row("Skills", typeof d.skills_count === "number" ? String(d.skills_count) : "—");
+      row("Model", esc(d.model || "chưa cấu hình"));
   } catch (e) {
     const reason = e.name === "AbortError"
       ? "hết " + (HEALTH_TIMEOUT_MS / 1000) + "s chờ phản hồi"
@@ -1068,109 +1022,11 @@ async function loadStatus() {
       '<button class="btn ghost small" id="retryStatus">↻ Thử lại</button>';
     $("retryStatus").addEventListener("click", loadStatus);
   }
-  try {
-    const r = await apiFetchTimeout("/api/channels/status", HEALTH_TIMEOUT_MS);
-    if (!r.ok) throw new Error("HTTP " + r.status +
-      (r.status === 401 ? " — cần đăng nhập lại" : ""));
-    const d = await r.json();
-    c.innerHTML = (d.channels || []).map((ch) =>
-      row(esc(ch.name),
-        '<span class="dot ' + (ch.connected ? "ok" : "bad") + '"></span>' +
-        (ch.connected ? "đã kết nối" : esc(ch.detail || "chưa cấu hình")))
-    ).join("") || row("—", "trống");
-  } catch (e) {
-    c.innerHTML = row("Lỗi", '<span class="pill bad">không tải được</span>') +
-      '<p class="hint">' + esc(e.name === "AbortError"
-        ? "hết " + (HEALTH_TIMEOUT_MS / 1000) + "s chờ phản hồi" : e.message) + "</p>";
-  }
 }
 $("refreshStatus").addEventListener("click", loadStatus);
 $("logoutBtn").addEventListener("click", () => {
   localStorage.removeItem("boom_token"); // giữ boom_server để lần sau khỏi gõ lại địa chỉ
   location.reload();
-});
-
-/* ---------------- Logs (trong tab Cài đặt) ---------------- */
-const logview = $("logview");
-let logTimer = null;
-let logsDead = false;   // endpoint 404 → dừng tự làm mới, tránh spam cùng 1 dòng
-let lastLogNote = "";   // chống lặp dòng ghi chú lỗi giống nhau
-
-$("showLogsBtn").addEventListener("click", () => {
-  const panel = $("logsPanel");
-  panel.hidden = !panel.hidden;
-  if (!panel.hidden) { loadLogs(true); armLogTimer(); }
-});
-
-function logLine(text, cls) {
-  const d = document.createElement("div");
-  if (cls) d.className = cls;
-  d.textContent = "[" + new Date().toLocaleTimeString("vi-VN") + "] " + text;
-  logview.appendChild(d);
-  logview.scrollTop = logview.scrollHeight;
-  while (logview.children.length > 300) logview.removeChild(logview.firstChild);
-}
-
-/* Ghi chú lỗi 1 lần duy nhất cho tới khi lỗi đổi hoặc người dùng bấm Tải lại. */
-function noteLogOnce(text, cls) {
-  if (text === lastLogNote) return;
-  lastLogNote = text;
-  logLine(text, cls);
-}
-
-/* Vẽ lại cửa sổ log từ đầu (thay vì append) để mỗi lần poll không nhân đôi dòng. */
-function renderLogEntries(lines) {
-  logview.innerHTML = "";
-  lines.forEach((l) => {
-    const d = document.createElement("div");
-    if (typeof l === "string") { d.textContent = l; }
-    else {
-      d.textContent = (l.ts ? l.ts + " " : "") + (l.msg ?? JSON.stringify(l));
-      if (/error|fail/i.test(l.msg || "")) d.className = "err";
-    }
-    logview.appendChild(d);
-  });
-  logview.scrollTop = logview.scrollHeight;
-}
-
-async function loadLogs(manual) {
-  if (logsDead && !manual) return;
-  try {
-    const r = await apiFetchTimeout("/api/logs?limit=50", HEALTH_TIMEOUT_MS);
-    if (r.status === 404) {
-      noteLogOnce("GET /api/logs → 404: API v1 chưa có endpoint logs.", "warn");
-      noteLogOnce("Log chỉ nằm trong bộ nhớ gateway — không có file log riêng. " +
-        "Muốn xem log, mở trực tiếp output của tiến trình gateway trên máy chạy nó.", "warn");
-      logsDead = true;
-      $("logAuto").checked = false;
-      armLogTimer();
-      return;
-    }
-    if (!r.ok) {
-      noteLogOnce("GET /api/logs → HTTP " + r.status +
-        (r.status === 401 ? " (cần đăng nhập lại)" : ""), "err");
-      return;
-    }
-    const d = await r.json();
-    const lines = Array.isArray(d) ? d : (d.logs || d.lines || []);
-    if (!lines.length) { noteLogOnce("(endpoint trả về rỗng)", "warn"); return; }
-    lastLogNote = "";
-    renderLogEntries(lines);
-  } catch (e) {
-    noteLogOnce("Không kết nối được API: " +
-      (e.name === "AbortError" ? "hết " + (HEALTH_TIMEOUT_MS / 1000) + "s chờ phản hồi" : e.message), "err");
-  }
-}
-
-function armLogTimer() {
-  clearInterval(logTimer);
-  if ($("logAuto").checked) logTimer = setInterval(() => loadLogs(false), 5000);
-}
-$("logAuto").addEventListener("change", armLogTimer);
-$("logClear").addEventListener("click", () => { logview.innerHTML = ""; lastLogNote = ""; });
-$("logReload").addEventListener("click", () => {
-  // Tải lại = xem mới từ đầu: xóa màn hình rồi tải, để 1 lỗi chỉ hiện 1 dòng.
-  logsDead = false; lastLogNote = ""; logview.innerHTML = ""; loadLogs(true);
 });
 
 /* ---------------- Login ---------------- */
@@ -1249,11 +1105,10 @@ let appStarted = false;
 function startApp() {
   if (appStarted) return;
   appStarted = true;
-  if (currentBot) renderHeaderAvatar();
   restoreHistory();
   refreshSuggest();
   updateComposer();
-  armLogTimer();
+  switchTab("tab-bots"); // roster-first: mở app là vào thẳng danh sách bot
   ping(); setInterval(ping, 15000);
 }
 
