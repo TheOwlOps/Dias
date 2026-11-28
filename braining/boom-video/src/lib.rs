@@ -47,6 +47,18 @@ pub struct TierSpec {
     /// Hard cap on frames per sampled range.
     pub max_frames: usize,
     /// ffmpeg scene-change threshold (0.0–1.0).
+    ///
+    /// Tuned from measured scores on real slide/screen content
+    /// (drill asset `drill-nocap.mp4`, solid-colour slides + text
+    /// appearing mid-scene): a hard slide cut scores ≈0.126–0.133,
+    /// and a text overlay appearing mid-scene scores ≈0.048. The
+    /// threshold must sit below BOTH, or scene detection returns
+    /// nothing for slide/screen material and mid-scene visual
+    /// events are missed entirely (the previous 0.4/0.3 values were
+    /// above every real cut). The cost of a low threshold stays
+    /// bounded by the planner: min separation is `min_gap_s / 2`,
+    /// `max_frames` caps the total, and frame dedupe (aHash +
+    /// mean brightness) drops near-identical frames.
     pub scene_threshold: f64,
     /// Frames per vision batch.
     pub batch: usize,
@@ -72,9 +84,9 @@ impl Tier {
 
     pub fn spec(&self) -> TierSpec {
         let (min_gap_s, max_frames, scene_threshold) = match self {
-            Tier::Quick => (30.0, 60, 0.4),
-            Tier::Standard => (10.0, 200, 0.4),
-            Tier::Deep => (5.0, 400, 0.3),
+            Tier::Quick => (30.0, 60, 0.1),
+            Tier::Standard => (10.0, 200, 0.04),
+            Tier::Deep => (5.0, 400, 0.04),
         };
         TierSpec {
             min_gap_s,
@@ -1210,6 +1222,12 @@ mod tests {
         let spec = Tier::Deep.spec();
         assert_eq!(spec.max_frames, 400);
         assert_eq!(spec.batch, 6);
+        // Scene thresholds tuned to measured slide/screen scores
+        // (see TierSpec::scene_threshold): cuts ≈0.13, mid-scene
+        // text ≈0.048 — every tier must sit below both.
+        assert_eq!(Tier::Quick.spec().scene_threshold, 0.1);
+        assert_eq!(Tier::Standard.spec().scene_threshold, 0.04);
+        assert_eq!(Tier::Deep.spec().scene_threshold, 0.04);
     }
 
     #[test]
