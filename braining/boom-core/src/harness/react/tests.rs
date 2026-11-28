@@ -2475,6 +2475,126 @@ fn research_ledger_and_violation_units() {
     .is_none());
 }
 
+// -- Research-QA gate: flagged claims must not be stated plainly ---
+
+const QA_PACK: &str = "RESEARCH EVIDENCE PACK\nQuestion: fees and revenue?\nSub-queries searched: q\nSources read: 2\n\n[1] Alpha report — https://alpha.example/report\n    Found via: q\n    digest one\n\n[2] Beta wire — https://beta.example/wire\n    Found via: q\n    digest two\n\nKIỂM CHỨNG (QA)\nVerdicts are machine-assigned.\n- [SINGLE_SOURCE] The fee is 77 dollars for members — [1] (nhóm độc lập #1, lớp nguồn U, 1 nhóm độc lập trong chủ đề)\n    ⚠ Cờ: chỉ một nhóm nguồn độc lập — chưa được đối chiếu.\n- [CONTESTED] Revenue was 100 billion in 2024 — [1] (nhóm độc lập #1, lớp nguồn B, 2 nhóm độc lập trong chủ đề)\n    Phía đối lập: [2] Revenue was 120 billion in 2024\n- [VERIFIED] Water is wet — [2] (nhóm độc lập #2, lớp nguồn B, 2 nhóm độc lập trong chủ đề)\n";
+
+fn qa_ledger() -> SourceLedger {
+    let call = ToolCall {
+        id: "d".into(),
+        name: "deep_research".into(),
+        arguments: json!({"question": "fees and revenue?"}),
+        thought_signature: None,
+    };
+    let mut ledger = SourceLedger::default();
+    ledger.record(&call, QA_PACK, false);
+    ledger
+}
+
+#[test]
+fn qa_ledger_harvests_flagged_claims_from_pack() {
+    let ledger = qa_ledger();
+    assert_eq!(ledger.flagged_claims.len(), 2, "only CONTESTED + SINGLE_SOURCE are harvested");
+    let single = &ledger.flagged_claims[0];
+    assert_eq!(single.verdict, FlaggedVerdict::SingleSource);
+    assert_eq!(single.text, "The fee is 77 dollars for members");
+    assert_eq!(single.numbers, vec!["77".to_string()]);
+    assert_eq!(single.markers, vec![1]);
+    assert_eq!(single.urls, vec!["https://alpha.example/report".to_string()]);
+    let contested = &ledger.flagged_claims[1];
+    assert_eq!(contested.verdict, FlaggedVerdict::Contested);
+    // The bare year 2024 is an anchor, not a salient figure.
+    assert_eq!(contested.numbers, vec!["100".to_string()]);
+}
+
+#[test]
+fn qa_gate_flags_plain_assertion_of_single_source_claim() {
+    let ledger = qa_ledger();
+    // (1) Smooth assertion of the SINGLE_SOURCE claim → violation.
+    let v = qa_flag_violation_for_text("The fee is 77 dollars for members.", &ledger)
+        .expect("a plainly asserted single-source claim must violate");
+    assert_eq!(v.unflagged.len(), 1);
+    assert_eq!(v.unflagged[0].verdict, FlaggedVerdict::SingleSource);
+    // Word-overlap path (no figure restated): ≥60% of the claim's
+    // content words appear → still an assertion.
+    let v2 = qa_flag_violation_for_text("Revenue and billion-dollar scale grew.", &ledger)
+        .expect("word-overlap assertion of the contested claim must violate");
+    assert_eq!(v2.unflagged[0].verdict, FlaggedVerdict::Contested);
+}
+
+#[test]
+fn qa_gate_passes_flagged_answers() {
+    let ledger = qa_ledger();
+    // (2) SINGLE_SOURCE claim with a single-source flag → no violation.
+    assert!(qa_flag_violation_for_text(
+        "The fee is 77 dollars for members — but this is single-source, chỉ một nguồn, chưa kiểm chứng.",
+        &ledger,
+    )
+    .is_none());
+    // (3) CONTESTED claim with the conflict presented → no violation.
+    assert!(qa_flag_violation_for_text(
+        "Revenue was 100 billion in 2024 according to one side, but the sources disagree: another reports 120 billion — mâu thuẫn giữa các nguồn.",
+        &ledger,
+    )
+    .is_none());
+    // An answer that never touches a flagged claim → no violation.
+    assert!(qa_flag_violation_for_text("Water is wet, everyone agrees.", &ledger).is_none());
+}
+
+#[test]
+fn qa_gate_silent_without_deep_research() {
+    // (4) No deep_research this turn → no flagged claims, gate
+    // silent, and the F2 judgement of the same text is untouched.
+    let search_call = ToolCall {
+        id: "s".into(),
+        name: "web_search".into(),
+        arguments: json!({"query": "fees"}),
+        thought_signature: None,
+    };
+    let mut ledger = SourceLedger::default();
+    ledger.record(&search_call, F2_SEARCH_HITS, false);
+    assert!(ledger.flagged_claims.is_empty());
+    assert!(qa_flag_violation_for_text("The fee is 77 dollars for members.", &ledger).is_none());
+    assert!(research_violation_for_text("The fee is 77 dollars for members.", &ledger).is_none());
+}
+
+#[tokio::test]
+async fn qa_gate_bounces_once_then_answer_stands() {
+    // (5) deep_research flags a claim; the model asserts it
+    // plainly → ONE Research-QA bounce; the model repeats the same
+    // plain assertion → it stands (the latch is F2's
+    // research_gate_fired — one research bounce per turn, total).
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("d1", "deep_research", json!({"question": "fees and revenue?"}))]),
+        resp("The fee is 77 dollars for members.", vec![]),
+        resp("The fee is 77 dollars for members, as found.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[("deep_research", QA_PACK)]),
+        vec![schema("deep_research")],
+    );
+    let r = h.run_turn("Research the membership fee").await.unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    let seen = llm.all_text_seen();
+    assert!(
+        seen.contains("Research-QA check"),
+        "the QA nudge must reach the model: {seen}"
+    );
+    assert_eq!(
+        h.messages()
+            .iter()
+            .filter(|m| m.content.contains("Research-QA check"))
+            .count(),
+        1,
+        "the QA gate bounces exactly once"
+    );
+    assert_eq!(
+        r.final_answer, "The fee is 77 dollars for members, as found.",
+        "the post-bounce answer stands whatever it says"
+    );
+}
+
 #[tokio::test]
 async fn research_gate_b1_shape_bounces_then_model_opens_source() {
     // The F2 / B1 shape, staged: search surfaces the canonical

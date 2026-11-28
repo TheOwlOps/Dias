@@ -728,6 +728,104 @@ fn collect_opened_urls_from_value(value: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// A claim verdict the research-QA layer flags as not-safe-to-state
+/// plainly: independent groups disagree (CONTESTED) or only one
+/// independent group stands behind it (SINGLE_SOURCE). Mirrors the
+/// labels `tools::research_qa` renders into the verdict pack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlaggedVerdict {
+    Contested,
+    SingleSource,
+}
+
+impl FlaggedVerdict {
+    fn label(self) -> &'static str {
+        match self {
+            FlaggedVerdict::Contested => "CONTESTED",
+            FlaggedVerdict::SingleSource => "SINGLE_SOURCE",
+        }
+    }
+}
+
+/// One flagged claim harvested from a `deep_research` verdict pack
+/// at the moment the tool result is recorded (see
+/// `SourceLedger::record_qa_claims`): the claim text, its salient
+/// figures (normalized, bare years excluded — the same salience
+/// rule as `tools::research_qa`), and the pack sources behind it.
+#[derive(Debug, Clone, PartialEq)]
+struct FlaggedClaim {
+    verdict: FlaggedVerdict,
+    text: String,
+    numbers: Vec<String>,
+    /// Pack source markers ("[n]") the claim cites.
+    markers: Vec<usize>,
+    /// URLs of those pack sources, when the pack lists them.
+    urls: Vec<String>,
+}
+
+/// Figure/date tokens in `text`, normalized for comparison:
+/// digit-led runs (digits plus `,.`/`-`/`/` separators), lowercased,
+/// thousands separators dropped — "1,200" and "1200" are one figure.
+fn extract_number_tokens(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for c in text.chars() {
+        if c.is_ascii_digit() || (!cur.is_empty() && matches!(c, ',' | '.' | '-' | '/')) {
+            cur.push(c);
+        } else {
+            if !cur.is_empty() {
+                push_number_token(&mut out, &cur);
+                cur.clear();
+            }
+        }
+    }
+    if !cur.is_empty() {
+        push_number_token(&mut out, &cur);
+    }
+    out
+}
+
+fn push_number_token(out: &mut Vec<String>, raw: &str) {
+    let norm = raw
+        .trim_matches(|c: char| !c.is_ascii_digit())
+        .to_lowercase()
+        .replace(',', "");
+    if !norm.is_empty() && norm.chars().any(|c| c.is_ascii_digit()) && !out.contains(&norm) {
+        out.push(norm);
+    }
+}
+
+fn is_year_like_number(n: &str) -> bool {
+    n.len() == 4
+        && n.chars().all(|c| c.is_ascii_digit())
+        && (1900..=2099).contains(&n.parse::<i32>().unwrap_or(0))
+}
+
+/// Salient figures of a claim: its number tokens minus bare years
+/// (a year anchors a topic; agreeing on it is not the fact itself).
+fn salient_numbers(text: &str) -> Vec<String> {
+    extract_number_tokens(text)
+        .into_iter()
+        .filter(|n| !is_year_like_number(n))
+        .collect()
+}
+
+/// Content words of a text for the conservative claim-overlap
+/// match: lowercase alphanumeric words of 4+ characters, deduped.
+fn content_words(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in text
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 4)
+    {
+        if !out.iter().any(|x| x == w) {
+            out.push(w.to_string());
+        }
+    }
+    out
+}
+
 /// The per-turn source ledger: which external sources this turn
 /// actually OPENED (fetched / scraped / browsed / read), as opposed
 /// to merely saw named in search results. Fed from the same outcome
@@ -745,6 +843,10 @@ struct SourceLedger {
     /// Any tool ran at all (distinguishes a local-only turn — file /
     /// shell / code work — from a no-tool turn).
     any_tool: bool,
+    /// Claims a `deep_research` verdict pack flagged CONTESTED or
+    /// SINGLE_SOURCE this turn, harvested from the pack text at
+    /// record time. Read by the research-QA gate at finalize time.
+    flagged_claims: Vec<FlaggedClaim>,
 }
 
 impl SourceLedger {
@@ -774,6 +876,11 @@ impl SourceLedger {
             // those count as opened; a URL the pack never read
             // cannot appear here.
             candidates.extend(extract_urls_from_text(observation));
+            // Research-QA: harvest the pack's flagged claims into
+            // structured form NOW, while the tool result is being
+            // recorded — the finalize gate then judges the answer
+            // against structures, not re-parsed prose.
+            self.record_qa_claims(observation);
         } else if let Ok(v) = serde_json::from_str::<Value>(observation) {
             collect_opened_urls_from_value(&v, &mut candidates);
         }
@@ -783,6 +890,84 @@ impl SourceLedger {
                 && !self.opened.contains(&norm)
             {
                 self.opened.push(norm);
+            }
+        }
+    }
+
+    /// Parse the "KIỂM CHỨNG (QA)" section of a `deep_research`
+    /// evidence pack (rendered by `tools::research_qa`) into
+    /// structured flagged claims. Line shape, fixed by the
+    /// renderer: `- [VERDICT] <claim text> — [<n>] (nhóm độc lập
+    /// #<g>, lớp nguồn <c>, <k> nhóm độc lập trong chủ đề)`. Only
+    /// CONTESTED and SINGLE_SOURCE lines are harvested — the two
+    /// verdicts an answer must not state plainly. Pack source lines
+    /// (`[<n>] <title> — <url>`, before the QA section) resolve each
+    /// claim's marker to its URL.
+    fn record_qa_claims(&mut self, pack: &str) {
+        let mut source_urls: Vec<(usize, String)> = Vec::new();
+        let mut in_qa = false;
+        for line in pack.lines() {
+            let line = line.trim();
+            if line.starts_with("KIỂM CHỨNG (QA)") {
+                in_qa = true;
+                continue;
+            }
+            if !in_qa {
+                // Pack source line: "[<n>] <title> — <url>".
+                if let Some(rest) = line.strip_prefix('[') {
+                    if let Some((num, tail)) = rest.split_once(']') {
+                        if let Ok(n) = num.trim().parse::<usize>() {
+                            if let Some(u) = extract_urls_from_text(tail).into_iter().next() {
+                                source_urls.push((n, u));
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            let verdict = if line.starts_with("- [CONTESTED] ") {
+                FlaggedVerdict::Contested
+            } else if line.starts_with("- [SINGLE_SOURCE] ") {
+                FlaggedVerdict::SingleSource
+            } else {
+                continue;
+            };
+            // Strip "- [LABEL] ", then split claim text from the
+            // trailing " — [<n>] (...)" evidence tail.
+            let body = line.splitn(2, "] ").nth(1).unwrap_or("");
+            let (text, tail) = match body.split_once(" — [") {
+                Some((t, tail)) => (t.trim().to_string(), tail),
+                None => (body.trim().to_string(), ""),
+            };
+            if text.is_empty() {
+                continue;
+            }
+            let mut markers: Vec<usize> = Vec::new();
+            if let Some(n) = tail
+                .split(']')
+                .next()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+            {
+                markers.push(n);
+            }
+            let urls: Vec<String> = markers
+                .iter()
+                .filter_map(|n| {
+                    source_urls
+                        .iter()
+                        .find(|(sn, _)| sn == n)
+                        .map(|(_, u)| u.clone())
+                })
+                .collect();
+            let claim = FlaggedClaim {
+                verdict,
+                numbers: salient_numbers(&text),
+                text,
+                markers,
+                urls,
+            };
+            if !self.flagged_claims.contains(&claim) {
+                self.flagged_claims.push(claim);
             }
         }
     }
@@ -1229,6 +1414,124 @@ fn research_grounding_nudge(violation: &ResearchViolation) -> String {
     };
     format!(
         "[System] Research-integrity check: your answer cites source(s) you never opened in this turn: {list}{more}. Cited means opened: a link may only be cited for a page you actually fetched or read this turn — a search result, a snippet, or a bibliography entry you never opened is not a read source. Open each cited source now (web_fetch / web_scrape / browser_open) and revise any claim it does not support, or remove the citation and label the claim unverified (chưa kiểm chứng). The same rule applies to any deliverable file you wrote this turn. Then give your final answer."
+    )
+}
+
+/// Flag phrases that discharge a CONTESTED claim: the answer
+/// itself signals that sources disagree. Bilingual rule table,
+/// audited like `UNVERIFIED_MARKERS` above — an answer carrying
+/// any one of these has taken the honest path for contested
+/// claims, whatever else it says.
+const CONTESTED_FLAG_MARKERS: &[&str] = &[
+    "mâu thuẫn",
+    "tranh cãi",
+    "khác nhau giữa các nguồn",
+    "các nguồn khác nhau",
+    "không thống nhất",
+    "chưa thống nhất",
+    "hai phía",
+    "cả hai phía",
+    "contested",
+    "conflicting",
+    "conflict between sources",
+    "sources disagree",
+    "sources differ",
+    "differ between sources",
+    "disputed",
+];
+
+/// Flag phrases that discharge a SINGLE_SOURCE claim: the answer
+/// itself signals the claim rests on one source / is unverified.
+const SINGLE_SOURCE_FLAG_MARKERS: &[&str] = &[
+    "đơn nguồn",
+    "chỉ một nguồn",
+    "chỉ có một nguồn",
+    "một nguồn duy nhất",
+    "theo một nguồn",
+    "chưa kiểm chứng",
+    "chưa được kiểm chứng",
+    "chưa xác minh",
+    "chưa được xác nhận",
+    "chưa đối chiếu",
+    "single source",
+    "single-source",
+    "only one source",
+    "only a single source",
+    "unverified",
+    "not verified",
+    "could not verify",
+];
+
+fn answer_flags_claim(text: &str, verdict: FlaggedVerdict) -> bool {
+    let lower = text.to_lowercase();
+    let markers: &[&str] = match verdict {
+        FlaggedVerdict::Contested => CONTESTED_FLAG_MARKERS,
+        FlaggedVerdict::SingleSource => SINGLE_SOURCE_FLAG_MARKERS,
+    };
+    markers.iter().any(|m| lower.contains(m))
+}
+
+/// True when `answer` ASSERTS `claim` (conservative match): the
+/// answer carries one of the claim's salient figures, or at least
+/// 60% of the claim's content words (4+ chars) appear in it.
+fn answer_asserts_claim(answer: &str, claim: &FlaggedClaim) -> bool {
+    if !claim.numbers.is_empty() {
+        let answer_numbers = extract_number_tokens(answer);
+        if claim.numbers.iter().any(|n| answer_numbers.contains(n)) {
+            return true;
+        }
+    }
+    let words = content_words(&claim.text);
+    if words.is_empty() {
+        return false;
+    }
+    let answer_words = content_words(answer);
+    let hits = words.iter().filter(|w| answer_words.contains(w)).count();
+    hits * 5 >= words.len() * 3 // >= 60%
+}
+
+/// Why the research-QA gate is bouncing an answer: flagged claims
+/// (CONTESTED / SINGLE_SOURCE in a `deep_research` verdict pack)
+/// the answer asserts plainly, without the flag its verdict needs.
+struct QaFlagViolation {
+    unflagged: Vec<FlaggedClaim>,
+}
+
+/// Judge one final answer against the turn's flagged QA claims.
+/// `Some` = the answer plainly asserts at least one flagged claim:
+/// it matches the claim (salient figure, or ≥60% content-word
+/// overlap) and carries NO flag phrase for that claim's verdict
+/// anywhere in the answer. Silent when the turn ran no
+/// `deep_research` (no flagged claims recorded), when the answer
+/// does not assert a flagged claim, or when it flags it.
+fn qa_flag_violation_for_text(text: &str, ledger: &SourceLedger) -> Option<QaFlagViolation> {
+    if ledger.flagged_claims.is_empty() {
+        return None;
+    }
+    let unflagged: Vec<FlaggedClaim> = ledger
+        .flagged_claims
+        .iter()
+        .filter(|c| answer_asserts_claim(text, c) && !answer_flags_claim(text, c.verdict))
+        .cloned()
+        .collect();
+    if unflagged.is_empty() {
+        None
+    } else {
+        Some(QaFlagViolation { unflagged })
+    }
+}
+
+/// The bounce sent (once per turn, through the same
+/// `research_gate_fired` latch as F2) when the research-QA gate
+/// fires: flag the claims, or present both sides. The next answer
+/// after the bounce stands whatever it says.
+fn qa_flag_nudge(violation: &QaFlagViolation) -> String {
+    let mut lines = String::new();
+    for c in violation.unflagged.iter().take(3) {
+        lines.push_str(&format!("\n- [{}] {}", c.verdict.label(), c.text));
+    }
+    format!(
+        "[System] Research-QA check: this turn's deep_research verdict pack flagged the claim(s) below, but your answer states them plainly, with no flag:{lines}\nFor a CONTESTED claim, present both sides and say the sources conflict (mâu thuẫn / khác nhau giữa các nguồn). For a SINGLE_SOURCE claim, flag it as single-source / unverified (đơn nguồn / chưa kiểm chứng). Revise the answer accordingly, then give your final answer."
     )
 }
 
@@ -2311,6 +2614,25 @@ impl ReActLoop {
                         self.messages.push(Message::assistant(&resp.content));
                         self.messages
                             .push(Message::user(&research_grounding_nudge(&violation)));
+                        continue;
+                    }
+                    // Research-QA gate (research-QA wave): a
+                    // deep_research verdict pack this turn flagged
+                    // claims CONTESTED / SINGLE_SOURCE, and the
+                    // answer asserts one plainly — no flag, no both
+                    // sides. Same one-bounce latch as F2 above: the
+                    // next answer stands whatever it says.
+                    if let Some(qa_violation) =
+                        qa_flag_violation_for_text(&resp.content, &source_ledger)
+                    {
+                        research_gate_fired = true;
+                        crate::tools::lessons::draft_gate_lesson(
+                            "research_qa",
+                            &self.shared.config.session_id.clone(),
+                        );
+                        self.messages.push(Message::assistant(&resp.content));
+                        self.messages
+                            .push(Message::user(&qa_flag_nudge(&qa_violation)));
                         continue;
                     }
                 }
