@@ -63,7 +63,7 @@ import {
 import { BotAvatar } from "./BotAvatar";
 import { MessageFeedbackButtons } from "./MessageFeedbackButtons";
 import { isPersistedGroupMessageId } from "../lib/feedback";
-import { closePartialMarkdown } from "./chatHelpers";
+import { closePartialMarkdown, splitRevealedSegments } from "./chatHelpers";
 import { useChatScroll } from "../lib/useChatScroll";
 import { usePrefersReducedMotion } from "../lib/usePrefersReducedMotion";
 import {
@@ -289,12 +289,13 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
   const [mention, setMention] = useState<{ query: string; start: number; index: number } | null>(null);
   // Names of bots currently replying (for the typing indicator).
   const [replyingNames, setReplyingNames] = useState<string[]>([]);
-  // Live per-bot stream rows for the in-flight turn (Wave 1): while a
-  // bot works, its row shows ONLY the status whisper derived from its
-  // real activity (`activity` = its latest phase step; plan lives in
-  // `plan`) — its tokens are buffered, never rendered live, and land
-  // as one block when the bot's own turn ends (`done`, set by the
-  // bot_done phase) while teammates keep working.
+  // Live per-bot stream rows for the in-flight turn: while a bot
+  // works, its row shows the status whisper derived from its real
+  // activity (`activity` = its latest phase step; plan lives in
+  // `plan`) plus its completed answer segments as they land
+  // (desktop-polish progressive reveal); the full text lands as one
+  // block when the bot's own turn ends (`done`, set by the bot_done
+  // phase) while teammates keep working.
   const [streamBots, setStreamBots] = useState<
     { bot_id: string; bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string; error?: string }[]; mood: string; done: boolean; activity: ThoughtStep | null }[]
   >([]);
@@ -1819,16 +1820,20 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                   </div>
                   <div className="gc-bubble gc-bubble-bot">
                     {(() => {
-                      // Wave 1 live row: while the bot works, the row
-                      // shows ONLY its status whisper (plan step →
+                      // Live row: the status whisper (plan step →
                       // current tool → generic-delayed, the shared
-                      // statusWhisper derivation) — no live text, no
-                      // caret. Its buffered answer (sealed narration +
-                      // final text) lands as ONE block when the bot's
-                      // own turn ends (bot_done); the persisted reply
-                      // replaces the row at group settle, as before.
-                      // Thought stays off the live row entirely (it
-                      // remains on the persisted message as an extra).
+                      // statusWhisper derivation) PLUS the bot's
+                      // completed answer segments as they land
+                      // (desktop-polish — the Wave 1 no-live-text rule
+                      // is reverted here as in ChatView: only safely
+                      // complete blocks render, the partial tail stays
+                      // hidden). The full buffered answer (sealed
+                      // narration + final text) still lands as one
+                      // block when the bot's own turn ends (bot_done);
+                      // the persisted reply replaces the row at group
+                      // settle, as before. Thought stays off the live
+                      // row entirely (it remains on the persisted
+                      // message as an extra).
                       const full = [b.narration, b.text]
                         .filter((s2) => s2.trim())
                         .join("\n\n");
@@ -1852,15 +1857,30 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                       const doneCount = b.plan.filter(
                         (s2) => s2.status === "done",
                       ).length;
+                      const liveSegs = splitRevealedSegments(clean).revealed;
                       return (
-                        <StatusWhisperLine
-                          whisper={whisper}
-                          count={
-                            b.plan.length > 0
-                              ? `${doneCount}/${b.plan.length}`
-                              : undefined
-                          }
-                        />
+                        <>
+                          <StatusWhisperLine
+                            whisper={whisper}
+                            count={
+                              b.plan.length > 0
+                                ? `${doneCount}/${b.plan.length}`
+                                : undefined
+                            }
+                          />
+                          {liveSegs.length > 0 && (
+                            <div className="gc-streaming">
+                              {liveSegs.map((seg, i) => (
+                                <GroupMessageBody
+                                  key={i}
+                                  text={closePartialMarkdown(seg)}
+                                  members={members}
+                                  markdown
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </>
                       );
                     })()}
                   </div>

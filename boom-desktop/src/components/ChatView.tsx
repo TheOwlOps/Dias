@@ -73,7 +73,7 @@ import { Skeleton } from "./Skeleton";
 import "../styles/effects.css";
 import "../styles/teamchat.css"; // tc-header only; messages use grokchat.css
 import "../styles/grokchat.css";
-import { uid, animatedSegmentIndex, closePartialMarkdown, splitRevealedSegments } from "./chatHelpers";
+import { uid, animatedSegmentIndex, closePartialMarkdown, guardedSegments, splitRevealedSegments } from "./chatHelpers";
 import { clampMentionIndex, getMentionQuery } from "./GroupMessageParts";
 import { connectorLabel } from "./connectorLabels";
 import { filterAppChoices, type AppChoice } from "../lib/appMention";
@@ -85,13 +85,17 @@ import { filterAppChoices, type AppChoice } from "../lib/appMention";
 // outside any fenced code block, or a completed ATX heading line —
 // and each landed segment animates in once with .gc-seg / gc-rise.
 //  - Live (token) path: tokens are buffered into one state write per
-//    animation frame (see the token branch in `send`), but the live
-//    bubble renders NOTHING — the status whisper (statusWhisper.ts)
-//    is the turn's only working face, and the buffered text lands as
-//    ONE block when the turn settles. (Wave 1: the pre-Wave-1 live
-//    path revealed completed segments mid-turn; the first-paint
-//    guard that switched it to sentence-boundary reveal after ~2s
-//    went with it — there is no live text left to guard.)
+//    animation frame (see the token branch in `send`) and the live
+//    bubble reveals COMPLETED segments as they land — the user reads
+//    the answer while it is still being written, instead of staring
+//    at the status whisper until the whole reply settles (the Wave 1
+//    no-live-text experiment; reverted by the desktop-polish wave on
+//    the owner's "chat is not optimized like GrokBot" call). Only
+//    safely-complete segments render (splitRevealedSegments), so
+//    partial markdown never paints; the first-paint guard is back
+//    too: for the first ~2s only whole blocks reveal, then
+//    guardedSegments falls back to sentence boundaries inside the
+//    pending block so a long first paragraph still starts reading.
 //  - Whole-reply path: agent (ReAct) replies arrive whole; the
 //    reveal lands every segment in a single state write (one block),
 //    then the settled MessageBubble renders the full text.
@@ -99,6 +103,9 @@ import { filterAppChoices, type AppChoice } from "../lib/appMention";
 // so no text is ever lost to the reveal. A slim caret rides the last
 // revealed segment (grokchat.css .gc-streaming).
 const MAX_INPUT_PX = 200; // composer auto-resize cap
+/** Live reveal first-paint guard: whole blocks only for this long,
+ * then sentence-boundary reveal inside the pending block. */
+const LIVE_GUARD_MS = 2000;
 const COPY_FEEDBACK_MS = 1500;
 /** Voice-memo intake cap: Whisper-style transcription caps at 25 MB
  * and a 2-minute opus clip is far below it — larger files are not
@@ -387,6 +394,14 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // count at the last commit and which index animated for it. Mutated
   // during render but idempotently — same inputs, same result.
   const typingAnimRef = useRef<{ count: number; idx: number }>({
+    count: 0,
+    idx: -1,
+  });
+  // Same burst-coalescing bookkeeping for the LIVE path's progressive
+  // segment reveal (desktop-polish). One live message exists at a
+  // time; its segment count starts at 0 each turn, which resets this
+  // on the first render of a new stream.
+  const liveAnimRef = useRef<{ count: number; idx: number }>({
     count: 0,
     idx: -1,
   });
@@ -1204,8 +1219,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       const turnStart = Date.now();
       turnStartRef.current = turnStart;
       lastActivityRef.current = turnStart;
-      // (Wave 1: the P2.2 first-paint guard is gone — the live bubble
-      // renders no text, so there is no first paint to guard.)
+      // (Desktop-polish: the P2.2 first-paint guard is back with the
+      // progressive live reveal — see LIVE_GUARD_MS at the render.)
       const steps: ThoughtStep[] = [];
       const seenPhases = new Set<string>();
       const onStatus = (st: { phase: string; detail?: string; kind?: string; object?: string }) => {
@@ -2041,6 +2056,25 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               ),
             };
           }
+          // Live progressive reveal (desktop-polish): completed
+          // segments of the in-flight reply, nothing partial. The
+          // first-paint guard uses the 500ms turn clock, so it trips
+          // on schedule even while the model pauses mid-block.
+          const liveSegs = isLive
+            ? (turnStartRef.current > 0 && turnNow - turnStartRef.current >= LIVE_GUARD_MS
+                ? guardedSegments(msg.text)
+                : splitRevealedSegments(msg.text)
+              ).revealed
+            : null;
+          if (liveSegs && liveAnimRef.current.count !== liveSegs.length) {
+            liveAnimRef.current = {
+              count: liveSegs.length,
+              idx: animatedSegmentIndex(
+                liveAnimRef.current.count,
+                liveSegs.length,
+              ),
+            };
+          }
           return (
             <Fragment key={msg.id}>
             {showDaySep && <DaySeparator ts={msg.ts} />}
@@ -2088,11 +2122,11 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 {!isUser && msg.plan && msg.plan.length > 0 && !isTyping && (
                   <PlanCard steps={msg.plan} compact collapsibleSummary turnMs={msg.turnMs} />
                 )}
-                {/* Live turn face (Wave 1): ONE status whisper —
-                    the Thoughts header carries it, with the
+                {/* Live turn face: ONE status whisper — the
+                    Thoughts header carries it, with the
                     narration/reasoning prose as a collapsed drill-in
-                    under it. The bubble below renders no live text;
-                    the answer lands as one block at settle. */}
+                    under it. The bubble below progressively reveals
+                    the answer's completed segments as they land. */}
                 {isLive && (liveSteps.length > 0 || liveThought) && (
                   <Thoughts
                     live
@@ -2119,10 +2153,17 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                         ))}
                     </div>
                   ) : isLive ? (
-                    // Wave 1 block reveal: no live text at all — the
-                    // buffered reply replaces this empty bubble as one
-                    // block when the turn settles (see `send`).
-                    null
+                    // Progressive reveal (desktop-polish): completed
+                    // segments land as they finish; the incomplete
+                    // tail stays hidden until the turn settles and the
+                    // settled bubble replaces this one wholesale.
+                    <div className="gc-streaming">
+                      {(liveSegs ?? []).map((seg, i) => (
+                          <div key={i} className={`gc-seg${i === liveAnimRef.current.idx ? "" : " gc-seg-still"}`}>
+                            <MessageBubble message={{ ...msg, text: closePartialMarkdown(seg) }} streaming />
+                          </div>
+                        ))}
+                    </div>
                   ) : (
                     <MessageBubble message={msg} />
                   )}
