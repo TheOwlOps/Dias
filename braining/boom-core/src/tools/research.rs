@@ -56,6 +56,14 @@ fn llm_client() -> Option<Arc<dyn LlmClient>> {
     RESEARCH_LLM.try_with(|f| f()).ok().flatten()
 }
 
+/// The model id of the turn's LLM client, when the wiring layer
+/// installed the factory and the client names its model. Tools that
+/// send work to the model mid-task (e.g. video frame captions)
+/// declare this in their results so the destination is auditable.
+pub(crate) fn llm_model_id() -> Option<String> {
+    llm_client().and_then(|c| c.model_id())
+}
+
 /// One completion with explicit messages through the turn's LLM;
 /// `None` on any failure (callers degrade). Shared with other tools
 /// that need the model mid-task (e.g. `analyze_image` sends a message

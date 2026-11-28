@@ -477,6 +477,175 @@ async fn fetch_timedtext(base_url: &str, timeout: u64) -> Result<String, ToolErr
     Ok(fetched.body)
 }
 
+/// Caption cues for the video-analysis pipeline (`video_analyze`):
+/// the best caption track (manual preferred, via the same
+/// [`select_track`] the transcript tool uses) as timed cues in the
+/// shared `boom_video::Cue` shape. Cue ends are the next cue's start;
+/// the last cue ends at the video's duration. A video with NO caption
+/// tracks is `Ok(vec![])` — the caller falls back to whisper — while
+/// transport failures and playability refusals stay errors.
+pub(crate) async fn fetch_captions(
+    video_id: &str,
+    timeout: u64,
+) -> Result<Vec<boom_video::Cue>, ToolError> {
+    let raw = fetch_player(video_id, timeout).await?;
+    if let Some(reason) = playability_block(&raw) {
+        return Err(ToolError::Other(format!(
+            "youtube captions: YouTube refused playback data for this video: {reason}"
+        )));
+    }
+    let tracks = caption_tracks(&raw);
+    let Some(track) = select_track(&tracks, None) else {
+        return Ok(Vec::new());
+    };
+    let url = str_at(track, "baseUrl");
+    if url.is_empty() {
+        return Ok(Vec::new());
+    }
+    let xml = fetch_timedtext(url, timeout).await?;
+    let parsed = parse_srv3(&xml);
+    let duration: f64 = raw
+        .get("videoDetails")
+        .map(|vd| str_at(vd, "lengthSeconds").parse().unwrap_or(0.0))
+        .unwrap_or(0.0);
+    let mut cues = Vec::with_capacity(parsed.len());
+    for (i, (start, text)) in parsed.iter().enumerate() {
+        let end = parsed
+            .get(i + 1)
+            .map(|c| c.0)
+            .filter(|e| *e > *start)
+            .unwrap_or(if duration > *start { duration } else { *start + 2.0 });
+        cues.push(boom_video::Cue {
+            start_s: *start,
+            end_s: end,
+            text: text.clone(),
+        });
+    }
+    Ok(cues)
+}
+
+/// A downloadable media stream for one YouTube video, parsed from
+/// the player payload's `streamingData` (decision D1 of the
+/// video-analysis design: best-effort, direct URLs only — a format
+/// that carries only a `signatureCipher` is skipped, never solved).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MediaOffer {
+    /// Direct URL of the video stream (progressive, or video-only
+    /// adaptive when `audio_url` is set).
+    pub url: String,
+    /// Direct URL of a separate audio-only stream to mux in, when
+    /// the best video stream carries no audio of its own.
+    pub audio_url: Option<String>,
+    /// Container/extension for the saved file ("mp4").
+    pub container: String,
+    /// Approximate total download size when YouTube reports it.
+    pub approx_bytes: Option<u64>,
+}
+
+/// The direct URL of one streaming format, or `None` when the format
+/// is cipher-only (no plain `url` field).
+fn format_direct_url(f: &Value) -> Option<String> {
+    f.get("url")
+        .and_then(Value::as_str)
+        .filter(|u| !u.is_empty())
+        .map(str::to_string)
+}
+
+fn format_height(f: &Value) -> u64 {
+    f.get("height").and_then(Value::as_u64).unwrap_or(0)
+}
+
+fn format_bitrate(f: &Value) -> u64 {
+    f.get("bitrate").and_then(Value::as_u64).unwrap_or(0)
+}
+
+fn format_len(f: &Value) -> Option<u64> {
+    f.get("contentLength")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse::<u64>().ok())
+        .or_else(|| f.get("contentLength").and_then(Value::as_u64))
+}
+
+fn mime_starts(f: &Value, prefix: &str) -> bool {
+    f.get("mimeType")
+        .and_then(Value::as_str)
+        .map(|m| m.starts_with(prefix))
+        .unwrap_or(false)
+}
+
+/// Pick the media offer out of a `streamingData` payload. Pure, so
+/// the choice rules are unit-testable offline:
+///
+/// 1. A progressive mp4 format (audio+video in one stream) with a
+///    direct URL — the highest-resolution one.
+/// 2. Else the best adaptive video-only mp4 at most 720p plus the
+///    best audio-only m4a, both with direct URLs (the caller muxes
+///    them with `ffmpeg -c copy`).
+/// 3. Else `None` — cipher-only payloads are NOT worked around.
+pub(crate) fn parse_media_offer(streaming: &Value) -> Option<MediaOffer> {
+    let formats = streaming
+        .get("formats")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut progressive: Vec<&Value> = formats
+        .iter()
+        .filter(|f| mime_starts(f, "video/mp4") && format_direct_url(f).is_some())
+        .collect();
+    progressive.sort_by_key(|f| (format_height(f), format_bitrate(f)));
+    if let Some(best) = progressive.last() {
+        return Some(MediaOffer {
+            url: format_direct_url(best)?,
+            audio_url: None,
+            container: "mp4".to_string(),
+            approx_bytes: format_len(best),
+        });
+    }
+    let adaptive = streaming
+        .get("adaptiveFormats")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut videos: Vec<&Value> = adaptive
+        .iter()
+        .filter(|f| {
+            mime_starts(f, "video/mp4")
+                && format_height(f) > 0
+                && format_height(f) <= 720
+                && format_direct_url(f).is_some()
+        })
+        .collect();
+    videos.sort_by_key(|f| (format_height(f), format_bitrate(f)));
+    let mut audios: Vec<&Value> = adaptive
+        .iter()
+        .filter(|f| mime_starts(f, "audio/mp4") && format_direct_url(f).is_some())
+        .collect();
+    audios.sort_by_key(|f| format_bitrate(f));
+    let (video, audio) = (videos.last()?, audios.last()?);
+    let approx = match (format_len(video), format_len(audio)) {
+        (Some(v), Some(a)) => Some(v + a),
+        (v, a) => v.or(a),
+    };
+    Some(MediaOffer {
+        url: format_direct_url(video)?,
+        audio_url: format_direct_url(audio),
+        container: "mp4".to_string(),
+        approx_bytes: approx,
+    })
+}
+
+/// Best-effort downloadable media for a video (D1): parse the
+/// `streamingData` of the same player payload the metadata tools
+/// already fetch. `None` when YouTube refuses playback or no format
+/// carries a direct URL — the caller degrades to transcript-only.
+pub(crate) async fn youtube_media_url(video_id: &str, timeout: u64) -> Option<MediaOffer> {
+    let raw = fetch_player(video_id, timeout).await.ok()?;
+    if playability_block(&raw).is_some() {
+        return None;
+    }
+    parse_media_offer(raw.get("streamingData")?)
+}
+
 /// oEmbed fallback: title/author/thumbnail only, but served from an
 /// independent route that answers even when InnerTube is walled.
 async fn fetch_oembed(video_id: &str, timeout: u64) -> Result<Value, ToolError> {
