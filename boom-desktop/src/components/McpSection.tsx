@@ -438,20 +438,10 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
       ) : (
         <span className="mt-auto" />
       )}
-      {/* C9: source_url as a small text link (not a second button),
-          under the chips/button area. */}
-      {entry.source_url && (
-        <span className="block">
-          <a
-            href={entry.source_url}
-            target="_blank"
-            rel="noreferrer"
-            className="text-[13px] break-all text-[var(--link)] underline underline-offset-2"
-          >
-            {entry.source_url}
-          </a>
-        </span>
-      )}
+      {/* The catalog entry's source_url stays in the data (search and
+          provenance bookkeeping use it) but is deliberately NOT rendered:
+          the owner asked for the raw git link off the card — the card
+          speaks in name, publisher and license instead. */}
     </div>
   );
 
@@ -603,16 +593,9 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
                       <span>{server.typosquat_warning}</span>
                     </span>
                   )}
-                  {server.repo_url && (
-                    <a
-                      href={server.repo_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="block text-[13px] break-all text-[var(--link)] underline underline-offset-2"
-                    >
-                      {server.repo_url}
-                    </a>
-                  )}
+                  {/* server.repo_url stays in the registry payload but
+                      is not rendered — same owner call as the catalog
+                      cards: no raw git links on MCP surfaces. */}
                   <span className="mt-auto flex flex-wrap gap-2 pt-1">
                     {server.packages.map((pkg, i) => {
                       const config = registryPackageConfig(pkg);

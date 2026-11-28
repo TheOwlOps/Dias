@@ -16,11 +16,11 @@
  * (derived from an install hint) get an Install button wired to the
  * same review flow; hint-less rows keep the C9 rendering.
  *
- * C9: community entries carry no installable config_template (the
- * catalog ships it empty) but DO carry a source_url — which the UI
- * parsed and then rendered nowhere, leaving the section a dead end
- * whose hint told users to copy a config that was never shown. Each
- * community row must expose its source_url as a real link.
+ * C9 (superseded by the desktop-polish wave, owner's call 2026-11-29):
+ * community entries carry a source_url in the data, but the raw git
+ * link must NOT be rendered on the card — nor the registry card's
+ * repo_url. The data stays parsed (search/provenance use it); only
+ * the display is gone.
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -362,13 +362,14 @@ describe("McpSection MCP catalog (C8, C9)", () => {
     expect(sectionText()).not.toContain("Second risk note.");
   });
 
-  it("exposes each community entry's source_url as a real link (C9)", async () => {
+  it("does not render any entry's source_url as a link (desktop-polish)", async () => {
     await mountSection();
     const hrefs = [...container.querySelectorAll("a")].map((a) =>
       a.getAttribute("href"),
     );
-    expect(hrefs).toContain("https://github.com/example/community-one");
-    expect(hrefs).toContain("https://github.com/example/community-two");
+    expect(hrefs).not.toContain("https://github.com/example/community-one");
+    expect(hrefs).not.toContain("https://github.com/example/community-two");
+    expect(sectionText()).not.toContain("github.com/example");
   });
 });
 
@@ -409,15 +410,17 @@ describe("McpSection Official Registry + plugin packages (plugin-install wave)",
     expect(registrySearchCalls).toBe(0);
     await searchRegistry();
     expect(registrySearchCalls).toBe(1);
-    // Result card: name, description, repo link, license fallback,
-    // ecosystem+version badge and the typosquat warning.
+    // Result card: name, description, license fallback,
+    // ecosystem+version badge and the typosquat warning. The result's
+    // repo_url is NOT rendered (desktop-polish: no raw git links).
     expect(sectionText()).toContain("Memory Server");
     expect(sectionText()).toContain("Registry memory server.");
     expect(sectionText()).toContain("mcp.registry.licenseUnknown");
     expect(sectionText()).toContain("npm@1.0.0");
     expect(sectionText()).toContain("Similar name to a known package");
     const hrefs = [...container.querySelectorAll("a")].map((a) => a.getAttribute("href"));
-    expect(hrefs).toContain("https://github.com/example/memory");
+    expect(hrefs).not.toContain("https://github.com/example/memory");
+    expect(sectionText()).not.toContain("github.com/example/memory");
   });
 
   it("disables 1-click install for OCI packages with an explanation", async () => {
