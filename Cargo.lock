@@ -683,6 +683,7 @@ dependencies = [
  "base64 0.22.1",
  "boom-agents",
  "boom-mcp",
+ "boom-video",
  "bytes",
  "chrono",
  "dirs 5.0.1",
@@ -743,6 +744,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "zip",
+]
+
+[[package]]
+name = "boom-video"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

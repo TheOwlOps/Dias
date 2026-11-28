@@ -3,6 +3,7 @@ exclude = ["boom-installer"]
 members = [
     "braining/boom-core",
     "braining/boom-agents",
+    "braining/boom-video",
     "plugins/boom-mcp",
     "braining/cli",
     "boom-desktop/src-tauri"
