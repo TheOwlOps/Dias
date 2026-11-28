@@ -20,6 +20,19 @@ import {
 
 type Effort = "low" | "medium" | "high";
 
+/**
+ * File-picker filter for the "+" menu's attach inputs: the image
+ * types the vision path accepts, plus the video types the core's
+ * attachment validation accepts (`video/mp4`, `video/webm`,
+ * `video/quicktime`) — extension forms included because some
+ * platforms report `.mov` files with an empty or generic mime.
+ * Files travel with their `File.type` as the discriminator: the
+ * core splits the attachment array by mime, images to vision and
+ * videos to a stored file the bot analyses with `video_analyze`.
+ */
+const ATTACH_ACCEPT =
+  "image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov";
+
 /** Locale dict dot-paths for the effort labels (read-only display). */
 function effortLabelKey(id: Effort): string {
   return `composer.effort${id[0].toUpperCase()}${id.slice(1)}`;
@@ -120,7 +133,7 @@ export function ComposerMenuWithPill() {
         type="file"
         className="hidden"
         multiple
-        accept="image/png,image/jpeg,image/webp,image/gif"
+        accept={ATTACH_ACCEPT}
         onChange={(e) => {
           const files = Array.from(e.target.files ?? []);
           e.target.value = "";
@@ -144,7 +157,7 @@ export function ComposerMenuWithPill() {
         type="file"
         className="hidden"
         multiple
-        accept="image/png,image/jpeg,image/webp,image/gif"
+        accept={ATTACH_ACCEPT}
         onChange={(e) => {
           const files = Array.from(e.target.files ?? []);
           e.target.value = "";

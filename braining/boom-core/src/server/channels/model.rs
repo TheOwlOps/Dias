@@ -248,7 +248,10 @@ impl MessageContent {
     /// line followed by the body (the remaining segments); `Image` →
     /// `[image]` / `[image: caption]`; `Voice` → `[voice <secs>s]`
     /// with the duration floored to whole seconds (`[voice]` when
-    /// unknown); `Video` → `[video]`; `File` → `[file: <name>]`
+    /// unknown); `Video` → `[video: <source> — call video_analyze
+    /// with this source to analyse its content]` when the media
+    /// carries a URL or path source, else `[video]`; `File` →
+    /// `[file: <name>]`
     /// (`[file]` when unnamed); `Sticker` → `[sticker: <keyword|
     /// native_id>]` (`[sticker]` when neither); `Location` →
     /// `[location: <label|lat,lon>]`; `Contact` →
@@ -296,6 +299,22 @@ fn truncate_chars(s: &str, max: usize) -> String {
     }
 }
 
+/// The analysable source identifier of a video's media, when it
+/// has one: a direct URL or a bridge-local path — the two source
+/// forms the `video_analyze` tool accepts. Inline bytes and
+/// platform-native handles carry no such identifier (a native id
+/// names a platform-side handle the tool cannot open), and a
+/// thumbnail is deliberately NOT used: it identifies a still
+/// image, not the video, so pointing the tool at it would analyse
+/// the wrong payload.
+fn video_source_id(media: &MediaRef) -> Option<&str> {
+    match &media.source {
+        MediaSource::Url { url } if !url.is_empty() => Some(url),
+        MediaSource::Path { path } if !path.is_empty() => Some(path),
+        _ => None,
+    }
+}
+
 /// Plain-text rendering of a single segment (§4.2); see
 /// [`MessageContent::plain_text`] for the rules.
 fn segment_plain_text(segment: &MessageSegment) -> String {
@@ -316,7 +335,16 @@ fn segment_plain_text(segment: &MessageSegment) -> String {
             Some(ms) => format!("[voice {}s]", ms / 1000),
             None => "[voice]".to_string(),
         },
-        MessageSegment::Video { .. } => "[video]".to_string(),
+        MessageSegment::Video { media, .. } => match video_source_id(media) {
+            // The source is carried into the text so the bot can
+            // actually analyse the video (the `video_analyze` tool
+            // takes a local path or a direct URL) instead of seeing
+            // a bare placeholder.
+            Some(source) => format!(
+                "[video: {source} — call video_analyze with this source to analyse its content]"
+            ),
+            None => "[video]".to_string(),
+        },
         MessageSegment::File { media } => match &media.name {
             Some(name) => format!("[file: {name}]"),
             None => "[file]".to_string(),
@@ -2251,6 +2279,45 @@ mod tests {
     }
 
     #[test]
+    fn plain_text_video_carries_analysable_source() {
+        // Path source: rendered with the path and the tool hint.
+        let path_media = MediaRef {
+            name: Some("clip.mp4".into()),
+            mime: Some("video/mp4".into()),
+            size: None,
+            sha256: None,
+            source: MediaSource::Path { path: "/boom/home/uploads/1-clip.mp4".into() },
+        };
+        assert_eq!(
+            plain(vec![MessageSegment::Video { media: path_media, duration_ms: Some(9000), thumb: None }]),
+            "[video: /boom/home/uploads/1-clip.mp4 — call video_analyze with this source to analyse its content]"
+        );
+        // No analysable source (inline bytes / native handle): the
+        // honest bare placeholder — no source is invented, and a
+        // thumbnail alone does not become the video's source.
+        let inline_media = MediaRef::inline(Some("video/mp4".into()), "QUJD".into());
+        assert_eq!(
+            plain(vec![MessageSegment::Video {
+                media: inline_media,
+                duration_ms: None,
+                thumb: Some(url_media("https://x/t.jpg")),
+            }]),
+            "[video]"
+        );
+        let native_media = MediaRef {
+            name: None,
+            mime: None,
+            size: None,
+            sha256: None,
+            source: MediaSource::Native { native_id: "n-1".into() },
+        };
+        assert_eq!(
+            plain(vec![MessageSegment::Video { media: native_media, duration_ms: None, thumb: None }]),
+            "[video]"
+        );
+    }
+
+    #[test]
     fn plain_text_projection_per_segment_type() {
         assert_eq!(plain(vec![MessageSegment::Text { text: "verbatim".into() }]), "verbatim");
         assert_eq!(
@@ -2294,7 +2361,7 @@ mod tests {
         );
         assert_eq!(
             plain(vec![MessageSegment::Video { media: url_media("https://x/v"), duration_ms: None, thumb: None }]),
-            "[video]"
+            "[video: https://x/v — call video_analyze with this source to analyse its content]"
         );
         let mut named = url_media("https://x/f");
         named.name = Some("report.pdf".to_string());
