@@ -56,6 +56,7 @@ pub mod memory;
 pub mod plan;
 pub mod price_watch;
 pub mod research;
+pub mod research_qa;
 pub mod retrieval;
 pub mod scrape;
 pub mod session_scope;

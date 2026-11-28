@@ -80,7 +80,9 @@ pub(crate) async fn complete_with_messages(messages: &[Message]) -> Option<Strin
 }
 
 /// One planning/digest completion; `None` on any failure (callers degrade).
-async fn llm_complete(system: &str, user: &str) -> Option<String> {
+/// Shared with `research_qa` so claim extraction runs on the same
+/// task-local turn LLM — no second LLM path.
+pub(crate) async fn llm_complete(system: &str, user: &str) -> Option<String> {
     let msgs = vec![Message::system(system), Message::user(user)];
     complete_with_messages(&msgs).await
 }
@@ -226,6 +228,10 @@ pub(crate) struct SourceDigest {
     pub url: String,
     pub via: Vec<String>,
     pub digest: String,
+    /// The fetched page text (capped), kept alongside the digest so the
+    /// research-QA layer can machine-check claim quotes against the
+    /// exact text the digest was made from. Empty when the fetch failed.
+    pub fetched_text: String,
 }
 
 /// Format per-channel search failures as ONE evidence-pack note
@@ -321,6 +327,7 @@ async fn digest_sources(
             url: src.url,
             via: src.via,
             digest,
+            fetched_text: truncate_chars(&fetched, 8_000),
         }
     });
     join_all(futs).await
@@ -437,6 +444,13 @@ impl Tool for DeepResearch {
                         .to_string(),
                 );
             }
+        }
+
+        // Deep plans must carry a counter-evidence angle (research-QA
+        // P1): append one criticism/debunk sub-query when the plan has
+        // none — the deep cap grows by exactly this one query.
+        if deep {
+            sub_queries = super::research_qa::ensure_counter_angle(sub_queries, &question);
         }
 
         // 2–4. Broaden, read, digest.
@@ -578,6 +592,7 @@ mod tests {
             url: "https://example.com".to_string(),
             via: vec!["q".to_string()],
             digest: "Fact one.".to_string(),
+            fetched_text: "Fact one.".to_string(),
         }];
         let pack = render_pack("Q?", &["q".to_string()], &sources, &[]);
         assert!(pack.contains("[1] Example — https://example.com"));
