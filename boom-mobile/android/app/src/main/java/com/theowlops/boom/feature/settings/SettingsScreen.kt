@@ -67,16 +67,16 @@ import com.theowlops.boom.core.ui.theme.BoomTheme
 import com.theowlops.boom.core.ui.theme.BoomWorking
 import com.theowlops.boom.data.ConnectionStatus
 import com.theowlops.boom.data.DEFAULT_SERVER_URL
-import com.theowlops.boom.data.PROVIDER_CATALOG
 import com.theowlops.boom.data.SettingsRepository
 import kotlinx.coroutines.launch
 
 private const val APP_VERSION = "0.1.0"
 
 /**
- * Post-setup settings: view/edit the server URL, see the current provider,
+ * Post-setup settings: view/edit the server URL, live connection status,
  * about info, and a reset action that clears the setup flag — [BoomApp]
  * observes the flag and shows the setup wizard again automatically.
+ * Provider/model configuration is a desktop concern and is not shown here.
  *
  * The server section shows the live connection status from `GET /api/health`
  * (probed on open and whenever the URL changes) and a "Kiểm tra kết nối"
@@ -93,7 +93,6 @@ fun SettingsScreen(
     val serverUrl by repository.serverUrl.collectAsStateWithLifecycle(
         initialValue = DEFAULT_SERVER_URL,
     )
-    val providerId by repository.providerId.collectAsStateWithLifecycle(initialValue = null)
     val apiToken by repository.apiToken.collectAsStateWithLifecycle(initialValue = null)
 
     var showServerDialog by remember { mutableStateOf(false) }
@@ -128,7 +127,6 @@ fun SettingsScreen(
 
     SettingsContent(
         serverUrl = serverUrl,
-        providerId = providerId,
         hasToken = !apiToken.isNullOrBlank(),
         connectionStatus = connectionStatus,
         health = health,
@@ -480,7 +478,6 @@ private fun ScaleFadeDialog(
 @Composable
 fun SettingsContent(
     serverUrl: String,
-    providerId: String?,
     hasToken: Boolean,
     connectionStatus: ConnectionStatus,
     health: HealthResponse?,
@@ -563,28 +560,9 @@ fun SettingsContent(
         }
         Spacer(Modifier.height(12.dp))
 
-        // --- Nhà cung cấp mô hình -------------------------------------------
-        AnimatedSectionCard(index = 1, title = "Nhà cung cấp mô hình") {
-            val providerName = PROVIDER_CATALOG.firstOrNull { it.id == providerId }?.name
-                ?: providerId
-                ?: "Chưa chọn"
-            Text(
-                providerName,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "Đổi nhà cung cấp hoặc API key bằng cách chạy lại trình hướng dẫn thiết lập.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-
         // --- Đăng nhập -------------------------------------------------------
         // Token status only: the token value itself is never displayed.
-        AnimatedSectionCard(index = 2, title = "Đăng nhập") {
+        AnimatedSectionCard(index = 1, title = "Đăng nhập") {
             Text(
                 if (hasToken) "Đã lưu token ••••" else "Chưa có token",
                 style = MaterialTheme.typography.bodyMedium,
@@ -610,7 +588,7 @@ fun SettingsContent(
         Spacer(Modifier.height(12.dp))
 
         // --- Giới thiệu ------------------------------------------------------
-        AnimatedSectionCard(index = 3, title = "Giới thiệu") {
+        AnimatedSectionCard(index = 2, title = "Giới thiệu") {
             Text("Boom — AI agent harness", style = MaterialTheme.typography.bodyMedium)
             Text(
                 "Phiên bản $APP_VERSION",
@@ -671,25 +649,13 @@ private fun ConnectionStatusRow(
                 style = MaterialTheme.typography.bodyMedium,
             )
             if (status == ConnectionStatus.CONNECTED && health != null) {
+                // Status line only: connection + model + version. Uptime and
+                // tool/skill counts are dev-facing numbers, not shown here.
                 Text(
-                    text = "Model: ${health.model ?: "—"} · Phiên bản ${health.version ?: "—"} · " +
-                        "Hoạt động ${formatUptime(health.uptimeSec)}",
+                    text = "Model: ${health.model ?: "—"} · Phiên bản ${health.version ?: "—"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                // Real counts from GET /api/health (0 = older backend that
-                // omits them — hide rather than print a false zero).
-                val counts = buildList {
-                    if (health.toolsCount > 0) add("${health.toolsCount} tools")
-                    if (health.skillsCount > 0) add("${health.skillsCount} skills")
-                }
-                if (counts.isNotEmpty()) {
-                    Text(
-                        text = counts.joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             }
             if (status == ConnectionStatus.DISCONNECTED) {
                 Text(
@@ -710,34 +676,17 @@ private fun ConnectionStatusRow(
     }
 }
 
-/** "90 giây" / "5 phút" / "2 giờ 10 phút" / "3 ngày 4 giờ". */
-private fun formatUptime(totalSeconds: Long): String {
-    val minutes = totalSeconds / 60
-    val hours = minutes / 60
-    val days = hours / 24
-    return when {
-        days > 0 -> "$days ngày ${hours % 24} giờ"
-        hours > 0 -> "$hours giờ ${minutes % 60} phút"
-        minutes > 0 -> "$minutes phút"
-        else -> "$totalSeconds giây"
-    }
-}
-
 @Preview(showBackground = true)
 @Composable
 private fun SettingsContentConnectedPreview() {
     BoomTheme(darkTheme = true) {
         SettingsContent(
             serverUrl = "http://192.168.1.10:18080",
-            providerId = "openai",
             connectionStatus = ConnectionStatus.CONNECTED,
             health = HealthResponse(
                 status = "ok",
                 model = "claude-sonnet-4-6",
                 version = "0.4.3",
-                uptimeSec = 7_500,
-                toolsCount = 150,
-                skillsCount = 42,
             ),
             hasToken = true,
             checking = false,
@@ -756,7 +705,6 @@ private fun SettingsContentDisconnectedPreview() {
     BoomTheme(darkTheme = true) {
         SettingsContent(
             serverUrl = "http://192.168.1.10:18080",
-            providerId = null,
             connectionStatus = ConnectionStatus.DISCONNECTED,
             health = null,
             hasToken = true,
@@ -776,7 +724,6 @@ private fun SettingsContentCheckingPreview() {
     BoomTheme(darkTheme = true) {
         SettingsContent(
             serverUrl = "http://192.168.1.10:18080",
-            providerId = "google",
             connectionStatus = ConnectionStatus.CHECKING,
             health = null,
             hasToken = false,

@@ -16,6 +16,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,7 +46,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -585,7 +585,11 @@ private fun TypingIndicatorBubble(bot: BotInfo? = null) {
     }
 }
 
-/** Row naming the bot this chat is scoped to, with a way back to the roster. */
+/**
+ * Row naming the bot this chat is scoped to. The whole header (avatar +
+ * name) is the way back to the roster — there is no separate switch-bot
+ * button.
+ */
 @Composable
 private fun ActiveBotHeader(
     activeBot: BotInfo?,
@@ -596,6 +600,7 @@ private fun ActiveBotHeader(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clickable(onClick = onOpenBotList)
                 .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -621,12 +626,6 @@ private fun ActiveBotHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-            TextButton(
-                onClick = onOpenBotList,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text("Đổi bot")
             }
         }
         HorizontalDivider(
