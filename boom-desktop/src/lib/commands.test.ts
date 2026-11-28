@@ -240,7 +240,7 @@ describe("buildCommands", () => {
     expect(sessionDef?.meta).toBeTruthy();
 
     // One settings item per section listed in the spec.
-    for (const s of ["plugins", "providers", "appearance", "notifications", "about", "usage", "browserLogins"]) {
+    for (const s of ["plugins", "providers", "appearance", "about", "usage", "browserLogins"]) {
       expect(defs.some((d) => d.id === `settings-${s}`)).toBe(true);
     }
     // Page commands carry a page and no real run.

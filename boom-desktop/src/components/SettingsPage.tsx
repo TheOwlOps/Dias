@@ -52,7 +52,7 @@ const LS_SOUND = "boom.sound";
 
 type Theme = "dark" | "light";
 type FontSize = "small" | "medium" | "large";
-type SettingsSection = "providers" | "appearance" | "notifications" | "about" | "browserLogins";
+type SettingsSection = "providers" | "appearance" | "about" | "browserLogins";
 
 const THEME_OPTIONS: ReadonlyArray<{
   value: Theme;
@@ -83,7 +83,6 @@ const SECTION_NAV: ReadonlyArray<{
 }> = [
   { id: "providers", label: "Providers", Icon: Plug },
   { id: "appearance", label: "Appearance", Icon: Palette },
-  { id: "notifications", label: "Notifications", Icon: Bell },
   { id: "browserLogins", label: "Browser logins", Icon: KeyRound },
   { id: "about", label: "About", Icon: Info },
 ];
@@ -585,6 +584,7 @@ export default function SettingsPage({ section: controlledSection }: { section?:
           {section === "browserLogins" && <BrowserLoginsSettings />}
 
           {section === "appearance" && (
+            <>
             <SectionCard
               title={t("settings.sections.appearance")}
               description={t("appearance.desc")}
@@ -654,9 +654,6 @@ export default function SettingsPage({ section: controlledSection }: { section?:
                 }
               />
             </SectionCard>
-          )}
-
-          {section === "notifications" && (
             <SectionCard
               title={t("notifications.title")}
               description={t("notifications.desc")}
@@ -686,6 +683,7 @@ export default function SettingsPage({ section: controlledSection }: { section?:
                 }
               />
             </SectionCard>
+            </>
           )}
 
           {section === "about" && (
@@ -718,34 +716,31 @@ export default function SettingsPage({ section: controlledSection }: { section?:
                   </span>
                 }
               />
+              {/* Source + issue tracker in ONE row (desktop-polish:
+                  two near-identical link rows read as clutter). */}
               <SettingRow
                 icon={<Plug size={16} />}
                 label={t("about.source")}
                 description={t("about.sourceDesc")}
                 control={
-                  <a
-                    href={GITHUB_REPO_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-xs font-medium text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline"
-                  >
-                    TheOwlOps/Boom
-                  </a>
-                }
-              />
-              <SettingRow
-                icon={<Plug size={16} />}
-                label={t("about.issues")}
-                description={t("about.issuesDesc")}
-                control={
-                  <a
-                    href={`${GITHUB_REPO_URL}/issues`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-xs font-medium text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline"
-                  >
-                    {t("about.issueTracker")}
-                  </a>
+                  <span className="flex items-center gap-3">
+                    <a
+                      href={GITHUB_REPO_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-xs font-medium text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline"
+                    >
+                      TheOwlOps/Boom
+                    </a>
+                    <a
+                      href={`${GITHUB_REPO_URL}/issues`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-xs font-medium text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline"
+                    >
+                      {t("about.issueTracker")}
+                    </a>
+                  </span>
                 }
               />
               <SettingRow

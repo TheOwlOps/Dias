@@ -19,7 +19,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Bell,
   Coins,
   Cpu,
   Info,
@@ -47,7 +46,6 @@ export type SettingsSection =
   | "plugins"
   | "providers"
   | "appearance"
-  | "notifications"
   | "about"
   | "usage"
   | "browserLogins";
@@ -59,8 +57,7 @@ const SECTIONS: Array<{
 }> = [
   { id: "plugins", icon: Plug, keywords: ["plugin", "plugins", "tool", "function", "mcp", "combo", "fallback", "round robin"] },
   { id: "providers", icon: Cpu, keywords: ["provider", "providers", "api key", "model", "llm", "openai", "anthropic", "oauth", "nha cung cap"] },
-  { id: "appearance", icon: Palette, keywords: ["theme", "appearance", "font", "dark", "light"] },
-  { id: "notifications", icon: Bell, keywords: ["notification", "sound", "alert"] },
+  { id: "appearance", icon: Palette, keywords: ["theme", "appearance", "font", "dark", "light", "notification", "sound", "alert"] },
   { id: "about", icon: Info, keywords: ["about", "version", "update"] },
   { id: "usage", icon: Coins, keywords: ["usage", "cost", "price", "tokens", "billing", "chi phi"] },
   { id: "browserLogins", icon: KeyRound, keywords: ["browser", "login", "password", "saved logins", "website", "sign in", "trinh duyet", "dang nhap", "mat khau"] },
@@ -78,7 +75,6 @@ const SECTION_IDS: ReadonlySet<string> = new Set([
   "plugins",
   "providers",
   "appearance",
-  "notifications",
   "about",
   "usage",
   "browserLogins",
@@ -288,7 +284,7 @@ export function SettingsModal({ open, onClose, initialSection, usageRefreshNonce
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto p-6">
             <div key={section} className="view-switch-in">
-              {(section === "appearance" || section === "notifications" || section === "about") && (
+              {(section === "appearance" || section === "about") && (
                 <SettingsPage section={section} />
               )}
               {section === "providers" && <ProviderSettings />}

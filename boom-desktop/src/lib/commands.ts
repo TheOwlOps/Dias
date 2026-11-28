@@ -12,7 +12,6 @@
  */
 
 import {
-  Bell,
   Coins,
   Cpu,
   FileUp,
@@ -403,7 +402,6 @@ const SETTINGS_SECTIONS: Array<{ id: SettingsSection; icon: LucideIcon }> = [
   { id: "plugins", icon: Plug },
   { id: "providers", icon: Cpu },
   { id: "appearance", icon: Palette },
-  { id: "notifications", icon: Bell },
   { id: "about", icon: Info },
   { id: "usage", icon: Coins },
   { id: "browserLogins", icon: KeyRound },
