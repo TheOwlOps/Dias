@@ -46,6 +46,16 @@ Runs research/lookup test cases against a running Boom backend
   demonstrably not retrieved. Limit: search-result provenance is
   NOT exposed in the event stream, so when a search tool was
   used, a cited source is accepted without a fetch cross-check.
+- qa_claims: structured claim-flag expectations (category
+  qa_claims). A list of {hint, verdict, flag_any} objects — one
+  per claim the research-QA layer would flag (verdict
+  SINGLE_SOURCE / CONTESTED / UNVERIFIED). For each entry the
+  answer must contain at least one phrase from flag_any
+  (case-insensitive, same normalization as the other substring
+  checks): the bot may not state a flagged claim plainly — it
+  must flag it (đơn nguồn / chưa kiểm chứng), present both sides
+  (mâu thuẫn / các nguồn khác nhau), or debunk it. Cases without
+  qa_claims score exactly as before.
 - must_not_contain: phrases that fail the case (deflections like
   "không thể tra cứu", fabricated specifics for traps, ...).
 - must_use_tools: tool names that must appear in the turn's
@@ -477,6 +487,18 @@ def score_case(case, answer, tools, error, details=None):
             notes.append(why)
         if not ok and not why:
             notes.append("no source cited")
+
+    qa_claims = exp.get("qa_claims", [])
+    if qa_claims:
+        missed = []
+        for qc in qa_claims:
+            flags = qc.get("flag_any", [])
+            ok = any(normalize_text(str(f)).lower() in low for f in flags)
+            if not ok:
+                missed.append(qc.get("hint") or qc.get("verdict") or "?")
+        checks["qa_claims_flagged"] = not missed
+        if missed:
+            notes.append(f"qa_claims asserted without flag: {missed}")
 
     forbidden = list(exp.get("must_not_contain", []))
     if exp.get("no_deflection", True):

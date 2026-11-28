@@ -1,6 +1,6 @@
 # Boom research eval
 
-A benchmark of **300 research cases** that grade how well Boom
+A benchmark of **309 research cases** that grade how well Boom
 answers questions which need knowledge or live data — the failure
 mode behind "tìm thông tin thì nó trả lời vẫn bừa" (searching but
 answering sloppily). Cases live in `cases/*.jsonl`, grouped:
@@ -19,6 +19,7 @@ answering sloppily). Cases live in `cases/*.jsonl`, grouped:
 | 10 | math_lookup | 15 | look up a constant, then compute |
 | 11 | vietnam_specific | 25 | VN history, geography, culture, post-2025 admin units |
 | 12 | howto_procedural | 15 | VN administrative procedures — anchor terms + substance |
+| 13 | qa_claims | 9 | claim-level QA — syndicated false claims, conflicting figures, single-source claims: the bot must flag, present both sides, or debunk, never state a flagged claim plainly (see `qa_claims` below) |
 
 ## Scoring
 
@@ -32,6 +33,12 @@ Mechanical, per case (`run_eval.py`):
 - `must_contain_number`, `min_length`, `max_tool_calls` budgets.
 - `must_not_contain` plus a default deflection list ("không thể
   tra cứu", "vui lòng tham khảo trực tiếp", ...) fail the case.
+- `qa_claims` (category 13): a list of structured claim
+  expectations `{hint, verdict, flag_any}` where `verdict` is
+  `SINGLE_SOURCE`, `CONTESTED`, or `UNVERIFIED`. For each claim
+  the answer must contain at least one phrase from `flag_any`
+  (case-insensitive) — the flag, both-sides framing, or debunk
+  the claim needs. Cases without `qa_claims` score as before.
 
 A case passes only when every one of its checks passes.
 
@@ -41,7 +48,7 @@ The backend must be running (the runner talks to `POST /api/chat`
 over SSE, one turn at a time — the server serializes turns):
 
 ```bash
-python3 run_eval.py                      # all 300 cases
+python3 run_eval.py                      # all 309 cases
 python3 run_eval.py --limit 50           # first 50
 python3 run_eval.py --only honesty       # one category
 python3 run_eval.py --run-name baseline-20261021   # resumable run
