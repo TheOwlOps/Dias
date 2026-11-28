@@ -240,6 +240,7 @@ pub(crate) fn render_pack_with_qa(
 // ---------------------------------------------------------------------------
 
 /// One source after fetching + digesting.
+#[derive(Debug, Clone)]
 pub(crate) struct SourceDigest {
     pub title: String,
     pub url: String,
@@ -524,21 +525,27 @@ impl Tool for DeepResearch {
             }
         }
 
-        // 6. Claim-level QA (research-QA P2): only over sources already
-        // digested — no extra fetching, one extraction call per source.
-        // Runs by default in deep mode, or whenever the pack holds 2+
-        // independence groups. Any extraction failure degrades to the
-        // plain pack, never to a failed tool call.
+        // 6. Claim-level QA, two tiers (research-QA P2 + 2026-11-29
+        // refactor): only over sources already digested — no extra
+        // fetching, one extraction call per source. Tier 1: every
+        // research thread (plan sub-query) self-QAs its OWN sources in
+        // parallel — quote machine-check + preliminary verdict, one
+        // log line per thread. Tier 2: synthesis cross-checks the
+        // thread results into final verdicts. Runs by default in deep
+        // mode, or whenever the pack holds 2+ independence groups. Any
+        // extraction failure degrades to the plain pack, never to a
+        // failed tool call.
         let mut qa_section: Option<String> = None;
         if have_llm {
             let groups = super::research_qa::group_sources(&sources);
             if super::research_qa::qa_enabled(deep, &groups) {
-                let extracted =
-                    super::research_qa::extract_claims(&question, &sources).await;
-                if !extracted.is_empty() {
-                    let checked = super::research_qa::check_claims(extracted, &sources);
-                    let verdicts =
-                        super::research_qa::evaluate_claims(&checked, &sources, &groups);
+                let thread_qas =
+                    super::research_qa::self_qa_threads(&question, &sub_queries, &sources)
+                        .await;
+                if thread_qas.iter().any(|t| !t.claims.is_empty()) {
+                    let verdicts = super::research_qa::synthesize_qa(
+                        &thread_qas, &sources, &groups,
+                    );
                     qa_section = Some(super::research_qa::render_qa_section(
                         &verdicts, &sources,
                     ));

@@ -17,6 +17,22 @@
 //!   fetched text never enters the checked set: it is carried with
 //!   verdict `UNVERIFIED_QUOTE` instead.
 //! - Corroboration counts INDEPENDENT GROUPS, never raw source count.
+//!
+//! Two-tier QA (Son's order, 2026-11-29): each bot is one agent whose
+//! research fans out into parallel threads (one per plan sub-query).
+//! TIER 1 — per-thread self-QA ([`self_qa_threads`] / [`self_qa_thread`]):
+//! every thread extracts claims from ITS OWN sources, machine-checks
+//! each quote against that source's fetched text, and stamps a
+//! preliminary verdict (`QUOTE_VERIFIED` / `UNVERIFIED_QUOTE`) BEFORE
+//! any synthesis; threads run in parallel and each logs one
+//! `[research-qa] thread self-QA …` evidence line. A source belongs to
+//! exactly one owner thread — the first query in its `via` — so it is
+//! self-QA'd once even when several threads found it.
+//! TIER 2 — synthesis QA ([`synthesize_qa`]): consumes only the
+//! `ThreadQa`s (no re-extraction, no re-quote-check), cross-checks
+//! claims across threads/independence groups, and assigns the final
+//! verdicts. An `UNVERIFIED_QUOTE` claim from tier 1 keeps that verdict
+//! forever: it never counts toward consensus or contestation.
 
 use std::collections::{HashMap, HashSet};
 
@@ -207,6 +223,259 @@ pub(crate) fn check_claims(
             }
         })
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Tier 1 — per-thread self-QA
+// ---------------------------------------------------------------------------
+
+/// Preliminary verdict a thread stamps on its OWN claims at tier 1,
+/// before any cross-thread synthesis. `QUOTE_VERIFIED` only means the
+/// quote passed the verbatim machine-check in its own source — the
+/// final verdict is tier 2's call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrelimVerdict {
+    QuoteVerified,
+    UnverifiedQuote,
+}
+
+impl PrelimVerdict {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            PrelimVerdict::QuoteVerified => "QUOTE_VERIFIED",
+            PrelimVerdict::UnverifiedQuote => "UNVERIFIED_QUOTE",
+        }
+    }
+}
+
+/// One claim after its owner thread's self-QA.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ThreadClaim {
+    pub text: String,
+    pub quote: String,
+    pub numbers: Vec<String>,
+    /// Global 0-based index into the research sources slice.
+    pub source_index: usize,
+    pub source_url: String,
+    pub quote_pass: bool,
+    pub prelim: PrelimVerdict,
+}
+
+impl ThreadClaim {
+    fn to_checked(&self) -> CheckedClaim {
+        CheckedClaim {
+            text: self.text.clone(),
+            quote: self.quote.clone(),
+            numbers: self.numbers.clone(),
+            source_index: self.source_index,
+            quote_ok: self.quote_pass,
+        }
+    }
+}
+
+/// Everything one research thread (one plan sub-query) found: its
+/// angle, the sources it OWNS, and the claims extracted from those
+/// sources (global `source_index`). Built by [`gather_thread_findings`]
+/// in production; built directly in tests.
+#[derive(Debug, Clone)]
+pub(crate) struct ThreadFindings {
+    pub query: String,
+    pub angle: String,
+    /// Owned sources (clones), parallel to `source_indices`.
+    pub sources: Vec<SourceDigest>,
+    /// Global index of each entry in `sources`.
+    pub source_indices: Vec<usize>,
+    pub claims: Vec<ExtractedClaim>,
+}
+
+/// The result of one thread's self-QA: its claims with preliminary
+/// verdicts plus the thread's own statistics.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ThreadQa {
+    pub query: String,
+    pub angle: String,
+    pub claims: Vec<ThreadClaim>,
+    pub quote_pass: usize,
+    pub unverified_quote: usize,
+}
+
+impl ThreadQa {
+    pub(crate) fn total_claims(&self) -> usize {
+        self.claims.len()
+    }
+}
+
+/// The owner thread of a source: the FIRST query in its `via`. A
+/// source found by several threads is self-QA'd once, by its owner;
+/// at tier 2 it still cross-checks with every thread via the global
+/// sources/groups (ownership only scopes tier 1).
+pub(crate) fn owner_query(source: &SourceDigest) -> Option<&str> {
+    source.via.first().map(|q| q.as_str())
+}
+
+/// Global indices of the sources owned by `query`, in slice order.
+pub(crate) fn thread_source_indices(query: &str, sources: &[SourceDigest]) -> Vec<usize> {
+    sources
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| owner_query(s) == Some(query))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Ordered thread queries for a research run: the plan's sub-queries
+/// first (in plan order), then any owner query not in the plan (gap
+/// round queries are appended to the plan before QA, so this is just
+/// a safety net), in first-appearance order.
+fn thread_queries(sub_queries: &[String], sources: &[SourceDigest]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for q in sub_queries {
+        if !out.contains(q) {
+            out.push(q.clone());
+        }
+    }
+    for s in sources {
+        if let Some(q) = owner_query(s) {
+            if !out.iter().any(|x| x == q) {
+                out.push(q.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Tier-1 self-QA of ONE thread (deterministic core): machine-check
+/// every claim's quote against the fetched text of ITS OWN source,
+/// stamp the preliminary verdict, log the thread's evidence line, and
+/// return the thread's QA result. A claim whose quote fails is blocked
+/// HERE — it reaches tier 2 only as `UNVERIFIED_QUOTE`, never as a
+/// fact that can join consensus or contestation.
+pub(crate) fn self_qa_thread(thread: &ThreadFindings) -> ThreadQa {
+    let mut claims = Vec::with_capacity(thread.claims.len());
+    let mut quote_pass = 0usize;
+    let mut unverified_quote = 0usize;
+    for c in &thread.claims {
+        // The claim's own source, resolved inside this thread's owned
+        // sources by global index; a claim pointing outside the thread
+        // fails closed (quote cannot be verified here).
+        let own = thread
+            .source_indices
+            .iter()
+            .position(|g| *g == c.source_index)
+            .and_then(|pos| thread.sources.get(pos));
+        let ok = own
+            .map(|s| quote_verbatim(&c.quote, &s.fetched_text))
+            .unwrap_or(false);
+        let prelim = if ok {
+            quote_pass += 1;
+            PrelimVerdict::QuoteVerified
+        } else {
+            unverified_quote += 1;
+            PrelimVerdict::UnverifiedQuote
+        };
+        claims.push(ThreadClaim {
+            text: c.text.clone(),
+            quote: c.quote.clone(),
+            numbers: c.numbers.clone(),
+            source_index: c.source_index,
+            source_url: own.map(|s| s.url.clone()).unwrap_or_default(),
+            quote_pass: ok,
+            prelim,
+        });
+    }
+    // Evidence line (core logs via eprintln!): one per thread, emitted
+    // at self-QA time — i.e. provably BEFORE synthesis runs.
+    eprintln!(
+        "[research-qa] thread self-QA angle={} query=\"{}\" claims={} quote_pass={} unverified_quote={}",
+        thread.angle,
+        truncate_chars(&thread.query, 80),
+        claims.len(),
+        quote_pass,
+        unverified_quote,
+    );
+    ThreadQa {
+        query: thread.query.clone(),
+        angle: thread.angle.clone(),
+        claims,
+        quote_pass,
+        unverified_quote,
+    }
+}
+
+/// Gather one thread's findings: extract claims from the thread's OWN
+/// sources only (one LLM call per source, reusing [`extract_claims`])
+/// and remap the local source indices to global ones.
+pub(crate) async fn gather_thread_findings(
+    question: &str,
+    query: &str,
+    sources: &[SourceDigest],
+) -> ThreadFindings {
+    let source_indices = thread_source_indices(query, sources);
+    let owned: Vec<SourceDigest> = source_indices
+        .iter()
+        .filter_map(|i| sources.get(*i).cloned())
+        .collect();
+    let local_claims = extract_claims(question, &owned).await;
+    let claims = local_claims
+        .into_iter()
+        .map(|mut c| {
+            if let Some(g) = source_indices.get(c.source_index) {
+                c.source_index = *g;
+            }
+            c
+        })
+        .collect();
+    ThreadFindings {
+        query: query.to_string(),
+        angle: angle_for_query(query).to_string(),
+        sources: owned,
+        source_indices,
+        claims,
+    }
+}
+
+/// Tier 1 entry point: self-QA every thread IN PARALLEL (`join_all`
+/// over threads; extraction inside a thread is itself parallel over
+/// its sources). Threads with no owned sources contribute nothing.
+pub(crate) async fn self_qa_threads(
+    question: &str,
+    sub_queries: &[String],
+    sources: &[SourceDigest],
+) -> Vec<ThreadQa> {
+    let queries = thread_queries(sub_queries, sources);
+    let futs = queries.iter().map(|q| async move {
+        if thread_source_indices(q, sources).is_empty() {
+            return None;
+        }
+        let findings = gather_thread_findings(question, q, sources).await;
+        Some(self_qa_thread(&findings))
+    });
+    join_all(futs).await.into_iter().flatten().collect()
+}
+
+// ---------------------------------------------------------------------------
+// Tier 2 — synthesis QA
+// ---------------------------------------------------------------------------
+
+/// Tier-2 synthesis: cross-check the tier-1 `ThreadQa`s against each
+/// other and assign FINAL verdicts. No extraction and no quote-check
+/// happen here — claims arrive already quote-checked by their owner
+/// threads. Independence groups are computed over ALL sources of all
+/// threads (the caller passes the global `sources`/`groups`), so a
+/// source found by several threads still cross-checks across every
+/// group. `UNVERIFIED_QUOTE` claims keep their tier-1 verdict and are
+/// invisible to consensus/contestation (the shared verdict core skips
+/// `quote_ok == false` claims on both sides).
+pub(crate) fn synthesize_qa(
+    threads: &[ThreadQa],
+    sources: &[SourceDigest],
+    groups: &[usize],
+) -> Vec<VerdictedClaim> {
+    let checked: Vec<CheckedClaim> = threads
+        .iter()
+        .flat_map(|t| t.claims.iter().map(|c| c.to_checked()))
+        .collect();
+    evaluate_claims(&checked, sources, groups)
 }
 
 // ---------------------------------------------------------------------------
@@ -1021,5 +1290,163 @@ mod tests {
         assert!(section.contains("[UNVERIFIED_QUOTE] Made up fee"));
         assert!(section.contains("không xuất hiện nguyên văn"));
         assert!(section.contains("lớp nguồn B"));
+    }
+
+    // -- two-tier QA (2026-11-29 refactor) ------------------------------
+
+    fn findings(
+        query: &str,
+        sources: Vec<SourceDigest>,
+        source_indices: Vec<usize>,
+        claims: Vec<ExtractedClaim>,
+    ) -> ThreadFindings {
+        ThreadFindings {
+            query: query.to_string(),
+            angle: angle_for_query(query).to_string(),
+            sources,
+            source_indices,
+            claims,
+        }
+    }
+
+    fn extracted(text: &str, quote: &str, numbers: &[&str], source_index: usize) -> ExtractedClaim {
+        ExtractedClaim {
+            text: text.to_string(),
+            quote: quote.to_string(),
+            numbers: numbers.iter().map(|n| n.to_string()).collect(),
+            source_index,
+        }
+    }
+
+    #[test]
+    fn self_qa_thread_marks_unmatched_quote_unverified_and_synthesis_never_upgrades() {
+        // Thread A owns source 0; its claim's quote does NOT appear in
+        // source 0 → blocked at tier 1 as UNVERIFIED_QUOTE.
+        let sources = vec![
+            src("https://a-news.com/x", "Revenue was 100 billion in 2024."),
+            src("https://b-wire.org/y", "Revenue was 999 billion in 2024, B reported."),
+        ];
+        let thread_a = findings(
+            "revenue official",
+            vec![sources[0].clone()],
+            vec![0],
+            vec![extracted(
+                "Revenue was 999 billion in 2024",
+                "Revenue was 999 billion",
+                &["999", "2024"],
+                0,
+            )],
+        );
+        let qa_a = self_qa_thread(&thread_a);
+        assert_eq!(qa_a.total_claims(), 1);
+        assert_eq!(qa_a.quote_pass, 0);
+        assert_eq!(qa_a.unverified_quote, 1);
+        assert_eq!(qa_a.claims[0].prelim, PrelimVerdict::UnverifiedQuote);
+        assert_eq!(qa_a.claims[0].prelim.label(), "UNVERIFIED_QUOTE");
+        assert!(!qa_a.claims[0].quote_pass);
+        assert_eq!(qa_a.claims[0].source_url, "https://a-news.com/x");
+
+        // Thread B owns source 1 and agrees on the 999 figure with a
+        // verbatim quote — consensus bait for tier 2.
+        let thread_b = findings(
+            "revenue news latest",
+            vec![sources[1].clone()],
+            vec![1],
+            vec![extracted(
+                "Revenue was 999 billion in 2024",
+                "Revenue was 999 billion in 2024",
+                &["999", "2024"],
+                1,
+            )],
+        );
+        let qa_b = self_qa_thread(&thread_b);
+        assert_eq!(qa_b.claims[0].prelim, PrelimVerdict::QuoteVerified);
+
+        // Tier 2 must NOT upgrade thread A's claim despite B agreeing,
+        // and B gains no corroboration from an unverified claim.
+        let groups = vec![0, 1];
+        let verdicts = synthesize_qa(&[qa_a, qa_b], &sources, &groups);
+        assert_eq!(verdicts.len(), 2);
+        assert_eq!(verdicts[0].verdict, ClaimVerdict::UnverifiedQuote);
+        assert_eq!(verdicts[1].verdict, ClaimVerdict::SingleSource);
+    }
+
+    #[test]
+    fn self_qa_thread_marks_verbatim_quote_quote_verified() {
+        let sources = vec![src(
+            "https://a-news.com/x",
+            "The fee is 50 dollars for members, the notice said.",
+        )];
+        let thread = findings(
+            "fee general",
+            sources.clone(),
+            vec![0],
+            vec![extracted(
+                "The fee is 50 dollars",
+                "The fee is 50 dollars for members",
+                &["50"],
+                0,
+            )],
+        );
+        let qa = self_qa_thread(&thread);
+        assert_eq!(qa.total_claims(), 1);
+        assert_eq!(qa.quote_pass, 1);
+        assert_eq!(qa.unverified_quote, 0);
+        assert!(qa.claims[0].quote_pass);
+        assert_eq!(qa.claims[0].prelim, PrelimVerdict::QuoteVerified);
+        assert_eq!(qa.claims[0].prelim.label(), "QUOTE_VERIFIED");
+        assert_eq!(qa.angle, angle_for_query("fee general"));
+    }
+
+    #[test]
+    fn synthesis_over_two_thread_qas_marks_conflicting_figures_contested() {
+        let sources = vec![
+            src("https://www.reuters.com/a", "Revenue was 100 billion in 2024."),
+            src("https://www.bbc.com/b", "Revenue was 120 billion in 2024."),
+        ];
+        let thread_a = findings(
+            "revenue official",
+            vec![sources[0].clone()],
+            vec![0],
+            vec![extracted(
+                "Revenue was 100 billion in 2024",
+                "Revenue was 100 billion in 2024",
+                &["100", "2024"],
+                0,
+            )],
+        );
+        let thread_b = findings(
+            "revenue news latest",
+            vec![sources[1].clone()],
+            vec![1],
+            vec![extracted(
+                "Revenue was 120 billion in 2024",
+                "Revenue was 120 billion in 2024",
+                &["120", "2024"],
+                1,
+            )],
+        );
+        let qa_a = self_qa_thread(&thread_a);
+        let qa_b = self_qa_thread(&thread_b);
+        assert_eq!(qa_a.claims[0].prelim, PrelimVerdict::QuoteVerified);
+        assert_eq!(qa_b.claims[0].prelim, PrelimVerdict::QuoteVerified);
+        let groups = vec![0, 1];
+        let verdicts = synthesize_qa(&[qa_a, qa_b], &sources, &groups);
+        assert_eq!(verdicts[0].verdict, ClaimVerdict::Contested);
+        assert_eq!(verdicts[1].verdict, ClaimVerdict::Contested);
+        assert!(verdicts[0].opposing_texts[0].contains("120 billion"));
+    }
+
+    #[test]
+    fn thread_ownership_is_first_via_and_single() {
+        // A source found by two threads belongs only to the first via.
+        let mut multi = src("https://a-news.com/x", "text");
+        multi.via = vec!["q-first".to_string(), "q-second".to_string()];
+        let sources = vec![multi, src("https://b.org/y", "text2")];
+        assert_eq!(owner_query(&sources[0]), Some("q-first"));
+        assert_eq!(thread_source_indices("q-first", &sources), vec![0]);
+        assert!(thread_source_indices("q-second", &sources).is_empty());
+        // Default test helper source has via ["q"].
+        assert_eq!(thread_source_indices("q", &sources), vec![1]);
     }
 }
