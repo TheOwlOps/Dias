@@ -50,13 +50,41 @@ fn bot_response_json(bot: &Bot, primary_id: Option<&str>) -> Value {
     v
 }
 
+/// Live working status of one bot, derived ONLY from the turn locks
+/// the server itself holds — never from anything a model reported.
+/// `working` when a 1:1 turn is running for this bot: either under its
+/// `bot:` key (`POST /api/bots/{id}/message`, cron) or under any of its
+/// scoped chat sessions (`chat:botchat_<bot_id>_…`, `POST /api/chat`).
+/// Group turns key on the group, not the bot, so they are not
+/// attributed here. Shape: `{state: "working"|"idle", via}`.
+fn bot_live_status(state: &AppState, bot_id: &str) -> Value {
+    use super::super::state::{bot_turn_key, chat_turn_key};
+    if state.turn.is_running(&bot_turn_key(bot_id)) {
+        return json!({ "state": "working", "via": "bot" });
+    }
+    let chat_prefix = chat_turn_key(&format!("botchat_{bot_id}_"));
+    if state.turn.any_running_prefix(&chat_prefix) {
+        return json!({ "state": "working", "via": "chat" });
+    }
+    json!({ "state": "idle", "via": Value::Null })
+}
+
+/// [`bot_response_json`] plus the bot's live [`bot_live_status`].
+fn bot_response_json_live(state: &AppState, bot: &Bot, primary_id: Option<&str>) -> Value {
+    let mut v = bot_response_json(bot, primary_id);
+    if let Value::Object(map) = &mut v {
+        map.insert("status".to_string(), bot_live_status(state, &bot.id));
+    }
+    v
+}
+
 /// `GET /api/bots` → `{bots, count}` (active bot first).
 pub async fn list_bots(State(state): State<AppState>) -> Json<Value> {
     let bots = state.storage.list_bots();
     let primary_id = state.storage.primary_bot_id();
     let bots: Vec<Value> = bots
         .iter()
-        .map(|b| bot_response_json(b, primary_id.as_deref()))
+        .map(|b| bot_response_json_live(&state, b, primary_id.as_deref()))
         .collect();
     let count = bots.len();
     Json(json!({ "bots": bots, "count": count }))
@@ -167,7 +195,7 @@ pub async fn get_bot(
             let primary_id = state.storage.primary_bot_id();
             Ok(Json(json!({
                 "ok": true,
-                "bot": bot_response_json(&bot, primary_id.as_deref()),
+                "bot": bot_response_json_live(&state, &bot, primary_id.as_deref()),
             })))
         }
         None => Err(ApiError::not_found(format!("bot not found: '{bot_id}'"))),

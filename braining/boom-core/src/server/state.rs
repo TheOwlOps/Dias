@@ -1898,6 +1898,21 @@ impl TurnLocks {
         }
     }
 
+    /// Whether ANY tracked key starting with `prefix` currently has a
+    /// turn running. Observation only, like [`TurnLocks::is_running`]:
+    /// never creates map entries. Used to derive a bot's live status
+    /// from its scoped chat sessions (`chat:botchat_<bot_id>_…`).
+    pub fn any_running_prefix(&self, prefix: &str) -> bool {
+        let arcs: Vec<Arc<tokio::sync::Mutex<()>>> = {
+            let Ok(map) = self.map.lock() else { return false };
+            map.iter()
+                .filter(|(k, _)| k.starts_with(prefix))
+                .map(|(_, v)| v.clone())
+                .collect()
+        };
+        arcs.iter().any(|arc| arc.try_lock().is_err())
+    }
+
     /// Try to take the lock for `key`; `None` when that conversation
     /// already has a turn running.
     pub fn try_acquire(self: &Arc<Self>, key: &str) -> Option<TurnGuard> {
@@ -2167,6 +2182,26 @@ mod tests {
         drop(g2);
         drop(_g3);
         assert_eq!(locks.tracked_keys(), 0);
+    }
+
+    #[tokio::test]
+    async fn turn_locks_any_running_prefix_observes_scoped_sessions() {
+        let locks = Arc::new(TurnLocks::new());
+        // Nothing tracked: no prefix reports running, and probing must
+        // not create entries.
+        assert!(!locks.any_running_prefix("chat:botchat_bot-1_"));
+        assert_eq!(locks.tracked_keys(), 0);
+        // A running scoped chat session for bot-1 is visible under its
+        // own prefix only — bot-12's prefix must not match bot-1's keys
+        // (the trailing underscore in the prefix is the guard).
+        let g = locks
+            .try_acquire("chat:botchat_bot-1_sess")
+            .expect("acquire scoped chat key");
+        assert!(locks.any_running_prefix("chat:botchat_bot-1_"));
+        assert!(!locks.any_running_prefix("chat:botchat_bot-12_"));
+        assert!(!locks.any_running_prefix("chat:botchat_bot-2_"));
+        drop(g);
+        assert!(!locks.any_running_prefix("chat:botchat_bot-1_"));
     }
 
     #[cfg(unix)]
