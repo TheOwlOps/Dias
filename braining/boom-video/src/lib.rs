@@ -56,7 +56,8 @@ pub struct TierSpec {
     /// nothing for slide/screen material and mid-scene visual
     /// events are missed entirely (the previous 0.4/0.3 values were
     /// above every real cut). The cost of a low threshold stays
-    /// bounded by the planner: min separation is `min_gap_s / 2`,
+    /// bounded by the planner: scene points are de-duplicated only
+    /// below 0.5s, floor points keep `min_gap_s / 2` separation,
     /// `max_frames` caps the total, and frame dedupe (aHash +
     /// mean brightness) drops near-identical frames.
     pub scene_threshold: f64,
@@ -693,10 +694,20 @@ pub async fn scene_timestamps(
 
 /// Plan which timestamps to sample in `[start_s, end_s)`: the union
 /// of scene-change points and a density floor of one frame every
-/// `spec.min_gap_s`, thinned so no two frames sit closer than
-/// `min_gap_s / 2`, and capped at `spec.max_frames` — when capping,
+/// `spec.min_gap_s`, capped at `spec.max_frames` — when capping,
 /// frames are dropped evenly so coverage stays spread over the whole
 /// range. Pure: no I/O.
+///
+/// Scene points are content changes already confirmed by ffmpeg, so
+/// time distance alone is not evidence of duplication (real
+/// duplication is handled later by the hash + mean dedupe in
+/// [`sample_frames`]). Scene points inside the range are therefore
+/// all kept, except that scene points closer than 0.5s to a
+/// previously kept scene point are dropped. The minimum separation
+/// `min_gap_s / 2` applies only to floor points: a floor point is
+/// added only when it sits at least that far from every point
+/// already kept (scene points and accepted floor points). The range
+/// start is always kept as the opening marker of the range.
 pub fn plan_frame_times(
     start_s: f64,
     end_s: f64,
@@ -706,30 +717,38 @@ pub fn plan_frame_times(
     if end_s <= start_s || spec.max_frames == 0 {
         return Vec::new();
     }
-    let mut times: Vec<f64> = Vec::new();
-    // Density floor.
+    // Scene points inside the range (excluding the range start,
+    // which the floor already covers): keep all, de-duplicated only
+    // against each other at < 0.5s.
+    let mut scene_points: Vec<f64> = scenes
+        .iter()
+        .copied()
+        .filter(|&sc| sc > start_s && sc < end_s)
+        .collect();
+    scene_points.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mut kept: Vec<f64> = Vec::new();
+    for sc in scene_points {
+        match kept.last() {
+            Some(&last) if sc - last < 0.5 => {}
+            _ => kept.push(sc),
+        }
+    }
+    // Density floor: start_s is always kept; each later floor point
+    // is added only when it is at least min_sep from every point
+    // already kept.
+    let min_sep = spec.min_gap_s / 2.0;
     let mut t = start_s;
     while t < end_s {
-        times.push(t);
+        if t == start_s {
+            if !kept.iter().any(|&k| (k - t).abs() < 1e-9) {
+                kept.push(t);
+            }
+        } else if kept.iter().all(|&k| (t - k).abs() >= min_sep) {
+            kept.push(t);
+        }
         t += spec.min_gap_s;
     }
-    // Scene points inside the range (excluding the range start,
-    // which the floor already covers).
-    for &sc in scenes {
-        if sc > start_s && sc < end_s {
-            times.push(sc);
-        }
-    }
-    times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    // Minimum separation.
-    let min_sep = spec.min_gap_s / 2.0;
-    let mut kept: Vec<f64> = Vec::new();
-    for t in times {
-        match kept.last() {
-            Some(&last) if t - last < min_sep => {}
-            _ => kept.push(t),
-        }
-    }
+    kept.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     // Cap, keeping even coverage: repeatedly remove the element
     // whose removal leaves the most even spacing (the one with the
     // smallest neighbour gap), protecting first and last.
@@ -1093,11 +1112,49 @@ mod tests {
     }
 
     #[test]
-    fn plan_drops_scene_too_close_to_floor() {
+    fn plan_keeps_scene_point_drops_nearby_floor() {
         let spec = Tier::Standard.spec(); // gap 10, min sep 5
         let times = plan_frame_times(0.0, 60.0, &[12.0], &spec);
-        assert!(!times.contains(&12.0), "scene 2s after floor frame must drop: {times:?}");
-        assert!(times.contains(&10.0));
+        // Scene points are ffmpeg-confirmed content changes: the
+        // scene at 12s is kept even though it is only 2s from the
+        // floor candidate at 10s; that floor point is the one
+        // dropped for violating min_sep against the scene point.
+        assert!(times.contains(&12.0), "scene point must be kept: {times:?}");
+        assert!(!times.contains(&10.0), "floor 2s from scene point must drop: {times:?}");
+        assert!(times.contains(&0.0));
+        assert!(times.contains(&20.0));
+    }
+
+    #[test]
+    fn plan_drill_scene_points_survive_near_floor() {
+        // Regression for the real drill asset: scene changes at
+        // 10s, text appearing mid-scene at 12s, and scene points at
+        // 19.1s / 20s. Under the old uniform min-separation the
+        // 12s point (2s from floor 10s) and the 19.1s point (0.9s
+        // from floor 20s) were both dropped, leaving only
+        // [0, 10, 20].
+        let spec = Tier::Standard.spec(); // gap 10, min sep 5
+        let times = plan_frame_times(0.0, 30.0, &[10.0, 12.0, 19.1, 20.0], &spec);
+        assert!(times.contains(&10.0), "plan must contain 10.0: {times:?}");
+        assert!(times.contains(&12.0), "plan must contain 12.0: {times:?}");
+        assert!(times.contains(&20.0), "plan must contain 20.0: {times:?}");
+        assert_eq!(times, vec![0.0, 10.0, 12.0, 19.1, 20.0]);
+        // No floor point beyond the always-kept start may violate
+        // min_sep (5s) against a scene point: the only floor
+        // candidates are 0, 10 and 20, and 10/20 coincide with
+        // scene points rather than adding separate frames.
+        let scenes = [10.0, 12.0, 19.1, 20.0];
+        for &t in &times {
+            if t == 0.0 || scenes.contains(&t) {
+                continue;
+            }
+            for &sc in &scenes {
+                assert!(
+                    (t - sc).abs() >= 5.0 - 1e-9,
+                    "floor point {t} violates min_sep against scene {sc}: {times:?}"
+                );
+            }
+        }
     }
 
     #[test]
