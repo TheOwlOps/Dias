@@ -1006,7 +1006,12 @@ function setAvatarStatus(el, status) {
 }
 
 /* ---------------- View Chat ---------------- */
-let sending = false;
+/* Song song (TurnPool): KHÔNG còn cờ sending toàn cục — mỗi lần gửi
+ * là một turn độc lập với bong bóng typing riêng, fetch riêng; reply
+ * ghép về đúng câu hỏi theo turn_id trong response. Map các turn
+ * đang bay: key nội bộ -> {turnId, typingRow}. */
+const flyingTurns = new Map();
+let turnKeySeq = 0;
 let currentBotId = "";
 /* Bot đang chọn, khôi phục từ localStorage "boom_bot" (look mới nhất
  * được loadBots cập nhật lại khi danh sách bot khớp id). */
@@ -1130,6 +1135,10 @@ function showTyping() {
   scrollChatToBottom(true);
   return {
     wrap, ava,
+    /* Neo vị trí (TurnPool): reply của turn này chèn ngay trước hàng
+     * typing này — row là wrap ngoài (con trực tiếp của chatlog), vì
+     * msgrow nằm trong wrap chứ không nằm thẳng trong chatlog. */
+    row: wrap,
     /* Token đầu tiên: thay 3 chấm bằng cột chữ stream (crossfade 180ms). */
     beginStream() {
       const bt = document.createElement("div");
@@ -1140,6 +1149,7 @@ function showTyping() {
     },
     remove() { wrap.remove(); if (lastWrap && lastWrap.wrap === wrap) lastWrap = null; },
   };
+
 }
 
 /* Lịch sử chat: tối đa 50 tin gần nhất, khôi phục khi mở lại. */
@@ -1148,8 +1158,13 @@ let history = [];
 try { history = JSON.parse(localStorage.getItem(HIST_KEY) || "[]") || []; }
 catch (e) { history = []; }
 if (!Array.isArray(history)) history = [];
-function pushHistory(who, text, ts) {
-  history.push({who, text, ts: ts || 0});
+function pushHistory(who, text, meta, ts, key, afterKey) {
+  const entry = {who, text, meta: meta || "", ts: ts || 0, key: key || ""};
+  /* Reply song song: chèn ngay sau câu hỏi của chính turn đó (theo
+   * key) thay vì cuối sổ — thứ tự hoàn thành != thứ tự hỏi. */
+  const at = afterKey ? history.findIndex((m) => m.key === afterKey) : -1;
+  if (at >= 0) history.splice(at + 1, 0, entry);
+  else history.push(entry);
   if (history.length > HIST_MAX) history = history.slice(-HIST_MAX);
   try { localStorage.setItem(HIST_KEY, JSON.stringify(history)); } catch (e) { /* đầy/bị chặn: bỏ qua */ }
 }
@@ -1182,7 +1197,7 @@ function refreshSuggest() {
 }
 document.querySelectorAll("#suggestRow button").forEach((b) => {
   b.addEventListener("click", () => {
-    if (netState === "offline" || sending) return;
+    if (netState === "offline") return;
     chatInput.value = b.dataset.q;
     sendChat();
   });
@@ -1236,12 +1251,13 @@ function renderSteps() {
 }
 
 /* Composer: nút Gửi chỉ "sẵn sàng" (tròn trắng, M10) khi có chữ + online
- * + không đang chờ; mất kết nối thì khóa ô nhập + hiện cảnh báo. */
+ * (KHÔNG còn khóa theo turn đang bay — gửi tiếp là mở turn song song
+ * mới); mất kết nối thì khóa ô nhập + hiện cảnh báo. */
 function updateSendBtn() {
   const btn = $("sendBtn");
-  const ready = !sending && !!chatInput.value.trim() && netState !== "offline";
+  const ready = !!chatInput.value.trim() && netState !== "offline";
   btn.classList.toggle("ready", ready);
-  btn.disabled = sending || netState === "offline" || !chatInput.value.trim();
+  btn.disabled = !chatInput.value.trim() || netState === "offline";
 }
 function updateComposer() {
   const offline = netState === "offline";
@@ -1265,15 +1281,19 @@ function fmtErr(status) {
  * Accept: text/event-stream trên chính đường SSE core đã có. Token tới
  * theo thời gian thật (sự kiện status phase "token"), vẽ lại tối đa 1
  * lần/frame; sự kiện message chốt văn bản cuối (đã làm sạch phía server). */
-let chatCtl = null;
 async function sendChat() {
   const prompt = chatInput.value.trim();
-  if (!prompt || sending) return;
+  if (!prompt) return;
   if (netState === "offline") {
     addMsg("Chưa kết nối tới máy chủ Boom — lệnh không gửi được. Kiểm tra gateway rồi thử lại.", "sys", Date.now(), {animate: true});
     return;
   }
-  sending = true;
+  /* Mỗi lần gửi = một turn riêng: key nội bộ riêng, bong bóng typing
+   * riêng, fetch riêng (AbortController riêng từng turn) — gửi tiếp
+   * trong lúc turn trước đang bay là hành vi bình thường (server
+   * TurnPool nhận song song/xếp hàng). */
+  const key = "k" + (++turnKeySeq) + "_" + Date.now().toString(36);
+  const ctl = new AbortController();
   turnRunning = true;
   turnSteps = [];
   renderSteps();
@@ -1283,11 +1303,19 @@ async function sendChat() {
   const now = Date.now();
   const emptyEl = $("chatEmpty");
   if (emptyEl) emptyEl.remove();
-  addMsg(prompt, "user", now, {animate: true});
-  pushHistory("user", prompt, now);
+  const user = addMsg(prompt, "user", now, {animate: true});
+  user.wrap.dataset.turnKey = key;
+  pushHistory("user", prompt, "", now, key);
   refreshSuggest();
   const typing = showTyping();
+  flyingTurns.set(key, {turnId: null, typingRow: typing.row, ctl});
+  /* Chèn một wrap ngay tại vị trí hàng typing của turn này: reply về
+   * (dù trước/sau turn anh em) đều nằm ngay dưới câu hỏi của nó. */
+  const placeAtTurn = (wrap) => {
+    if (typing.row.parentNode) typing.row.parentNode.insertBefore(wrap, typing.row);
+  };
   let botTextEl = null, buf = "", finalText = "", rafId = 0, streamErr = "";
+  let turnId = null, doneMeta = "";
   const flush = () => {
     rafId = 0;
     if (!botTextEl) return;
@@ -1297,7 +1325,6 @@ async function sendChat() {
     botTextEl.appendChild(c);
     scrollChatToBottom(false);
   };
-  chatCtl = new AbortController();
   try {
     const payload = {prompt, strategy: "auto", session_id: sessionId};
     if (currentBotId) payload.bot_id = currentBotId;
@@ -1305,27 +1332,42 @@ async function sendChat() {
       method: "POST",
       headers: {"Content-Type": "application/json", "Accept": "text/event-stream"},
       body: JSON.stringify(payload),
-      signal: chatCtl.signal,
+      signal: ctl.signal,
     });
     if (!r.ok) {
       let srv = "";
       try { srv = (await r.json()).error || ""; } catch (e) { /* bỏ qua */ }
+      const err = addMsg(fmtErr(r.status) + (srv ? " Chi tiết: " + srv : ""), "sys", Date.now());
+      placeAtTurn(err.wrap);
       typing.remove();
-      addMsg(fmtErr(r.status) + (srv ? " Chi tiết: " + srv : ""), "sys", Date.now());
       return;
     }
     const ctype = r.headers.get("content-type") || "";
     if (!ctype.includes("text/event-stream")) {
       /* Server không stream (bản cũ): nhận JSON trọn gói như trước. */
       const data = await r.json();
-      typing.remove();
       const replyTs = Date.now();
-      addMsg(data.reply || "(trống)", "bot", replyTs, {animate: true});
-      pushHistory("bot", data.reply || "(trống)", replyTs);
+      const b = addMsg(data.reply || "(trống)", "bot", replyTs, {animate: true});
+      if (data.turn_id) b.wrap.dataset.turnId = data.turn_id;
+      if (data.reply_to) b.wrap.dataset.replyTo = data.reply_to;
+      placeAtTurn(b.wrap);
+      typing.remove();
+      if (data.turn_id) { const t = flyingTurns.get(key); if (t) t.turnId = data.turn_id; }
+      const errs = data.errors && Object.keys(data.errors).length
+        ? " (lưu ý: " + Object.keys(data.errors).join(", ") + ")"
+        : "";
+      const meta = "chiến lược: " + (data.strategy || "auto") + errs;
+      pushHistory("bot", data.reply || "(trống)", meta, replyTs, data.turn_id || key, key);
       return;
     }
-    await readSse(r, chatCtl.signal, (name, data) => {
+    await readSse(r, ctl.signal, (name, data) => {
       if (name === "status") {
+        /* Sự kiện status đầu mang turn_id của turn này (TurnPool). */
+        if (data.turn_id) {
+          turnId = data.turn_id;
+          const t = flyingTurns.get(key);
+          if (t) t.turnId = data.turn_id;
+        }
         if (data.phase === "token" && data.detail) {
           if (!botTextEl) botTextEl = typing.beginStream();
           buf += data.detail;
@@ -1335,8 +1377,20 @@ async function sendChat() {
         }
       } else if (name === "message") {
         finalText = data.text || "";
+        if (data.turn_id) {
+          turnId = data.turn_id;
+          const t = flyingTurns.get(key);
+          if (t) t.turnId = data.turn_id;
+        }
+      } else if (name === "done") {
+        const errs = data.errors && Object.keys(data.errors).length
+          ? " (lưu ý: " + Object.keys(data.errors).join(", ") + ")"
+          : "";
+        doneMeta = "chiến lược: " + (data.strategy || "auto") + errs;
+        if (data.turn_id) turnId = data.turn_id;
       } else if (name === "error") {
         streamErr = data.error || "Lỗi không rõ từ gateway.";
+        if (data.turn_id) turnId = data.turn_id;
       }
     });
     if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
@@ -1347,16 +1401,27 @@ async function sendChat() {
        * không xoá/tạo lại (tránh chớp), chỉ bỏ con trỏ + render bản sạch. */
       botTextEl.innerHTML = renderMarkdown(reply || "(trống)");
       lastWrap = {who: "bot", ts: replyTs, wrap: typing.wrap};
-      if (reply) pushHistory("bot", reply, replyTs);
-      if (streamErr) addMsg(streamErr, "sys", Date.now());
+      if (turnId) typing.wrap.dataset.turnId = turnId;
+      if (reply) pushHistory("bot", reply, doneMeta, replyTs, turnId || key, key);
+      if (streamErr) {
+        const s = addMsg(streamErr, "sys", Date.now());
+        chatlog.insertBefore(s.wrap, typing.wrap.nextSibling);
+      }
     } else {
-      typing.remove();
       if (streamErr && !reply) {
-        addMsg(streamErr, "sys", Date.now());
+        const s = addMsg(streamErr, "sys", Date.now());
+        placeAtTurn(s.wrap);
+        typing.remove();
       } else {
-        addMsg(reply || "(trống)", "bot", replyTs, {animate: true});
-        pushHistory("bot", reply || "(trống)", replyTs);
-        if (streamErr) addMsg(streamErr, "sys", Date.now());
+        const b = addMsg(reply || "(trống)", "bot", replyTs, {animate: true});
+        if (turnId) b.wrap.dataset.turnId = turnId;
+        placeAtTurn(b.wrap);
+        typing.remove();
+        pushHistory("bot", reply || "(trống)", doneMeta, replyTs, turnId || key, key);
+        if (streamErr) {
+          const s = addMsg(streamErr, "sys", Date.now());
+          chatlog.insertBefore(s.wrap, b.wrap.nextSibling);
+        }
       }
     }
     recordStep("done");
@@ -1366,16 +1431,20 @@ async function sendChat() {
       /* Stream đứt giữa chừng: giữ phần chữ đã tới, bỏ con trỏ. */
       botTextEl.innerHTML = renderMarkdown(buf);
       lastWrap = {who: "bot", ts: Date.now(), wrap: typing.wrap};
+      if (e.name !== "AbortError") {
+        const s = addMsg("Không kết nối được API. Kiểm tra địa chỉ máy chủ và mạng. (" + e.message + ")", "sys", Date.now());
+        chatlog.insertBefore(s.wrap, typing.wrap.nextSibling);
+      }
     } else {
+      if (e.name !== "AbortError") {
+        const s = addMsg("Không kết nối được API. Kiểm tra địa chỉ máy chủ và mạng. (" + e.message + ")", "sys", Date.now());
+        placeAtTurn(s.wrap);
+      }
       typing.remove();
     }
-    if (e.name !== "AbortError") {
-      addMsg("Không kết nối được API. Kiểm tra địa chỉ máy chủ và mạng. (" + e.message + ")", "sys", Date.now());
-    }
   } finally {
-    sending = false;
-    turnRunning = false;
-    chatCtl = null;
+    flyingTurns.delete(key);
+    turnRunning = flyingTurns.size > 0;
     updateSendBtn();
   }
 }
@@ -1392,7 +1461,9 @@ chatInput.addEventListener("input", () => {
 
 /* ---------------- Roster (R5/R6 + dòng trạng thái Q3) ---------------- */
 function selectBot(bot) {
-  if (chatCtl) chatCtl.abort();
+  /* Đổi bot = hủy mọi turn đang bay (mỗi turn có AbortController
+   * riêng trong flyingTurns), như trước đây chatCtl duy nhất vẫn làm. */
+  flyingTurns.forEach((t) => { if (t.ctl) t.ctl.abort(); });
   currentBotId = bot.id || "";
   currentBot = {id: bot.id || "", name: bot.name || "", description: bot.description || "",
     avatar_variant: bot.avatar_variant || "", avatar_color: bot.avatar_color || "",

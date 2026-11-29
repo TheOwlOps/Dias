@@ -136,6 +136,52 @@ export interface BotApi {
   switchBot: (id: string) => Promise<void>;
 }
 
+/**
+ * Parallel-chat (TurnPool): one in-flight turn of this view. Several
+ * turns of the same conversation can fly at once — each send opens
+ * its own turn with its own streaming bubble, Thoughts timeline and
+ * Stop button, and replies pair with their question by `turnId`
+ * (the server's `turn_id`/`reply_to`), not by arrival order.
+ *
+ * `LiveTurnView` is the render snapshot; `TurnRuntime` is the
+ * mutable per-turn working state (buffers, rAF handles, step dedupe)
+ * kept in a ref map so token bursts never touch React state directly.
+ */
+interface LiveTurnView {
+  key: string;
+  streamId: string;
+  sessionId: string;
+  /** Server turn identity, learned from the first SSE status event. */
+  turnId: string | null;
+  steps: ThoughtStep[];
+  thought: string;
+  phase: string | null;
+  startedAt: number;
+  lastActivityAt: number;
+}
+
+interface TurnRuntime {
+  key: string;
+  streamId: string;
+  userMsgId: string;
+  sessionId: string;
+  gen: number;
+  turnId: string | null;
+  seq: number | null;
+  steps: ThoughtStep[];
+  seenPhases: Set<string>;
+  tokenBuf: string;
+  thoughtBuf: string;
+  tokenRaf: number | null;
+  thoughtRaf: number | null;
+  streamedAny: boolean;
+  turnStart: number;
+  lastActivity: number;
+  phase: string | null;
+  /** Regenerate version chain staged for THIS turn (P2.10). */
+  pendingVersions: string[] | null;
+}
+
 type Props = {
   sessionId: string | null;
   /**
@@ -190,13 +236,58 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // once; the draft setter itself only accepts a plain value).
   const inputRefText = useRef(input);
   inputRefText.current = input;
-  const [sending, setSending] = useState(false);
+  // Parallel-chat (TurnPool): the turns THIS view started that are
+  // still in flight, keyed by a local turn key. `sending` is derived
+  // — true while ANY of them flies — and no longer gates the
+  // composer: the owner can always send another message, which opens
+  // another turn (the server queues past its concurrency budget
+  // instead of refusing with 429).
+  const [liveTurns, setLiveTurns] = useState<LiveTurnView[]>([]);
+  const turnsRef = useRef(new Map<string, TurnRuntime>());
+  /** sessionId → keys of this view's in-flight turns for it. */
+  const turnKeysBySessionRef = useRef(new Map<string, Set<string>>());
+  const sending = liveTurns.length > 0;
+  const sessionHasLiveTurn = useCallback(
+    (sid: string) => (turnKeysBySessionRef.current.get(sid)?.size ?? 0) > 0,
+    [],
+  );
+  /** Publish a turn runtime's render snapshot (steps/thought/phase). */
+  const syncLiveTurn = useCallback((rt: TurnRuntime) => {
+    const view: LiveTurnView = {
+      key: rt.key,
+      streamId: rt.streamId,
+      sessionId: rt.sessionId,
+      turnId: rt.turnId,
+      steps: [...rt.steps],
+      thought: rt.thoughtBuf,
+      phase: rt.phase,
+      startedAt: rt.turnStart,
+      lastActivityAt: rt.lastActivity,
+    };
+    setLiveTurns((prev) => {
+      const idx = prev.findIndex((v) => v.key === rt.key);
+      if (idx < 0) return [...prev, view];
+      const next = [...prev];
+      next[idx] = view;
+      return next;
+    });
+  }, []);
+  /** Retire a turn: drop its runtime, session key and live face. */
+  const endLiveTurn = useCallback((rt: TurnRuntime) => {
+    turnsRef.current.delete(rt.key);
+    const keys = turnKeysBySessionRef.current.get(rt.sessionId);
+    if (keys) {
+      keys.delete(rt.key);
+      if (keys.size === 0) turnKeysBySessionRef.current.delete(rt.sessionId);
+    }
+    setLiveTurns((prev) => prev.filter((v) => v.key !== rt.key));
+  }, []);
   // Remote-busy: a turn for the DISPLAYED session is running
   // server-side but was not started by this view instance (sent from
   // another session view, a channel, a cron). Discovered and tracked
-  // by the TurnRevalidator effect below; the composer treats
-  // `sending || remoteBusy` as busy so a busy conversation never
-  // presents an idle composer (and a probe send can never 429).
+  // by the TurnRevalidator effect below. Display-only now: it drives
+  // the remote whisper row and the Stop-all button, never the
+  // composer's ability to send (TurnPool accepts parallel sends).
   const [remoteBusy, setRemoteBusy] = useState(false);
   const remoteBusyRef = useRef(false);
   const setRemoteBusyBoth = useCallback((v: boolean) => {
@@ -276,10 +367,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     placeholderIdeas,
     !sending && input.trim() === "",
   );
-  const [phase, setPhase] = useState<string | null>(null);
-  // Live "Thoughts" timeline for the in-flight turn: collected from SSE
-  // status events, rendered by <Thoughts live> under the thinking bubble.
-  const [liveSteps, setLiveSteps] = useState<ThoughtStep[]>([]);
+  // Live "Thoughts" timelines are per-turn now (LiveTurnView.steps):
+  // each in-flight turn collects its own SSE status events and
+  // renders its own <Thoughts live> under its own bubble.
   const [lastStrategy, setLastStrategy] = useState<Strategy | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Gentle, non-blocking prompt shown when the user sends a message before
@@ -319,19 +409,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const [sessionSuffix, setSessionSuffix] = useState<string>("");
   // No composer mode: the bot routes each message itself (fast
   // chitchat path vs the tool-using agent loop) — nothing to pick.
-  // Tracks the in-progress streaming assistant message for live tokens.
-  const streamingId = useRef<string | null>(null);
-  // The id of the message currently receiving live tokens (state twin
-  // of streamingId so the row avatar/bubble can render its live form).
-  const [liveStreamId, setLiveStreamId] = useState<string | null>(null);
-  // Tokens are buffered here and flushed to state once per animation
-  // frame — per-token setState made the stream visibly jumpy.
-  const tokenBuf = useRef("");
-  const tokenRaf = useRef<number | null>(null);
-  // The model's reasoning, streamed live into the Thoughts panel.
-  const thoughtBuf = useRef("");
-  const thoughtRaf = useRef<number | null>(null);
-  const [liveThought, setLiveThought] = useState("");
+  // Streaming state (token/thought buffers, rAF handles, the live
+  // bubble's message id) is per-turn: it lives on each TurnRuntime
+  // in turnsRef, so parallel turns never share a buffer or a bubble.
   // The session's current agent plan (update_plan): shown pinned
   // above the composer and attached to the reply that produced it.
   // All transitions go through the pure state machine in
@@ -373,10 +453,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // bot switch mid-turn makes the old turn's UI effects no-ops
   // instead of leaking its plan/reply into the new conversation.
   const turnGenRef = useRef(0);
-  // Session of the currently in-flight turn (for the history-load
-  // race: a same-session history fetch resolving mid-turn must not
-  // wipe the turn's optimistic messages — it defers instead).
-  const activeTurnSessionRef = useRef<string | null>(null);
+  // Sessions with an in-flight turn from this view live in
+  // turnKeysBySessionRef (for the history-load race: a same-session
+  // history fetch resolving mid-turn must not wipe the turns'
+  // optimistic messages — it defers instead).
   const deferredHistoryRef = useRef<string | null>(null);
   const [historyNonce, setHistoryNonce] = useState(0);
   const [turnNow, setTurnNow] = useState(() => Date.now());
@@ -532,19 +612,15 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       // WITH a provider must not inherit the previous bot's card.
       setNoProvider(false);
     }
-    // The stale turn will never clear its in-flight marker (its
-    // finally is generation-guarded), so clear it here; a send in
-    // THIS session sets it again before any fetch can resolve.
-    activeTurnSessionRef.current = null;
-    // Reset the abandoned turn's UI state for the same reason —
-    // otherwise the new conversation sits in "sending" forever with
-    // the old turn's phase/steps/streaming flags. (On the deferred-
-    // history re-run this is a no-op: that turn already settled.)
-    setSending(false);
-    setPhase(null);
-    setLiveSteps([]);
-    setLiveThought("");
-    setLiveStreamId(null);
+    // Turns of the previous session keep running server-side and
+    // their runtimes retire themselves in their own finally blocks;
+    // only their live faces leave this view — otherwise the new
+    // conversation would render the old turns' bubbles/steps. (On
+    // the deferred-history re-run this is a no-op: that session's
+    // turns already settled and removed themselves.)
+    setLiveTurns((prev) =>
+      prev.filter((v) => v.sessionId === sessionIdForBot),
+    );
     setTypingId(null);
     // Scroll restore (P2.12): stash the OUTGOING conversation's
     // position first (the DOM still shows it), then arm the incoming
@@ -582,11 +658,12 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     getSessionMessages(sessionIdForBot)
       .then((history) => {
         if (cancelled) return;
-        if (activeTurnSessionRef.current === sessionIdForBot) {
+        if (sessionHasLiveTurn(sessionIdForBot)) {
           // A4-H5 mirror race: the user sent a message in this
           // session before its history resolved — replacing the list
-          // would wipe the in-flight turn's messages. Defer the load;
-          // the turn's finally re-runs this effect (historyNonce).
+          // would wipe the in-flight turns' messages. Defer the load;
+          // the last settling turn's finally re-runs this effect
+          // (historyNonce).
           deferredHistoryRef.current = sessionIdForBot;
           return;
         }
@@ -656,7 +733,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       onBusyChange: (b) => {
         if (alive) setRemoteBusyBoth(b);
       },
-      isLocalTurnActive: () => activeTurnSessionRef.current === sid,
+      isLocalTurnActive: () => sessionHasLiveTurn(sid),
     });
     revalidatorRef.current = rv;
     rv.start();
@@ -1010,14 +1087,12 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       // this same one pipeline.
       const sentAttachments =
         overrideAttachments ?? (promptText ? [] : attachments);
-      if (
-        (!prompt && sentAttachments.length === 0) ||
-        sending ||
-        remoteBusyRef.current
-      ) {
+      if (!prompt && sentAttachments.length === 0) {
         // Bug A8: this send will not run — an armed regenerate version
         // chain must die with it, or it leaks into the next unrelated
         // turn and stamps it with a phantom version pager.
+        // (Parallel-chat: a busy conversation no longer blocks here —
+        // TurnPool runs this send as its own concurrent turn.)
         pendingVersionsRef.current = null;
         return;
       }
@@ -1186,50 +1261,99 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           return;
         }
       } catch { /* fall through — backend will report the real error */ }
-      setSending(true);
       // A4-H5: capture the turn generation — a bot switch bumps it
       // (history effect) and every late mutation from this turn then
       // becomes a no-op instead of leaking into the new conversation.
       const gen = turnGenRef.current;
-      activeTurnSessionRef.current = sessionIdForBot;
-      // A4-M4: "the reply streamed" must mean tokens actually
-      // arrived — not "a bubble was pre-created" (that made the
-      // whole-reply block-reveal path unreachable). Set by the token
-      // and segment_end branches of onStatus below.
-      let streamedAny = false;
+      // Parallel-chat: every send gets its OWN turn runtime — its own
+      // streaming bubble, token/thought buffers, step timeline and
+      // (once the first SSE status lands) server turn_id. Nothing is
+      // shared with sibling turns flying for the same conversation.
+      const rt: TurnRuntime = {
+        key: uid(),
+        streamId: uid(),
+        userMsgId: userMsg.id,
+        sessionId: sessionIdForBot,
+        gen,
+        turnId: null,
+        seq: null,
+        steps: [],
+        seenPhases: new Set<string>(),
+        tokenBuf: "",
+        thoughtBuf: "",
+        tokenRaf: null,
+        thoughtRaf: null,
+        // A4-M4: "the reply streamed" must mean tokens actually
+        // arrived — not "a bubble was pre-created" (that made the
+        // whole-reply block-reveal path unreachable). Set by the
+        // token and segment_end branches of onStatus below.
+        streamedAny: false,
+        turnStart: Date.now(),
+        lastActivity: Date.now(),
+        phase: "thinking",
+        // The staged regenerate chain (P2.10) belongs to THIS turn.
+        pendingVersions: pendingVersionsRef.current,
+      };
+      pendingVersionsRef.current = null;
+      if (turnsRef.current.size === 0) {
+        turnStartRef.current = rt.turnStart;
+      }
+      lastActivityRef.current = rt.turnStart;
+      turnsRef.current.set(rt.key, rt);
+      {
+        const keys = turnKeysBySessionRef.current.get(rt.sessionId) ?? new Set<string>();
+        keys.add(rt.key);
+        turnKeysBySessionRef.current.set(rt.sessionId, keys);
+      }
       // New turn: only a plan published during THIS turn may be
       // attached to its reply (see planToAttach at turn end).
       dispatchPlan(beginPlanTurn);
-      streamingId.current = null;
       // Create the empty assistant message immediately so its avatar is
       // visible — spinning gently with eyes on the (soon to stream) text.
-      // No separate "thinking" bubble (Grok style).
-      const streamId = uid();
-      streamingId.current = streamId;
-      setLiveStreamId(streamId);
-      tokenBuf.current = "";
-      thoughtBuf.current = "";
-      setLiveThought("");
+      // No separate "thinking" bubble (Grok style). It sits right
+      // under THIS turn's user message, so parallel replies stay
+      // paired with their questions in the transcript.
+      const streamId = rt.streamId;
       setMessages((prev) => [...prev, { id: streamId, role: "assistant", text: "", ts: Date.now() }]);
-      setPhase("thinking");
+      syncLiveTurn(rt);
       // Thoughts timeline: record each distinct backend phase with its
       // offset from turn start. Attached to the reply when it lands.
       // Dedupe key includes the detail (e.g. tool name) so two different
       // tool calls show as two steps instead of collapsing into one.
-      const turnStart = Date.now();
-      turnStartRef.current = turnStart;
-      lastActivityRef.current = turnStart;
+      const turnStart = rt.turnStart;
+      const steps = rt.steps;
       // (Desktop-polish: the P2.2 first-paint guard is back with the
       // progressive live reveal — see LIVE_GUARD_MS at the render.)
-      const steps: ThoughtStep[] = [];
-      const seenPhases = new Set<string>();
-      const onStatus = (st: { phase: string; detail?: string; kind?: string; object?: string }) => {
+      // Per-turn state lives on rt (not locals): sibling turns share
+      // this closure's scope, so a local steps/seenPhases would mix
+      // their timelines. turnStartRef is NOT re-stamped here — it
+      // already holds the first in-flight turn's start (above) and
+      // drives the global turnElapsed clock.
+      const onStatus = (st: { phase: string; detail?: string; kind?: string; object?: string; turn_id?: string; seq?: number; reply_to?: string }) => {
         // A4-H5: a stale turn (bot switched mid-flight) must not
         // mutate the new conversation's plan, phase, thoughts or
         // streaming bubble.
         if (gen !== turnGenRef.current) return;
         // Any backend activity resets the stall clock (P2.4).
         lastActivityRef.current = Date.now();
+        rt.lastActivity = lastActivityRef.current;
+        // Parallel-chat: the first status event carries this turn's
+        // server identity. Learn it, stamp it on this turn's user +
+        // streaming rows (the reply pairs by reply_to === turn_id),
+        // and arm the bubble's own Stop button (cancel by turn_id).
+        if (st.turn_id && rt.turnId !== st.turn_id) {
+          rt.turnId = st.turn_id;
+          if (typeof st.seq === "number") rt.seq = st.seq;
+          const tid = st.turn_id;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === rt.userMsgId || m.id === rt.streamId
+                ? { ...m, turnId: tid, replyTo: tid }
+                : m,
+            ),
+          );
+          syncLiveTurn(rt);
+        }
         // Avatar mood follows the turn phase.
         if (st.phase === "token") setAvatarMood("speaking");
         else if (st.phase === "tool_call" || st.phase === "searching") setAvatarMood("working");
@@ -1243,11 +1367,11 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           // live Thoughts panel per frame. Kept out of the steps list
           // (it would spam one step per chunk); the full text is
           // attached as a single "thought" step when the turn ends.
-          thoughtBuf.current += st.detail;
-          if (thoughtRaf.current === null) {
-            thoughtRaf.current = window.requestAnimationFrame(() => {
-              thoughtRaf.current = null;
-              setLiveThought(thoughtBuf.current);
+          rt.thoughtBuf += st.detail;
+          if (rt.thoughtRaf === null) {
+            rt.thoughtRaf = window.requestAnimationFrame(() => {
+              rt.thoughtRaf = null;
+              syncLiveTurn(rt);
             });
           }
           return;
@@ -1271,19 +1395,17 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           // Thoughts timeline and clear the live bubble, so the text
           // relocates instead of vanishing when the final answer
           // replaces the streamed content.
-          if (tokenBuf.current) streamedAny = true; // A4-M4
-          const narration = tokenBuf.current.trim();
-          if (tokenRaf.current !== null) {
-            window.cancelAnimationFrame(tokenRaf.current);
-            tokenRaf.current = null;
+          if (rt.tokenBuf) rt.streamedAny = true; // A4-M4
+          const narration = rt.tokenBuf.trim();
+          if (rt.tokenRaf !== null) {
+            window.cancelAnimationFrame(rt.tokenRaf);
+            rt.tokenRaf = null;
           }
-          tokenBuf.current = "";
-          const sid = streamingId.current;
-          if (sid) {
-            setMessages((prev) =>
-              prev.map((m) => (m.id === sid ? { ...m, text: "" } : m)),
-            );
-          }
+          rt.tokenBuf = "";
+          const sid = rt.streamId;
+          setMessages((prev) =>
+            prev.map((m) => (m.id === sid ? { ...m, text: "" } : m)),
+          );
           if (narration) {
             const step: ThoughtStep = {
               phase: "narration",
@@ -1291,7 +1413,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               detail: narration,
             };
             steps.push(step);
-            setLiveSteps((prev) => [...prev, step]);
+            syncLiveTurn(rt);
           }
           return;
         }
@@ -1299,14 +1421,13 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           // Buffer the token; a rAF flush writes the accumulated text
           // to state at most once per frame, so bursts of tokens grow
           // the bubble continuously instead of in visible jumps.
-          const sid = streamingId.current;
-          if (!sid) return;
-          streamedAny = true; // A4-M4: a token actually arrived
-          tokenBuf.current += st.detail;
-          if (tokenRaf.current === null) {
-            tokenRaf.current = window.requestAnimationFrame(() => {
-              tokenRaf.current = null;
-              const text = tokenBuf.current;
+          const sid = rt.streamId;
+          rt.streamedAny = true; // A4-M4: a token actually arrived
+          rt.tokenBuf += st.detail;
+          if (rt.tokenRaf === null) {
+            rt.tokenRaf = window.requestAnimationFrame(() => {
+              rt.tokenRaf = null;
+              const text = rt.tokenBuf;
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === sid && m.role === "assistant" ? { ...m, text } : m
@@ -1316,10 +1437,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           }
           return;
         }
-        setPhase(st.phase);
-        const key = `${st.phase} ${st.detail ?? ""} ${st.kind ?? ""} ${st.object ?? ""}`;
-        if (!seenPhases.has(key)) {
-          seenPhases.add(key);
+        rt.phase = st.phase;
+        const key = `${st.phase}\u0000${st.detail ?? ""}\u0000${st.kind ?? ""}\u0000${st.object ?? ""}`;
+        if (!rt.seenPhases.has(key)) {
+          rt.seenPhases.add(key);
           const step: ThoughtStep = {
             phase: st.phase,
             atMs: Date.now() - turnStart,
@@ -1330,8 +1451,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             object: st.object,
           };
           steps.push(step);
-          setLiveSteps((prev) => [...prev, step]);
         }
+        syncLiveTurn(rt);
       };
       // Seed with the initial thinking phase so the timeline is never empty.
       onStatus({ phase: "thinking" });
@@ -1369,27 +1490,26 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         if (gen !== turnGenRef.current) return;
 
         // Attach the streamed reasoning as one readable step.
-        if (thoughtBuf.current.trim()) {
+        if (rt.thoughtBuf.trim()) {
           steps.push({
             phase: "thought",
             atMs: Date.now() - turnStart,
-            detail: thoughtBuf.current.trim(),
+            detail: rt.thoughtBuf.trim(),
           });
         }
-        if (thoughtRaf.current !== null) {
-          window.cancelAnimationFrame(thoughtRaf.current);
-          thoughtRaf.current = null;
+        if (rt.thoughtRaf !== null) {
+          window.cancelAnimationFrame(rt.thoughtRaf);
+          rt.thoughtRaf = null;
         }
-        setLiveThought("");
         // If tokens were streamed live, the message already exists —
         // just attach the thoughts metadata instead of duplicating.
         // A4-M4: keyed on tokens actually arriving (streamedAny), so
         // whole replies (non-streaming provider paths) take the
         // block-reveal branch below instead of popping in whole.
-        const wasStreaming = streamedAny;
-        if (tokenRaf.current !== null) {
-          window.cancelAnimationFrame(tokenRaf.current);
-          tokenRaf.current = null;
+        const wasStreaming = rt.streamedAny;
+        if (rt.tokenRaf !== null) {
+          window.cancelAnimationFrame(rt.tokenRaf);
+          rt.tokenRaf = null;
         }
         // P2.3: a stopped turn is a first-class state. Whatever text
         // exists is kept and stamped incomplete — never rendered as a
@@ -1398,19 +1518,32 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         // copy of the partial; the streamed tokens here are the only
         // surviving record.)
         const wasCancelled = "cancelled" in (res.errors ?? {});
-        // P2.10: a regenerate consumes the pending version chain.
-        const pendingVersions = pendingVersionsRef.current;
-        pendingVersionsRef.current = null;
-        const withVersions = (m: ChatMessage): ChatMessage =>
-          pendingVersions
+        // P2.10: a regenerate consumes the pending version chain —
+        // the one staged for THIS turn when it was sent.
+        const pendingVersions = rt.pendingVersions;
+        rt.pendingVersions = null;
+        // Parallel-chat pairing: the settled reply carries its turn
+        // identity (reply_to === the turn_id of its question), so it
+        // stays paired with its own user row even when a sibling
+        // turn settled first.
+        const settledTurnId = res.turn_id ?? rt.turnId ?? undefined;
+        const withVersions = (m: ChatMessage): ChatMessage => {
+          const stamped: ChatMessage = {
+            ...m,
+            ...(settledTurnId
+              ? { turnId: settledTurnId, replyTo: res.reply_to ?? settledTurnId }
+              : {}),
+          };
+          return pendingVersions
             ? {
-                ...m,
-                versions: [...pendingVersions, m.text],
+                ...stamped,
+                versions: [...pendingVersions, stamped.text],
                 versionIdx: pendingVersions.length,
               }
-            : m;
+            : stamped;
+        };
         if (wasStreaming) {
-          const sid = streamingId.current;
+          const sid = rt.streamId;
           setMessages((prev) =>
             prev.map((m) =>
               m.id === sid
@@ -1427,15 +1560,16 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 : m,
             ),
           );
-          setLiveStreamId(null);
           // No block-reveal replay: the reply already streamed in live.
         } else if (wasCancelled) {
           // Stopped before any token streamed: keep the partial reply
           // as a stamped message — no reveal animation for a backlog.
-          // The pre-created (still empty) streaming bubble is removed
-          // so the reply doesn't appear twice (A4-M4).
+          // It REPLACES the pre-created streaming bubble in place
+          // (parallel-chat: the bubble sits under this turn's own
+          // question, so the reply stays paired with it — appending
+          // at the tail would mis-pair it once siblings interleave).
           const reply: ChatMessage = {
-            id: uid(),
+            id: streamId,
             role: "assistant",
             text: res.reply,
             ts: Date.now(),
@@ -1444,17 +1578,15 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             plan: planToAttach(planStateRef.current),
             incomplete: "stopped",
           };
-          streamingId.current = null;
-          setLiveStreamId(null);
-          setMessages((prev) => [
-            ...prev.filter((m) => m.id !== streamId),
-            withVersions(reply),
-          ]);
+          setMessages((prev) =>
+            prev.map((m) => (m.id === streamId ? withVersions(reply) : m)),
+          );
         } else {
-          // Whole reply, nothing streamed: drop the empty pre-created
-          // bubble and reveal the answer block by block (A4-M4).
+          // Whole reply, nothing streamed: replace the empty
+          // pre-created bubble in place (same pairing reason as
+          // above) and reveal the answer block by block (A4-M4).
           const reply: ChatMessage = {
-            id: uid(),
+            id: streamId,
             role: "assistant",
             text: res.reply,
             ts: Date.now(),
@@ -1462,12 +1594,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             turnMs: Date.now() - turnStart,
             plan: planToAttach(planStateRef.current),
           };
-          streamingId.current = null;
-          setLiveStreamId(null);
-          setMessages((prev) => [
-            ...prev.filter((m) => m.id !== streamId),
-            withVersions(reply),
-          ]);
+          setMessages((prev) =>
+            prev.map((m) => (m.id === streamId ? withVersions(reply) : m)),
+          );
           setTypingId(reply.id); // start the block-reveal animation
         }
         setLastStrategy(
@@ -1488,13 +1617,13 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         // streaming bubble with the FULL buffered text (revealed +
         // unrevealed — no lost text) instead of deleting it; only an
         // empty buffer deletes the pre-created bubble, as before.
-        const sid = streamingId.current;
-        if (!stale && sid) {
-          if (tokenRaf.current !== null) {
-            window.cancelAnimationFrame(tokenRaf.current);
-            tokenRaf.current = null;
+        const sid = rt.streamId;
+        if (!stale) {
+          if (rt.tokenRaf !== null) {
+            window.cancelAnimationFrame(rt.tokenRaf);
+            rt.tokenRaf = null;
           }
-          const buffered = tokenBuf.current;
+          const buffered = rt.tokenBuf;
           if (buffered.trim()) {
             // P2.3: the partial is kept AND stamped as interrupted —
             // it must not read as a completed reply.
@@ -1508,19 +1637,18 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           } else {
             setMessages((prev) => prev.filter((m) => m.id !== sid));
           }
-          streamingId.current = null;
-          setLiveStreamId(null);
         }
         if (!stale) {
           if (isAgentBusyError(err)) {
-            // The server refused this send because a turn is ALREADY
-            // running for this session (429 "agent busy"): the bot is
-            // working, not dead. The optimistic user bubble was never
-            // persisted (the turn lock is taken before the user
-            // message is stored), so it comes back out; the UI enters
-            // remote-busy mode and the revalidator polls the turn to
-            // completion, rendering its reply in place.
+            // The server refused this send (429): with TurnPool that
+            // only happens when the conversation's queue is full —
+            // the bot is working, not dead. The optimistic user
+            // bubble was never persisted (intake refuses before the
+            // user message is stored), so it comes back out; the UI
+            // enters remote-busy mode and the revalidator polls the
+            // running turns to completion, rendering replies in place.
             setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
+            setMessages((prev) => prev.filter((m) => m.id !== rt.streamId));
             // Bug A2: hand the busy state to the revalidator, which
             // OWNS the flag — setting the view flag directly here left
             // it stuck when the revalidator itself never transitioned
@@ -1571,36 +1699,44 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           }
         }
       } finally {
-        // A4-H5: when the turn went stale mid-flight, the new
-        // conversation owns all of this state now — a stale cleanup
-        // would kill a fresh turn's sending flag/timers/versions.
+        // The turn retires ITSELF from the registry — even when it
+        // went stale mid-flight (A4-H5): its live face was already
+        // filtered out of the new conversation at switch time, and
+        // sibling turns of either conversation are untouched (the
+        // pre-TurnPool cleanup cleared shared flags, which a stale
+        // turn could use to kill a fresh turn's state).
+        if (rt.tokenRaf !== null) {
+          window.cancelAnimationFrame(rt.tokenRaf);
+          rt.tokenRaf = null;
+        }
+        if (rt.thoughtRaf !== null) {
+          window.cancelAnimationFrame(rt.thoughtRaf);
+          rt.thoughtRaf = null;
+        }
+        endLiveTurn(rt);
         if (gen === turnGenRef.current) {
-          pendingVersionsRef.current = null;
-          setSending(false);
-          setPhase(null);
-          setLiveSteps([]);
-          activeTurnSessionRef.current = null;
-          // A same-session history load deferred itself while this
-          // turn was in flight (it would have wiped the turn's
-          // messages); run it now that the turn owns nothing.
-          if (deferredHistoryRef.current === sessionIdForBot) {
+          // A same-session history load deferred itself while turns
+          // were in flight (it would have wiped their messages); run
+          // it once the LAST turn of the session has settled.
+          if (
+            deferredHistoryRef.current === sessionIdForBot &&
+            !sessionHasLiveTurn(sessionIdForBot)
+          ) {
             deferredHistoryRef.current = null;
             setHistoryNonce((n) => n + 1);
           }
         }
       }
     },
-    [input, sending, attachments, sessionId, sessionIdForBot, activeBot, activeBotId, autoresize, clearDraft, t, dispatchPlan, forcePinOnSend, appFocus]
+    [input, attachments, sessionId, sessionIdForBot, activeBot, activeBotId, autoresize, clearDraft, t, dispatchPlan, forcePinOnSend, appFocus, syncLiveTurn, endLiveTurn, sessionHasLiveTurn]
   );
 
-  // Mirrors of the latest send / translator / sending flag for the
-  // voice-memo listener (registered once, like the transcript one).
+  // Mirrors of the latest send / translator for the voice-memo
+  // listener (registered once, like the transcript one).
   const sendRef = useRef(send);
   sendRef.current = send;
   const tRef = useRef(t);
   tRef.current = t;
-  const sendingRef = useRef(sending);
-  sendingRef.current = sending;
 
   // The memo mic dispatches a recorded clip here: it goes through
   // the SAME attachment pipeline as picked images (FileReader →
@@ -1608,9 +1744,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // when there is none, the honest localized no-transcript note —
   // and it sends immediately (a memo is a message, not a draft).
   // When the pipeline cannot take it (not audio / over the size
-  // cap) or a turn is already running, the clip instead stages as a
-  // composer attachment with the text in the draft, plus a hint, so
-  // the user can send it manually — the memo is never dropped.
+  // cap), the clip instead stages as a composer attachment with the
+  // text in the draft, plus a hint, so the user can send it manually
+  // — the memo is never dropped. (Parallel-chat: a turn already
+  // running no longer forces staging — the memo opens its own turn.)
   useEffect(() => {
     const onVoiceMemo = (e: Event) => {
       const detail = (
@@ -1642,7 +1779,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         };
         const acceptable =
           isAudioAttachment(att) && file.size <= MAX_VOICE_MEMO_BYTES;
-        if (acceptable && !sendingRef.current && !remoteBusyRef.current) {
+        if (acceptable) {
           void sendRef.current(memoText, [att]);
           return;
         }
@@ -1875,7 +2012,14 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // state intentionally alive for future use / debugging.
   void lastStrategy;
 
-  const canSend = !busy && (input.trim().length > 0 || attachments.length > 0);
+  // Parallel-chat: the composer is never gated by in-flight turns —
+  // a sendable draft is all the send button needs.
+  const canSend = input.trim().length > 0 || attachments.length > 0;
+  // Live turn faces by streaming-bubble message id, for the row render.
+  const liveByStreamId = useMemo(
+    () => new Map(liveTurns.map((v) => [v.streamId, v])),
+    [liveTurns],
+  );
 
   // Id of the newest assistant message — the only one that gets Regenerate.
   const lastAssistantId = useMemo(() => {
@@ -1898,19 +2042,25 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       ? t(specialtyKey)
       : null;
 
-  // Wave 1 status whisper for the in-flight turn: derived from the
-  // bot's real current activity (plan step → current tool → generic,
-  // see statusWhisper.ts). A stall (>15s without any backend
-  // activity) is itself the honest specific status and wins.
-  const liveWhisper: Whisper =
-    stallMs > 15000
+  // Wave 1 status whisper, per in-flight turn (parallel-chat: each
+  // turn derives its own from its own activity — plan step → current
+  // tool → generic, see statusWhisper.ts). A stall (>15s without any
+  // backend activity on THAT turn) is itself the honest specific
+  // status and wins.
+  const whisperForTurn = (view: LiveTurnView): Whisper => {
+    const stalledMs = Math.max(0, turnNow - view.lastActivityAt);
+    return stalledMs > 15000
       ? {
           text: t("chat.stallWaiting", {
-            elapsed: formatElapsedClock(stallMs),
+            elapsed: formatElapsedClock(stalledMs),
           }),
           specific: true,
         }
-      : deriveWhisper({ plan: sessionPlan, steps: liveSteps, phase }, t);
+      : deriveWhisper(
+          { plan: sessionPlan, steps: view.steps, phase: view.phase },
+          t,
+        );
+  };
 
   return (
     <section
@@ -2033,7 +2183,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
 
         {messages.map((msg, msgIdx) => {
           const isTyping = msg.id === typingId;
-          const isLive = msg.id === liveStreamId;
+          const liveView = liveByStreamId.get(msg.id);
+          const isLive = liveView !== undefined;
           const copied = copiedId === msg.id;
           const isUser = msg.role === "user";
           const ts = formatSmartTime(msg.ts);
@@ -2058,10 +2209,13 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           }
           // Live progressive reveal (desktop-polish): completed
           // segments of the in-flight reply, nothing partial. The
-          // first-paint guard uses the 500ms turn clock, so it trips
-          // on schedule even while the model pauses mid-block.
+          // first-paint guard is per-turn (this turn's own start,
+          // not the shared turnStartRef — a sibling turn must not
+          // trip or reset this bubble's guard) and uses the 500ms
+          // turn clock, so it trips on schedule even while the
+          // model pauses mid-block.
           const liveSegs = isLive
-            ? (turnStartRef.current > 0 && turnNow - turnStartRef.current >= LIVE_GUARD_MS
+            ? (turnNow - liveView.startedAt >= LIVE_GUARD_MS
                 ? guardedSegments(msg.text)
                 : splitRevealedSegments(msg.text)
               ).revealed
@@ -2127,13 +2281,36 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                     narration/reasoning prose as a collapsed drill-in
                     under it. The bubble below progressively reveals
                     the answer's completed segments as they land. */}
-                {isLive && (liveSteps.length > 0 || liveThought) && (
+                {isLive && liveView && (liveView.steps.length > 0 || liveView.thought) && (
                   <Thoughts
                     live
-                    steps={liveSteps}
-                    thoughtText={liveThought}
-                    liveWhisper={liveWhisper}
+                    steps={liveView.steps}
+                    thoughtText={liveView.thought}
+                    liveWhisper={whisperForTurn(liveView)}
                   />
+                )}
+                {/* Parallel-chat: every in-flight turn carries its
+                    OWN Stop — cancelling by turn_id stops exactly
+                    this turn; its siblings keep running. (Disabled
+                    only until the first SSE status teaches us the
+                    turn_id.) */}
+                {isLive && liveView && (
+                  <div className="gc-turn-stop-row">
+                    <button
+                      type="button"
+                      className="gc-turn-stop"
+                      disabled={!liveView.turnId}
+                      onClick={() => {
+                        if (liveView.turnId) {
+                          void cancelTurn({ turn_id: liveView.turnId });
+                        }
+                      }}
+                      aria-label={t("chat.stop")}
+                      title={t("chat.stop")}
+                    >
+                      <Square size={11} aria-hidden="true" /> {t("chat.stop")}
+                    </button>
+                  </div>
                 )}
                 {msg.images && msg.images.length > 0 && (
                   <div className="gc-msg-images">
@@ -2185,7 +2362,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                         <button
                           type="button"
                           onClick={() => void send(t("chat.continuePrompt"))}
-                          disabled={sending}
                         >
                           {t("chat.continueReply")}
                         </button>
@@ -2199,7 +2375,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                         <button
                           type="button"
                           onClick={() => editPromptFor(msg)}
-                          disabled={sending}
                         >
                           {t("chat.editPromptAction")}
                         </button>
@@ -2233,7 +2408,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                         errorClassName="gc-feedback-error"
                       />
                     )}
-                    {isUser && !sending && msg.text.trim() && (
+                    {isUser && msg.text.trim() && (
                       <button
                         type="button"
                         className="gc-action-btn"
@@ -2351,7 +2526,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         {error && (
           <div className="gc-card gc-card-error" role="alert">
             <p className="gc-card-text">{error}</p>
-            <button type="button" className="gc-card-btn" onClick={retryLast} disabled={sending}>
+            <button type="button" className="gc-card-btn" onClick={retryLast}>
               <RotateCcw size={14} /> {t("chat.retry")}
             </button>
           </div>
@@ -2558,7 +2733,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               onSelect={handleSelect}
               onKeyDown={handleKeyDown}
               placeholder={sending ? t("chat.replying") : remoteBusy ? t("chat.agentBusy") : specialtyText ?? (rotatingPh.text || t("chat.placeholder"))}
-              disabled={busy}
               aria-label={t("chat.messageInput")}
               role="combobox"
               aria-expanded={appMention !== null && appFiltered.length > 0}
@@ -2599,12 +2773,17 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             </div>
             <ComposerVoiceButton />
             <ComposerVoiceMemoButton />
-            {busy ? (
+            {/* Parallel-chat: while turns fly, the composer carries
+                BOTH actions — Stop-all (cancels every turn of this
+                session by session_id; each bubble also has its own
+                per-turn Stop) and, whenever the draft is sendable,
+                Send, which opens another parallel turn. */}
+            {busy && (
               <button
                 type="button"
                 className="gc-send gc-stop"
                 onClick={() =>
-                  // Bug A1: cancel the SESSION's turn only — adding
+                  // Bug A1: cancel the SESSION's turns only — adding
                   // bot_id also signalled the bot:{id} lock, stopping
                   // bot-message/cron turns on other sessions.
                   void cancelTurn({
@@ -2616,7 +2795,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               >
                 <Square size={13} aria-hidden="true" />
               </button>
-            ) : (
+            )}
+            {(!busy || canSend) && (
               <button type="submit" className="gc-send" disabled={!canSend} aria-label={t("chat.sendMessage")}>
                 <SendHorizonal size={16} />
               </button>

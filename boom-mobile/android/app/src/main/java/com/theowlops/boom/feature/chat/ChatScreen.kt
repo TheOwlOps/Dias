@@ -9,10 +9,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -115,6 +112,20 @@ data class ChatMessage(
     val status: BoomiStatus = BoomiStatus.IDLE,
     /** True while this bot message is still receiving streamed tokens. */
     val streaming: Boolean = false,
+    /** Stable unique id (LazyColumn key + turn pairing anchor). */
+    val id: Long = 0L,
+    /**
+     * Parallel-chat (TurnPool): a bot row with [pending] = true is a
+     * turn still in flight — it renders as the typing bubble and is
+     * replaced IN PLACE by its reply when the turn settles, so the
+     * reply stays paired under its own question even when sibling
+     * turns settle first. [turnId] is the server turn identity (the
+     * user row carries the local turn key until the reply stamps the
+     * server's `turn_id`; a reply's [replyTo] equals it).
+     */
+    val pending: Boolean = false,
+    val turnId: String? = null,
+    val replyTo: String? = null,
 )
 
 /**
@@ -170,14 +181,14 @@ fun ChatScreen(
 ) {
     val messages = remember { mutableStateListOf<ChatMessage>() }
     var input by remember { mutableStateOf("") }
-    var isLoading by remember { mutableStateOf(false) }
-    // Index of the bot message currently receiving tokens (-1 = none),
-    // plus whether any token has arrived yet (typing dots show until then).
-    var streamingIndex by remember { mutableStateOf(-1) }
-    var awaitingFirstToken by remember { mutableStateOf(false) }
-    // The in-flight SSE call, so switching bots cancels the old turn's
-    // stream instead of letting it write into the new transcript.
-    var activeCall by remember { mutableStateOf<Call?>(null) }
+    // Parallel-chat: no global loading flag — each in-flight turn is
+    // a `pending` placeholder row in [messages] (see ChatMessage).
+    // Monotonic local id source for message rows / turn keys.
+    var nextLocalId by remember { mutableStateOf(1L) }
+    // One in-flight SSE call per turn, keyed by its placeholder row
+    // id: switching bots cancels every turn's stream instead of
+    // letting a stale stream write into the new transcript.
+    val activeCalls = remember { mutableMapOf<Long, Call>() }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
@@ -200,8 +211,8 @@ fun ChatScreen(
     // no session_id, so the backend keeps no continuity for it — keeping
     // the old bot's messages would mislead.
     LaunchedEffect(activeBot?.id) {
-        activeCall?.cancel()
-        activeCall = null
+        activeCalls.values.forEach { it.cancel() }
+        activeCalls.clear()
         messages.clear()
         turnSteps.clear()
     }
@@ -238,50 +249,105 @@ fun ChatScreen(
         if (turnSteps.size > 60) turnSteps.removeRange(0, turnSteps.size - 60)
     }
 
-    /** Streaming send over the core's SSE wire (R4). Falls back to the
-     *  whole-reply call when no SSE client is wired. */
+    /** Sends [rawText] as the user's turn, scoped to [activeBot] when set.
+     *  The composer path calls this with the field content; suggestion chips
+     *  call it directly with the suggestion so a tap sends immediately.
+     *
+     *  Parallel-chat: sending NEVER waits for another turn's reply —
+     *  each call appends its user row plus its own pending (typing)
+     *  placeholder and launches its own request; when the reply lands
+     *  it replaces THAT placeholder in place, paired with its question
+     *  by position and by the response's turn identity.
+     *
+     *  Streaming send over the core's SSE wire (R4): when [sseClient]
+     *  is present the turn runs over `POST /api/chat` with
+     *  `Accept: text/event-stream` — `status` events with phase "token"
+     *  append to this turn's live placeholder, and the terminal
+     *  `message` event settles the server's cleaned final text. Without
+     *  an [sseClient] (previews) the old whole-reply Retrofit call is
+     *  the fallback. Turn phases are also recorded into [turnSteps]
+     *  for the Activity screen's step feed (R9). */
     fun sendMessage(rawText: String) {
         val text = rawText.trim()
-        if (text.isBlank() || isLoading || connectionStatus != ConnectionStatus.CONNECTED) return
+        if (text.isBlank() || connectionStatus != ConnectionStatus.CONNECTED) return
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         input = ""
-        messages.add(ChatMessage(text = text, isUser = true, timestamp = System.currentTimeMillis()))
-        isLoading = true
-        turnSteps.clear()
+        val now = System.currentTimeMillis()
+        val userId = nextLocalId++
+        val placeholderId = nextLocalId++
+        messages.add(ChatMessage(text = text, isUser = true, timestamp = now, id = userId))
+        messages.add(
+            ChatMessage(
+                text = "",
+                isUser = false,
+                timestamp = now,
+                status = BoomiStatus.THINKING,
+                id = placeholderId,
+                pending = true,
+            )
+        )
+        // A fresh turn resets the Activity step feed only when no other
+        // turn is still running — with parallel turns a second send must
+        // not wipe the first turn's steps mid-flight.
+        if (messages.none { it.pending || it.streaming }) turnSteps.clear()
+        // Settle THIS turn: swap its placeholder row for the outcome,
+        // wherever the placeholder sits by then (siblings may have
+        // appended below it — the reply still lands under its own
+        // question). A placeholder already gone (bot switched, list
+        // cleared) simply drops the outcome.
+        fun settle(build: () -> ChatMessage) {
+            val idx = messages.indexOfFirst { it.id == placeholderId }
+            if (idx >= 0) messages[idx] = build()
+        }
 
         if (sseClient == null) {
             scope.launch {
                 when (val result = safeCall { api.chat(ChatRequest(message = text, botId = activeBot?.id)) }) {
                     is ApiResult.Success -> {
                         val reply = result.value.text ?: "Không có phản hồi"
-                        messages.add(
-                            ChatMessage(text = reply, isUser = false, timestamp = System.currentTimeMillis())
-                        )
+                        settle {
+                            ChatMessage(
+                                text = reply,
+                                isUser = false,
+                                timestamp = System.currentTimeMillis(),
+                                id = placeholderId,
+                                turnId = result.value.turnId,
+                                replyTo = result.value.replyTo ?: result.value.turnId,
+                            )
+                        }
                     }
                     is ApiResult.Failure -> {
+                        // A transport failure means the server went away mid-turn:
+                        // mark it disconnected (banner + retry appear) and put
+                        // the text back in the composer so the user can resend —
+                        // but only into an EMPTY composer: with parallel turns
+                        // the user may already be drafting the next message.
+                        // HTTP failures (e.g. 401: token wrong/stale) are not
+                        // disconnects — the server answered, auth is the problem.
                         if (result.error is IOException) {
                             connectionStatus = ConnectionStatus.DISCONNECTED
-                            input = text
+                            if (input.isBlank()) input = text
                         }
-                        messages.add(
+                        settle {
                             ChatMessage(
                                 text = chatErrorText(result),
                                 isUser = false,
                                 timestamp = System.currentTimeMillis(),
                                 status = BoomiStatus.ERROR,
+                                id = placeholderId,
                             )
-                        )
+                        }
                     }
                 }
-                isLoading = false
             }
             return
         }
 
-        // --- SSE path: tokens append to a live placeholder message. ---
-        awaitingFirstToken = true
+        // --- SSE path: tokens append to this turn's placeholder. ---
         val tokenBuf = StringBuilder()
         var finalText: String? = null
+        var finalTurnId: String? = null
+        var finalReplyTo: String? = null
         var streamError: String? = null
 
         // Flush the token buffer into the message at ~20fps so bursts of
@@ -289,18 +355,21 @@ fun ChatScreen(
         val flushJob = scope.launch {
             while (true) {
                 delay(50)
-                val idx = streamingIndex
-                if (idx >= 0 && idx < messages.size) {
+                val idx = messages.indexOfFirst { it.id == placeholderId }
+                if (idx >= 0) {
                     val snapshot = tokenBuf.toString()
                     if (messages[idx].text != snapshot) {
                         messages[idx] = messages[idx].copy(text = snapshot)
                     }
                 }
-                if (!isLoading) break
+                // Stop once this turn's row is gone (bot switched) or
+                // settled (neither pending nor streaming anymore).
+                val row = messages.firstOrNull { it.id == placeholderId }
+                if (row == null || (!row.pending && !row.streaming)) break
             }
         }
 
-        activeCall = sseClient.streamChat(
+        activeCalls[placeholderId] = sseClient.streamChat(
             ChatRequest(message = text, botId = activeBot?.id),
             object : BoomSseClient.Listener {
                 override fun onEvent(name: String, data: JSONObject) {
@@ -310,17 +379,14 @@ fun ChatScreen(
                             if (phase == "token") {
                                 val chunk = data.optString("detail")
                                 if (chunk.isNotEmpty()) {
-                                    if (awaitingFirstToken) {
-                                        awaitingFirstToken = false
-                                        messages.add(
-                                            ChatMessage(
-                                                text = "",
-                                                isUser = false,
-                                                timestamp = System.currentTimeMillis(),
-                                                streaming = true,
-                                            )
+                                    val idx = messages.indexOfFirst { it.id == placeholderId }
+                                    if (idx >= 0 && messages[idx].pending) {
+                                        // First token: the typing bubble
+                                        // becomes the live answer row.
+                                        messages[idx] = messages[idx].copy(
+                                            pending = false,
+                                            streaming = true,
                                         )
-                                        streamingIndex = messages.lastIndex
                                     }
                                     tokenBuf.append(chunk)
                                 }
@@ -332,7 +398,11 @@ fun ChatScreen(
                                 )
                             }
                         }
-                        "message" -> finalText = data.optString("text")
+                        "message" -> {
+                            finalText = data.optString("text")
+                            finalTurnId = data.optString("turn_id").ifEmpty { null }
+                            finalReplyTo = data.optString("reply_to").ifEmpty { null }
+                        }
                         "error" -> streamError = data.optString("error")
                     }
                 }
@@ -353,38 +423,41 @@ fun ChatScreen(
                 override fun onClosed() {
                     scope.launch {
                         flushJob.cancel()
+                        activeCalls.remove(placeholderId)
                         val reply = finalText ?: tokenBuf.toString()
-                        val idx = streamingIndex
                         when {
-                            idx >= 0 && idx < messages.size -> {
-                                messages[idx] = messages[idx].copy(
-                                    text = reply.ifEmpty { "(trống)" },
-                                    streaming = false,
-                                )
-                            }
-                            streamError == null -> messages.add(
+                            reply.isNotEmpty() -> settle {
                                 ChatMessage(
-                                    text = reply.ifEmpty { "(trống)" },
+                                    text = reply,
                                     isUser = false,
                                     timestamp = System.currentTimeMillis(),
+                                    id = placeholderId,
+                                    turnId = finalTurnId,
+                                    replyTo = finalReplyTo ?: finalTurnId,
                                 )
-                            )
-                        }
-                        if (streamError != null && reply.isEmpty()) {
-                            messages.add(
+                            }
+                            streamError != null -> settle {
                                 ChatMessage(
                                     text = streamError!!,
                                     isUser = false,
                                     timestamp = System.currentTimeMillis(),
                                     status = BoomiStatus.ERROR,
+                                    id = placeholderId,
                                 )
-                            )
+                            }
+                            // No reply and no error: settle the row with
+                            // the empty marker instead of leaving a typing
+                            // bubble stuck (a dropped row is a no-op).
+                            else -> settle {
+                                ChatMessage(
+                                    text = "(trống)",
+                                    isUser = false,
+                                    timestamp = System.currentTimeMillis(),
+                                    id = placeholderId,
+                                )
+                            }
                         }
                         if (streamError == null) recordStep("done", null, null)
-                        streamingIndex = -1
-                        awaitingFirstToken = false
-                        activeCall = null
-                        isLoading = false
                     }
                 }
             },
@@ -392,7 +465,10 @@ fun ChatScreen(
     }
 
     // Send button polish: scale + tint animate on enable/disable.
-    val canSend = input.isNotBlank() && !isLoading && connectionStatus == ConnectionStatus.CONNECTED
+    // Sending needs a live connection — offline, the button stays dead and
+    // the banner above the composer explains why. In-flight turns do NOT
+    // disable it (parallel-chat): another send opens another turn.
+    val canSend = input.isNotBlank() && connectionStatus == ConnectionStatus.CONNECTED
     val sendScale by animateFloatAsState(
         targetValue = if (canSend) 1f else 0.9f,
         animationSpec = motionSpec(
@@ -426,7 +502,7 @@ fun ChatScreen(
             )
         }
 
-        if (messages.isEmpty() && !isLoading) {
+        if (messages.isEmpty()) {
             // Animated empty state; tapping a suggestion sends it straight away.
             ChatEmptyState(
                 serverUrl = serverUrl,
@@ -445,40 +521,13 @@ fun ChatScreen(
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // With reverseLayout, index 0 sits at the bottom: the typing
-                // indicator goes first so it hugs the newest message, then
-                // messages newest-first. Typing dots show only until the
-                // first streamed token lands (M7 crossfade to the answer).
-                item(key = "typing") {
-                    AnimatedVisibility(
-                        visible = isLoading && awaitingFirstToken,
-                        enter = fadeIn(
-                            animationSpec = tween(
-                                durationMillis = BoomMotion.EnterSm,
-                                easing = BoomEasing.Standard,
-                            ),
-                        ) + expandVertically(
-                            animationSpec = tween(
-                                durationMillis = BoomMotion.Enter,
-                                easing = BoomEasing.Standard,
-                            ),
-                        ),
-                        exit = fadeOut(
-                            animationSpec = tween(
-                                durationMillis = BoomMotion.ExitSm,
-                                easing = BoomEasing.Exit,
-                            ),
-                        ) + shrinkVertically(
-                            animationSpec = tween(
-                                durationMillis = BoomMotion.ExitSm,
-                                easing = BoomEasing.Exit,
-                            ),
-                        ),
-                    ) {
-                        TypingIndicatorBubble(bot = activeBot)
-                    }
-                }
-                items(messages.asReversed(), key = { it.timestamp }) { message ->
+                // With reverseLayout, index 0 sits at the bottom:
+                // messages render newest-first. Typing is NOT a
+                // separate list item anymore (parallel-chat): every
+                // in-flight turn is a `pending` message row rendered
+                // as a typing bubble right under its own question, so
+                // N turns show N typing bubbles.
+                items(messages.asReversed(), key = { it.id }) { message ->
                     // Each new bubble rises 24dp and fades in over the shared
                     // 250ms entrance token.
                     val risePx = with(LocalDensity.current) { 24.dp.roundToPx() }
@@ -508,7 +557,11 @@ fun ChatScreen(
                             )
                         },
                     ) {
-                        MessageBubble(message, bot = activeBot)
+                        if (message.pending) {
+                            TypingIndicatorBubble(bot = activeBot)
+                        } else {
+                            MessageBubble(message, bot = activeBot)
+                        }
                     }
                 }
             }
@@ -541,7 +594,7 @@ fun ChatScreen(
                 shape = RoundedCornerShape(24.dp),
                 singleLine = false,
                 maxLines = 5,
-                enabled = !isLoading && connectionStatus != ConnectionStatus.DISCONNECTED,
+                enabled = connectionStatus != ConnectionStatus.DISCONNECTED,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { sendMessage(input) }),
                 colors = TextFieldDefaults.colors(

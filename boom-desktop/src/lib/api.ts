@@ -522,6 +522,10 @@ function parseChatReply(v: unknown): ChatReply {
     session_id: reqString(v.session_id, 'session_id'),
     strategy: reqString(v.strategy, 'strategy'),
     errors: parseErrors(v.errors, 'errors'),
+    // Parallel-chat turn identity: optional — older backends omit it.
+    turn_id: typeof v.turn_id === 'string' ? v.turn_id : undefined,
+    seq: typeof v.seq === 'number' ? v.seq : undefined,
+    reply_to: typeof v.reply_to === 'string' ? v.reply_to : undefined,
   };
 }
 
@@ -3055,23 +3059,44 @@ export function getOllamaStatus(): Promise<OllamaStatus> {
   return getJson('/api/providers/ollama/status', parseOllamaStatus);
 }
 
-interface SseState { text: string | null; sessionId: string; strategy: string; errors: Record<string, string> }
+interface SseState {
+  text: string | null;
+  sessionId: string;
+  strategy: string;
+  errors: Record<string, string>;
+  /** Parallel-chat turn identity, captured from whichever event carries it. */
+  turnId: string | null;
+  seq: number | null;
+  replyTo: string | null;
+}
+
+function captureTurnIdentity(data: Record<string, unknown>, st: SseState): void {
+  if (typeof data.turn_id === 'string') st.turnId = data.turn_id;
+  if (typeof data.seq === 'number') st.seq = data.seq;
+  if (typeof data.reply_to === 'string') st.replyTo = data.reply_to;
+}
 
 /** Handle one parsed SSE event. Returns true on terminal `done`; throws on `error`. */
 function handleSseEvent(name: string, data: unknown, onStatus: ((s: ChatStatus) => void) | undefined, st: SseState): boolean {
   if (name === 'status') {
     if (isRecord(data) && typeof data.phase === 'string') {
+      captureTurnIdentity(data, st);
       onStatus?.({
         phase: data.phase,
         detail: typeof data.detail === 'string' ? data.detail : undefined,
         kind: typeof data.kind === 'string' ? data.kind : undefined,
         object: typeof data.object === 'string' ? data.object : undefined,
+        turn_id: typeof data.turn_id === 'string' ? data.turn_id : undefined,
+        seq: typeof data.seq === 'number' ? data.seq : undefined,
+        reply_to: typeof data.reply_to === 'string' ? data.reply_to : undefined,
       });
     }
   } else if (name === 'message') {
+    if (isRecord(data)) captureTurnIdentity(data, st);
     if (isRecord(data) && typeof data.text === 'string') st.text = data.text;
   } else if (name === 'done') {
     if (isRecord(data)) {
+      captureTurnIdentity(data, st);
       if (typeof data.session_id === 'string') st.sessionId = data.session_id;
       if (typeof data.strategy === 'string') st.strategy = data.strategy;
       if (isRecord(data.errors)) st.errors = parseErrors(data.errors, 'errors');
@@ -3088,7 +3113,7 @@ async function readSseReply(res: Response, req: ChatRequest, onStatus?: (s: Chat
   if (!res.body) throw new Error('server closed the stream');
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
-  const st: SseState = { text: null, sessionId: '', strategy: '', errors: {} };
+  const st: SseState = { text: null, sessionId: '', strategy: '', errors: {}, turnId: null, seq: null, replyTo: null };
   let eventName = '';
   let dataLines: string[] = [];
   let buffer = '';
@@ -3136,6 +3161,9 @@ async function readSseReply(res: Response, req: ChatRequest, onStatus?: (s: Chat
     session_id: st.sessionId || req.session_id || '',
     strategy: st.strategy || req.strategy || 'auto',
     errors: st.errors,
+    turn_id: st.turnId ?? undefined,
+    seq: st.seq ?? undefined,
+    reply_to: st.replyTo ?? undefined,
   };
 }
 
@@ -3165,16 +3193,20 @@ export async function postChat(req: ChatRequest, onStatus?: (s: ChatStatus) => v
 }
 
 /**
- * Ask the running turn of a conversation to stop (the composer's
- * Stop button). The server ends the turn at its next step boundary —
- * immediately while it is generating. Resolves false when nothing is
- * running under the given ids. Never throws: a failed cancel just
- * leaves the turn running.
+ * Ask a running turn to stop. With `turn_id` (parallel-chat), exactly
+ * that one turn stops and its parallel siblings keep running; with
+ * conversation ids only (`session_id` / `bot_id` / `group_id`), EVERY
+ * turn flying for that conversation stops — the header/composer
+ * Stop-all semantics. The server ends a turn at its next step
+ * boundary — immediately while it is generating. Resolves false when
+ * nothing is running under the given ids. Never throws: a failed
+ * cancel just leaves the turn running.
  */
 export async function cancelTurn(ids: {
   bot_id?: string;
   group_id?: string;
   session_id?: string;
+  turn_id?: string;
 }): Promise<boolean> {
   try {
     const res = await fetch(`${API_BASE}/api/turns/cancel`, {

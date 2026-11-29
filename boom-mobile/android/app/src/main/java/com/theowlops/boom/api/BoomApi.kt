@@ -72,7 +72,15 @@ data class ChatResponse(
     @SerializedName("strategy") val strategy: String? = null,
     @SerializedName("errors") val errors: List<String>? = null,
     @SerializedName("success") val success: Boolean = true,
-    @SerializedName("error") val error: String? = null
+    @SerializedName("error") val error: String? = null,
+    // Parallel-chat (TurnPool): identity of the turn that produced
+    // this reply. `replyTo` names the turn whose user message this
+    // reply answers (the server stamps both with the same id), so
+    // parallel replies pair with their own questions even when they
+    // land out of order. Absent on older backends.
+    @SerializedName("turn_id") val turnId: String? = null,
+    @SerializedName("seq") val seq: Int? = null,
+    @SerializedName("reply_to") val replyTo: String? = null
 ) {
     /** The assistant's message text, whichever wire field carried it. */
     val text: String?

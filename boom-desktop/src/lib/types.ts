@@ -499,6 +499,16 @@ export interface ChatReply {
   session_id: string;
   strategy: string;
   errors: Record<string, string>;
+  /**
+   * Parallel-chat (TurnPool): identity of the turn that produced
+   * this reply. `reply_to` names the turn whose user message this
+   * reply answers (the server stamps both with the same id), and
+   * `seq` is the turn's per-conversation intake order. Absent on
+   * older backends — clients pair replies positionally then.
+   */
+  turn_id?: string;
+  seq?: number;
+  reply_to?: string;
 }
 
 export interface Session {
@@ -661,6 +671,19 @@ export interface ChatMessage {
   versions?: string[];
   /** Client-only: index into `versions` of the displayed text. */
   versionIdx?: number;
+  /**
+   * Parallel-chat (TurnPool): the server turn this message belongs
+   * to — for a user row, the turn its send opened; for an assistant
+   * row, the turn that produced it. An assistant row's `replyTo`
+   * equals the `turnId` of the user row it answers, so parallel
+   * replies pair with their questions even when they settle out of
+   * order. Client-stamped from the SSE/JSON turn identity; history
+   * reloads don't carry it (the server persists no turn id on
+   * session rows).
+   */
+  turnId?: string;
+  /** Client-only: see `turnId` — the turn this reply answers. */
+  replyTo?: string;
 }
 
 /**
@@ -721,4 +744,15 @@ export interface ChatStatus {
   kind?: string;
   /** Sanitized host for search/fetch/browse steps; absent otherwise. */
   object?: string;
+  /**
+   * Parallel-chat (TurnPool): the turn this status belongs to. The
+   * first status event of a stream carries it, so the client learns
+   * the turn's identity (for its per-turn Stop) before the reply
+   * lands. Absent on older backends.
+   */
+  turn_id?: string;
+  /** Per-conversation intake order of the turn; see ChatReply.seq. */
+  seq?: number;
+  /** The turn whose user message this turn answers (its own id). */
+  reply_to?: string;
 }

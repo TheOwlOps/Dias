@@ -1434,6 +1434,31 @@
   background: color-mix(in srgb, var(--danger) 30%, transparent);
 }
 
+/* Parallel-chat: the per-turn Stop under a live (in-flight) reply
+   bubble — stops exactly that turn by turn_id, siblings keep going. */
+.gc-turn-stop-row {
+  margin-top: 6px;
+}
+.gc-turn-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--danger);
+  font-size: 12px;
+  cursor: pointer;
+}
+.gc-turn-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+.gc-turn-stop:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 /* -- System lines + relay rows --------------------------------------- */
 
 
