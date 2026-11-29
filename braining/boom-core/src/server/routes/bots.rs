@@ -50,20 +50,25 @@ fn bot_response_json(bot: &Bot, primary_id: Option<&str>) -> Value {
     v
 }
 
-/// Live working status of one bot, derived ONLY from the turn locks
+/// Live working status of one bot, derived ONLY from the turn state
 /// the server itself holds — never from anything a model reported.
 /// `working` when a 1:1 turn is running for this bot: either under its
 /// `bot:` key (`POST /api/bots/{id}/message`, cron) or under any of its
 /// scoped chat sessions (`chat:botchat_<bot_id>_…`, `POST /api/chat`).
-/// Group turns key on the group, not the bot, so they are not
-/// attributed here. Shape: `{state: "working"|"idle", via}`.
+/// Both turn stores count: the legacy [`TurnLocks`] and the
+/// [`TurnPool`] the chat / bot-message / group routes run in now
+/// (parallel-chat) — a turn in either store means working, same as
+/// the turn-status route. Group turns key on the group, not the bot,
+/// so they are not attributed here. Shape: `{state: "working"|"idle",
+/// via}`.
 fn bot_live_status(state: &AppState, bot_id: &str) -> Value {
     use super::super::state::{bot_turn_key, chat_turn_key};
-    if state.turn.is_running(&bot_turn_key(bot_id)) {
+    let bot_key = bot_turn_key(bot_id);
+    if state.turn.is_running(&bot_key) || state.pool.has_active(&bot_key) {
         return json!({ "state": "working", "via": "bot" });
     }
     let chat_prefix = chat_turn_key(&format!("botchat_{bot_id}_"));
-    if state.turn.any_running_prefix(&chat_prefix) {
+    if state.turn.any_running_prefix(&chat_prefix) || state.pool.has_active_prefix(&chat_prefix) {
         return json!({ "state": "working", "via": "chat" });
     }
     json!({ "state": "idle", "via": Value::Null })
@@ -1978,6 +1983,50 @@ mod tests {
 
     /// Bug A1 (server semantics, unchanged by design): turn_status
     /// with ONLY a session_id reflects only that session's lock — a
+    /// Roster status reads the TurnPool, not just the legacy locks:
+    /// `/api/chat` and bot-message turns live in the pool now
+    /// (parallel-chat), so a pool turn must show `working` — via
+    /// "bot" under the `bot:` key, via "chat" under any scoped
+    /// `chat:botchat_<id>_` session. A group-keyed pool turn is
+    /// still NOT attributed to the bot (mobile-ux contract).
+    #[tokio::test]
+    async fn bot_live_status_reads_turn_pool() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness { prompts }));
+        let bot = new_test_bot(&state, "StatusBot");
+        let bid = bot.id.clone();
+        assert_eq!(bot_live_status(&state, &bid)["state"], json!("idle"));
+
+        // Bot-message shape: pool turn under the bot: key.
+        let bot_key = crate::server::state::bot_turn_key(&bid);
+        let ticket = state.pool.begin(&bot_key, Some(&bid)).expect("pool accepts bot turn");
+        let permit = state.pool.grant(ticket).await;
+        assert_eq!(
+            bot_live_status(&state, &bid),
+            json!({"state": "working", "via": "bot"})
+        );
+        drop(permit);
+        assert_eq!(bot_live_status(&state, &bid)["state"], json!("idle"));
+
+        // DM-chat shape: pool turn under a scoped chat session.
+        let chat_key = crate::server::state::chat_turn_key(&format!("botchat_{bid}_sess-1"));
+        let ticket = state.pool.begin(&chat_key, Some(&bid)).expect("pool accepts chat turn");
+        let permit = state.pool.grant(ticket).await;
+        assert_eq!(
+            bot_live_status(&state, &bid),
+            json!({"state": "working", "via": "chat"})
+        );
+        drop(permit);
+        assert_eq!(bot_live_status(&state, &bid)["state"], json!("idle"));
+
+        // Group shape: pool turn keyed on the group is NOT the bot's.
+        let group_key = crate::server::state::group_turn_key("group-1");
+        let ticket = state.pool.begin(&group_key, Some(&bid)).expect("pool accepts group turn");
+        let _permit = state.pool.grant(ticket).await;
+        assert_eq!(bot_live_status(&state, &bid)["state"], json!("idle"));
+    }
+
     /// held bot:{id} lock (bot-message/cron turn elsewhere) does not
     /// leak into a session-only answer. The desktop DM view relies on
     /// this now that it no longer sends bot_id.

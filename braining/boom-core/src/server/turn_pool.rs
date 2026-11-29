@@ -392,6 +392,18 @@ impl TurnPool {
             .unwrap_or(false)
     }
 
+    /// [`has_active`] for every conversation whose key starts with
+    /// `prefix`: the pool's `any_running_prefix` analogue, for the
+    /// roster status (a bot's scoped chat sessions share one
+    /// `chat:botchat_<bot_id>_` prefix). Read-only: probing creates
+    /// no entries.
+    pub fn has_active_prefix(&self, prefix: &str) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.convs.iter().any(|(key, c)| {
+            key.starts_with(prefix) && (c.running > 0 || !c.queue.is_empty())
+        })
+    }
+
     /// Running turns for one bot across all conversations.
     pub fn bot_running_count(&self, bot_id: &str) -> usize {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
