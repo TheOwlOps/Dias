@@ -999,7 +999,9 @@ async fn run_bot_message_turn_inner(
     // fails the turn. Parallel-chat guard (design §2.2, same as
     // `/api/chat`): compact rewrites history in place, so it runs
     // only when no sibling turn of this bot is in flight.
-    let siblings_in_flight = state.pool.running_count(&turn_key) > 0
+    // `begin` already counted THIS turn (a free slot is reserved in
+    // place), so a running count of 1 means no sibling is flying.
+    let siblings_in_flight = state.pool.running_count(&turn_key) > 1
         || state.pool.turns_for(&turn_key).len() > 1;
     if !siblings_in_flight {
         super::misc::maybe_auto_compact(state, session_id).await;

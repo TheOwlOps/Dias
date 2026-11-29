@@ -921,7 +921,9 @@ pub async fn chat(
     // rewrites history in place, so it runs ONLY when no other turn
     // of this conversation is in flight; with a sibling flying it is
     // skipped for this intake (compact is best-effort by contract).
-    let siblings_in_flight = state.pool.running_count(&turn_key) > 0
+    // `begin` already counted THIS turn (a free slot is reserved in
+    // place), so a running count of 1 means no sibling is flying.
+    let siblings_in_flight = state.pool.running_count(&turn_key) > 1
         || state.pool.turns_for(&turn_key).len() > 1;
     if !siblings_in_flight {
         super::misc::maybe_auto_compact(&state, &session_id).await;
