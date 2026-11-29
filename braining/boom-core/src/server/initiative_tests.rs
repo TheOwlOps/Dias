@@ -459,6 +459,7 @@ fn session_plan(steps: &[(&str, &str)], updated_at: i64) -> crate::tools::plan::
                 text: text.to_string(),
                 status: status.to_string(),
                 error: None,
+                turn_id: None,
             })
             .collect(),
         updated_at,

@@ -1369,7 +1369,8 @@ pub(crate) fn pick_session_id(legacy_exists: bool, channel: &str, chat_id: &str)
 
 /// Run one harness turn as `bot` for a channel message. Mirrors
 /// `POST /api/bots/{id}/message` (`routes::bots::message_bot`): the
-/// per-session turn lock, bot context, session persistence with a
+/// shared TurnPool admission (wait for a grant, never abandon as
+/// "agent busy"), bot context, session persistence with a
 /// sliding history window, auto-compact, language directive and the
 /// per-bot provider override all behave the same as a UI-driven bot
 /// chat. Session id: see [`pick_session_id`] (legacy
@@ -1397,18 +1398,30 @@ async fn dispatch_turn(
     let legacy_id = format!("chan_{channel}_{}", msg.chat_id);
     let legacy_exists = !state.storage.list_session_messages(&legacy_id).is_empty();
     let session_id = pick_session_id(legacy_exists, channel, &msg.chat_id);
-    // Per-session turn lock (routes answer 429 on contention; the
-    // runner retries briefly — a previous cycle for this same chat
-    // may still be winding down — then gives up on this message).
-    let mut guard = None;
-    for _ in 0..20 {
-        if let Some(g) = state.turn.try_acquire(&crate::server::state::chat_turn_key(&session_id)) {
-            guard = Some(g);
-            break;
+    // TurnPool intake (parallel-chat P2, design §2.1/§4-P2): the
+    // channel session joins the SAME pool as `/api/chat` (same
+    // `chat:{session}` key family, same per-bot budget). The old
+    // behaviour — try the turn lock 20×250ms, then abandon the
+    // message as "agent busy" — is gone: the turn WAITS for its
+    // pool grant (FIFO per conversation) instead of giving up.
+    // The wait is in-memory through the pool, deliberately NOT a
+    // durable ticket queue of its own: the inbound message is
+    // already backed by a durable ticket (the pump claims it, and
+    // `dispatch_claimed`'s turn timeout bounds this whole future —
+    // on timeout the ticket drops, which removes the queued turn,
+    // and the ticket's fail-attempt schedule re-drives the message
+    // later). Durability therefore lives in the ticket, where it
+    // already was; the pool only orders admission. Intake refuses
+    // only when the conversation's queue would exceed 10 waiting.
+    let turn_key = crate::server::state::chat_turn_key(&session_id);
+    let ticket = match state.pool.begin(&turn_key, Some(&bot.id)) {
+        Ok(t) => t,
+        Err(crate::server::turn_pool::QueueFull) => {
+            return Err("turn queue full".to_string());
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    let _guard = guard.ok_or_else(|| "agent busy".to_string())?;
+    };
+    let turn_id = ticket.turn_id.clone();
+    let turn_seq = ticket.seq;
 
     let bot_ctx = resolve_bot_context(state, Some(&bot.id), Some(&msg.text))
         .map_err(|e| e.message().to_string())?;
@@ -1416,10 +1429,25 @@ async fn dispatch_turn(
     state.storage.touch_session(&session_id);
     // Auto-compact, same as the bot message route: summarize an
     // overgrown history in place before this turn. Best-effort.
-    maybe_auto_compact(state, &session_id).await;
+    // Parallel-chat guard (design §2.2): skipped while a sibling
+    // turn of this conversation is in flight — compact rewrites
+    // history in place and must not run concurrently with one.
+    let siblings_in_flight = state.pool.running_count(&turn_key) > 0
+        || state.pool.turns_for(&turn_key).len() > 1;
+    if !siblings_in_flight {
+        maybe_auto_compact(state, &session_id).await;
+    }
+    // Persist the user message at intake, before the grant, so a
+    // queued turn's message is already in the transcript (design
+    // §2.2); the history snapshot below is built after the grant.
     state
         .storage
         .append_session_message(&session_id, "user", &msg.text);
+    // Wait for the pool grant: this is the wait that replaces the
+    // old retry-and-abandon loop. The permit is held for the whole
+    // turn and released on drop (completion, failure, or the
+    // caller's timeout dropping this future alike).
+    let _permit = state.pool.grant(ticket).await;
     let history = state.storage.list_session_messages(&session_id);
     let history_block = build_history_block(&history, 20);
     // Plan re-injection, same as the bot message route: an
@@ -1468,18 +1496,36 @@ async fn dispatch_turn(
     // explicitly — the same re-scoping the group DM executor does
     // for its background turns. The cold-DM scope rides along so a
     // channel turn can also open a cold DM to a teammate (`dm_bot`).
-    let result = super::routes::bot_groups::with_cold_dm_scope_origin(
-        state,
-        &bot.id,
-        &bot.name,
-        crate::groups::dm::DmOrigin::Direct,
-        Some(msg.text.clone()),
-        super::routes::bots::with_primary_note_scope(
-            state,
-            &bot.id,
-            with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
-                state.harness.run_turn(req).await
-            }),
+    // Per-turn cancel + turn-meta scopes (parallel-chat §2.5):
+    // this turn registers its OWN signal under the session's chat
+    // key, so `POST /api/turns/cancel` can stop this channel turn
+    // by `turn_id`, or every turn of the conversation by session —
+    // previously channel turns held only the lock and could not be
+    // stopped at all.
+    let meta = crate::server::turn_pool::TurnMeta {
+        turn_id: turn_id.clone(),
+        seq: turn_seq,
+        key: turn_key.clone(),
+    };
+    let result = crate::harness::cancel::scope_turn_parallel(
+        &turn_key,
+        &turn_id,
+        crate::server::turn_pool::scope_turn_meta(
+            meta,
+            super::routes::bot_groups::with_cold_dm_scope_origin(
+                state,
+                &bot.id,
+                &bot.name,
+                crate::groups::dm::DmOrigin::Direct,
+                Some(msg.text.clone()),
+                super::routes::bots::with_primary_note_scope(
+                    state,
+                    &bot.id,
+                    with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
+                        state.harness.run_turn(req).await
+                    }),
+                ),
+            ),
         ),
     )
     .await

@@ -2042,6 +2042,7 @@ impl AppState {
             skills_dir,
             log: Arc::new(Mutex::new(VecDeque::new())),
             turn: Arc::new(TurnLocks::new()),
+            pool: Arc::new(crate::server::turn_pool::TurnPool::new()),
             daemon_wired: false,
             // Default; serve_on_port / spawn_server overwrite with the real
             // bound port before the router is built.

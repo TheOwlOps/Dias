@@ -52,13 +52,50 @@ fn load_turn_digests_at(dir: &Path, session_id: &str) -> Vec<TurnDigest> {
 }
 
 /// The most recent digest recorded for a session, if any.
+///
+/// Parallel-chat semantics (design §2.2): when digests carry a
+/// TurnPool `seq`, "last" is the digest of the highest-`seq` turn
+/// that has COMMITTED — parallel turns finish out of order, so the
+/// ring's write order no longer identifies the latest turn. When no
+/// digest carries a `seq` (pre-pool rings), the ring's last entry
+/// wins, exactly as before.
 fn last_turn_digest_at(dir: &Path, session_id: &str) -> Option<TurnDigest> {
-    load_turn_digests_at(dir, session_id).pop()
+    let all = load_turn_digests_at(dir, session_id);
+    let mut best: Option<(u64, usize, TurnDigest)> = None;
+    for (idx, d) in all.iter().enumerate() {
+        if let Some(seq) = d.seq {
+            let wins = best
+                .as_ref()
+                .map(|(bs, bi, _)| seq > *bs || (seq == *bs && idx > *bi))
+                .unwrap_or(true);
+            if wins {
+                best = Some((seq, idx, d.clone()));
+            }
+        }
+    }
+    match best {
+        Some((_, _, d)) => Some(d),
+        None => all.into_iter().last(),
+    }
+}
+
+/// Serializes the load→push→write cycle in
+/// [`record_turn_digest_at`] (the `STORE_WRITE_LOCK` pattern from
+/// `tools::memory`): parallel turns of one session finish at
+/// arbitrary times, and two unguarded writers each loading the same
+/// ring snapshot would silently drop one another's digest.
+static DIGEST_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn digest_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    DIGEST_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// Append one digest to the session's ring, dropping the oldest
 /// entries beyond [`MAX_DIGESTS_PER_SESSION`]. Best-effort.
 fn record_turn_digest_at(dir: &Path, digest: &TurnDigest) {
+    let _guard = digest_write_lock();
     let mut all = load_turn_digests_at(dir, &digest.session_id);
     all.push(digest.clone());
     if all.len() > MAX_DIGESTS_PER_SESSION {
@@ -113,6 +150,8 @@ mod tests {
             browser_actions: vec![],
             plan: None,
             ticket_id: None,
+            turn_id: None,
+            seq: None,
         }
     }
 
@@ -171,6 +210,48 @@ mod tests {
         let plain = digest("plain", 8);
         let text = serde_json::to_string(&plain).unwrap();
         assert!(!text.contains("ticket_id"), "plain digest: {text}");
+    }
+
+    #[test]
+    fn last_turn_prefers_highest_seq_not_write_order() {
+        // Parallel turns commit out of order: seq 2's digest lands
+        // BEFORE seq 1's. `last-turn` must still answer seq 2's —
+        // it is the latest turn that committed (design §2.2).
+        let dir = tempfile::tempdir().unwrap();
+        let mut d2 = digest("par", 200);
+        d2.turn_id = Some("turn-2".to_string());
+        d2.seq = Some(2);
+        let mut d1 = digest("par", 100);
+        d1.turn_id = Some("turn-1".to_string());
+        d1.seq = Some(1);
+        record_turn_digest_at(dir.path(), &d2);
+        record_turn_digest_at(dir.path(), &d1);
+        let last = last_turn_digest_at(dir.path(), "par").expect("digest recorded");
+        assert_eq!(last.turn_id.as_deref(), Some("turn-2"));
+        assert_eq!(last.seq, Some(2));
+        // Both digests survived in the ring (no lost update).
+        assert_eq!(load_turn_digests_at(dir.path(), "par").len(), 2);
+    }
+
+    #[test]
+    fn concurrent_records_lose_no_digest() {
+        // The store-write lock: N threads recording at once must
+        // ALL land in the ring (up to retention), none overwritten
+        // by a stale snapshot.
+        let dir = tempfile::tempdir().unwrap();
+        let dir_path = dir.path().to_path_buf();
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let d = dir_path.clone();
+                std::thread::spawn(move || {
+                    record_turn_digest_at(&d, &digest("conc", i));
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(load_turn_digests_at(dir.path(), "conc").len(), 8);
     }
 
     #[test]

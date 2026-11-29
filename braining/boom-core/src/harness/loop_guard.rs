@@ -80,7 +80,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -670,6 +670,243 @@ pub fn result_fingerprint(observation: &str) -> ResultPrint {
         fp: Some(digest(trimmed)),
         has_image: false,
     }
+}
+
+// ---------------------------------------------------------------------------
+// In-flight dedupe (parallel-chat §2.6)
+//
+// The per-turn guard above cannot see sibling turns. When two
+// parallel turns of the SAME bot dispatch a call with the same
+// (tool, args) fingerprint while the first is still running, the
+// second must not execute it twice: a read waits and shares the
+// leader's result; a write is refused with a note naming the
+// in-flight duplicate. Calls from the SAME turn (owner token
+// equal) are untouched — a turn's own parallel batch keeps its
+// historical behaviour, the guard ladder judges repetitions.
+// ---------------------------------------------------------------------------
+
+/// Whether a tool call mutates state for dedupe purposes: the
+/// file writers, shell/process control, the state-changing
+/// browser tools, and the outbound-send family shapes the broker
+/// also treats as consequential. Everything else is a read whose
+/// result can be shared.
+pub fn tool_is_write(tool: &str) -> bool {
+    matches!(
+        tool,
+        "file_write"
+            | "file_edit"
+            | "file_append"
+            | "file_delete"
+            | "file_copy"
+            | "file_move"
+            | "shell_run"
+            | "shell_bg"
+            | "process_kill"
+            | "browser_open"
+            | "browser_click"
+            | "browser_type"
+            | "browser_dialog"
+            | "browser_upload"
+            | "browser_scroll"
+            | "browser_close_tab"
+            | "browser_close"
+            | "browser_fill_saved_login"
+    ) || tool.ends_with("_send")
+        || tool.contains("_send_")
+        || tool.ends_with("_post")
+        || tool.ends_with("_publish")
+        || tool.ends_with("_delete")
+}
+
+/// One in-flight call's shared result slot: the leader publishes
+/// exactly once (`Some` = the call's (output, is_error); `None` =
+/// the leader went away without finishing, so waiters must retry
+/// as a fresh call instead of hanging).
+pub struct InflightSlot {
+    state: std::sync::Mutex<Option<Option<(String, bool)>>>,
+    notify: tokio::sync::Notify,
+}
+
+impl InflightSlot {
+    fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(None),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn finish(&self, result: Option<(String, bool)>) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if state.is_none() {
+                *state = Some(result);
+            }
+        }
+        self.notify.notify_waiters();
+    }
+
+    /// Wait for the leader to publish. `Some` = shared result;
+    /// `None` = the leader vanished — the caller should retry
+    /// the dispatch as its own call.
+    pub async fn wait(&self) -> Option<(String, bool)> {
+        loop {
+            if let Some(done) = self
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+            {
+                return done;
+            }
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            // Register for the wakeup BEFORE re-checking, so a
+            // finish landing between the check and the await is
+            // not missed.
+            if notified.as_mut().enable() {
+                if let Some(done) = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone()
+                {
+                    return done;
+                }
+            }
+            notified.await;
+        }
+    }
+}
+
+type InflightKey = (String, String, u64);
+
+struct InflightEntry {
+    owner: String,
+    slot: Arc<InflightSlot>,
+}
+
+/// Process-wide in-flight registry, keyed by
+/// `(bot_id, tool, args fingerprint)`.
+pub struct InflightRegistry {
+    map: std::sync::Mutex<HashMap<InflightKey, InflightEntry>>,
+}
+
+/// What [`InflightRegistry::begin`] decided for one dispatch.
+pub enum InflightBegin {
+    /// No identical call in flight (or only this turn's own):
+    /// execute normally. A `Leader` must be completed with the
+    /// result so waiting sibling turns can share it.
+    Leader(InflightLeader),
+    /// This turn already has this exact call in flight: execute
+    /// without registering (intra-turn behaviour is unchanged).
+    OwnCall,
+    /// A sibling turn's identical READ is in flight: wait on the
+    /// slot and use its result.
+    Wait(Arc<InflightSlot>),
+    /// A sibling turn's identical WRITE is in flight: do not run
+    /// it a second time.
+    DuplicateWrite,
+}
+
+/// RAII handle for the registered leader call. `complete`
+/// publishes the result to waiters; dropping without completing
+/// releases waiters with `None` (they retry as fresh calls) and
+/// always removes the registry entry.
+pub struct InflightLeader {
+    registry: Arc<InflightRegistry>,
+    key: InflightKey,
+    slot: Arc<InflightSlot>,
+    completed: bool,
+}
+
+impl InflightLeader {
+    pub fn complete(mut self, result: (String, bool)) {
+        self.slot.finish(Some(result));
+        self.registry.remove(&self.key, &self.slot);
+        self.completed = true;
+    }
+}
+
+impl Drop for InflightLeader {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.slot.finish(None);
+            self.registry.remove(&self.key, &self.slot);
+        }
+    }
+}
+
+impl InflightRegistry {
+    pub fn new() -> Self {
+        Self {
+            map: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn remove(&self, key: &InflightKey, slot: &Arc<InflightSlot>) {
+        let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        if map
+            .get(key)
+            .is_some_and(|e| Arc::ptr_eq(&e.slot, slot))
+        {
+            map.remove(key);
+        }
+    }
+
+    /// Register a dispatch from turn `owner` of `bot_id`, or join
+    /// / refuse it against a sibling turn's identical in-flight
+    /// call (see the section doc).
+    pub fn begin(
+        self: &Arc<Self>,
+        bot_id: &str,
+        owner: &str,
+        tool: &str,
+        args: &Value,
+        shield: &SecretShield,
+    ) -> InflightBegin {
+        let key: InflightKey = (
+            bot_id.to_string(),
+            tool.to_string(),
+            call_fingerprint(tool, args, shield),
+        );
+        let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = map.get(&key) {
+            if entry.owner == owner {
+                return InflightBegin::OwnCall;
+            }
+            if tool_is_write(tool) {
+                return InflightBegin::DuplicateWrite;
+            }
+            return InflightBegin::Wait(entry.slot.clone());
+        }
+        let slot = Arc::new(InflightSlot::new());
+        map.insert(
+            key.clone(),
+            InflightEntry {
+                owner: owner.to_string(),
+                slot: slot.clone(),
+            },
+        );
+        InflightBegin::Leader(InflightLeader {
+            registry: self.clone(),
+            key,
+            slot,
+            completed: false,
+        })
+    }
+
+    /// How many calls are currently registered (tests / probes).
+    pub fn in_flight_count(&self) -> usize {
+        self.map.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+}
+
+/// The process-wide registry the dispatch path dedupes through.
+pub fn inflight_registry() -> Arc<InflightRegistry> {
+    static REGISTRY: OnceLock<Arc<InflightRegistry>> = OnceLock::new();
+    REGISTRY
+        .get_or_init(|| Arc::new(InflightRegistry::new()))
+        .clone()
 }
 
 // ---------------------------------------------------------------------------

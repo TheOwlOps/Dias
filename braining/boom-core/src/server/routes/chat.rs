@@ -2,7 +2,11 @@
 //!
 //! Request body: `{prompt, strategy?, session_id?, bot_id?, app_hint?}`.
 //! Response (JSON): `{reply, session_id, strategy, errors}` — the exact shape
-//! the frontend's `parseChatReply` requires. The returned `session_id` is
+//! the frontend's `parseChatReply` requires. Since the TurnPool
+//! (parallel-chat P1) the reply also carries `turn_id`, `seq` and
+//! `reply_to` (the turn this reply answers — the same id), and the
+//! SSE `status`/`message`/`done` events carry them too; older
+//! clients ignore the new fields. The returned `session_id` is
 //! the conversation's canonical id: a plain client id combined with a
 //! `bot_id` is scoped per bot (`botchat_<bot_id>_<id>`, see
 //! [`scoped_session_id`]) so two bots can never share one history.
@@ -54,13 +58,25 @@ pub(crate) fn clean_dm_reply(reply: &str) -> String {
 }
 
 /// End-of-turn plan settle, shared by both completion paths below
-/// (plain JSON and SSE): steps of the session's stored plan that are
-/// still `pending`/`in_progress` when the turn ends are marked
-/// `blocked` with the settle reason and persisted (see
-/// `tools::plan::settle_plan`). Best-effort by contract — a settle
-/// failure never fails the turn that triggered it.
-fn settle_session_plan(session_id: &str) {
-    crate::tools::plan::settle_plan(session_id);
+/// (plain JSON and SSE), per-turn since the TurnPool (parallel-chat
+/// §2.2): a finishing turn settles ONLY the plan steps it owns
+/// (stamped with its `turn_id` at publish time — see
+/// `tools::plan::settle_plan_for_turn`). Steps of a sibling turn
+/// still flying are left alone. Fallback for steps with no owner
+/// (published before the pool existed): they are settled only by
+/// the LAST turn flying for the conversation — while siblings fly,
+/// the last one will settle them. Best-effort by contract — a
+/// settle failure never fails the turn that triggered it.
+fn settle_session_plan(
+    pool: &std::sync::Arc<crate::server::turn_pool::TurnPool>,
+    turn_key: &str,
+    session_id: &str,
+    turn_id: &str,
+) {
+    // This turn still holds its permit at settle time, so a count
+    // of 1 means no sibling is flying.
+    let settle_unowned = pool.running_count(turn_key) <= 1;
+    crate::tools::plan::settle_plan_for_turn(session_id, turn_id, settle_unowned);
 }
 
 /// Personality rule appended to every bot turn (1:1 and groups).
@@ -778,11 +794,11 @@ pub async fn chat(
         claim_legacy_session(&state, &client_session_id, &session_id);
     }
     let had_new_images = !images.is_empty();
-    if had_new_images {
-        crate::server::attachments::save_session_images(&session_id, &images);
-    } else {
-        images = crate::server::attachments::load_session_images(&session_id);
-    }
+    // NOTE: persisting / loading the image batch is deferred until
+    // after TurnPool intake (below) assigns this turn's `turn_id`:
+    // the batch is stored under a turn-scoped key so parallel turns
+    // cannot overwrite each other's pictures mid-flight, and is
+    // promoted to the session's latest batch when the turn commits.
 
     // Identity scope for the turn: when a bot is selected, its
     // identity-sensitive tools (browser_*, remember_fact, goal_*,
@@ -845,84 +861,103 @@ pub async fn chat(
         ));
     }
 
-    // -- serialize turns per session: a second concurrent turn for the
-    // same session gets 429; other sessions proceed in parallel ---------
-    let guard = state
-        .turn
-        .try_acquire(&crate::server::state::chat_turn_key(&session_id))
-        .ok_or_else(|| ApiError::new(axum::http::StatusCode::TOO_MANY_REQUESTS, "agent busy"))?;
+    // -- TurnPool intake (parallel-chat P1, design §2.1/§2.2) ------------
+    // Every accepted message becomes an independent turn: the pool
+    // assigns its `turn_id` + per-conversation `seq` atomically here
+    // and either grants it a running slot under the budgets
+    // (per-conversation 3 / per-bot 4 / global 8) or queues it FIFO
+    // per conversation. The only intake refusal left is a full queue
+    // (>10 waiting for this conversation) → 429 "turn queue full".
+    let turn_key = crate::server::state::chat_turn_key(&session_id);
+    let ticket = match state.pool.begin(&turn_key, bot_id.as_deref()) {
+        Ok(t) => t,
+        Err(crate::server::turn_pool::QueueFull) => {
+            return Err(ApiError::new(
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                "turn queue full",
+            ));
+        }
+    };
+    let turn_id = ticket.turn_id.clone();
+    let turn_seq = ticket.seq;
 
     // Record the session row (idempotent) so `GET /api/sessions` lists the
     // real conversations instead of always answering empty. Placed after the
     // 503/429 gates: only turns that actually run create sessions.
     state.storage.touch_session(&session_id);
 
-    // Persist the user message, then inject the recent history so the
-    // model actually remembers this conversation. Without this the main
-    // chat was stateless: every turn saw only the current prompt, while
-    // the bot-message route (bots.rs) already persisted + injected.
+    // Turn-scoped image batch (design §2.2): new images persist
+    // under THIS turn's key, so a parallel sibling's batch cannot
+    // overwrite them mid-flight; the batch becomes the session's
+    // latest when this turn commits (see `execute_dm_turn`). A turn
+    // without new images re-attaches the session's latest committed
+    // batch, as before.
+    if had_new_images {
+        crate::server::attachments::save_session_images(
+            &turn_image_key(&session_id, &turn_id),
+            &images,
+        );
+    } else {
+        images = crate::server::attachments::load_session_images(&session_id);
+    }
+
+    // Persist the user message at INTAKE (the pattern this route has
+    // always used), so the transcript shows every accepted message
+    // in arrival (seq) order even before any reply lands. The
+    // history SNAPSHOT the model sees is built later, inside the
+    // turn task at the moment the turn actually starts (after its
+    // pool grant) — see `execute_dm_turn`.
     let stored_prompt = if had_new_images {
         format!("{prompt} [\u{1F4F7}]")
     } else {
         prompt.clone()
     };
-    // Auto-compact: if the stored history outgrew the
-    // budget, summarize it in place first so the injected window keeps
-    // the summary instead of silently dropping the oldest context.
-    // Runs before this turn's message is persisted so the in-flight
+    // Auto-compact: if the stored history outgrew the budget,
+    // summarize it in place first so the injected window keeps the
+    // summary instead of silently dropping the oldest context. Runs
+    // before this turn's message is persisted so the in-flight
     // message is never folded into the summary. Best-effort — never
-    // fails the turn.
-    super::misc::maybe_auto_compact(&state, &session_id).await;
+    // fails the turn. Parallel-chat guard (design §2.2): compact
+    // rewrites history in place, so it runs ONLY when no other turn
+    // of this conversation is in flight; with a sibling flying it is
+    // skipped for this intake (compact is best-effort by contract).
+    let siblings_in_flight = state.pool.running_count(&turn_key) > 0
+        || state.pool.turns_for(&turn_key).len() > 1;
+    if !siblings_in_flight {
+        super::misc::maybe_auto_compact(&state, &session_id).await;
+    }
     state
         .storage
         .append_session_message(&session_id, "user", &stored_prompt);
-    let history = state.storage.list_session_messages(&session_id);
-    let history_block = super::bots::build_history_block(&history, 20);
-    // Plan re-injection: if an earlier turn of this session left a
-    // plan unfinished, its open steps ride in the prompt so the work
-    // is resumed where it stopped instead of the plan dying with its
-    // turn. Empty when there is no open plan. The plan block sits
-    // AFTER the history block (cache seating, 2026-11-15): plan steps
-    // check off as work progresses, so the plan text churns between
-    // turns — seated ahead of the history it would invalidate the
-    // history block's cached prefix on every implicit-cache route,
-    // while behind it the (anchored, append-only) history keeps its
-    // prefix and only the plan + current message are re-billed.
-    let plan_block = crate::tools::plan::open_plan_block(&session_id);
-    // DM results return path (design §3.5/Q6): the terminal results
-    // of this bot's GLOBAL DMs ride the prompt prefix between the
-    // history and plan blocks — the same relative order as the group
-    // prefix — so an async or late cold-DM reply reaches the sender
-    // in its 1:1 chat instead of silently never surfacing. Empty
-    // for the bot-less main chat and when nothing is deliverable.
-    let dm_block = bot_id
-        .as_deref()
-        .filter(|id| !id.is_empty())
-        .map_or(String::new(), |id| {
-            super::bot_groups::global_dm_results_block(&state, id)
-        });
-    let prompt = format!("{history_block}{dm_block}{plan_block}{prompt}");
-
-    let req = TurnRequest {
-        prompt,
-        strategy: strategy.clone(),
-        session_id: session_id.clone(),
-        system_prompt: bot_system_prompt,
-        tool_index_at: bot_ctx.tool_index_at,
-        tools: bot_tools,
-        progress: None,
-            provider_override: None,
-        mode,
-        bot_id: bot_id.clone(),
-        force_agent,
-        images,
-    };
 
     let wants_sse = headers
         .get(header::ACCEPT)
         .and_then(|v| v.to_str().ok())
         .map(|v| v.contains("text/event-stream"))
         .unwrap_or(false);
+
+    // Everything the detached turn task needs. The task owns the
+    // pool ticket (and, after the grant, the permit), the cancel
+    // registration and the reply persistence, exactly as the old
+    // task owned the turn lock.
+    let job = DmTurnJob {
+        state: state.clone(),
+        ticket,
+        session_id: session_id.clone(),
+        raw_prompt: prompt,
+        strategy: strategy.clone(),
+        system_prompt: bot_system_prompt,
+        tool_index_at: bot_ctx.tool_index_at,
+        tools: bot_tools,
+        mode,
+        bot_id: bot_id.clone(),
+        force_agent,
+        images,
+        had_new_images,
+        factory_ctx,
+        dm_ctx,
+        note_ctx,
+    };
 
     // Both response shapes run the turn in a DETACHED task (the
     // pattern the group route established): the task owns the turn
@@ -933,26 +968,14 @@ pub async fn chat(
     // response is a pure observer of the task's event channel.
     if wants_sse {
         let (wire_tx, wire_rx) = tokio::sync::mpsc::unbounded_channel::<ChatWireEvent>();
-        let task_harness = state.harness.clone();
-        let task_storage = state.storage.clone();
         let task_session = session_id.clone();
         let task_strategy = strategy.clone();
+        let task_turn_id = turn_id.clone();
         tokio::spawn(async move {
-            // The turn lock lives and dies with the TASK: dropping
+            // The pool permit lives and dies with the TASK: dropping
             // the SSE stream (client gone) does not release it early
             // and does not strand it after the turn either.
-            let _guard = guard;
-            let outcome = execute_dm_turn(
-                task_harness,
-                task_storage,
-                req,
-                task_session.clone(),
-                factory_ctx,
-                dm_ctx,
-                note_ctx,
-                Some(wire_tx.clone()),
-            )
-            .await;
+            let outcome = execute_dm_turn(job, Some(wire_tx.clone())).await;
             match outcome.result {
                 Ok(r) => {
                     let used = if r.strategy.is_empty() {
@@ -960,13 +983,24 @@ pub async fn chat(
                     } else {
                         r.strategy
                     };
-                    let _ = wire_tx.send(ChatWireEvent::Message(json!({ "text": r.reply })));
+                    // Reply commit carries the turn identity
+                    // (parallel-chat §2.2): clients pair this reply
+                    // with the user message of the same `turn_id`;
+                    // older clients ignore the new fields.
+                    let _ = wire_tx.send(ChatWireEvent::Message(json!({
+                        "text": r.reply,
+                        "turn_id": task_turn_id,
+                        "reply_to": task_turn_id,
+                    })));
                     let _ = wire_tx.send(ChatWireEvent::Done(json!({
                         "session_id": task_session,
                         "strategy": used,
                         "errors": r.errors,
                         "sources": outcome.retrieval.sources_json(),
                         "retrieval": outcome.retrieval.retrieval_json(),
+                        "turn_id": task_turn_id,
+                        "seq": turn_seq,
+                        "reply_to": task_turn_id,
                     })));
                 }
                 Err(e) => {
@@ -977,29 +1011,36 @@ pub async fn chat(
                             friendly_llm_turn_error(&msg, &err)
                         }
                     };
-                    let _ = wire_tx.send(ChatWireEvent::Error(json!({ "error": msg })));
+                    let _ = wire_tx.send(ChatWireEvent::Error(json!({
+                        "error": msg,
+                        "turn_id": task_turn_id,
+                    })));
                 }
             }
         });
         // Observer stream: the same event sequence the old inline
-        // stream produced — `status {phase:"thinking"}` first, one
-        // `status` per turn phase in order, then `message` + `done`
-        // (or a single `error`). Dropping it only drops the receiver;
+        // stream produced — `status {phase:"thinking"}` first (now
+        // also carrying this turn's `turn_id`/`seq`), one `status`
+        // per turn phase in order, then `message` + `done` (or a
+        // single `error`). Dropping it only drops the receiver;
         // the turn task above is unaffected.
         let stream = futures_util::stream::unfold(
-            (wire_rx, false),
-            |(mut rx, started)| async move {
+            (wire_rx, false, turn_id.clone(), turn_seq),
+            |(mut rx, started, tid, seq)| async move {
                 if !started {
                     return Some((
                         Ok::<Event, axum::Error>(sse_event(
                             "status",
-                            &json!({ "phase": "thinking" }),
+                            &json!({ "phase": "thinking", "turn_id": tid, "seq": seq }),
                         )),
-                        (rx, true),
+                        (rx, true, tid, seq),
                     ));
                 }
                 match rx.recv().await {
-                    Some(wire) => Some((Ok::<Event, axum::Error>(wire.into_event()), (rx, true))),
+                    Some(wire) => Some((
+                        Ok::<Event, axum::Error>(wire.into_event()),
+                        (rx, true, tid, seq),
+                    )),
                     None => None,
                 }
             },
@@ -1007,22 +1048,8 @@ pub async fn chat(
         Ok(Sse::new(stream).into_response())
     } else {
         let (done_tx, done_rx) = tokio::sync::oneshot::channel::<DmTurnOutcome>();
-        let task_harness = state.harness.clone();
-        let task_storage = state.storage.clone();
-        let task_session = session_id.clone();
         tokio::spawn(async move {
-            let _guard = guard;
-            let outcome = execute_dm_turn(
-                task_harness,
-                task_storage,
-                req,
-                task_session,
-                factory_ctx,
-                dm_ctx,
-                note_ctx,
-                None,
-            )
-            .await;
+            let outcome = execute_dm_turn(job, None).await;
             // A dropped receiver (client gone) is fine: the turn has
             // already persisted its reply inside execute_dm_turn.
             let _ = done_tx.send(outcome);
@@ -1067,6 +1094,13 @@ pub async fn chat(
             "errors": result.errors,
             "sources": retrieval.sources_json(),
             "retrieval": retrieval.retrieval_json(),
+            // Reply commit identity (parallel-chat §2.2): this reply
+            // answers the user message accepted as turn `turn_id`
+            // (`reply_to` names that same turn); older clients
+            // ignore the new fields.
+            "turn_id": turn_id,
+            "seq": turn_seq,
+            "reply_to": turn_id,
         }))
         .into_response())
     }
@@ -1074,7 +1108,7 @@ pub async fn chat(
 
 // ---------------------------------------------------------------------------
 // Detached DM turn execution (SSE + JSON): the turn runs in a spawned
-// task (see `chat()`), which owns the turn lock, the cancel scope and
+// task (see `chat()`), which owns the pool permit, the cancel scope and
 // the reply persistence. The task forwards each real step the turn
 // reports (reasoning → tool calls → writing) to the SSE observer as a
 // `status` wire event, in order, and finishes with the terminal
@@ -1120,40 +1154,154 @@ struct DmTurnOutcome {
     retrieval: crate::tools::retrieval::RetrievalSnapshot,
 }
 
+/// The attachment-store key for one turn's own image batch
+/// (parallel-chat §2.2): batches are saved per turn at intake and
+/// promoted to the session's latest batch when the turn commits,
+/// so parallel turns never overwrite each other's pictures.
+fn turn_image_key(session_id: &str, turn_id: &str) -> String {
+    format!("{session_id}__turn_{turn_id}")
+}
+
+/// Everything one detached DM turn task needs, assembled by the
+/// `chat` handler at intake. The task owns the pool ticket (and,
+/// after the grant, the permit), the cancel registration and the
+/// reply persistence.
+struct DmTurnJob {
+    state: AppState,
+    ticket: crate::server::turn_pool::TurnTicket,
+    session_id: String,
+    /// The user's message as sent (history/plan/DM blocks are
+    /// prepended at turn start, inside the task — see below).
+    raw_prompt: String,
+    strategy: String,
+    system_prompt: Option<String>,
+    tool_index_at: Option<usize>,
+    tools: BotTools,
+    mode: Option<String>,
+    bot_id: Option<String>,
+    force_agent: bool,
+    /// This turn's effective image batch (its own new images, or
+    /// the session's latest committed batch loaded at intake).
+    images: Vec<crate::harness::types::MessageImage>,
+    had_new_images: bool,
+    factory_ctx: Option<crate::groups::bot_factory::BotFactoryContext>,
+    dm_ctx: Option<crate::groups::dm::DmContext>,
+    note_ctx: Option<crate::groups::primary_map::PrimaryNoteContext>,
+}
+
 /// Run one DM turn to completion — the single execution path behind
 /// both `/api/chat` response shapes.
 ///
+/// - Pool grant: the task first waits for its TurnPool grant (FIFO
+///   per conversation, budgeted) — the turn STARTS at the grant.
+///   Its history snapshot is built at that moment (design §2.2):
+///   every user message appended at intake and every reply
+///   committed before then are in; parallel siblings' replies are
+///   NOT — parallel replies are independent answers, paired back to
+///   their questions by `turn_id` when they commit.
 /// - Cancellation: the turn runs under
-///   [`scope_turn`](crate::harness::cancel::scope_turn) with the
-///   session's `chat:` key, exactly like the routes' other turns, so
-///   `POST /api/turns/cancel` with this `session_id` stops it. The
-///   registration lives in THIS task, not in any HTTP stream, so a
-///   disconnect can neither cancel the turn nor strand the
-///   registration (the scope's `FinishOnDrop` cleans up on every
-///   exit path of the task).
+///   [`scope_turn_parallel`](crate::harness::cancel::scope_turn_parallel)
+///   with its own `turn_id` (and the turn-meta scope alongside), so
+///   `POST /api/turns/cancel` can stop THIS turn by `turn_id`, or
+///   every turn of the session by `session_id`. The registration
+///   lives in THIS task, not in any HTTP stream, so a disconnect
+///   can neither cancel the turn nor strand the registration (the
+///   scope's drop guard cleans up on every exit path of the task).
 /// - Phases: when `wire` is given, the turn's progress sender feeds
 ///   an in-task forward loop: phases are sent to the observer in
 ///   arrival order, and any phase still buffered when the turn lands
 ///   is drained BEFORE this function returns, so the caller queues
 ///   the terminal events strictly after the last phase.
-/// - Persistence: on success the plan is settled and the cleaned
-///   reply is appended to the session exactly once, here — never by
-///   the observer or the handler. A turn stopped before producing
-///   anything leaves no phantom empty reply. Failures persist
-///   nothing.
+/// - Persistence: on success the plan is settled (per-turn — see
+///   [`settle_session_plan`]) and the cleaned reply is appended to
+///   the session exactly once, here — never by the observer or the
+///   handler. A turn stopped before producing anything leaves no
+///   phantom empty reply. Failures persist nothing.
 async fn execute_dm_turn(
-    harness: std::sync::Arc<dyn crate::server::state::Harness>,
-    storage: std::sync::Arc<dyn crate::server::state::Storage>,
-    mut req: TurnRequest,
-    session_id: String,
-    factory_ctx: Option<crate::groups::bot_factory::BotFactoryContext>,
-    dm_ctx: Option<crate::groups::dm::DmContext>,
-    note_ctx: Option<crate::groups::primary_map::PrimaryNoteContext>,
+    job: DmTurnJob,
     wire: Option<tokio::sync::mpsc::UnboundedSender<ChatWireEvent>>,
 ) -> DmTurnOutcome {
-    // The turn's bot, captured before `req` moves into the harness:
-    // the role-map tally at the end of this function keys on it.
-    let turn_bot_id = req.bot_id.clone().unwrap_or_default();
+    let DmTurnJob {
+        state,
+        ticket,
+        session_id,
+        raw_prompt,
+        strategy,
+        system_prompt,
+        tool_index_at,
+        tools,
+        mode,
+        bot_id,
+        force_agent,
+        images,
+        had_new_images,
+        factory_ctx,
+        dm_ctx,
+        note_ctx,
+    } = job;
+    let harness = state.harness.clone();
+    let storage = state.storage.clone();
+    // The turn's bot, captured before `req` is built: the role-map
+    // tally at the end of this function keys on it.
+    let turn_bot_id = bot_id.clone().unwrap_or_default();
+    let turn_id = ticket.turn_id.clone();
+    let turn_seq = ticket.seq;
+    let turn_key = crate::server::state::chat_turn_key(&session_id);
+
+    // Wait for the pool grant: queued turns block only this task.
+    // The permit is held for the whole turn and released on drop —
+    // completion, failure, or the task being dropped alike.
+    let _permit = state.pool.grant(ticket).await;
+
+    // -- Snapshot at turn start (design §2.2) -----------------------
+    // Inject the recent history so the model actually remembers
+    // this conversation: every user message persisted at intake and
+    // every reply committed before this start. Without this the
+    // main chat was stateless: every turn saw only the current
+    // prompt, while the bot-message route (bots.rs) already
+    // persisted + injected.
+    let history = storage.list_session_messages(&session_id);
+    let history_block = super::bots::build_history_block(&history, 20);
+    // Plan re-injection: if an earlier turn of this session left a
+    // plan unfinished, its open steps ride in the prompt so the work
+    // is resumed where it stopped instead of the plan dying with its
+    // turn. Empty when there is no open plan. The plan block sits
+    // AFTER the history block (cache seating, 2026-11-15): plan steps
+    // check off as work progresses, so the plan text churns between
+    // turns — seated ahead of the history it would invalidate the
+    // history block's cached prefix on every implicit-cache route,
+    // while behind it the (anchored, append-only) history keeps its
+    // prefix and only the plan + current message are re-billed.
+    let plan_block = crate::tools::plan::open_plan_block(&session_id);
+    // DM results return path (design §3.5/Q6): the terminal results
+    // of this bot's GLOBAL DMs ride the prompt prefix between the
+    // history and plan blocks — the same relative order as the group
+    // prefix — so an async or late cold-DM reply reaches the sender
+    // in its 1:1 chat instead of silently never surfacing. Empty
+    // for the bot-less main chat and when nothing is deliverable.
+    let dm_block = bot_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map_or(String::new(), |id| {
+            super::bot_groups::global_dm_results_block(&state, id)
+        });
+    let prompt = format!("{history_block}{dm_block}{plan_block}{raw_prompt}");
+
+    let mut req = TurnRequest {
+        prompt,
+        strategy,
+        session_id: session_id.clone(),
+        system_prompt,
+        tool_index_at,
+        tools,
+        progress: None,
+        provider_override: None,
+        mode,
+        bot_id,
+        force_agent,
+        images: images.clone(),
+    };
+
     // Per-turn retrieval collector: installed ONLY by this route
     // (group/channel turns never set one, so their tools record
     // nothing and their responses stay unchanged). The web tools
@@ -1168,8 +1316,15 @@ async fn execute_dm_turn(
         req.progress = Some(tx);
         rx
     });
-    let cancel_key = crate::server::state::chat_turn_key(&session_id);
-    let scoped = crate::harness::cancel::scope_turn(&cancel_key, async {
+    let meta = crate::server::turn_pool::TurnMeta {
+        turn_id: turn_id.clone(),
+        seq: turn_seq,
+        key: turn_key.clone(),
+    };
+    let scoped = crate::harness::cancel::scope_turn_parallel(
+        &turn_key,
+        &turn_id,
+        crate::server::turn_pool::scope_turn_meta(meta, async {
         RETRIEVAL_CONTEXT
             .scope(retrieval.clone(), async {
                 let turn = async {
@@ -1200,7 +1355,8 @@ async fn execute_dm_turn(
                 }
             })
             .await
-    });
+        }),
+    );
     tokio::pin!(scoped);
     // Poll the turn while forwarding its phases in order. Both
     // channels are unbounded, so forwarding never blocks the turn;
@@ -1239,9 +1395,10 @@ async fn execute_dm_turn(
             let _ = w.send(ChatWireEvent::Status(phase_payload(&phase)));
         }
     }
-    // The turn has ended (successfully or not): settle the session
-    // plan's still-open steps before the reply is persisted.
-    settle_session_plan(&session_id);
+    // The turn has ended (successfully or not): settle this turn's
+    // own plan steps before the reply is persisted (per-turn
+    // settle — a sibling still flying keeps its steps untouched).
+    settle_session_plan(&state.pool, &turn_key, &session_id, &turn_id);
     let result = match result {
         Ok(mut r) => {
             // Clean the reply (strip raw tool/JSON dumps) BEFORE it
@@ -1254,11 +1411,29 @@ async fn execute_dm_turn(
             let reply = clean_dm_reply(&r.reply);
             if !stopped_empty {
                 storage.append_session_message(&session_id, "assistant", &reply);
+                // Commit point (design §2.2): this turn's image
+                // batch becomes the session's latest batch, and the
+                // turn-scoped copy is dropped.
+                if had_new_images {
+                    crate::server::attachments::save_session_images(&session_id, &images);
+                    crate::server::attachments::delete_session_images(
+                        &turn_image_key(&session_id, &turn_id),
+                    );
+                }
             }
             r.reply = reply;
             Ok(r)
         }
-        Err(e) => Err(e),
+        Err(e) => {
+            // A failed turn commits nothing: drop its turn-scoped
+            // image batch so no orphan batch lingers.
+            if had_new_images {
+                crate::server::attachments::delete_session_images(
+                    &turn_image_key(&session_id, &turn_id),
+                );
+            }
+            Err(e)
+        }
     };
     // Primary Bot role map (design §3.4/Q10): the primary's 1:1
     // turn just ended — fold the DM rows it sent into its overlay.
@@ -1445,6 +1620,7 @@ mod tests {
             skills_dir: None,
             log: Arc::new(StdMutex::new(VecDeque::new())),
             turn: Arc::new(crate::server::state::TurnLocks::new()),
+            pool: Arc::new(crate::server::state::TurnPool::new()),
             daemon_wired: false,
             api_port: 18080,
             instance_id: "test-instance".to_string(),
@@ -3202,17 +3378,17 @@ mod tests {
         }
         assert_eq!(assistants.len(), 1, "assistant reply persisted exactly once");
         assert_eq!(assistants[0].content, "reply that must survive");
-        // And the turn lock is released once the task winds down.
+        // And the turn's pool slot is released once the task winds
+        // down (the pool is the turn's admission state since P1).
         let mut released = false;
         for _ in 0..40 {
-            if let Some(g) = state.turn.try_acquire("chat:dm-disconnect-sse") {
-                drop(g);
+            if !state.pool.has_active("chat:dm-disconnect-sse") {
                 released = true;
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        assert!(released, "turn lock released after the detached turn");
+        assert!(released, "pool slot released after the detached turn");
     }
 
     /// Harness double whose turn runs until its cancel signal fires,
@@ -3298,26 +3474,31 @@ mod tests {
         );
         // The client goes away; the turn keeps running in its task.
         drop(stream);
-        // The exact call the cancel route makes for a session_id.
-        assert!(
-            crate::harness::cancel::request_cancel("chat:dm-cancel-sse"),
+        // The exact call the cancel route makes for a session_id
+        // (since the TurnPool: fire every live signal of the
+        // conversation — here exactly the one running turn).
+        assert_eq!(
+            crate::harness::cancel::request_cancel_all("chat:dm-cancel-sse"),
+            1,
             "cancel must reach the detached turn after disconnect"
         );
-        // The turn winds down promptly: lock frees, registration is
-        // gone, and the stopped-empty turn persists no reply (the
-        // user message remains, exactly once).
+        // The turn winds down promptly: its pool slot frees,
+        // registration is gone, and the stopped-empty turn persists
+        // no reply (the user message remains, exactly once). (The
+        // pool is the turn's admission state since P1 — the old
+        // TurnLocks probe is no longer the turn's barrier.)
         let mut released = false;
         for _ in 0..60 {
-            if let Some(g) = state.turn.try_acquire("chat:dm-cancel-sse") {
-                drop(g);
+            if !state.pool.has_active("chat:dm-cancel-sse") {
                 released = true;
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        assert!(released, "cancelled turn must release its lock");
-        assert!(
-            !crate::harness::cancel::request_cancel("chat:dm-cancel-sse"),
+        assert!(released, "cancelled turn must release its pool slot");
+        assert_eq!(
+            crate::harness::cancel::request_cancel_all("chat:dm-cancel-sse"),
+            0,
             "registration removed after the cancelled turn"
         );
         let history = state.storage.list_session_messages("dm-cancel-sse");
@@ -3373,20 +3554,197 @@ mod tests {
         );
         drop(resp);
         // The turn winds down promptly (it would otherwise run 10s):
-        // the lock frees well inside that budget.
+        // its pool slot frees well inside that budget.
         let mut released = false;
         for _ in 0..60 {
-            if let Some(g) = state.turn.try_acquire("chat:dm-cancel-start") {
-                drop(g);
+            if !state.pool.has_active("chat:dm-cancel-start") {
                 released = true;
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        assert!(released, "turn cancelled at stream start must release its lock promptly");
+        assert!(released, "turn cancelled at stream start must release its pool slot promptly");
         assert!(
-            !crate::harness::cancel::request_cancel("chat:dm-cancel-start"),
+            crate::harness::cancel::request_cancel_all("chat:dm-cancel-start") == 0,
             "registration removed after the cancelled turn"
+        );
+    }
+
+    // -- parallel turns (TurnPool P1) --------------------------------
+
+    /// Harness double that answers with the marker token found in
+    /// its prompt, after a delay — so two parallel turns can prove
+    /// they ran at the same time and that each reply pairs with its
+    /// own question.
+    struct MarkerHarness {
+        delay: std::time::Duration,
+    }
+
+    impl crate::server::Harness for MarkerHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(
+            &self,
+            req: TurnRequest,
+        ) -> crate::server::BoxFuture<'_, Result<TurnResult, TurnError>> {
+            let delay = self.delay;
+            Box::pin(async move {
+                tokio::time::sleep(delay).await;
+                // The turn's OWN question is the prompt's tail (the
+                // history block prepended at snapshot time may name
+                // the sibling's marker — parallel snapshots include
+                // sibling user messages by design).
+                let marker = ["PARONE", "PARTWO"]
+                    .iter()
+                    .find(|m| req.prompt.ends_with(**m))
+                    .copied()
+                    .unwrap_or("NONE");
+                Ok(TurnResult {
+                    reply: format!("answer for {marker}"),
+                    strategy: "react".to_string(),
+                    errors: serde_json::Map::new(),
+                })
+            })
+        }
+    }
+
+    /// Parallel-chat Drill A (route level): two messages sent while
+    /// the first turn is still running are BOTH answered — no 429 —
+    /// concurrently (elapsed « 2× one turn), each reply paired to
+    /// its own question by `turn_id`, with distinct turn_ids and
+    /// seqs 1+2, and the history holding both user messages in
+    /// arrival order.
+    #[tokio::test]
+    async fn chat_two_parallel_turns_both_answer_with_turn_identity() {
+        let _home = TempHome::set().await;
+        let state = test_state(Arc::new(MarkerHarness {
+            delay: std::time::Duration::from_millis(300),
+        }));
+        let run = |prompt: &'static str| {
+            let state = state.clone();
+            tokio::spawn(async move {
+                let resp = chat(
+                    State(state),
+                    HeaderMap::new(),
+                    JsonBody(chat_body("dm-parallel", prompt)),
+                )
+                .await
+                .expect("chat must not 429 a parallel turn");
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                serde_json::from_slice::<Value>(&bytes).unwrap()
+            })
+        };
+        let begin = std::time::Instant::now();
+        let h1 = run("question PARONE");
+        let h2 = run("question PARTWO");
+        let (b1, b2) = (h1.await.unwrap(), h2.await.unwrap());
+        let elapsed = begin.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(550),
+            "two 300ms turns must overlap, took {elapsed:?}"
+        );
+        // Each reply answers its OWN question and carries its turn
+        // identity; reply_to points at the same turn.
+        assert_eq!(b1["reply"], json!("answer for PARONE"), "body: {b1}");
+        assert_eq!(b2["reply"], json!("answer for PARTWO"), "body: {b2}");
+        let (t1, t2) = (b1["turn_id"].as_str().unwrap(), b2["turn_id"].as_str().unwrap());
+        assert_ne!(t1, t2, "each turn gets its own turn_id");
+        assert_eq!(b1["reply_to"], json!(t1));
+        assert_eq!(b2["reply_to"], json!(t2));
+        let mut seqs = vec![b1["seq"].as_u64().unwrap(), b2["seq"].as_u64().unwrap()];
+        seqs.sort_unstable();
+        assert_eq!(seqs, vec![1, 2], "seqs are per-conversation arrival numbers");
+        // History: both user messages in seq (arrival) order, both
+        // replies persisted.
+        let history = state.storage.list_session_messages("dm-parallel");
+        let users: Vec<&str> = history
+            .iter()
+            .filter(|m| m.role == "user")
+            .map(|m| m.content.as_str())
+            .collect();
+        assert_eq!(users.len(), 2, "history: {history:?}");
+        let first_prompt = if b1["seq"] == json!(1) { "question PARONE" } else { "question PARTWO" };
+        assert_eq!(users[0], first_prompt, "user messages stored in seq order");
+        assert_eq!(
+            history.iter().filter(|m| m.role == "assistant").count(),
+            2,
+            "both replies persisted"
+        );
+        // Pool drained after both turns.
+        assert!(!state.pool.has_active("chat:dm-parallel"));
+    }
+
+    /// Parallel-chat Drill D (route level): `POST /api/turns/cancel`
+    /// with a `turn_id` — learned from the turn's first SSE status
+    /// event — stops that turn; an unknown turn_id cancels nothing.
+    #[tokio::test]
+    async fn chat_cancel_by_turn_id_stops_that_turn() {
+        use futures_util::StreamExt;
+        let _home = TempHome::set().await;
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let state = test_state(Arc::new(CancellableHarness {
+            started: started.clone(),
+        }));
+        let resp = chat(
+            State(state.clone()),
+            sse_headers(),
+            JsonBody(chat_body("dm-cancel-turn", "viết dài giúp em")),
+        )
+        .await
+        .unwrap();
+        // Read the stream until the first status event reveals the
+        // turn_id, then drop the stream (turn keeps running).
+        let mut stream = resp.into_body().into_data_stream();
+        let mut buf = String::new();
+        for _ in 0..60 {
+            if buf.contains("turn_id") {
+                break;
+            }
+            match tokio::time::timeout(std::time::Duration::from_millis(50), stream.next()).await {
+                Ok(Some(Ok(bytes))) => buf.push_str(&String::from_utf8_lossy(&bytes)),
+                _ => break,
+            }
+        }
+        let turn_id = buf
+            .split("\"turn_id\":\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("first status event carries turn_id")
+            .to_string();
+        assert_eq!(turn_id.len(), 36, "turn_id is a uuid: {turn_id}");
+        drop(stream);
+        // Unknown turn_id cancels nothing.
+        let mut bogus = serde_json::Map::new();
+        bogus.insert("turn_id".to_string(), json!("no-such-turn"));
+        let axum::Json(v) =
+            crate::server::routes::bots::cancel_turn(State(state.clone()), JsonBody(bogus)).await;
+        assert_eq!(v["cancelled"], json!(false));
+        // The real turn_id stops exactly this turn.
+        let mut body = serde_json::Map::new();
+        body.insert("turn_id".to_string(), json!(turn_id.clone()));
+        let axum::Json(v) =
+            crate::server::routes::bots::cancel_turn(State(state.clone()), JsonBody(body)).await;
+        assert_eq!(v["cancelled"], json!(true), "cancel by turn_id must land");
+        assert_eq!(v["turn_id"], json!(turn_id));
+        // The pool drains promptly (the harness turn would otherwise
+        // run 10s) and the stopped-empty turn persists no reply.
+        let mut drained = false;
+        for _ in 0..60 {
+            if !state.pool.has_active("chat:dm-cancel-turn") {
+                drained = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(drained, "cancelled turn must release its pool slot");
+        let history = state.storage.list_session_messages("dm-cancel-turn");
+        assert_eq!(
+            history.iter().filter(|m| m.role == "assistant").count(),
+            0,
+            "stopped-empty turn persists no assistant reply"
         );
     }
 }

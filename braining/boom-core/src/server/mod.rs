@@ -63,6 +63,7 @@ pub mod tickets;
 pub mod work_contract;
 pub mod routes;
 pub mod state;
+pub mod turn_pool;
 pub mod usage;
 
 pub use channels::FileChannelRegistry;

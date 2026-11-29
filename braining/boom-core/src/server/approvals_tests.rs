@@ -3471,3 +3471,72 @@ async fn decide_deny_records_sticky_denial_for_running_goal() {
     assert_eq!(record.goal_title.as_deref(), Some("Live goal"));
     assert_eq!(record.approval_id, pid);
 }
+
+// ---------------------------------------------------------------------------
+// Parallel-chat §2.4: a park belongs to exactly one turn
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn broker_parks_carry_turn_id_and_release_only_the_owning_turn() {
+    use crate::server::turn_pool::{scope_turn_meta, TurnMeta};
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(Broker::new(broker_env(dir.path(), 900)));
+    let args = json!({"amount": 100});
+    let spawn_park = |turn_id: &str| {
+        let b = broker.clone();
+        let a = args.clone();
+        let meta = TurnMeta {
+            turn_id: turn_id.to_string(),
+            seq: 1,
+            key: "chat:sess_park".to_string(),
+        };
+        tokio::spawn(async move {
+            scope_turn_meta(meta, async move {
+                let classified = b.classify_call("stripe_create_charge", &a).unwrap();
+                b.evaluate(
+                    &ident("bot_park", "sess_park", "t"),
+                    "stripe_create_charge",
+                    &a,
+                    &classified,
+                    None,
+                )
+                .await
+            })
+            .await
+        })
+    };
+    let handle_a = spawn_park("turn-a");
+    let handle_b = spawn_park("turn-b");
+    // Both turns park concurrently: neither blocks the other.
+    let mut pendings = Vec::new();
+    for _ in 0..500 {
+        pendings = broker.snapshot()["pending"].as_array().cloned().unwrap_or_default();
+        if pendings.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(pendings.len(), 2, "both turns must be parked: {pendings:?}");
+    let mut turn_ids: Vec<&str> = pendings
+        .iter()
+        .filter_map(|p| p["turn_id"].as_str())
+        .collect();
+    turn_ids.sort();
+    assert_eq!(turn_ids, vec!["turn-a", "turn-b"], "each card is stamped with its owning turn");
+    assert_eq!(broker.pending_for_turn("turn-a").len(), 1);
+    assert_eq!(broker.pending_for_turn("turn-b").len(), 1);
+    // Approving turn A releases ONLY turn A.
+    let id_a = broker.pending_for_turn("turn-a")[0].id.clone();
+    assert!(matches!(broker.decide(&id_a, "allow_once"), DecideOutcome::GrantedOnce));
+    assert!(
+        handle_a.await.unwrap().is_ok(),
+        "the approved turn proceeds"
+    );
+    assert_eq!(broker.pending_for_turn("turn-b").len(), 1, "turn B's park is untouched");
+    assert!(!handle_b.is_finished(), "turn B is still parked");
+    // Turn-scoped teardown denies B's park and nothing else.
+    assert_eq!(broker.deny_turn_id_pendings("turn-b"), 1);
+    let err = handle_b.await.unwrap().unwrap_err();
+    assert!(err.contains("turn ended"), "{err}");
+    assert!(broker.snapshot()["pending"].as_array().unwrap().is_empty());
+}

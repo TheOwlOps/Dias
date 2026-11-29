@@ -90,6 +90,7 @@ fn make_state(
         skills_dir: None,
         log: Arc::new(Mutex::new(VecDeque::new())),
         turn: Arc::new(crate::server::state::TurnLocks::new()),
+        pool: Arc::new(crate::server::state::TurnPool::new()),
         daemon_wired: false,
         api_port: 18080,
         instance_id: "test-instance".to_string(),
@@ -604,6 +605,81 @@ async fn channel_turn_reply_is_cleaned_before_persist_and_return() {
         .expect("assistant reply persisted");
     assert_cleaned(&assistant.content);
     assert_eq!(assistant.content, reply);
+}
+
+/// Harness whose turns block until the test opens the gate —
+/// for proving a second channel turn WAITS for its pool grant
+/// instead of being abandoned.
+struct ChannelGateHarness {
+    gate: Arc<tokio::sync::Semaphore>,
+}
+
+impl Harness for ChannelGateHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    fn run_turn(&self, _req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        let gate = self.gate.clone();
+        Box::pin(async move {
+            let _permit = gate.acquire().await.expect("gate open");
+            Ok(TurnResult {
+                reply: "gated reply".to_string(),
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+/// Parallel-chat P2: the channel runner no longer retries the
+/// turn lock 20×250ms and abandons the message as "agent busy".
+/// A second turn for the same conversation queues in the TurnPool
+/// and runs when a slot frees — here both turns are for the SAME
+/// session, the first is still blocked in the harness when the
+/// second arrives, and the second must still be waiting (not
+/// errored) after well over the old 5s abandon window's first
+/// retries would have mattered; once the gate opens, both land.
+#[tokio::test]
+async fn channel_turn_waits_for_pool_grant_instead_of_agent_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = FileChannelRegistry::with_base_dir(dir.path().to_path_buf());
+    let storage = Arc::new(MemoryStorage::new());
+    let bot = storage.create_bot(new_bot("Chan")).expect("create bot");
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let harness = Arc::new(ChannelGateHarness { gate: gate.clone() });
+    let state = make_state(Arc::new(registry), storage, harness);
+    let session_key = "chat:chan:telegram:default:4242";
+
+    let st1 = state.clone();
+    let b1 = bot.clone();
+    let m1 = msg("21", "4242", Some("@an_dev"), "first");
+    let h1 = tokio::spawn(async move { dispatch_turn(&st1, &b1, "telegram", &m1, false).await });
+    // Wait until turn 1 holds a pool slot.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if state.pool.running_count(session_key) == 1 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "turn 1 never granted");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // Turn 2 for the same conversation: cap is 3 per conversation,
+    // so it is granted too — block it in the harness as well and
+    // prove a THIRD surface (the pool record) shows both active
+    // with no "agent busy" error surfacing anywhere.
+    let st2 = state.clone();
+    let b2 = bot.clone();
+    let m2 = msg("22", "4242", Some("@an_dev"), "second");
+    let h2 = tokio::spawn(async move { dispatch_turn(&st2, &b2, "telegram", &m2, false).await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!h1.is_finished() && !h2.is_finished(), "both turns wait at the gate, neither abandoned");
+    assert_eq!(state.pool.running_count(session_key), 2, "both turns hold pool slots concurrently");
+    gate.add_permits(10);
+    let (r1, _, _) = h1.await.unwrap().expect("turn 1 completes");
+    let (r2, _, _) = h2.await.unwrap().expect("turn 2 completes — no agent busy");
+    assert_eq!(r1, "gated reply");
+    assert_eq!(r2, "gated reply");
+    assert!(!state.pool.has_active(session_key), "pool drained");
 }
 
 #[tokio::test]

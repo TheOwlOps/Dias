@@ -5597,11 +5597,13 @@ async fn plan_gate_off_turns_never_wait() {
                 text: "first".to_string(),
                 status: "pending".to_string(),
                 error: None,
+                turn_id: None,
             },
             crate::tools::plan::PlanStep {
                 text: "second".to_string(),
                 status: "pending".to_string(),
                 error: None,
+                turn_id: None,
             },
         ],
     )
@@ -5652,11 +5654,13 @@ async fn plan_gate_on_decline_executes_nothing() {
                 text: "first".to_string(),
                 status: "pending".to_string(),
                 error: None,
+                turn_id: None,
             },
             crate::tools::plan::PlanStep {
                 text: "second".to_string(),
                 status: "pending".to_string(),
                 error: None,
+                turn_id: None,
             },
         ],
     )
@@ -5729,11 +5733,13 @@ async fn plan_gate_on_approve_executes_the_plan() {
                 text: "first".to_string(),
                 status: "pending".to_string(),
                 error: None,
+                turn_id: None,
             },
             crate::tools::plan::PlanStep {
                 text: "second".to_string(),
                 status: "pending".to_string(),
                 error: None,
+                turn_id: None,
             },
         ],
     )

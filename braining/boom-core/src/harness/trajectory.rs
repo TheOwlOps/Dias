@@ -277,6 +277,20 @@ pub struct TurnDigest {
     /// absent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket_id: Option<String>,
+    /// Parallel-chat trace (design §2.2): the TurnPool `turn_id` of
+    /// the turn this digest evidences, stamped by the wiring layer
+    /// from the turn-meta task-local at record time — `digest()`
+    /// itself always leaves it `None`, and digests recorded before
+    /// the pool existed (or by surfaces not yet migrated) serialize
+    /// exactly as before (field absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    /// The turn's per-conversation arrival sequence (TurnPool
+    /// `seq`), stamped together with `turn_id`. `last-turn` reads
+    /// the digest with the HIGHEST committed `seq`, not the one
+    /// that happened to write the ring last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
 }
 
 fn push_unique(list: &mut Vec<String>, value: &str, cap: usize) {
@@ -655,6 +669,8 @@ impl Trajectory {
             browser_actions,
             plan,
             ticket_id: None,
+            turn_id: None,
+            seq: None,
         }
     }
 }

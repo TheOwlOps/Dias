@@ -1832,6 +1832,11 @@ fn write_owner_only(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     restrict_permissions(path)
 }
 
+// The parallel-turn pool lives in `server::turn_pool`; re-exported
+// here so construction sites that already name `state::TurnLocks`
+// can name `state::TurnPool` the same way.
+pub use super::turn_pool::TurnPool;
+
 // ---------------------------------------------------------------------------
 // AppState
 // ---------------------------------------------------------------------------
@@ -1998,6 +2003,11 @@ pub struct AppState {
     /// for the SAME conversation gets 429 "agent busy", other
     /// conversations proceed in parallel. See [`TurnLocks`].
     pub turn: Arc<TurnLocks>,
+    /// Budgeted parallel-turn pool for the surfaces migrated to the
+    /// parallel-chat design (P1: `/api/chat`): turns run concurrently
+    /// under per-conversation / per-bot / global budgets with a FIFO
+    /// queue instead of a 429. See [`super::turn_pool::TurnPool`].
+    pub pool: Arc<super::turn_pool::TurnPool>,
     /// Channel-name → display data for /api/channels/status details. Kept
     /// for API compatibility with Python's daemon-backed checks.
     pub daemon_wired: bool,

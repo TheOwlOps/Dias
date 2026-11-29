@@ -774,7 +774,7 @@ pub async fn set_active(
 /// validation and body shape as the group route (`[{mime,
 /// data_base64}]`); a message may carry images with no text at all.
 /// Blank `text` (without images) → 400, unknown bot → 404, no LLM
-/// provider → 503, agent busy → 429, failed turn → 500.
+/// provider → 503, turn queue full → 429, failed turn → 500.
 /// Replies are never faked.
 pub async fn message_bot(
     State(state): State<AppState>,
@@ -833,7 +833,7 @@ pub async fn message_bot(
                 NOT_CONFIGURED_MESSAGE,
             ),
             BotTurnError::Busy => {
-                ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent busy")
+                ApiError::new(StatusCode::TOO_MANY_REQUESTS, "turn queue full")
             }
             BotTurnError::Failed(msg) => {
                 state.api_log(format!("bot chat turn failed: {msg}"));
@@ -859,7 +859,12 @@ pub async fn message_bot(
 pub(crate) enum BotTurnError {
     /// No LLM provider configured (route: 503).
     NotConfigured,
-    /// Another turn for this bot is already running (route: 429).
+    /// The TurnPool refused intake: this bot's turn queue is full
+    /// (>10 turns already waiting — parallel-chat §2.1). Turns are
+    /// no longer refused for merely running concurrently: they
+    /// queue under the shared per-bot budget instead. (route: 429;
+    /// cron/goal/long-run callers keep their retry-via-ticket
+    /// handling for this case.)
     Busy,
     /// The harness turn itself failed (route: 500).
     Failed(String),
@@ -909,10 +914,12 @@ pub(crate) async fn run_bot_message_turn_full(
 /// message, on session `session_id`, persisting both sides of the
 /// exchange. This is the shared dispatch behind
 /// `POST /api/bots/{id}/message` AND the cron scheduler (which fires
-/// it without any HTTP request, on session `cron_<job_id>`): per-bot
-/// turn lock, the bot's own system prompt/tool allowlist/provider,
-/// auto-compact, history injection and the bot-factory scope all
-/// behave exactly as for a user-sent message.
+/// it without any HTTP request, on session `cron_<job_id>`): the
+/// shared TurnPool budget (per-bot 4 across every surface, merged
+/// with `/api/chat` — parallel-chat P2, design §2.1), the bot's own
+/// system prompt/tool allowlist/provider, auto-compact, history
+/// injection and the bot-factory scope all behave exactly as for a
+/// user-sent message.
 ///
 /// `images` are the NEW images attached to this message (already
 /// validated by the caller; cron passes an empty vec). They are
@@ -947,12 +954,21 @@ async fn run_bot_message_turn_inner(
     if !state.harness.is_configured() {
         return Err(BotTurnError::NotConfigured);
     }
-    // Serialize against other turns OF THIS BOT: a second concurrent
-    // turn is refused; other bots and groups proceed in parallel.
-    let _guard = state
-        .turn
-        .try_acquire(&crate::server::state::bot_turn_key(&bot.id))
-        .ok_or_else(|| BotTurnError::Busy)?;
+    // TurnPool intake (parallel-chat P2, design §2.1): this surface
+    // joins the SAME pool as `/api/chat` — the old try-only
+    // `bot:{bot_id}` lock and `/api/chat`'s `chat:` lock family are
+    // merged into one per-bot budget (4 running across all
+    // surfaces, keyed here by the bot so cron sessions and DM
+    // sessions of one bot share one FIFO). A turn beyond the
+    // budgets QUEUES instead of being refused; intake refuses only
+    // when the bot's queue would exceed 10 waiting turns.
+    let turn_key = crate::server::state::bot_turn_key(&bot.id);
+    let ticket = match state.pool.begin(&turn_key, Some(&bot.id)) {
+        Ok(t) => t,
+        Err(crate::server::turn_pool::QueueFull) => return Err(BotTurnError::Busy),
+    };
+    let turn_id = ticket.turn_id.clone();
+    let turn_seq = ticket.seq;
 
     let bot_ctx = resolve_bot_context(state, Some(&bot.id), Some(text))
         .map_err(|e| BotTurnError::Failed(e.message().to_string()))?;
@@ -980,8 +996,14 @@ async fn run_bot_message_turn_inner(
     // the summary instead of silently dropping the oldest context.
     // Runs before this turn's message is persisted so the in-flight
     // message is never folded into the summary. Best-effort — never
-    // fails the turn.
-    super::misc::maybe_auto_compact(state, session_id).await;
+    // fails the turn. Parallel-chat guard (design §2.2, same as
+    // `/api/chat`): compact rewrites history in place, so it runs
+    // only when no sibling turn of this bot is in flight.
+    let siblings_in_flight = state.pool.running_count(&turn_key) > 0
+        || state.pool.turns_for(&turn_key).len() > 1;
+    if !siblings_in_flight {
+        super::misc::maybe_auto_compact(state, session_id).await;
+    }
     // Vision input (mirrors POST /api/chat): new images are persisted
     // as the session's latest batch; a turn without new images
     // re-attaches that batch so follow-ups still see the picture.
@@ -991,8 +1013,18 @@ async fn run_bot_message_turn_inner(
         crate::server::attachments::save_session_images(session_id, &images);
         images
     };
-    // Persist the user message (P1: chat history). Best-effort.
+    // Persist the user message at INTAKE (P1: chat history) —
+    // before the pool grant, so the transcript shows every accepted
+    // message in arrival order even while its turn is still queued.
+    // Best-effort.
     state.storage.append_session_message(session_id, "user", text);
+    // Wait for the pool grant: queued turns block only this call.
+    // The permit is held for the whole turn and released on drop.
+    // The history SNAPSHOT is built after the grant (design §2.2):
+    // it includes every user message appended at intake and every
+    // reply committed before this turn started; parallel siblings'
+    // replies are NOT in it — parallel replies are independent.
+    let _permit = state.pool.grant(ticket).await;
     // Sliding window: inject the recent conversation so the bot remembers.
     let history = state.storage.list_session_messages(session_id);
     let history_block = build_history_block(&history, 20);
@@ -1050,22 +1082,36 @@ async fn run_bot_message_turn_inner(
         crate::groups::dm::DmOrigin::Direct
     };
     // Cancellable turn scope (desktop Stop button): registers this
-    // bot's signal for POST /api/turns/cancel. Nested inside a group
-    // turn it passes through — the group owns cancellation there.
-    let result = crate::harness::cancel::scope_turn(
-        &crate::server::state::bot_turn_key(&bot.id),
-        super::bot_groups::with_cold_dm_scope_origin(
-            state,
-            &bot.id,
-            &bot.name,
-            dm_origin,
-            Some(text.to_string()),
-            with_primary_note_scope(
+    // turn's OWN signal under the bot's conversation key for
+    // POST /api/turns/cancel — a `turn_id` Stop stops exactly this
+    // turn, a `bot_id` Stop stops every flying turn of the bot
+    // (parallel-chat §2.5). Nested inside a group turn it passes
+    // through — the group owns cancellation there. The turn-meta
+    // scope rides along so per-turn consumers (digest, plan) stamp
+    // this turn's identity, exactly as on `/api/chat`.
+    let meta = crate::server::turn_pool::TurnMeta {
+        turn_id: turn_id.clone(),
+        seq: turn_seq,
+        key: turn_key.clone(),
+    };
+    let result = crate::harness::cancel::scope_turn_parallel(
+        &turn_key,
+        &turn_id,
+        crate::server::turn_pool::scope_turn_meta(
+            meta,
+            super::bot_groups::with_cold_dm_scope_origin(
                 state,
                 &bot.id,
-                with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
-                    state.harness.run_turn(req).await
-                }),
+                &bot.name,
+                dm_origin,
+                Some(text.to_string()),
+                with_primary_note_scope(
+                    state,
+                    &bot.id,
+                    with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
+                        state.harness.run_turn(req).await
+                    }),
+                ),
             ),
         ),
     )
@@ -1077,7 +1123,7 @@ async fn run_bot_message_turn_inner(
             BotTurnError::FailedWithLlm { msg, err }
         }
     })?;
-    drop(_guard);
+    drop(_permit);
     // Clean the reply (strip raw tool/JSON "research pack" dumps)
     // BEFORE it is persisted or returned: this shared dispatch is the
     // single chokepoint for 1:1 bot DMs on this route (and for cron
@@ -1709,6 +1755,7 @@ mod tests {
             skills_dir: None,
             log: Arc::new(StdMutex::new(std::collections::VecDeque::new())),
             turn: Arc::new(crate::server::state::TurnLocks::new()),
+            pool: Arc::new(crate::server::state::TurnPool::new()),
             daemon_wired: false,
             api_port: 18081,
             instance_id: "test-instance".to_string(),
@@ -2141,6 +2188,9 @@ pub async fn turn_status(
     let mut running = false;
     if let Some(sid) = q.session_id.as_deref().filter(|s| !s.is_empty()) {
         running |= state.turn.is_running(&crate::server::state::chat_turn_key(sid));
+        // `/api/chat` turns live in the TurnPool now (parallel-chat
+        // P1): running OR queued there also counts as busy.
+        running |= state.pool.has_active(&crate::server::state::chat_turn_key(sid));
         // A plain session id queried WITH its bot also resolves to
         // the bot-scoped chat session the /api/chat route actually
         // runs under (see `routes::chat::scoped_session_id`).
@@ -2150,6 +2200,9 @@ pub async fn turn_status(
                 running |= state
                     .turn
                     .is_running(&crate::server::state::chat_turn_key(&scoped));
+                running |= state
+                    .pool
+                    .has_active(&crate::server::state::chat_turn_key(&scoped));
             }
         }
     }
@@ -2157,9 +2210,19 @@ pub async fn turn_status(
         running |= state
             .turn
             .is_running(&crate::server::state::group_turn_key(gid));
+        // Group dispatches live in the TurnPool now (parallel-chat
+        // P2): running OR queued there also counts as busy.
+        running |= state
+            .pool
+            .has_active(&crate::server::state::group_turn_key(gid));
     }
     if let Some(bid) = q.bot_id.as_deref().filter(|s| !s.is_empty()) {
         running |= state.turn.is_running(&crate::server::state::bot_turn_key(bid));
+        // Bot-message / cron turns live in the TurnPool now
+        // (parallel-chat P2), under this same bot key.
+        running |= state
+            .pool
+            .has_active(&crate::server::state::bot_turn_key(bid));
     }
     Json(json!({
         "running": running,
@@ -2177,25 +2240,44 @@ pub async fn turn_status(
 /// instead, which the turn's registration consumes so it starts
 /// cancelled. `false` only when no turn exists under the key at all.
 fn cancel_key(state: &AppState, key: &str) -> bool {
-    if crate::harness::cancel::request_cancel(key) {
+    // Fire EVERY live signal for the conversation: the legacy
+    // per-key signal plus every per-turn signal of its parallel
+    // turns (parallel-chat §2.5 — conversation Stop stops them all).
+    if crate::harness::cancel::request_cancel_all(key) > 0 {
         return true;
     }
-    if state.turn.is_running(key) {
+    if state.turn.is_running(key) || state.pool.has_active(key) {
         return crate::harness::cancel::request_cancel_pending(key);
     }
     false
 }
 
-/// `POST /api/turns/cancel` `{bot_id?, group_id?, session_id?}` —
+/// `POST /api/turns/cancel` `{bot_id?, group_id?, session_id?, turn_id?}` —
 /// ask the running turn of that conversation to stop (the desktop's
 /// Stop button). The turn ends at its next step boundary, or at once
 /// while it is generating. `{cancelled: false}` when nothing is
 /// running under the given ids.
+///
+/// Parallel-chat (§2.5): a `turn_id` stops exactly that one turn —
+/// its parallel siblings keep running. Conversation ids
+/// (`session_id` / `bot_id` / `group_id`) stop EVERY turn flying
+/// for that conversation, the header Stop button's semantics.
 pub async fn cancel_turn(
     State(state): State<AppState>,
     JsonBody(body): JsonBody,
 ) -> Json<Value> {
     let mut cancelled = false;
+    let turn_id = body.get("turn_id").and_then(Value::as_str);
+    if let Some(tid) = turn_id {
+        // Live turn → signal it directly. Accepted-but-unregistered
+        // turn (the pool has its record from intake, its task has
+        // not been scheduled yet) → record a per-turn pending
+        // cancel, which its registration consumes. Unknown turn_id
+        // (no pool record) cancels nothing.
+        cancelled |= crate::harness::cancel::request_cancel_turn(tid)
+            || (state.pool.turn_record(tid).is_some()
+                && crate::harness::cancel::request_cancel_turn_pending(tid));
+    }
     if let Some(gid) = body.get("group_id").and_then(Value::as_str) {
         cancelled |= cancel_key(&state, &crate::server::state::group_turn_key(gid));
     }
@@ -2213,7 +2295,11 @@ pub async fn cancel_turn(
             }
         }
     }
-    Json(json!({ "cancelled": cancelled }))
+    let mut out = json!({ "cancelled": cancelled });
+    if let Some(tid) = turn_id {
+        out["turn_id"] = json!(tid);
+    }
+    Json(out)
 }
 
 /// `GET /api/bots/{id}/machine-grants` → the bot's machine workspace

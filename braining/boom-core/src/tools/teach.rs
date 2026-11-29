@@ -594,6 +594,8 @@ mod tests {
             browser_actions: vec![],
             plan: Some(PlanDigest { done: 3, total: 3 }),
             ticket_id: None,
+            turn_id: None,
+            seq: None,
         }
     }
 

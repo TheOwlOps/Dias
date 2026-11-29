@@ -72,6 +72,7 @@ fn test_state(harness: Arc<dyn Harness>) -> AppState {
         skills_dir: None,
         log: Arc::new(Mutex::new(VecDeque::new())),
         turn: Arc::new(crate::server::state::TurnLocks::new()),
+        pool: Arc::new(crate::server::state::TurnPool::new()),
         daemon_wired: false,
         api_port: 18080,
         instance_id: "test-instance-id".to_string(),
@@ -369,18 +370,118 @@ async fn group_message_503_when_harness_unconfigured() {
     assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
+/// Harness whose turns block until the test opens the gate
+/// (semaphore permits) — for proving queueing behaviour with
+/// turns genuinely in flight.
+struct GateHarness {
+    gate: Arc<tokio::sync::Semaphore>,
+}
+
+impl Harness for GateHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        let gate = self.gate.clone();
+        Box::pin(async move {
+            let _permit = gate.acquire().await.expect("gate open");
+            Ok(TurnResult {
+                reply: format!("echo from turn: {}", req.prompt.chars().take(24).collect::<String>()),
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+/// The per-dispatch DM registry (parallel-chat §2.7): DMs are
+/// attributed to exactly the dispatch whose `turn_id` was current
+/// when they were created, and draining one dispatch never
+/// touches a sibling's entry — the property the old `dm_before`
+/// snapshot diff could not provide under parallel dispatches.
+#[test]
+fn dispatch_dm_registry_attributes_by_turn_id() {
+    record_dispatch_dm("turn-reg-a", "dm-1");
+    record_dispatch_dm("turn-reg-b", "dm-2");
+    record_dispatch_dm("turn-reg-a", "dm-3");
+    assert_eq!(take_dispatch_dm_ids("turn-reg-a"), vec!["dm-1", "dm-3"]);
+    assert_eq!(take_dispatch_dm_ids("turn-reg-b"), vec!["dm-2"]);
+    assert!(take_dispatch_dm_ids("turn-reg-a").is_empty(), "drained entries stay drained");
+}
+
+/// Parallel-chat P2 (design §2.7, Drill B/E for groups): a second
+/// message to a group whose dispatch is still running is ACCEPTED
+/// as an independent dispatch (no 429 — the old try-only lock is
+/// gone); dispatches run at most 2 at a time per group, the rest
+/// queue FIFO, and intake refuses with 429 ONLY when the group's
+/// queue would exceed 10 waiting dispatches.
 #[tokio::test]
-async fn group_message_429_when_agent_busy() {
-    let (state, _, _, gid) = state_with_group(Arc::new(EchoHarness));
-    let _held = state
-        .turn
-        .try_acquire(&format!("group:{gid}"))
-        .expect("hold lock");
-    let err = post_msg(&state, &gid, body(&[("text", json!("hi"))]))
-    .await
-    .unwrap_err();
+async fn group_message_parallel_dispatches_queue_and_429_only_when_queue_full() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let (state, _b1, _b2, gid) = state_with_group(Arc::new(GateHarness { gate: gate.clone() }));
+    let group_key = format!("group:{gid}");
+    // 12 concurrent dispatches: 2 run (cap per group), 10 queue.
+    let mut handles = Vec::new();
+    for i in 0..12 {
+        let st = state.clone();
+        let g = gid.clone();
+        handles.push(tokio::spawn(async move {
+            post_msg(&st, &g, body(&[("text", json!(format!("msg {i}")))]))
+                .await
+        }));
+    }
+    // Wait until every intake has landed in the pool.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let n = state.pool.turns_for(&group_key).len();
+        if n == 12 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "only {n}/12 intakes landed");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(state.pool.running_count(&group_key), 2, "group dispatch cap is 2");
+    // The 13th message would push the queue to 11 waiting (> 10).
+    let err = post_msg(&state, &gid, body(&[("text", json!("one too many"))]))
+        .await
+        .unwrap_err();
     assert_eq!(err.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
+    // Every accepted message was persisted at intake, in arrival
+    // order, before any dispatch ran; the refused one was not.
+    let stored = state.storage.list_bot_group_messages(&gid);
+    assert_eq!(
+        stored.iter().filter(|m| m.bot_id.is_empty() || m.bot_name == "user").count(),
+        12,
+        "all 12 accepted owner messages persist at intake: {stored:?}"
+    );
+    // Open the gate: all 12 dispatches complete, none 429'd.
+    gate.add_permits(1000);
+    for h in handles {
+        let resp = h.await.unwrap().expect("queued dispatch must not 429");
+        assert_eq!(resp["ok"], json!(true));
+    }
+    assert!(!state.pool.has_active(&group_key), "pool drained after all dispatches");
+    // Pairing (parallel-chat §2.7): every dispatch's persisted bot
+    // reply carries `reply_to_id` = the id of ITS owner message,
+    // and the 12 replies pair 1:1 with the 12 owner messages —
+    // even though the dispatches finished out of order.
+    let stored = state.storage.list_bot_group_messages(&gid);
+    let owner_ids: std::collections::HashSet<&str> = stored
+        .iter()
+        .filter(|m| m.bot_id.is_empty())
+        .map(|m| m.id.as_str())
+        .collect();
+    assert_eq!(owner_ids.len(), 12);
+    let paired: std::collections::HashSet<&str> = stored
+        .iter()
+        .filter(|m| !m.bot_id.is_empty())
+        .map(|m| {
+            m.reply_to_id
+                .as_deref()
+                .expect("every dispatch reply persists with reply_to_id")
+        })
+        .collect();
+    assert_eq!(paired, owner_ids, "replies pair 1:1 with owner messages");
 }
 
 #[tokio::test]
@@ -580,22 +681,60 @@ async fn message_bot_returns_harness_reply() {
     assert!(resp["reply"].as_str().unwrap().starts_with("echo from turn:"));
 }
 
+/// Parallel-chat P2 (design §2.1, Drill E for the bot surface):
+/// concurrent messages to one bot are ACCEPTED and queue under
+/// the shared TurnPool per-bot budget — the old try-only
+/// `bot:{id}` lock's 429 "agent busy" is gone. Intake refuses
+/// with 429 ONLY when the bot's queue would exceed 10 waiting
+/// turns (3 running under the per-conversation cap + 10 queued
+/// are accepted; the next intake is refused).
 #[tokio::test]
-async fn message_bot_429_when_agent_busy() {
-    let state = test_state(Arc::new(EchoHarness));
+async fn message_bot_parallel_turns_queue_and_429_only_when_queue_full() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let state = test_state(Arc::new(GateHarness { gate: gate.clone() }));
     let bot = state.storage.create_bot(new_bot("Solo")).unwrap();
-    let _held = state
-        .turn
-        .try_acquire(&format!("bot:{}", bot.id))
-        .expect("hold lock");
+    let bot_key = format!("bot:{}", bot.id);
+    let mut handles = Vec::new();
+    for i in 0..13 {
+        let st = state.clone();
+        let bid = bot.id.clone();
+        handles.push(tokio::spawn(async move {
+            message_bot(
+                State(st),
+                Path(bid),
+                body(&[("text", json!(format!("hi {i}")))]),
+            )
+            .await
+        }));
+    }
+    // Wait until every intake has landed in the pool.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let n = state.pool.turns_for(&bot_key).len();
+        if n == 13 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "only {n}/13 intakes landed");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(state.pool.running_count(&bot_key), 3, "per-conversation cap is 3");
+    assert_eq!(state.pool.bot_running_count(&bot.id), 3);
+    // The 14th message would push the queue to 11 waiting (> 10).
     let err = message_bot(
         State(state.clone()),
         Path(bot.id.clone()),
-        body(&[("text", json!("hi"))]),
+        body(&[("text", json!("one too many"))]),
     )
     .await
     .unwrap_err();
     assert_eq!(err.status(), StatusCode::TOO_MANY_REQUESTS);
+    // Open the gate: all 13 turns complete, none 429'd.
+    gate.add_permits(1000);
+    for h in handles {
+        let Json(resp) = h.await.unwrap().expect("queued turn must not 429");
+        assert_eq!(resp["ok"], json!(true));
+    }
+    assert!(!state.pool.has_active(&bot_key), "pool drained after all turns");
 }
 // ---------------------------------------------------------------------------
 // Vision input on the 1:1 bot message route

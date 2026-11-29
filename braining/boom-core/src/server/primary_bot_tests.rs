@@ -90,6 +90,7 @@ fn test_state() -> (AppState, Arc<MemoryStorage>, Arc<Mutex<Vec<Captured>>>) {
         skills_dir: None,
         log: Arc::new(Mutex::new(VecDeque::new())),
         turn: Arc::new(super::state::TurnLocks::new()),
+        pool: Arc::new(super::state::TurnPool::new()),
         daemon_wired: false,
         api_port: 18080,
         instance_id: "primary-test-instance".to_string(),

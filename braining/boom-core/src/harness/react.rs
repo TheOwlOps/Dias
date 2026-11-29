@@ -1658,6 +1658,7 @@ async fn plan_gate_decision(
                     text: text.clone(),
                     status: "pending".to_string(),
                     error: None,
+                    turn_id: None,
                 })
                 .collect();
             if let Ok(saved) = crate::tools::plan::save_plan(&session_id, steps) {
@@ -3547,9 +3548,62 @@ async fn execute_one_inner(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCal
             shared.deck.execute_search(&shared.tool_schemas, &parsed.arguments);
         return (call, output, is_error);
     }
-    match shared.tools.execute(&call).await {
-        Ok(result) => (call, result.output, result.is_error),
-        Err(e) => (call, format!("Error executing '{}': {e}", parsed.name), true),
+    // In-flight dedupe (parallel-chat §2.6): a sibling turn of
+    // this bot may be running the IDENTICAL call right now. Reads
+    // wait and share the leader's result; writes are not run a
+    // second time. This turn's own identical in-flight call (its
+    // parallel batch) is untouched — the loop-guard ladder above
+    // is what judges a turn's own repetitions.
+    let dedupe_owner = crate::server::turn_pool::current_turn_id()
+        .unwrap_or_else(|| format!("loop-{:p}", shared));
+    loop {
+        match loop_guard::inflight_registry().begin(
+            &guard_bot_id(shared),
+            &dedupe_owner,
+            &parsed.name,
+            &parsed.arguments,
+            &crate::security::shield(),
+        ) {
+            loop_guard::InflightBegin::OwnCall => {
+                return match shared.tools.execute(&call).await {
+                    Ok(result) => (call, result.output, result.is_error),
+                    Err(e) => {
+                        (call, format!("Error executing '{}': {e}", parsed.name), true)
+                    }
+                };
+            }
+            loop_guard::InflightBegin::DuplicateWrite => {
+                return (
+                    call,
+                    format!(
+                        "Note: an identical '{}' call is already being executed by \
+                         another turn of this bot — it was NOT run a second time. \
+                         Check the current state (or wait for that turn to finish) \
+                         before deciding whether it still needs doing.",
+                        parsed.name
+                    ),
+                    false,
+                );
+            }
+            loop_guard::InflightBegin::Wait(slot) => match slot.wait().await {
+                Some(shared_result) => return (call, shared_result.0, shared_result.1),
+                // The leader vanished without a result: retry as
+                // this turn's own call.
+                None => continue,
+            },
+            loop_guard::InflightBegin::Leader(leader) => {
+                let outcome = match shared.tools.execute(&call).await {
+                    Ok(result) => (call.clone(), result.output, result.is_error),
+                    Err(e) => (
+                        call.clone(),
+                        format!("Error executing '{}': {e}", parsed.name),
+                        true,
+                    ),
+                };
+                leader.complete((outcome.1.clone(), outcome.2));
+                return outcome;
+            }
+        }
     }
 }
 

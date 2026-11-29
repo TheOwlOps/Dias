@@ -905,3 +905,79 @@ fn shadow_writer_appends_parseable_jsonl() {
     // The log carries fingerprints and names only — never args.
     assert!(!text.contains("\"path\""), "shadow log leaked args: {text}");
 }
+
+// ---------------------------------------------------------------------------
+// In-flight dedupe (parallel-chat §2.6)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn inflight_read_shares_the_leaders_result_across_turns() {
+    let reg = std::sync::Arc::new(InflightRegistry::new());
+    let shield = SecretShield::empty();
+    let args = json!({ "path": "notes.txt" });
+    let leader = match reg.begin("bot-a", "turn-1", "file_read", &args, &shield) {
+        InflightBegin::Leader(l) => l,
+        _ => panic!("first dispatch must lead"),
+    };
+    let slot = match reg.begin("bot-a", "turn-2", "file_read", &args, &shield) {
+        InflightBegin::Wait(s) => s,
+        _ => panic!("identical read from a sibling turn must wait"),
+    };
+    // A different bot is a different key: it leads its own call.
+    // The leader handle must stay bound: dropping it releases the
+    // registry entry (the vanished-leader rule), which is exactly
+    // what the final count assertion measures around.
+    let _bot_b_leader = match reg.begin("bot-b", "turn-9", "file_read", &args, &shield) {
+        InflightBegin::Leader(l) => l,
+        _ => panic!("a different bot must lead its own call"),
+    };
+    leader.complete(("shared output".to_string(), false));
+    assert_eq!(
+        slot.wait().await,
+        Some(("shared output".to_string(), false)),
+        "the waiter receives the leader's exact result"
+    );
+    assert_eq!(reg.in_flight_count(), 1, "only bot-b's call remains");
+}
+
+#[tokio::test]
+async fn inflight_write_is_not_run_twice_across_turns() {
+    let reg = std::sync::Arc::new(InflightRegistry::new());
+    let shield = SecretShield::empty();
+    let args = json!({ "path": "notes.txt", "content": "x" });
+    let leader = match reg.begin("bot-a", "turn-1", "file_write", &args, &shield) {
+        InflightBegin::Leader(l) => l,
+        _ => panic!("first dispatch must lead"),
+    };
+    assert!(
+        matches!(
+            reg.begin("bot-a", "turn-2", "file_write", &args, &shield),
+            InflightBegin::DuplicateWrite
+        ),
+        "identical write from a sibling turn must be refused"
+    );
+    // The SAME turn's own duplicate is not the registry's business
+    // (the guard ladder judges it): it proceeds unregistered.
+    assert!(matches!(
+        reg.begin("bot-a", "turn-1", "file_write", &args, &shield),
+        InflightBegin::OwnCall
+    ));
+    // A leader that vanishes releases the key: the next dispatch
+    // leads instead of waiting forever.
+    drop(leader);
+    assert_eq!(reg.in_flight_count(), 0);
+    assert!(matches!(
+        reg.begin("bot-a", "turn-2", "file_write", &args, &shield),
+        InflightBegin::Leader(_)
+    ));
+}
+
+#[test]
+fn inflight_write_classification_covers_writers_and_sends() {
+    for w in ["file_write", "file_edit", "file_delete", "shell_run", "browser_click", "telegram_send_message", "email_send"] {
+        assert!(tool_is_write(w), "{w} is a write");
+    }
+    for r in ["file_read", "web_search", "browser_snapshot", "file_info"] {
+        assert!(!tool_is_write(r), "{r} is a read");
+    }
+}

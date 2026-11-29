@@ -2331,6 +2331,7 @@ fn location_poll_state() -> AppState {
         skills_dir: None,
         log: Arc::new(StdMutex::new(std::collections::VecDeque::new())),
         turn: Arc::new(crate::server::state::TurnLocks::new()),
+        pool: Arc::new(crate::server::state::TurnPool::new()),
         daemon_wired: false,
         api_port: 18081,
         instance_id: "test-instance".to_string(),

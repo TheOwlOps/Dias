@@ -160,6 +160,7 @@ fn rig_with_caps(capability_max: Option<u32>, harness_reply: &str) -> Rig {
         skills_dir: None,
         log: Arc::new(Mutex::new(VecDeque::new())),
         turn: Arc::new(super::state::TurnLocks::new()),
+        pool: Arc::new(super::state::TurnPool::new()),
         daemon_wired: false,
         api_port: 18080,
         instance_id: "rig-instance".to_string(),

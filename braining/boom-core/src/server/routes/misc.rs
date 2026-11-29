@@ -1751,6 +1751,7 @@ mod tests {
             skills_dir: None,
             log: Arc::new(Mutex::new(VecDeque::new())),
             turn: Arc::new(crate::server::state::TurnLocks::new()),
+            pool: Arc::new(crate::server::state::TurnPool::new()),
             daemon_wired: false,
             api_port: 18080,
             instance_id: "test-instance-id".to_string(),

@@ -935,6 +935,17 @@ pub fn questions_snapshot() -> Vec<Value> {
 /// chain the policy uses (BOT_FACTORY_CONTEXT's requester bot, else
 /// "main"; session "default"). The turn key is fresh — question
 /// parking does not join a turn's consent set.
+/// The TurnPool turn id of the turn running right now, when the
+/// call runs inside a TurnPool turn scope (parallel-chat §2.4):
+/// the stamp every park record and approval card carries, so a
+/// decision can only ever release the turn that owns the park —
+/// sibling turns of the same bot/session are separate parks with
+/// separate stamps. `None` outside a pool turn (legacy surfaces):
+/// the park then behaves exactly as before.
+pub fn current_park_turn_id() -> Option<String> {
+    super::turn_pool::current_turn_id()
+}
+
 pub fn current_turn_identity() -> TurnIdentity {
     let bot_id = crate::groups::bot_factory::BOT_FACTORY_CONTEXT
         .try_with(|c| c.requester_bot_id.clone())
@@ -2073,6 +2084,12 @@ struct PendingBroker {
     id: String,
     bot_id: String,
     session_id: String,
+    /// The TurnPool turn that owns this park (parallel-chat
+    /// §2.4), stamped at park time from the TURN_META task-local.
+    /// Decisions resolve by request id, so they can only ever
+    /// release this turn; the stamp is what cards and observers
+    /// use to attribute the park to its turn.
+    turn_id: Option<String>,
     tool: String,
     class: BrokerClass,
     /// `"broker"` or `"consent"` (DESIGN §6).
@@ -3090,6 +3107,7 @@ impl Broker {
                 id: request_id.clone(),
                 bot_id: ident.bot_id.clone(),
                 session_id: ident.session_id.clone(),
+                turn_id: current_park_turn_id(),
                 tool: tool.to_string(),
                 class: classified.class,
                 kind,
@@ -3414,6 +3432,35 @@ impl Broker {
         self.deny_pendings_matching(|p| p.bot_id == bot_id && p.session_id == session_id)
     }
 
+    /// Live parked pendings owned by one TurnPool turn
+    /// (parallel-chat §2.4): a park belongs to exactly one turn,
+    /// so this is the observer a per-turn surface (bubble Stop,
+    /// turn teardown) reads.
+    pub fn pending_for_turn(&self, turn_id: &str) -> Vec<BrokerPendingInfo> {
+        let now = now_secs();
+        let inner = self.lock();
+        inner
+            .pending
+            .iter()
+            .filter(|p| p.expires_at > now && p.turn_id.as_deref() == Some(turn_id))
+            .map(|p| BrokerPendingInfo {
+                id: p.id.clone(),
+                bot_id: p.bot_id.clone(),
+                session_id: p.session_id.clone(),
+                tool: p.tool.clone(),
+                class: p.class.as_str().to_string(),
+            })
+            .collect()
+    }
+
+    /// Resolve every parked pending owned by one TurnPool turn
+    /// to Deny (turn-scoped teardown). Parks of sibling turns —
+    /// same bot, same session, different turn_id — are untouched.
+    /// Returns how many were resolved.
+    pub fn deny_turn_id_pendings(&self, turn_id: &str) -> usize {
+        self.deny_pendings_matching(|p| p.turn_id.as_deref() == Some(turn_id))
+    }
+
     /// Resolve every parked pending of one bot to Deny, across all
     /// of its sessions. Used when the bot is deleted: its parked
     /// turns can never be decided from that bot's (now gone) DM, so
@@ -3460,6 +3507,7 @@ impl Broker {
                     "expires_at": p.expires_at,
                     "bot_id": p.bot_id,
                     "session_id": p.session_id,
+                    "turn_id": p.turn_id,
                     "class": p.class.as_str(),
                     "kind": p.kind,
                     "summary": p.summary,

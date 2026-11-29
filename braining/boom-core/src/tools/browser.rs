@@ -923,6 +923,76 @@ pub fn manager() -> &'static BrowserManager {
     MANAGER.get_or_init(BrowserManager::new)
 }
 
+// ---------------------------------------------------------------------------
+// Per-bot state-change gate (parallel-chat §2.3)
+//
+// One bot = one browser page. Two parallel turns of the same bot
+// must never interleave a snapshot→action chain: turn B's
+// navigation would invalidate the refs turn A is about to click.
+// State-changing calls therefore pass a per-bot async gate — at
+// most one in flight per bot — while read-only calls (snapshot,
+// status) run concurrently. The gate key is the RESOLVED bot id
+// (turn context via `resolve_bot_id`), never a model-supplied
+// argument on its own. Different bots hold different gates and
+// never block each other.
+// ---------------------------------------------------------------------------
+
+/// Browser tools that change page/browser state and so pass the
+/// per-bot gate. `browser_snapshot`, `browser_status` and
+/// `browser_wait` are read-only and deliberately absent.
+pub fn browser_tool_is_state_changing(name: &str) -> bool {
+    matches!(
+        name,
+        "browser_open"
+            | "browser_click"
+            | "browser_type"
+            | "browser_dialog"
+            | "browser_upload"
+            | "browser_scroll"
+            | "browser_close_tab"
+            | "browser_close"
+            | "browser_fill_saved_login"
+    )
+}
+
+fn browser_state_gates(
+) -> &'static std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
+    static GATES: OnceLock<
+        std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    > = OnceLock::new();
+    GATES.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn browser_state_gate(bot_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    browser_state_gates()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry(bot_id.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+/// Run `fut` holding `bot_id`'s state-change gate. Generic over
+/// the future so tests can prove the serialization without a
+/// sidecar; the tool path below uses it for every gated RPC.
+pub async fn with_browser_state_gate<F>(bot_id: &str, fut: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    let gate = browser_state_gate(bot_id);
+    let _guard = gate.lock_owned().await;
+    fut.await
+}
+
+/// One gated state-changing RPC through the shared manager.
+async fn gated_state_call(
+    bot_id: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value, ToolError> {
+    with_browser_state_gate(bot_id, manager().call(method, params)).await
+}
+
 /// Open `url` in the current turn's bot's real browser (or the
 /// shared "default" profile outside a bot turn) and return the
 /// snapshot `{title, url, text, elements}`. This is the programmatic
@@ -1090,9 +1160,7 @@ pub(crate) async fn open_in_browser(url: &str) -> Result<Value, ToolError> {
     check_permission("visit")?;
     ssrf_check_browser_url(url).await?;
     let bot_id = resolve_bot_id(&Value::Null)?;
-    let snap = manager()
-        .call("open", json!({ "url": url, "bot_id": bot_id }))
-        .await?;
+    let snap = gated_state_call(&bot_id, "open", json!({ "url": url, "bot_id": bot_id })).await?;
     check_snapshot_final_url(&snap).await?;
     Ok(snap)
 }
@@ -1113,9 +1181,7 @@ pub(crate) async fn screenshot_in_browser(url: &str) -> Result<Value, ToolError>
     check_permission("visit")?;
     ssrf_check_browser_url(url).await?;
     let bot_id = resolve_bot_id(&Value::Null)?;
-    let snap = manager()
-        .call("open", json!({ "url": url, "bot_id": bot_id }))
-        .await?;
+    let snap = gated_state_call(&bot_id, "open", json!({ "url": url, "bot_id": bot_id })).await?;
     check_snapshot_final_url(&snap).await?;
     manager()
         .call(
@@ -2112,9 +2178,8 @@ impl Tool for BrowserOpen {
         // first is refused by the sidecar's N28 guard.
         ssrf_check_browser_open_url(&url).await?;
         let bot_id = resolve_bot_id(&args)?;
-        let mut result = manager()
-            .call("open", json!({ "url": url, "bot_id": bot_id }))
-            .await?;
+        let mut result =
+            gated_state_call(&bot_id, "open", json!({ "url": url, "bot_id": bot_id })).await?;
         check_snapshot_final_url_for_open(&url, &result).await?;
         attach_honesty_rules(&mut result);
         attach_empty_page_note(&mut result);
@@ -2179,9 +2244,7 @@ impl Tool for BrowserClick {
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let r = req_str(&args, "ref")?;
         let bot_id = resolve_bot_id(&args)?;
-        manager()
-            .call("click", json!({ "ref": r, "bot_id": bot_id }))
-            .await
+        gated_state_call(&bot_id, "click", json!({ "ref": r, "bot_id": bot_id })).await
     }
 }
 
@@ -2281,12 +2344,12 @@ impl Tool for BrowserType {
                 check_permission("submit")?;
             }
             let bot_id = resolve_bot_id(&args)?;
-            return manager()
-                .call(
-                    "type",
-                    json!({ "fields": fields, "submit": submit, "bot_id": bot_id }),
-                )
-                .await;
+            return gated_state_call(
+                &bot_id,
+                "type",
+                json!({ "fields": fields, "submit": submit, "bot_id": bot_id }),
+            )
+            .await;
         }
         let r = req_str(&args, "ref")?;
         let text = req_str(&args, "text")?;
@@ -2294,12 +2357,12 @@ impl Tool for BrowserType {
             check_permission("submit")?;
         }
         let bot_id = resolve_bot_id(&args)?;
-        manager()
-            .call(
-                "type",
-                json!({ "ref": r, "text": text, "submit": submit, "bot_id": bot_id }),
-            )
-            .await
+        gated_state_call(
+            &bot_id,
+            "type",
+            json!({ "ref": r, "text": text, "submit": submit, "bot_id": bot_id }),
+        )
+        .await
     }
 }
 
@@ -2333,12 +2396,12 @@ impl Tool for BrowserDialog {
         let accept = opt_bool(&args, "accept", true);
         let text = args.get("text").and_then(Value::as_str);
         let bot_id = resolve_bot_id(&args)?;
-        manager()
-            .call(
-                "dialog",
-                json!({ "accept": accept, "text": text, "bot_id": bot_id }),
-            )
-            .await
+        gated_state_call(
+            &bot_id,
+            "dialog",
+            json!({ "accept": accept, "text": text, "bot_id": bot_id }),
+        )
+        .await
     }
 }
 
@@ -2414,12 +2477,12 @@ impl Tool for BrowserUpload {
                 store.label()
             )));
         }
-        manager()
-            .call(
-                "upload",
-                json!({ "ref": r, "path": canonical.to_string_lossy(), "bot_id": bot_id }),
-            )
-            .await
+        gated_state_call(
+            &bot_id,
+            "upload",
+            json!({ "ref": r, "path": canonical.to_string_lossy(), "bot_id": bot_id }),
+        )
+        .await
     }
 }
 
@@ -2530,7 +2593,7 @@ impl Tool for BrowserScroll {
         if let Some(amount) = amount {
             params["amount"] = json!(amount);
         }
-        manager().call("scroll", params).await
+        gated_state_call(&bot_id, "scroll", params).await
     }
 }
 
@@ -2551,9 +2614,7 @@ impl Tool for BrowserCloseTab {
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let bot_id = resolve_bot_id(&args)?;
-        manager()
-            .call("tab_close", json!({ "bot_id": bot_id }))
-            .await
+        gated_state_call(&bot_id, "tab_close", json!({ "bot_id": bot_id })).await
     }
 }
 
@@ -2574,9 +2635,7 @@ impl Tool for BrowserClose {
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let bot_id = resolve_bot_id(&args)?;
-        manager()
-            .call("close", json!({ "bot_id": bot_id }))
-            .await
+        gated_state_call(&bot_id, "close", json!({ "bot_id": bot_id })).await
     }
 }
 
@@ -2766,8 +2825,7 @@ impl Tool for BrowserFillSavedLogin {
                      Settings → Browser logins"
                 ))
             })?;
-        let result = manager()
-            .fill_login(&bot_id, &username, &password)
+        let result = with_browser_state_gate(&bot_id, manager().fill_login(&bot_id, &username, &password))
             .await
             .map_err(|e| {
                 let msg = e.to_string();
@@ -3176,6 +3234,72 @@ rl.on("line", (line) => {
         assert_eq!(out["echoed_params"]["kind"], "click");
         let out = mgr.view_stop("bot-1").await.unwrap();
         assert_eq!(out["echoed_method"], "view_stop");
+    }
+
+    #[test]
+    fn state_changing_classification_matches_the_design_table() {
+        for name in [
+            "browser_open",
+            "browser_click",
+            "browser_type",
+            "browser_dialog",
+            "browser_upload",
+            "browser_scroll",
+            "browser_close_tab",
+            "browser_close",
+            "browser_fill_saved_login",
+        ] {
+            assert!(browser_tool_is_state_changing(name), "{name} must be gated");
+        }
+        for name in ["browser_snapshot", "browser_status", "browser_wait"] {
+            assert!(!browser_tool_is_state_changing(name), "{name} stays parallel");
+        }
+    }
+
+    #[tokio::test]
+    async fn state_gate_serializes_one_bot_but_not_other_bots() {
+        // Shared counters: how many gated sections are live for
+        // bot-a, and in total, with their observed maxima.
+        #[derive(Default)]
+        struct Probe {
+            in_a: usize,
+            max_a: usize,
+            in_all: usize,
+            max_all: usize,
+        }
+        let probe = Arc::new(std::sync::Mutex::new(Probe::default()));
+        let run = |bot: &'static str| {
+            let probe = probe.clone();
+            async move {
+                with_browser_state_gate(bot, async {
+                    {
+                        let mut p = probe.lock().unwrap();
+                        p.in_all += 1;
+                        p.max_all = p.max_all.max(p.in_all);
+                        if bot == "gate-test-bot-a" {
+                            p.in_a += 1;
+                            p.max_a = p.max_a.max(p.in_a);
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(90)).await;
+                    let mut p = probe.lock().unwrap();
+                    p.in_all -= 1;
+                    if bot == "gate-test-bot-a" {
+                        p.in_a -= 1;
+                    }
+                })
+                .await
+            }
+        };
+        let a1 = tokio::spawn(run("gate-test-bot-a"));
+        let a2 = tokio::spawn(run("gate-test-bot-a"));
+        let b1 = tokio::spawn(run("gate-test-bot-b"));
+        a1.await.unwrap();
+        a2.await.unwrap();
+        b1.await.unwrap();
+        let p = probe.lock().unwrap();
+        assert_eq!(p.max_a, 1, "two turns of one bot never overlap inside the gate");
+        assert!(p.max_all >= 2, "a different bot's call runs in parallel (max {})", p.max_all);
     }
 
     /// RAII guard pointing `$BOOM_HOME` at a fresh temp dir (the

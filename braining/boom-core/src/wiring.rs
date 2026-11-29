@@ -1349,6 +1349,14 @@ impl WiredHarness {
             // digest serializes exactly as before (field absent).
             digest.ticket_id =
                 crate::server::tickets::ticket_id_for_session(&digest.session_id);
+            // Parallel-chat trace: stamp the TurnPool identity of
+            // the turn that produced this digest, when the turn ran
+            // under a turn-meta scope (`/api/chat` P1). Other
+            // surfaces leave both fields absent, exactly as before.
+            if let Some(meta) = crate::server::turn_pool::current_turn_meta() {
+                digest.turn_id = Some(meta.turn_id);
+                digest.seq = Some(meta.seq);
+            }
             crate::server::digests::record_turn_digest(&digest);
             // Learning loop (L2): a tool that failed and later
             // succeeded in this same turn drafts a failure_fix

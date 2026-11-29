@@ -159,6 +159,159 @@ pub fn request_cancel(key: &str) -> bool {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Per-turn registry (parallel-chat P1, design §2.5)
+// ---------------------------------------------------------------------------
+
+/// Live signals by `turn_id` → (conversation key, signal). Parallel
+/// turns of one conversation each register their OWN signal here, so
+/// Stop can target exactly one turn; the legacy per-key [`REGISTRY`]
+/// above still serves the surfaces that run one turn per key
+/// (bot-message / group routes). Entries exist only while a turn
+/// runs.
+static TURN_REGISTRY: Mutex<Option<HashMap<String, (String, Arc<CancelSignal>)>>> =
+    Mutex::new(None);
+
+pub(crate) fn register_turn(key: &str, turn_id: &str) -> Arc<CancelSignal> {
+    let signal = {
+        let mut map = TURN_REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+        let map = map.get_or_insert_with(HashMap::new);
+        match map.get(turn_id) {
+            Some((_, existing)) => existing.clone(),
+            None => {
+                let signal = Arc::new(CancelSignal::new());
+                map.insert(turn_id.to_string(), (key.to_string(), signal.clone()));
+                signal
+            }
+        }
+    };
+    // Same startup window as `register`: a Stop recorded as pending
+    // for this conversation before the turn registered is honored by
+    // the first turn to register under the key; a Stop recorded
+    // against this exact `turn_id` (the client learns the id from
+    // the intake response / first SSE event, before the turn task
+    // is even scheduled) is honored by this turn alone.
+    if take_pending(key) || take_pending_turn(turn_id) {
+        signal.cancel();
+    }
+    signal
+}
+
+/// Pending cancels by `turn_id`: a per-turn Stop recorded while the
+/// turn exists (its TurnPool intake already happened, so the client
+/// could learn the id) but its signal is not yet registered.
+/// Consumed once by [`register_turn`] for that exact turn; stale
+/// entries expire like the per-key ones ([`PENDING_TTL`]).
+static PENDING_TURN: Mutex<Option<HashMap<String, std::time::Instant>>> = Mutex::new(None);
+
+/// Record a cancel for one specific turn that has been accepted but
+/// has not registered its signal yet. Always `true`: the cancel was
+/// accepted and will be honored by that turn's registration.
+pub fn request_cancel_turn_pending(turn_id: &str) -> bool {
+    let mut map = PENDING_TURN.lock().unwrap_or_else(|p| p.into_inner());
+    map.get_or_insert_with(HashMap::new)
+        .insert(turn_id.to_string(), std::time::Instant::now());
+    true
+}
+
+/// Take (remove) the pending cancel for `turn_id`, if fresh.
+fn take_pending_turn(turn_id: &str) -> bool {
+    let mut map = PENDING_TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(map) = map.as_mut() else { return false };
+    match map.remove(turn_id) {
+        Some(at) => at.elapsed() <= PENDING_TTL,
+        None => false,
+    }
+}
+
+pub(crate) fn finish_turn(turn_id: &str, signal: &Arc<CancelSignal>) {
+    let mut map = TURN_REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(map) = map.as_mut() {
+        if map
+            .get(turn_id)
+            .map(|(_, s)| Arc::ptr_eq(s, signal))
+            .unwrap_or(false)
+        {
+            map.remove(turn_id);
+        }
+    }
+}
+
+/// Ask the one turn with this `turn_id` to stop. `true` when that
+/// turn is live and was signalled.
+pub fn request_cancel_turn(turn_id: &str) -> bool {
+    let map = TURN_REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+    match map.as_ref().and_then(|m| m.get(turn_id)) {
+        Some((_, signal)) => {
+            signal.cancel();
+            true
+        }
+        None => false,
+    }
+}
+
+/// Ask EVERY turn of one conversation to stop: the legacy per-key
+/// signal plus every per-turn signal registered under `key`.
+/// Returns how many live signals were fired (0 = nothing running).
+/// This backs the conversation-level Stop (header button) in the
+/// parallel-turn world.
+pub fn request_cancel_all(key: &str) -> usize {
+    let mut fired = 0;
+    if request_cancel(key) {
+        fired += 1;
+    }
+    let signals: Vec<Arc<CancelSignal>> = {
+        let map = TURN_REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+        map.as_ref()
+            .map(|m| {
+                m.values()
+                    .filter(|(k, _)| k == key)
+                    .map(|(_, s)| s.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for signal in signals {
+        signal.cancel();
+        fired += 1;
+    }
+    fired
+}
+
+/// RAII cleanup for a [`scope_turn_parallel`] registration —
+/// the per-turn twin of [`FinishOnDrop`].
+struct TurnFinishOnDrop {
+    turn_id: String,
+    signal: Arc<CancelSignal>,
+}
+
+impl Drop for TurnFinishOnDrop {
+    fn drop(&mut self) {
+        finish_turn(&self.turn_id, &self.signal);
+    }
+}
+
+/// Run `fut` as the cancellable turn identified by `turn_id` within
+/// conversation `key`: installs a FRESH signal in the task-local and
+/// registers it per-turn, so parallel sibling turns under the same
+/// conversation key each own their cancellation. Nested scopes pass
+/// through to the outer turn exactly like [`scope_turn`] — a leg of
+/// a larger turn never shadows the owner's signal.
+pub async fn scope_turn_parallel<F>(key: &str, turn_id: &str, fut: F) -> F::Output
+where
+    F: Future,
+{
+    if current().is_some() {
+        return fut.await;
+    }
+    let signal = register_turn(key, turn_id);
+    let _guard = TurnFinishOnDrop {
+        turn_id: turn_id.to_string(),
+        signal: signal.clone(),
+    };
+    TURN_CANCEL.scope(signal, fut).await
+}
+
 /// Pending cancels by conversation key: a Stop recorded while the
 /// turn's lock is already held but its signal is not yet registered
 /// (the startup window — routes acquire the lock in the handler,
@@ -374,6 +527,58 @@ mod tests {
         let seen = scope_turn(key, async { is_cancelled() }).await;
         assert!(!seen, "expired pending cancel must be ignored");
         assert!(!request_cancel(key), "registration removed after the turn");
+    }
+
+    #[tokio::test]
+    async fn parallel_turns_cancel_independently() {
+        // Two turns of the SAME conversation run side by side, each
+        // with its own signal: cancelling one by turn_id leaves the
+        // sibling untouched (design §2.5, Drill D).
+        let key = "chat:cancel-parallel-test";
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+        let sibling = tokio::spawn(scope_turn_parallel(key, "turn-a", async move {
+            // Registration happened before this future runs, so the
+            // main test may cancel us by turn_id from here on.
+            let _ = ready_tx.send(());
+            // Wait until the main test has fired OUR cancel, then
+            // report what this turn observed.
+            let _ = rx.await;
+            is_cancelled()
+        }));
+        let _ = ready_rx.await;
+        let other = scope_turn_parallel(key, "turn-b", async {
+            // Both turns are registered now.
+            assert!(request_cancel_turn("turn-a"), "turn-a is live");
+            assert!(!request_cancel_turn("turn-nope"), "unknown turn_id");
+            is_cancelled()
+        })
+        .await;
+        assert!(!other, "sibling turn must NOT be cancelled");
+        let _ = tx.send(());
+        assert!(sibling.await.unwrap(), "turn-a observed its own cancel");
+        // Conversation-level cancel fires every remaining turn.
+        let seen = scope_turn_parallel(key, "turn-c", async {
+            assert_eq!(request_cancel_all(key), 1, "only turn-c remains");
+            is_cancelled()
+        })
+        .await;
+        assert!(seen);
+        assert!(!request_cancel_turn("turn-c"), "registration cleaned up");
+    }
+
+    #[tokio::test]
+    async fn pending_turn_cancel_is_honored_by_that_turn_only() {
+        // A Stop aimed at turn-x before it registers: turn-x starts
+        // cancelled; a sibling registering under the same key is
+        // NOT affected (per-turn pending, not per-key).
+        let key = "chat:cancel-pending-turn-test";
+        assert!(request_cancel_turn_pending("turn-x"));
+        let sibling = scope_turn_parallel(key, "turn-y", async { is_cancelled() }).await;
+        assert!(!sibling, "pending for turn-x must not hit turn-y");
+        let seen = scope_turn_parallel(key, "turn-x", async { is_cancelled() }).await;
+        assert!(seen, "turn-x consumes its own pending cancel");
+        assert!(!request_cancel_turn("turn-x"), "registration cleaned up");
     }
 
     #[tokio::test]

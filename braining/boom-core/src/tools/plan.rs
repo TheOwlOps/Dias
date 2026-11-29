@@ -66,6 +66,16 @@ pub struct PlanStep {
     /// to the old shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Parallel-chat ownership (design §2.2): the TurnPool
+    /// `turn_id` of the turn that published this step, stamped at
+    /// publish time in [`save_plan_at`] from the turn-meta
+    /// task-local. The end-of-turn settle only settles steps its own
+    /// turn owns (plus unowned steps when it is the last turn
+    /// flying), so a finishing turn can no longer settle a parallel
+    /// sibling's in-progress work. Absent from the serialized shape
+    /// when `None`, so pre-pool plans serialize byte-identically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,6 +193,7 @@ pub fn normalize_steps(raw: &Value) -> Result<Vec<PlanStep>, ToolError> {
             text: text.chars().take(MAX_STEP_CHARS).collect(),
             status: status.to_string(),
             error,
+            turn_id: None,
         });
     }
     Ok(steps)
@@ -222,6 +233,34 @@ pub fn save_plan(session_id: &str, steps: Vec<PlanStep>) -> Result<SessionPlan, 
 }
 
 pub fn save_plan_at(path: &Path, session_id: &str, steps: Vec<PlanStep>) -> Result<SessionPlan, ToolError> {
+    save_plan_at_inner(path, session_id, steps, true)
+}
+
+/// `save_plan_at` with explicit ownership stamping control.
+///
+/// Publish paths (the `update_plan` tool, the plan-gate edit) stamp
+/// every still-open step that has no owner with the CURRENT turn's
+/// `turn_id` (from the turn-meta task-local), so the end-of-turn
+/// settle can tell whose steps are whose among parallel turns.
+/// Internal re-saves that must not claim steps for the calling turn
+/// — settle and failure-note paths — pass `stamp = false`.
+fn save_plan_at_inner(
+    path: &Path,
+    session_id: &str,
+    mut steps: Vec<PlanStep>,
+    stamp: bool,
+) -> Result<SessionPlan, ToolError> {
+    if stamp {
+        if let Some(turn_id) = crate::server::turn_pool::current_turn_id() {
+            for step in steps.iter_mut() {
+                if step.turn_id.is_none()
+                    && (step.status == "pending" || step.status == "in_progress")
+                {
+                    step.turn_id = Some(turn_id.clone());
+                }
+            }
+        }
+    }
     let _guard = store_write_lock();
     let mut all = load_all_at(path);
     let plan = SessionPlan {
@@ -399,7 +438,57 @@ pub fn settle_plan_at(path: &Path, session_id: &str) -> bool {
     if !settle_steps(&mut plan.steps) {
         return false;
     }
-    save_plan_at(path, session_id, plan.steps).is_ok()
+    save_plan_at_inner(path, session_id, plan.steps, false).is_ok()
+}
+
+/// Per-turn settle for parallel turns (design §2.2): settle ONLY
+/// the steps the finishing turn owns (`turn_id` match), in place —
+/// plan order is untouched. Steps owned by a sibling turn still
+/// flying are never touched. Unowned steps (published before the
+/// pool, or by a surface without turn-meta) are settled only when
+/// `settle_unowned` holds — the caller passes it when this turn is
+/// the LAST one flying for the conversation, so the fallback keeps
+/// the pre-pool behaviour for the final settler instead of leaking
+/// open steps forever.
+pub fn settle_plan_for_turn_at(
+    path: &Path,
+    session_id: &str,
+    turn_id: &str,
+    settle_unowned: bool,
+) -> bool {
+    let Some(mut plan) = load_plan_at(path, session_id) else {
+        return false;
+    };
+    let mut selected: Vec<PlanStep> = plan
+        .steps
+        .iter()
+        .filter(|s| {
+            s.turn_id.as_deref() == Some(turn_id)
+                || (settle_unowned && s.turn_id.is_none())
+        })
+        .cloned()
+        .collect();
+    if !settle_steps(&mut selected) {
+        return false;
+    }
+    // Write the settled copies back into their original slots:
+    // selection preserved order, so a linear walk reassigns them.
+    let mut iter = selected.into_iter();
+    for step in plan.steps.iter_mut() {
+        let is_selected = step.turn_id.as_deref() == Some(turn_id)
+            || (settle_unowned && step.turn_id.is_none());
+        if is_selected {
+            if let Some(settled) = iter.next() {
+                *step = settled;
+            }
+        }
+    }
+    save_plan_at_inner(path, session_id, plan.steps, false).is_ok()
+}
+
+/// [`settle_plan_for_turn_at`] on the real store.
+pub fn settle_plan_for_turn(session_id: &str, turn_id: &str, settle_unowned: bool) -> bool {
+    settle_plan_for_turn_at(&plans_path(), session_id, turn_id, settle_unowned)
 }
 
 /// Settle the stored plan for a session on the real store (see
@@ -465,7 +554,7 @@ pub fn note_step_failure_at(
         return false;
     }
     step.error = Some(failure_reason(tool_name, observation));
-    save_plan_at(path, session_id, plan.steps).is_ok()
+    save_plan_at_inner(path, session_id, plan.steps, false).is_ok()
 }
 
 /// [`note_step_failure_at`] on the real store, for the ReAct loop:

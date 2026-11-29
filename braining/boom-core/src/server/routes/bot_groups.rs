@@ -1639,6 +1639,13 @@ struct PreparedDm {
     /// fixed procedure frame and its result is machine-verified
     /// before the DM resolves (see `run_contracted_dm`).
     contract: Option<WorkContract>,
+    /// The group dispatch (`turn_id`) this DM was created under,
+    /// when the sender's turn belonged to one (parallel-chat §2.7).
+    /// The detached recipient worker re-installs it as its
+    /// turn-meta so DMs the recipient creates in turn attribute to
+    /// the SAME dispatch, not to whichever dispatch happens to be
+    /// running when they land.
+    origin_turn_id: Option<String>,
 }
 
 impl GroupDmExecutor {
@@ -1815,6 +1822,25 @@ impl GroupDmExecutor {
                  or retry the DM once."
                     .to_string()
             })?;
+
+        // Parallel-chat §2.7: attribute this DM to the group
+        // dispatch that created it. The dispatch's `turn_id` rides
+        // the turn-meta task-local (installed by the group route
+        // around the dispatch, and re-installed by
+        // `spawn_prepared_dm` for detached recipient turns), so the
+        // route can attach exactly this dispatch's DMs to its
+        // response — the `dm_before` snapshot diff it replaces
+        // breaks the moment two dispatches run concurrently. Cold
+        // DMs (no group context) are not dispatch DMs and are not
+        // recorded.
+        let origin_turn_id = if ctx.group_id.is_some() {
+            crate::server::turn_pool::current_turn_id()
+        } else {
+            None
+        };
+        if let Some(tid) = &origin_turn_id {
+            record_dispatch_dm(tid, &dm.id);
+        }
 
         // 4.5. Routine-origin cold DM admitted: complete the
         //      admission record opened by the guards in step 2.5,
@@ -2010,6 +2036,7 @@ impl GroupDmExecutor {
             nested_ctx,
             dm_group_id,
             contract,
+            origin_turn_id,
         })
     }
 
@@ -2308,7 +2335,31 @@ impl GroupDmExecutor {
             let group_id = prepared.dm_group_id.clone();
             let bot_id = prepared.to_bot.id.clone();
             let bot_name = prepared.to_bot_name.clone();
-            let run = worker.run_prepared_dm(prepared);
+            // Parallel-chat §2.7: a spawned task inherits no
+            // task-locals, so the origin dispatch's `turn_id` is
+            // re-installed as this worker's turn-meta — DMs the
+            // recipient creates during its turn then attribute to
+            // the dispatch that started the chain (see
+            // `prepare_dm`), not to a sibling dispatch. Only the
+            // turn_id is load-bearing here; seq/key are the
+            // dispatch's own and are not re-derivable in the worker.
+            let origin_turn_id = prepared.origin_turn_id.clone();
+            let run = async move {
+                match origin_turn_id {
+                    Some(tid) => {
+                        crate::server::turn_pool::scope_turn_meta(
+                            crate::server::turn_pool::TurnMeta {
+                                turn_id: tid,
+                                seq: 0,
+                                key: String::new(),
+                            },
+                            worker.run_prepared_dm(prepared),
+                        )
+                        .await
+                    }
+                    None => worker.run_prepared_dm(prepared).await,
+                }
+            };
             let run = super::bots::with_primary_note_scope(&state, &bot_id, run);
             let outcome = tokio::time::timeout(
                 leash,
@@ -2729,7 +2780,7 @@ async fn invoke_handoff(
 ///
 /// Body `{text, from_bot_id?}` → 200 `{ok: true, replies: [...],
 /// chief_reply?}`. Blank `text` → 400, unknown group/sender → 404, no LLM
-/// provider → 503, agent busy → 429, failed turn → 500. Replies are never
+/// provider → 503, turn queue full → 429, failed turn → 500. Replies are never
 /// faked.
 pub async fn post_group_message(
     State(state): State<AppState>,
@@ -2797,16 +2848,41 @@ pub async fn post_group_message(
             NOT_CONFIGURED_MESSAGE,
         ));
     }
-    // Serialize against other turns OF THIS GROUP: a second concurrent
-    // request gets 429; other groups proceed in parallel.
-    let guard = state
-        .turn
-        .try_acquire(&crate::server::state::group_turn_key(&group.id))
-        .ok_or_else(|| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent busy"))?;
+    // TurnPool intake (parallel-chat P2, design §2.1/§2.7): every
+    // owner message becomes an INDEPENDENT dispatch. At most 2
+    // dispatches run concurrently per group (a dispatch is itself
+    // several model turns — chief + specialists + synthesis); a
+    // dispatch beyond the cap QUEUES FIFO instead of being refused.
+    // The dispatch also counts against its lead bot's shared
+    // per-bot budget (the chief for owner messages, the sender for
+    // fan-out). Intake refuses only when the group's queue would
+    // exceed 10 waiting dispatches → 429 "turn queue full".
+    let group_key = crate::server::state::group_turn_key(&group.id);
+    let budget_bot = from_bot_id.clone().or_else(|| {
+        crate::storage::BotGroupStore::effective_chief(&group)
+    });
+    let ticket = match state
+        .pool
+        .begin_with_cap(&group_key, budget_bot.as_deref(), 2)
+    {
+        Ok(t) => t,
+        Err(crate::server::turn_pool::QueueFull) => {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "turn queue full",
+            ));
+        }
+    };
+    let turn_id = ticket.turn_id.clone();
+    let turn_seq = ticket.seq;
 
-    // Persist the incoming message now that the turn is actually running.
-    // The incoming message has no harness turn of its own, so its trace
-    // meta is permanently empty (persist-design §3.4 #1).
+    // Persist the incoming message AT INTAKE — before the dispatch
+    // waits for its pool grant — so the group history shows every
+    // accepted message in arrival order even while its dispatch is
+    // still queued, and the dispatch's replies can pair back to it
+    // via `reply_to_id` (below). The incoming message has no harness
+    // turn of its own, so its trace meta is permanently empty
+    // (persist-design §3.4 #1).
     let persisted = state
         .storage
         .add_bot_group_message(
@@ -2839,10 +2915,14 @@ pub async fn post_group_message(
     // from the snippet so a quoted mention cannot re-trigger the
     // mention flow. Bot replies in this dispatch join the thread via
     // THREAD_REPLY_TO (see dispatch_group_message).
+    //
+    // Parallel-chat §2.7: EVERY dispatch's replies persist with
+    // `reply_to_id` = this incoming message's id (not only threaded
+    // replies as before), so the transcript pairs each reply with
+    // its own question even when two dispatches finish out of order.
     let mut dispatch_text = text.clone();
-    let mut thread_incoming: Option<String> = None;
+    let thread_incoming: Option<String> = Some(persisted.id.clone());
     if let Some(rid) = &reply_to_id {
-        thread_incoming = Some(persisted.id.clone());
         if let Some(parent) = state
             .storage
             .list_bot_group_messages(&group.id)
@@ -2864,14 +2944,12 @@ pub async fn post_group_message(
         }
     }
 
-    // Snapshot DM ids so the response can carry only the bot-to-bot
-    // DMs this turn created (the live bot-to-bot conversation).
-    let dm_before: std::collections::HashSet<String> = state
-        .storage
-        .list_bot_dms(&group.id)
-        .into_iter()
-        .map(|d| d.id)
-        .collect();
+    // No `dm_before` snapshot here any more (parallel-chat §2.7):
+    // with two dispatches running concurrently a before/after diff
+    // cannot tell their DMs apart. Instead, every DM created during
+    // this dispatch is recorded under the dispatch's `turn_id` at
+    // creation time (see `record_dispatch_dm` in `prepare_dm`), and
+    // the response attaches exactly those (`attach_new_dms`).
 
     let wants_sse = headers
         .get(axum::http::header::ACCEPT)
@@ -2890,29 +2968,47 @@ pub async fn post_group_message(
         let task_sender = sender_name.clone();
         let task_images = images.clone();
         let task_mode = mode.clone();
+        let task_incoming = persisted.id.clone();
         tokio::spawn(async move {
-            let _guard = guard;
-            let outcome = crate::harness::cancel::scope_turn(
-                &crate::server::state::group_turn_key(&task_group.id),
-                dispatch_group_message(
-                    &task_state,
-                    &task_group,
-                    &task_text,
-                    task_from.as_deref(),
-                    &task_sender,
-                    Some(progress),
-                    &task_images,
-                    task_mode.as_deref(),
-                    task_thread,
+            // The pool permit lives and dies with the TASK: the
+            // dispatch waits for its grant here (FIFO, max 2 running
+            // per group), so a queued dispatch simply starts late —
+            // the client stream stays open meanwhile.
+            let _permit = task_state.pool.grant(ticket).await;
+            let meta = crate::server::turn_pool::TurnMeta {
+                turn_id: turn_id.clone(),
+                seq: turn_seq,
+                key: group_key.clone(),
+            };
+            let outcome = crate::harness::cancel::scope_turn_parallel(
+                &group_key,
+                &turn_id,
+                crate::server::turn_pool::scope_turn_meta(
+                    meta,
+                    dispatch_group_message(
+                        &task_state,
+                        &task_group,
+                        &task_text,
+                        task_from.as_deref(),
+                        &task_sender,
+                        Some(progress),
+                        &task_images,
+                        task_mode.as_deref(),
+                        task_thread,
+                        &task_incoming,
+                    ),
                 ),
             )
             .await;
             match outcome {
                 Ok(mut payload) => {
-                    attach_new_dms(&task_state, &task_group.id, &dm_before, &mut payload);
+                    attach_new_dms(&task_state, &task_group.id, &turn_id, &mut payload);
                     let _ = tx.send(json!({ "__result": payload }));
                 }
                 Err(e) => {
+                    // Drain this dispatch's DM registry entry even
+                    // on failure so it cannot leak.
+                    take_dispatch_dm_ids(&turn_id);
                     let _ = tx.send(json!({ "__error": e.message }));
                 }
             }
@@ -2934,39 +3030,98 @@ pub async fn post_group_message(
         return Ok(Sse::new(stream).into_response());
     }
 
-    let mut payload = crate::harness::cancel::scope_turn(
-        &crate::server::state::group_turn_key(&group.id),
-        dispatch_group_message(
-            &state,
-            &group,
-            &dispatch_text,
-            from_bot_id.as_deref(),
-            &sender_name,
-            None,
-            &images,
-            mode.as_deref(),
-            thread_incoming,
+    // JSON path: wait for this dispatch's pool grant in the
+    // handler (queued dispatches hold the request open, exactly
+    // like a queued `/api/chat` turn holds its oneshot), then run
+    // the dispatch under its per-turn cancel + turn-meta scopes.
+    let _permit = state.pool.grant(ticket).await;
+    let meta = crate::server::turn_pool::TurnMeta {
+        turn_id: turn_id.clone(),
+        seq: turn_seq,
+        key: group_key.clone(),
+    };
+    let outcome = crate::harness::cancel::scope_turn_parallel(
+        &group_key,
+        &turn_id,
+        crate::server::turn_pool::scope_turn_meta(
+            meta,
+            dispatch_group_message(
+                &state,
+                &group,
+                &dispatch_text,
+                from_bot_id.as_deref(),
+                &sender_name,
+                None,
+                &images,
+                mode.as_deref(),
+                thread_incoming,
+                &persisted.id,
+            ),
         ),
     )
-    .await?;
-    attach_new_dms(&state, &group.id, &dm_before, &mut payload);
-    drop(guard);
+    .await;
+    let mut payload = match outcome {
+        Ok(p) => p,
+        Err(e) => {
+            take_dispatch_dm_ids(&turn_id);
+            return Err(e);
+        }
+    };
+    attach_new_dms(&state, &group.id, &turn_id, &mut payload);
+    drop(_permit);
     Ok(Json(payload).into_response())
 }
 
-/// Add the DMs created since `before` to the response payload as
-/// `new_dms` — the bot-to-bot conversations this turn produced.
+/// Per-dispatch DM registry (parallel-chat §2.7): DM ids created
+/// while a group dispatch runs, keyed by the dispatch's `turn_id`.
+/// `prepare_dm` records each new DM here when the current turn
+/// belongs to a group dispatch; the group route drains the entry
+/// when the dispatch lands and attaches exactly those DMs as
+/// `new_dms`. This replaces the old `dm_before` snapshot diff,
+/// which cannot attribute DMs when two dispatches of one group run
+/// concurrently. Entries are drained on every dispatch exit path
+/// (success and failure alike); a dispatch task dropped mid-flight
+/// (client gone on the JSON path cannot happen — the handler owns
+/// the dispatch; the SSE task is detached and always drains) is
+/// the only theoretical leak, bounded by the DMs of one dispatch.
+static DISPATCH_DM_IDS: std::sync::Mutex<
+    Option<std::collections::HashMap<String, Vec<String>>>,
+> = std::sync::Mutex::new(None);
+
+/// Record one DM created under the dispatch identified by
+/// `turn_id` (called from `prepare_dm`).
+fn record_dispatch_dm(turn_id: &str, dm_id: &str) {
+    let mut map = DISPATCH_DM_IDS.lock().unwrap_or_else(|p| p.into_inner());
+    map.get_or_insert_with(std::collections::HashMap::new)
+        .entry(turn_id.to_string())
+        .or_default()
+        .push(dm_id.to_string());
+}
+
+/// Drain the DM ids recorded for one dispatch.
+fn take_dispatch_dm_ids(turn_id: &str) -> Vec<String> {
+    let mut map = DISPATCH_DM_IDS.lock().unwrap_or_else(|p| p.into_inner());
+    map.as_mut()
+        .and_then(|m| m.remove(turn_id))
+        .unwrap_or_default()
+}
+
+/// Add the DMs THIS dispatch created to the response payload as
+/// `new_dms` — the bot-to-bot conversations this dispatch produced,
+/// filtered by the dispatch's `turn_id` (parallel-chat §2.7), never
+/// by a before/after snapshot.
 fn attach_new_dms(
     state: &AppState,
     group_id: &str,
-    before: &std::collections::HashSet<String>,
+    turn_id: &str,
     payload: &mut Value,
 ) {
+    let ids = take_dispatch_dm_ids(turn_id);
     let new_dms: Vec<Value> = state
         .storage
         .list_bot_dms(group_id)
         .into_iter()
-        .filter(|d| !before.contains(&d.id))
+        .filter(|d| ids.iter().any(|id| id == &d.id))
         .map(|d| serde_json::to_value(d).unwrap_or(Value::Null))
         .collect();
     if let Some(obj) = payload.as_object_mut() {
@@ -2977,6 +3132,7 @@ fn attach_new_dms(
 /// Run the right flow for a group message: direct mentions, chief
 /// triage, or the bot fan-out. `progress` (SSE path only) receives a
 /// live event for every phase of every bot turn, plus handoffs.
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_group_message(
     state: &AppState,
     group: &BotGroup,
@@ -2987,6 +3143,7 @@ async fn dispatch_group_message(
     images: &[crate::harness::types::MessageImage],
     mode: Option<&str>,
     thread_incoming: Option<String>,
+    incoming_id: &str,
 ) -> Result<Value, ApiError> {
     match thread_incoming {
         Some(id) => {
@@ -2994,20 +3151,37 @@ async fn dispatch_group_message(
                 .scope(
                     id,
                     dispatch_group_message_inner(
-                        state, group, text, from_bot_id, sender_name, progress, images, mode,
+                        state,
+                        group,
+                        text,
+                        from_bot_id,
+                        sender_name,
+                        progress,
+                        images,
+                        mode,
+                        Some(incoming_id),
                     ),
                 )
                 .await
         }
         None => {
             dispatch_group_message_inner(
-                state, group, text, from_bot_id, sender_name, progress, images, mode,
+                state,
+                group,
+                text,
+                from_bot_id,
+                sender_name,
+                progress,
+                images,
+                mode,
+                Some(incoming_id),
             )
             .await
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_group_message_inner(
     state: &AppState,
     group: &BotGroup,
@@ -3017,19 +3191,18 @@ async fn dispatch_group_message_inner(
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
     mode: Option<&str>,
+    incoming_id: Option<&str>,
 ) -> Result<Value, ApiError> {
     // Classify the RAW message text before any wrapping (Phase 1 root
     // cause 2): task intent picks the work framing for this dispatch's
     // turns; social messages keep the existing framing untouched.
     let task_intent = group_task_intent(text);
-    // The route persisted the incoming message just before dispatch,
-    // so it is the log's last entry; history blocks exclude it by id
-    // (it reaches each turn through the turn's own wrapper instead).
-    let incoming_id = state
-        .storage
-        .list_bot_group_messages(&group.id)
-        .last()
-        .map(|m| m.id.clone());
+    // The incoming message's id is passed in by the route, which
+    // persisted it at intake. (It used to be read back as the log's
+    // last entry — with parallel dispatches that races: a sibling
+    // dispatch's message may land after this one, and this dispatch
+    // would exclude the WRONG message from its history blocks.)
+    let incoming_id: Option<String> = incoming_id.map(str::to_string);
     if from_bot_id.is_none() {
         // Direct @mentions bypass chief triage: the tagged bots reply
         // straight to the user. Unknown @names

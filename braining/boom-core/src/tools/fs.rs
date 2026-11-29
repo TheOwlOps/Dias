@@ -70,6 +70,148 @@ fn turn_bot_id() -> Option<String> {
         .filter(|s| !s.trim().is_empty() && s != "default")
 }
 
+// ---------------------------------------------------------------------------
+// Workspace write gate + changed-since-read detection
+// (parallel-chat §2.3)
+//
+// Parallel turns of one bot share its machine workspace. Writes
+// (write / edit / append / delete / copy / move) pass a per-bot
+// async gate so two turns never interleave at the moment of the
+// write itself; reads stay fully parallel. When a turn writes a
+// file it previously read in the SAME turn and the file's content
+// hash no longer matches what that turn read (a sibling turn —
+// or anyone — changed it in between), the write still lands
+// (last writer wins, no merge) but the tool result says so
+// explicitly via `changed_since_read` + `warning`.
+// ---------------------------------------------------------------------------
+
+fn write_gates(
+) -> &'static std::sync::Mutex<
+    std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>,
+> {
+    static GATES: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>,
+        >,
+    > = std::sync::OnceLock::new();
+    GATES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// The gate key for this call: the turn's bot (from turn context,
+/// never a model argument), or the active root outside a bot turn.
+fn write_gate_key() -> String {
+    match turn_bot_id() {
+        Some(bot) => format!("bot:{bot}"),
+        None => format!("root:{}", active_root().display()),
+    }
+}
+
+async fn acquire_write_gate() -> tokio::sync::OwnedMutexGuard<()> {
+    let gate = write_gates()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry(write_gate_key())
+        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    gate.lock_owned().await
+}
+
+/// Identity of the reading/writing turn for stamp bookkeeping:
+/// the TurnPool turn id when one is running; outside the pool
+/// (legacy surfaces) all calls of one bot share the ambient key —
+/// detection then degrades to "changed since this bot last read
+/// it", which is still truthful.
+fn stamp_owner() -> String {
+    crate::server::turn_pool::current_turn_id()
+        .unwrap_or_else(|| format!("ambient:{}", write_gate_key()))
+}
+
+fn content_hash(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The file's current content hash, or `None` when it is missing
+/// or not a regular file.
+fn current_file_stamp(path: &Path) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    std::fs::read(path).ok().map(|b| content_hash(&b))
+}
+
+/// Read stamps: (turn owner, gate key, canonical path) → hash the
+/// turn saw when it read the file.
+fn read_stamps(
+) -> &'static std::sync::Mutex<std::collections::HashMap<(String, String, String), String>>
+{
+    static STAMPS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(String, String, String), String>>,
+    > = std::sync::OnceLock::new();
+    STAMPS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn stamp_key(path: &Path) -> (String, String, String) {
+    (
+        stamp_owner(),
+        write_gate_key(),
+        path.to_string_lossy().into_owned(),
+    )
+}
+
+fn record_read_stamp(path: &Path, hash: &str) {
+    read_stamps()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(stamp_key(path), hash.to_string());
+}
+
+/// True when THIS turn read `path` earlier and the file has
+/// changed since (different hash, or deleted in between).
+fn changed_since_read(path: &Path) -> bool {
+    let stamps = read_stamps().lock().unwrap_or_else(|p| p.into_inner());
+    match stamps.get(&stamp_key(path)) {
+        Some(seen) => current_file_stamp(path).as_deref() != Some(seen.as_str()),
+        None => false,
+    }
+}
+
+/// After this turn's own write lands, its stamp moves to the new
+/// content — its NEXT write to the same file must not accuse
+/// itself of a foreign change.
+fn refresh_stamp_after_write(path: &Path) {
+    let key = stamp_key(path);
+    let mut stamps = read_stamps().lock().unwrap_or_else(|p| p.into_inner());
+    match current_file_stamp(path) {
+        Some(hash) => {
+            stamps.insert(key, hash);
+        }
+        None => {
+            stamps.remove(&key);
+        }
+    }
+}
+
+/// Stamp a write tool's result with the §2.3 disclosure.
+fn mark_write_result(result: &mut Value, changed: bool) {
+    if let Some(obj) = result.as_object_mut() {
+        obj.insert("changed_since_read".to_string(), Value::Bool(changed));
+        if changed {
+            obj.insert(
+                "warning".to_string(),
+                Value::String(
+                    "this file changed since you read it in this turn (another \
+                     turn of this bot wrote it in between). Your write landed \
+                     last and wins — no merge was attempted. Re-read the file \
+                     if the other turn's changes matter to your task."
+                        .to_string(),
+                ),
+            );
+        }
+    }
+}
+
 /// One bot's machine home workspace:
 /// `$BOOM_HOME/bots/<bot_id>/machine/workspace`. This directory is the
 /// bot's whole world for file and shell tools — its "own computer"
@@ -365,6 +507,10 @@ impl Tool for FileRead {
             )));
         }
         let bytes = std::fs::read(&target).map_err(ToolError::Io)?;
+        // §2.3: remember exactly what this turn read, so a later
+        // write by this same turn can detect a sibling's change.
+        let read_hash = content_hash(&bytes);
+        record_read_stamp(&target, &read_hash);
         let content =
             String::from_utf8(bytes).map_err(|e| ToolError::Encoding(e.to_string()))?;
         let offset = opt_u64(&args, "offset", 1).max(1) as usize;
@@ -382,6 +528,7 @@ impl Tool for FileRead {
         }
         Ok(serde_json::json!({
             "path": target.to_string_lossy(),
+            "content_sha256": read_hash,
             "content": text,
             "total_lines": total,
             "offset": offset,
@@ -424,18 +571,23 @@ impl Tool for FileWrite {
         )
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let _write_gate = acquire_write_gate().await;
         let path = req_str(&args, "path")?;
         let content = req_str(&args, "content")?;
         let target = resolve_safe(&path)?;
+        let changed = changed_since_read(&target);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(ToolError::Io)?;
         }
         std::fs::write(&target, content.as_bytes()).map_err(ToolError::Io)?;
-        Ok(serde_json::json!({
+        record_read_stamp(&target, &content_hash(content.as_bytes()));
+        let mut out = serde_json::json!({
             "ok": true,
             "path": target.to_string_lossy(),
             "bytes_written": content.len(),
-        }))
+        });
+        mark_write_result(&mut out, changed);
+        Ok(out)
     }
 }
 
@@ -465,10 +617,12 @@ impl Tool for FileEdit {
         )
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let _write_gate = acquire_write_gate().await;
         let path = req_str(&args, "path")?;
         let old = req_str(&args, "old")?;
         let new = req_str(&args, "new")?;
         let target = resolve_safe(&path)?;
+        let changed = changed_since_read(&target);
         if !target.is_file() {
             return Err(ToolError::NotFound(format!("file not found: '{path}'")));
         }
@@ -498,11 +652,14 @@ impl Tool for FileEdit {
         };
         std::fs::copy(&target, &backup).map_err(ToolError::Io)?;
         std::fs::write(&target, content.replacen(&old, &new, 1)).map_err(ToolError::Io)?;
-        Ok(serde_json::json!({
+        refresh_stamp_after_write(&target);
+        let mut out = serde_json::json!({
             "ok": true,
             "path": target.to_string_lossy(),
             "backup": backup.to_string_lossy(),
-        }))
+        });
+        mark_write_result(&mut out, changed);
+        Ok(out)
     }
 }
 
@@ -533,11 +690,13 @@ impl Tool for FileAppend {
         )
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let _write_gate = acquire_write_gate().await;
         use std::io::{Read, Seek, SeekFrom};
         let path = req_str(&args, "path")?;
         let text = req_str(&args, "text")?;
         let newline = opt_bool(&args, "newline", true);
         let target = resolve_safe(&path)?;
+        let changed = changed_since_read(&target);
         if target.is_dir() {
             return Err(ToolError::InvalidArgs("path is a directory".to_string()));
         }
@@ -564,11 +723,15 @@ impl Tool for FileAppend {
             .open(&target)
             .map_err(ToolError::Io)?;
         fh.write_all(payload.as_bytes()).map_err(ToolError::Io)?;
-        Ok(serde_json::json!({
+        drop(fh);
+        refresh_stamp_after_write(&target);
+        let mut out = serde_json::json!({
             "ok": true,
             "path": target.to_string_lossy(),
             "bytes_added": payload.len(),
-        }))
+        });
+        mark_write_result(&mut out, changed);
+        Ok(out)
     }
 }
 
@@ -733,10 +896,12 @@ impl Tool for FileDelete {
         )
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let _write_gate = acquire_write_gate().await;
         let path = req_str(&args, "path")?;
         let recursive = opt_bool(&args, "recursive", false);
         let permanent = opt_bool(&args, "permanent", false);
         let target = resolve_safe(&path)?;
+        let changed = changed_since_read(&target);
         if !target.exists() {
             return Err(ToolError::NotFound(format!("not found: '{path}'")));
         }
@@ -753,13 +918,16 @@ impl Tool for FileDelete {
             } else {
                 std::fs::remove_file(&target).map_err(ToolError::Io)?;
             }
-            return Ok(serde_json::json!({
+            refresh_stamp_after_write(&target);
+            let mut out = serde_json::json!({
                 "ok": true,
                 "path": target.to_string_lossy(),
                 "trashed": false,
                 "permanent": true,
                 "message": "permanently deleted (not recoverable)",
-            }));
+            });
+            mark_write_result(&mut out, changed);
+            return Ok(out);
         }
         // Default: move into the trash and record where it came from.
         let trash = trash_dir();
@@ -781,7 +949,8 @@ impl Tool for FileDelete {
                 "is_dir": is_dir,
             }),
         )?;
-        Ok(serde_json::json!({
+        refresh_stamp_after_write(&target);
+        let mut out = serde_json::json!({
             "ok": true,
             "path": target.to_string_lossy(),
             "trashed": true,
@@ -790,7 +959,9 @@ impl Tool for FileDelete {
             "trashed_name": trashed_name,
             "moved_via": moved_via,
             "message": "moved to trash (recoverable); pass permanent=true to erase irreversibly",
-        }))
+        });
+        mark_write_result(&mut out, changed);
+        Ok(out)
     }
 }
 
@@ -820,21 +991,26 @@ impl Tool for FileCopy {
         )
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let _write_gate = acquire_write_gate().await;
         let src = resolve_safe(&req_str(&args, "src")?)?;
         let dst = resolve_safe(&req_str(&args, "dst")?)?;
         if !src.is_file() {
             return Err(ToolError::NotFound("source file not found".to_string()));
         }
+        let changed = changed_since_read(&dst);
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent).map_err(ToolError::Io)?;
         }
         let bytes = std::fs::copy(&src, &dst).map_err(ToolError::Io)?;
-        Ok(serde_json::json!({
+        refresh_stamp_after_write(&dst);
+        let mut out = serde_json::json!({
             "ok": true,
             "src": src.to_string_lossy(),
             "dst": dst.to_string_lossy(),
             "bytes": bytes,
-        }))
+        });
+        mark_write_result(&mut out, changed);
+        Ok(out)
     }
 }
 
@@ -863,20 +1039,26 @@ impl Tool for FileMove {
         )
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let _write_gate = acquire_write_gate().await;
         let src = resolve_safe(&req_str(&args, "src")?)?;
         let dst = resolve_safe(&req_str(&args, "dst")?)?;
         if !src.exists() {
             return Err(ToolError::NotFound("source not found".to_string()));
         }
+        let changed = changed_since_read(&dst);
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent).map_err(ToolError::Io)?;
         }
         std::fs::rename(&src, &dst).map_err(ToolError::Io)?;
-        Ok(serde_json::json!({
+        refresh_stamp_after_write(&src);
+        refresh_stamp_after_write(&dst);
+        let mut out = serde_json::json!({
             "ok": true,
             "src": src.to_string_lossy(),
             "dst": dst.to_string_lossy(),
-        }))
+        });
+        mark_write_result(&mut out, changed);
+        Ok(out)
     }
 }
 
@@ -1539,6 +1721,77 @@ mod tests {
         assert!(a.ends_with("bots/bot_123_456/machine/workspace"), "{a:?}");
         let evil = machine_workspace("../escape");
         assert!(evil.ends_with("bots/___escape/machine/workspace"), "{evil:?}");
+    }
+
+    #[tokio::test]
+    async fn write_flags_file_changed_since_this_turn_read_it() {
+        use crate::server::turn_pool::{scope_turn_meta, TurnMeta};
+        let _root = TestRoot::new();
+        run(FileWrite, serde_json::json!({ "path": "shared.txt", "content": "v1" })).await;
+        let meta = |turn_id: &str| TurnMeta {
+            turn_id: turn_id.to_string(),
+            seq: 1,
+            key: "chat:s".to_string(),
+        };
+        // Turn A reads the file.
+        scope_turn_meta(meta("turn-a"), async {
+            run(FileRead, serde_json::json!({ "path": "shared.txt" })).await;
+        })
+        .await;
+        // Turn B (which never read it) overwrites: no accusation.
+        let out_b = scope_turn_meta(meta("turn-b"), async {
+            run(FileWrite, serde_json::json!({ "path": "shared.txt", "content": "v2" })).await
+        })
+        .await;
+        assert_eq!(out_b["changed_since_read"], false);
+        // Turn A writes from its stale read: its write lands (last
+        // writer wins) but the result must say the file changed.
+        let out_a = scope_turn_meta(meta("turn-a"), async {
+            run(FileWrite, serde_json::json!({ "path": "shared.txt", "content": "v3" })).await
+        })
+        .await;
+        assert_eq!(out_a["changed_since_read"], true, "{out_a}");
+        assert!(
+            out_a["warning"].as_str().unwrap().contains("changed since you read it"),
+            "{out_a}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(_root.path().join("shared.txt")).unwrap(),
+            "v3"
+        );
+        // Turn A writes again: its own stamp moved with its write,
+        // so no false accusation against itself.
+        let out_a2 = scope_turn_meta(meta("turn-a"), async {
+            run(FileWrite, serde_json::json!({ "path": "shared.txt", "content": "v4" })).await
+        })
+        .await;
+        assert_eq!(out_a2["changed_since_read"], false, "{out_a2}");
+    }
+
+    #[tokio::test]
+    async fn write_gate_serializes_concurrent_writes_of_one_bot() {
+        // Two appends racing from sibling turns both land whole:
+        // the gate keeps the read-modify-write of each append
+        // atomic, so neither payload is lost or interleaved.
+        let _root = TestRoot::new();
+        run(FileWrite, serde_json::json!({ "path": "log.txt", "content": "start" })).await;
+        let a = tokio::spawn(async {
+            FileAppend
+                .execute(serde_json::json!({ "path": "log.txt", "text": "AAAA" }))
+                .await
+                .unwrap()
+        });
+        let b = tokio::spawn(async {
+            FileAppend
+                .execute(serde_json::json!({ "path": "log.txt", "text": "BBBB" }))
+                .await
+                .unwrap()
+        });
+        a.await.unwrap();
+        b.await.unwrap();
+        let body = std::fs::read_to_string(_root.path().join("log.txt")).unwrap();
+        assert!(body.contains("AAAA") && body.contains("BBBB"), "{body}");
+        assert_eq!(body.len(), "start".len() + 1 + 4 + 1 + 4, "{body}");
     }
 
     #[tokio::test]

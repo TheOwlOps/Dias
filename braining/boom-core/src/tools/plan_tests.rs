@@ -76,6 +76,7 @@ fn plan_of(raw: &[(&str, &str)]) -> SessionPlan {
                 text: text.to_string(),
                 status: status.to_string(),
                 error: None,
+                turn_id: None,
             })
             .collect(),
         updated_at: 0,
@@ -273,6 +274,7 @@ fn step_without_error_serializes_like_the_old_shape() {
         text: "One".to_string(),
         status: "done".to_string(),
         error: None,
+        turn_id: None,
     };
     // Byte-identical to the pre-`error` shape: no `error` key at all.
     assert_eq!(
@@ -283,6 +285,7 @@ fn step_without_error_serializes_like_the_old_shape() {
         text: "Stuck".to_string(),
         status: "blocked".to_string(),
         error: Some("no key".to_string()),
+        turn_id: None,
     };
     assert_eq!(
         serde_json::to_string(&with_error).unwrap(),
@@ -363,6 +366,43 @@ fn settle_blocks_open_steps_and_persists() {
     assert_eq!(by_text("STUCK_SILENT").error, None);
     // Settling again is a no-op: nothing is open any more.
     assert!(!settle_plan_at(&path, "sess-settle"));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn settle_for_turn_touches_only_its_own_steps() {
+    // Parallel-chat §2.2: turn A finishing must not settle turn B's
+    // in-progress steps; unowned steps wait for the last settler.
+    let path = tmp_plan_path("settle-turn");
+    let mut steps = normalize_steps(&json!([
+        {"text": "A_STEP", "status": "in_progress"},
+        {"text": "B_STEP", "status": "in_progress"},
+        {"text": "LEGACY_STEP", "status": "pending"},
+    ]))
+    .unwrap();
+    steps[0].turn_id = Some("turn-a".to_string());
+    steps[1].turn_id = Some("turn-b".to_string());
+    save_plan_at(&path, "sess-turn", steps).unwrap();
+
+    // Turn A settles while B still flies (settle_unowned = false):
+    // only A_STEP flips; B_STEP and LEGACY_STEP stay open.
+    assert!(settle_plan_for_turn_at(&path, "sess-turn", "turn-a", false));
+    let loaded = load_plan_at(&path, "sess-turn").unwrap();
+    let by_text = |t: &str| loaded.steps.iter().find(|s| s.text == t).unwrap();
+    assert_eq!(by_text("A_STEP").status, "blocked");
+    assert_eq!(by_text("B_STEP").status, "in_progress");
+    assert_eq!(by_text("LEGACY_STEP").status, "pending");
+    // Order preserved.
+    assert_eq!(loaded.steps[0].text, "A_STEP");
+    assert_eq!(loaded.steps[2].text, "LEGACY_STEP");
+
+    // Turn B is the last flying (settle_unowned = true): its own
+    // step AND the unowned legacy step settle.
+    assert!(settle_plan_for_turn_at(&path, "sess-turn", "turn-b", true));
+    let loaded = load_plan_at(&path, "sess-turn").unwrap();
+    let by_text = |t: &str| loaded.steps.iter().find(|s| s.text == t).unwrap();
+    assert_eq!(by_text("B_STEP").status, "blocked");
+    assert_eq!(by_text("LEGACY_STEP").status, "blocked");
     let _ = std::fs::remove_file(&path);
 }
 
