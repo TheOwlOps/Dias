@@ -604,6 +604,8 @@
     "addFile": "ファイルを追加",
     "imageTooLarge": "画像が大きすぎます（1枚最大8MB）",
     "tooManyImages": "1メッセージ最大4枚まで",
+    "videoTooLarge": "動画が大きすぎます（1つあたり最大8MB）",
+    "tooManyVideos": "1メッセージにつき動画は最大4つまで",
     "addFolder": "フォルダを追加",
     "effortLevel": "推論レベル",
     "effortLow": "低",

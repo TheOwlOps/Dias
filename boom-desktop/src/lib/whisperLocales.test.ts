@@ -211,8 +211,9 @@ describe("whisper locale guard", () => {
     // Count re-anchored by measurement at 2058.
     // +8 in the desktop-polish wave (providers.health x8: failing,
     // auth, quota, network, server, model, generic, errorsCount).
-    // Count re-anchored by measurement at 2066.
-    expect(sets[0].length).toBe(2066);
+    // Count re-anchored by measurement at 2068 (video-attach wave:
+    // +composer.videoTooLarge / composer.tooManyVideos × 8 locales).
+    expect(sets[0].length).toBe(2068);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

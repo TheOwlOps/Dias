@@ -23,8 +23,11 @@ export interface ChatRequest {
    * turn's context). Steering only — never changes tool scope.
    */
   app_hint?: string;
-  /** Images attached to this message (vision input). */
-  images?: { mime: string; data_base64: string }[];
+  /** Images/videos attached to this message: the core splits the
+   * array by mime — images go to vision, videos are stored as a
+   * file for `video_analyze`. `name` is the original file name the
+   * core reads for a stored video; ignored for images. */
+  images?: { mime: string; data_base64: string; name?: string }[];
 }
 
 /** One sender-allowlist entry for admission at intake (IDEA 2). */

@@ -118,6 +118,36 @@ const MAX_VOICE_MEMO_BYTES = 25 * 1024 * 1024;
  * real conversation.
  */
 const HISTORY_SKELETON_WIDTHS = ["52%", "34%", "61%", "28%", "47%"];
+/** Video mimes the core's attachment validation accepts; the core
+ * splits the wire attachment array by mime (images to vision,
+ * videos to a stored file for `video_analyze`). */
+const VIDEO_ATTACHMENT_MIMES = ["video/mp4", "video/webm", "video/quicktime"];
+
+function isVideoAttachmentMime(mime: string): boolean {
+  return VIDEO_ATTACHMENT_MIMES.includes(mime);
+}
+
+/**
+ * Effective mime for a picked file: trust `File.type` when it is an
+ * image or one of the accepted video mimes; otherwise infer from
+ * the extension, because some platforms report e.g. `.mov` files
+ * with an empty or generic mime. Returns null for anything that is
+ * neither an accepted image nor video.
+ */
+function effectiveAttachmentMime(file: File): string | null {
+  const type = file.type.trim().toLowerCase();
+  if (type.startsWith("image/") || isVideoAttachmentMime(type)) return type;
+  const name = file.name.toLowerCase();
+  if (name.endsWith(".mp4")) return "video/mp4";
+  if (name.endsWith(".webm")) return "video/webm";
+  if (name.endsWith(".mov")) return "video/quicktime";
+  if (name.endsWith(".png")) return "image/png";
+  if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
+  if (name.endsWith(".webp")) return "image/webp";
+  if (name.endsWith(".gif")) return "image/gif";
+  return null;
+}
+
 
 /**
  * Every segment of a COMPLETE reply: the safely-completed blocks plus
@@ -505,22 +535,27 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     { id: string; name: string; mime: string; dataUrl: string }[]
   >([]);
 
-  // The "+" menu's file picker dispatches picked image files here.
+  // The "+" menu's file picker dispatches picked image/video files here.
   useEffect(() => {
-    const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+    const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
     const onAttach = (e: Event) => {
       const files = (e as CustomEvent<{ files: File[] }>).detail?.files ?? [];
       for (const file of files) {
-        if (!file.type.startsWith("image/")) continue;
-        if (file.size > MAX_IMAGE_BYTES) {
-          setError(t("composer.imageTooLarge"));
+        const mime = effectiveAttachmentMime(file);
+        if (!mime) continue;
+        const isVideo = isVideoAttachmentMime(mime);
+        if (file.size > MAX_ATTACHMENT_BYTES) {
+          setError(t(isVideo ? "composer.videoTooLarge" : "composer.imageTooLarge"));
           continue;
         }
         const reader = new FileReader();
         reader.onload = () => {
           setAttachments((prev) => {
-            if (prev.length >= 4) {
-              setError(t("composer.tooManyImages"));
+            const sameKind = prev.filter((a) =>
+              isVideo ? isVideoAttachmentMime(a.mime) : a.mime.startsWith("image/"),
+            );
+            if (sameKind.length >= 4) {
+              setError(t(isVideo ? "composer.tooManyVideos" : "composer.tooManyImages"));
               return prev;
             }
             return [
@@ -528,7 +563,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               {
                 id: uid(),
                 name: file.name,
-                mime: file.type,
+                mime,
                 dataUrl: String(reader.result),
               },
             ];
@@ -1102,6 +1137,11 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       const sentFiles = sentAttachments.filter(
         (a) => !a.mime.startsWith("image/"),
       );
+      // Videos ride the same wire array as images (the core splits
+      // by mime); voice-memo audio in sentFiles is NOT sent.
+      const sentVideos = sentFiles.filter((a) =>
+        isVideoAttachmentMime(a.mime),
+      );
       const usedStagedAttachments =
         overrideAttachments === undefined && !promptText;
       setError(null);
@@ -1460,11 +1500,18 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       try {
         const req: ChatRequest = { prompt };
         if (focusAtSend) req.app_hint = focusAtSend.id;
-        if (sentImages.length > 0) {
-          req.images = sentImages.map((a) => ({
-            mime: a.mime,
-            data_base64: a.dataUrl.split(",")[1] ?? "",
-          }));
+        if (sentImages.length > 0 || sentVideos.length > 0) {
+          req.images = [
+            ...sentImages.map((a) => ({
+              mime: a.mime,
+              data_base64: a.dataUrl.split(",")[1] ?? "",
+            })),
+            ...sentVideos.map((a) => ({
+              mime: a.mime,
+              data_base64: a.dataUrl.split(",")[1] ?? "",
+              name: a.name,
+            })),
+          ];
         }
         // Send the active session variant (for /new and /resume) so the
         // backend persists history to the right session. Session id and
@@ -2679,6 +2726,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 <span key={a.id} className="gc-attachment">
                   {a.mime.startsWith("audio/") ? (
                     <Mic size={14} aria-hidden="true" className="gc-attachment-thumb" />
+                  ) : isVideoAttachmentMime(a.mime) ? (
+                    <video src={a.dataUrl} muted preload="metadata" className="gc-attachment-thumb" />
                   ) : (
                     <img src={a.dataUrl} alt="" className="gc-attachment-thumb" />
                   )}

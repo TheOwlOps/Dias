@@ -604,6 +604,8 @@
     "addFile": "파일 추가",
     "imageTooLarge": "이미지가 너무 큽니다(장당 최대 8MB)",
     "tooManyImages": "메시지당 최대 4장",
+    "videoTooLarge": "동영상이 너무 큽니다(개당 최대 8MB)",
+    "tooManyVideos": "메시지당 동영상 최대 4개",
     "addFolder": "폴더 추가",
     "effortLevel": "추론 수준",
     "effortLow": "낮음",

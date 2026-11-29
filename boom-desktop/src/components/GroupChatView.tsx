@@ -122,6 +122,36 @@ type Props = {
 };
 
 const MAX_INPUT_PX = 200;
+/** Video mimes the core's attachment validation accepts; the core
+ * splits the wire attachment array by mime (images to vision,
+ * videos to a stored file for `video_analyze`). */
+const VIDEO_ATTACHMENT_MIMES = ["video/mp4", "video/webm", "video/quicktime"];
+
+function isVideoAttachmentMime(mime: string): boolean {
+  return VIDEO_ATTACHMENT_MIMES.includes(mime);
+}
+
+/**
+ * Effective mime for a picked file: trust `File.type` when it is an
+ * image or one of the accepted video mimes; otherwise infer from
+ * the extension, because some platforms report e.g. `.mov` files
+ * with an empty or generic mime. Returns null for anything that is
+ * neither an accepted image nor video.
+ */
+function effectiveAttachmentMime(file: File): string | null {
+  const type = file.type.trim().toLowerCase();
+  if (type.startsWith("image/") || isVideoAttachmentMime(type)) return type;
+  const name = file.name.toLowerCase();
+  if (name.endsWith(".mp4")) return "video/mp4";
+  if (name.endsWith(".webm")) return "video/webm";
+  if (name.endsWith(".mov")) return "video/quicktime";
+  if (name.endsWith(".png")) return "image/png";
+  if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
+  if (name.endsWith(".webp")) return "image/webp";
+  if (name.endsWith(".gif")) return "image/gif";
+  return null;
+}
+
 
 function uid(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -188,23 +218,28 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
   const attachInputRef = useRef<HTMLInputElement>(null);
   const addImageFiles = useCallback(
     (files: File[]) => {
-      const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+      const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
       for (const file of files) {
-        if (!file.type.startsWith("image/")) continue;
-        if (file.size > MAX_IMAGE_BYTES) {
-          setSendError(t("composer.imageTooLarge"));
+        const mime = effectiveAttachmentMime(file);
+        if (!mime) continue;
+        const isVideo = isVideoAttachmentMime(mime);
+        if (file.size > MAX_ATTACHMENT_BYTES) {
+          setSendError(t(isVideo ? "composer.videoTooLarge" : "composer.imageTooLarge"));
           continue;
         }
         const reader = new FileReader();
         reader.onload = () => {
           setAttachments((prev) => {
-            if (prev.length >= 4) {
-              setSendError(t("composer.tooManyImages"));
+            const sameKind = prev.filter((a) =>
+              isVideo ? isVideoAttachmentMime(a.mime) : a.mime.startsWith("image/"),
+            );
+            if (sameKind.length >= 4) {
+              setSendError(t(isVideo ? "composer.tooManyVideos" : "composer.tooManyImages"));
               return prev;
             }
             return [
               ...prev,
-              { id: uid(), name: file.name, mime: file.type, dataUrl: String(reader.result) },
+              { id: uid(), name: file.name, mime, dataUrl: String(reader.result) },
             ];
           });
         };
@@ -889,11 +924,25 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
         fullText,
         fromBotId || undefined,
         onStatus,
-        sentAttachments.length > 0
-          ? sentAttachments.map((a) => ({
-              mime: a.mime,
-              data_base64: a.dataUrl.split(",")[1] ?? "",
-            }))
+        sentAttachments.some(
+          (a) => a.mime.startsWith("image/") || isVideoAttachmentMime(a.mime),
+        )
+          ? sentAttachments
+              .filter(
+                (a) => a.mime.startsWith("image/") || isVideoAttachmentMime(a.mime),
+              )
+              .map((a) =>
+                isVideoAttachmentMime(a.mime)
+                  ? {
+                      mime: a.mime,
+                      data_base64: a.dataUrl.split(",")[1] ?? "",
+                      name: a.name,
+                    }
+                  : {
+                      mime: a.mime,
+                      data_base64: a.dataUrl.split(",")[1] ?? "",
+                    },
+              )
           : undefined,
         sendReplyToId,
       );
@@ -2017,7 +2066,11 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
         <div className="gc-attachments">
           {attachments.map((a) => (
             <span key={a.id} className="gc-attachment">
-              <img src={a.dataUrl} alt="" className="gc-attachment-thumb" />
+              {isVideoAttachmentMime(a.mime) ? (
+                <video src={a.dataUrl} muted preload="metadata" className="gc-attachment-thumb" />
+              ) : (
+                <img src={a.dataUrl} alt="" className="gc-attachment-thumb" />
+              )}
               <span className="gc-attachment-name">{a.name}</span>
               <button
                 type="button"
@@ -2045,7 +2098,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
           type="file"
           className="hidden"
           multiple
-          accept="image/png,image/jpeg,image/webp,image/gif"
+          accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
           onChange={(e) => {
             const files = Array.from(e.target.files ?? []);
             e.target.value = "";

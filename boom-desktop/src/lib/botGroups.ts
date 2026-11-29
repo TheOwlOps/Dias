@@ -547,7 +547,7 @@ export async function apiMessageGroupStream(
   text: string,
   fromBotId: string | undefined,
   onStatus: (s: GroupStreamStatus) => void,
-  images?: { mime: string; data_base64: string }[],
+  images?: { mime: string; data_base64: string; name?: string }[],
   replyToId?: string,
 ): Promise<GroupMessageResult> {
   const payload: Record<string, unknown> = { text };

@@ -604,6 +604,8 @@
     "addFile": "Datei hinzufügen",
     "imageTooLarge": "Bild zu groß (max. 8 MB)",
     "tooManyImages": "Max. 4 Bilder pro Nachricht",
+    "videoTooLarge": "Video zu groß (max. 8 MB pro Video)",
+    "tooManyVideos": "Höchstens 4 Videos pro Nachricht",
     "addFolder": "Ordner hinzufügen",
     "effortLevel": "Aufwandsstufe",
     "effortLow": "Niedrig",

@@ -604,6 +604,8 @@
     "addFile": "添加文件",
     "imageTooLarge": "图片太大（每张最大 8MB）",
     "tooManyImages": "每条消息最多 4 张图片",
+    "videoTooLarge": "视频太大（每个最大 8MB）",
+    "tooManyVideos": "每条消息最多 4 个视频",
     "addFolder": "添加文件夹",
     "effortLevel": "推理强度",
     "effortLow": "低",

@@ -604,6 +604,8 @@
     "addFile": "Thêm file",
     "imageTooLarge": "Ảnh quá lớn (tối đa 8MB mỗi ảnh)",
     "tooManyImages": "Tối đa 4 ảnh mỗi tin",
+    "videoTooLarge": "Video quá lớn (tối đa 8MB mỗi video)",
+    "tooManyVideos": "Tối đa 4 video mỗi tin nhắn",
     "addFolder": "Thêm thư mục",
     "effortLevel": "Mức suy luận",
     "effortLow": "Thấp",
