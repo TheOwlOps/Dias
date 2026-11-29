@@ -790,18 +790,28 @@ pub async fn message_bot(
         // "/api/bots/active" is POST-only — never a bot id.
         return Err(ApiError::not_found("not found"));
     }
-    // Vision input: images attached to this message (validated
-    // exactly like the chat and group routes).
-    let images = match body.get("images") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(raw) => crate::server::attachments::validate_images(raw)
+    // Attachments for this message (validated exactly like the
+    // chat and group routes): images are vision input; videos are
+    // not — validation has already stored them under
+    // `$BOOM_HOME/uploads/`, and their reference lines are appended
+    // to the text below so the bot can analyse them with
+    // `video_analyze`.
+    let turn_attachments = match body.get("images") {
+        None | Some(Value::Null) => crate::server::attachments::TurnAttachments::default(),
+        Some(raw) => crate::server::attachments::validate_attachments(raw)
             .map_err(ApiError::bad_request)?,
     };
+    let images = turn_attachments.images;
     let text = match body.get("text").and_then(|v| v.as_str()) {
         Some(t) if !t.trim().is_empty() => t.trim().to_string(),
         _ if !images.is_empty() => "[đính kèm hình ảnh]".to_string(),
+        _ if !turn_attachments.video_paths.is_empty() => "[đính kèm video]".to_string(),
         _ => return Err(ApiError::bad_request("text is required")),
     };
+    let text = crate::server::attachments::append_video_references(
+        &text,
+        &turn_attachments.video_paths,
+    );
     let bot = state
         .storage
         .get_bot(&bot_id)

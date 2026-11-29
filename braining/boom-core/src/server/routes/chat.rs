@@ -771,17 +771,28 @@ pub async fn chat(
         Some(block) => super::bots::with_primary_block(bot_system_prompt, block),
         None => bot_system_prompt,
     };
-    // Vision input: images attached to this turn. New images are
-    // persisted for the session; a turn without images re-attaches
-    // the session's latest batch so follow-ups still see the picture.
-    let mut images: Vec<crate::harness::types::MessageImage> = match body.get("images") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(raw) => crate::server::attachments::validate_images(raw)
+    // Attachments for this turn: the `images` array is mixed —
+    // images become vision input (persisted for the session; a turn
+    // without images re-attaches the session's latest batch so
+    // follow-ups still see the picture), while videos are NOT vision
+    // input: `validate_attachments` has already decoded and stored
+    // them under `$BOOM_HOME/uploads/`, and the reference line
+    // appended to the turn's text below is how the bot reaches them
+    // (via `video_analyze` on the path) — riding the text also keeps
+    // the path visible to follow-up turns through the history.
+    let turn_attachments = match body.get("images") {
+        None | Some(Value::Null) => crate::server::attachments::TurnAttachments::default(),
+        Some(raw) => crate::server::attachments::validate_attachments(raw)
             .map_err(ApiError::bad_request)?,
     };
-    if prompt.trim().is_empty() && images.is_empty() {
+    let mut images: Vec<crate::harness::types::MessageImage> = turn_attachments.images;
+    if prompt.trim().is_empty() && images.is_empty() && turn_attachments.video_paths.is_empty() {
         return Err(ApiError::bad_request("prompt is required"));
     }
+    let prompt = crate::server::attachments::append_video_references(
+        &prompt,
+        &turn_attachments.video_paths,
+    );
     // Session scoping (cross-bot isolation): from here on the turn
     // uses ONLY the bot-scoped session id — history load/store,
     // images, plan, auto-compact, turn lock and cancellation are
@@ -2541,6 +2552,106 @@ mod tests {
         assert_eq!(prompts.len(), 1);
         // No plan, no history: the prompt reaches the harness verbatim.
         assert_eq!(prompts[0], "chào em");
+    }
+
+    // -- video attachments on /api/chat turns ------------------------
+
+    /// Base64 of `b"hello-video-bytes"`.
+    const VIDEO_PAYLOAD_B64: &str = "aGVsbG8tdmlkZW8tYnl0ZXM=";
+    const VIDEO_PAYLOAD: &[u8] = b"hello-video-bytes";
+
+    fn video_attachment_item() -> Value {
+        json!({
+            "mime": "video/mp4",
+            "data_base64": VIDEO_PAYLOAD_B64,
+            "name": "clip.mp4",
+        })
+    }
+
+    fn stored_uploads() -> Vec<std::path::PathBuf> {
+        let dir = crate::server::attachments::uploads_dir();
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("uploads dir {} unreadable: {e}", dir.display()))
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        files.sort();
+        files
+    }
+
+    #[tokio::test]
+    async fn chat_turn_with_video_stores_upload_and_appends_reference() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness { prompts: prompts.clone() }));
+        let mut map = serde_json::Map::new();
+        map.insert("prompt".to_string(), json!("xem video này giúp anh"));
+        map.insert("session_id".to_string(), json!("chat-video-sess"));
+        map.insert("images".to_string(), json!([video_attachment_item()]));
+        chat(State(state.clone()), HeaderMap::new(), JsonBody(map))
+            .await
+            .unwrap_or_else(|e| panic!("chat turn with video failed: {}", e.message()));
+
+        // The video was decoded and stored under $BOOM_HOME/uploads/
+        // with the mime-derived extension and the exact payload bytes.
+        let files = stored_uploads();
+        assert_eq!(files.len(), 1, "uploads: {files:?}");
+        assert_eq!(files[0].extension().and_then(|e| e.to_str()), Some("mp4"));
+        assert_eq!(std::fs::read(&files[0]).unwrap(), VIDEO_PAYLOAD);
+
+        // The harness prompt carries the reference line at its end so
+        // the bot can analyse the video by path.
+        let expected_line = crate::server::attachments::video_reference_line(&files[0]);
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        let prompt = &prompts[0];
+        assert!(prompt.contains("[video attached: "), "prompt: {prompt}");
+        assert!(prompt.contains("video_analyze"), "prompt: {prompt}");
+        assert!(prompt.ends_with(&expected_line), "prompt: {prompt}");
+    }
+
+    #[tokio::test]
+    async fn chat_turn_video_only_without_prompt_uses_reference_line() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness { prompts: prompts.clone() }));
+        let mut map = serde_json::Map::new();
+        map.insert("session_id".to_string(), json!("chat-video-only-sess"));
+        map.insert("images".to_string(), json!([video_attachment_item()]));
+        chat(State(state.clone()), HeaderMap::new(), JsonBody(map))
+            .await
+            .unwrap_or_else(|e| panic!("video-only chat turn failed: {}", e.message()));
+
+        let files = stored_uploads();
+        assert_eq!(files.len(), 1, "uploads: {files:?}");
+        let expected_line = crate::server::attachments::video_reference_line(&files[0]);
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        // No prompt text at all: the turn's prompt IS the reference line.
+        assert_eq!(prompts[0], expected_line);
+    }
+
+    #[tokio::test]
+    async fn chat_turn_rejects_unknown_attachment_mime() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness { prompts }));
+        let mut map = serde_json::Map::new();
+        map.insert("prompt".to_string(), json!("xem giúp anh"));
+        map.insert("session_id".to_string(), json!("chat-bad-mime-sess"));
+        map.insert(
+            "images".to_string(),
+            json!([{"mime": "application/x-msdownload", "data_base64": "aGVsbG8="}]),
+        );
+        let err = chat(State(state.clone()), HeaderMap::new(), JsonBody(map))
+            .await
+            .err()
+            .expect("unknown attachment mime must be rejected");
+        assert!(
+            err.message().contains("must be one of"),
+            "error: {}",
+            err.message()
+        );
     }
 
     // -- retrieval sources / counts on turn responses ----------------
