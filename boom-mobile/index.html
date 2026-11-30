@@ -995,14 +995,25 @@ function bavaTick(now) {
       gx = 1.7 * Math.sin(t * 1.6 + inst.phase * 2.1);
       gy = 0.8 * Math.sin(t * 1.1 + inst.phase);
     }
+    /* Avatar cỡ nhỏ (chat 28–32px): biên độ gốc là dưới-pixel — thở 3%
+     * chỉ ≈0,8px ở 28px, mắt liếc ±0,7px — nên trong clip nhìn như hình
+     * tĩnh. Nhân biên độ theo inst.amp/gazeAmp (chỉ cỡ <40px, xem
+     * makeBotAvatar); vẫn thuần transform/opacity, không bounce/hop. */
+    scale = 1 + (scale - 1) * inst.amp;
+    rot *= inst.amp;
+    gx *= inst.gazeAmp; gy *= inst.gazeAmp;
     inst.sway.setAttribute("transform",
       "translate(32 34) scale(" + scale.toFixed(4) + ") rotate(" + rot.toFixed(3) + ") translate(-32 -34)");
-    /* Chớp mắt: lịch riêng từng bot (2.2–6.5s), chạy vô hạn. */
+    /* Chớp mắt: lịch riêng từng bot (2.2–6.5s), chạy vô hạn. Cỡ nhỏ
+     * chớp dài hơn + khép sâu hơn (inst.blinkMs/blinkFloor) để thấy được
+     * ở 28px — pill mắt chỉ cao ~2px, chớp 180ms nông là mất hút. */
     if (now >= inst.nextBlink) { inst.blinkT0 = now; inst.nextBlink = now + 2200 + inst.rand() * 4300; }
     let blink = 1;
-    const bp = (now - inst.blinkT0) / 180;
-    if (bp >= 0 && bp < 1) blink = bp < 0.5 ? 1 - 0.92 * (bp * 2) : 0.08 + 0.92 * ((bp - 0.5) * 2);
-    const openY = Math.max(0.05, inst.faceOpen * blink);
+    const bp = (now - inst.blinkT0) / inst.blinkMs;
+    if (bp >= 0 && bp < 1) blink = bp < 0.5
+      ? 1 - (1 - inst.blinkFloor) * (bp * 2)
+      : inst.blinkFloor + (1 - inst.blinkFloor) * ((bp - 0.5) * 2);
+    const openY = Math.max(0.02, inst.faceOpen * blink);
     inst.eyes.setAttribute("transform",
       "translate(" + gx.toFixed(2) + " " + gy.toFixed(2) + ") translate(32 34) scale(1 " + openY.toFixed(3) + ") translate(-32 -34)");
   });
@@ -1054,12 +1065,20 @@ function makeBotAvatar(bot, sizePx, status) {
     '<g class="bava-eyes">' + eyeOne(23.5, fp.tilt, fp.asym || 1) + eyeOne(40.5, -fp.tilt, 1) + "</g>" +
     bavaAccessorySvg(look.accessory, ink) +
     "</g></svg>";
+  const small = size < 40;
   const inst = {
     el, status: status || "idle",
     sway: el.querySelector(".bava-sway"), eyes: el.querySelector(".bava-eyes"),
     phase: (botHue(b.id) % 628) / 100,
     rand: bavaRng(botHue(b.id) ^ 0x9e3779b9),
     faceOpen: fp.open, blinkT0: -1e9, nextBlink: 0,
+    /* Cỡ <40px (header chat 32, cạnh tin 28): biên độ ×2 cho thở/nghiêng,
+     * ×1,5 cho liếc mắt, chớp 260ms khép tới 0,02 — xem bavaTick. Cỡ lớn
+     * (roster 48, chat trống 56/72) giữ nguyên biên độ gốc. */
+    amp: small ? 2 : 1,
+    gazeAmp: small ? 1.5 : 1,
+    blinkMs: small ? 260 : 180,
+    blinkFloor: small ? 0.02 : 0.08,
   };
   inst.nextBlink = performance.now() + 600 + inst.rand() * 3200;
   el._bava = inst;
