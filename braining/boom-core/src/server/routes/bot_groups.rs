@@ -3,11 +3,24 @@
 //! `POST /api/bot-groups/{id}/bots`, `DELETE /api/bot-groups/{id}/bots/{bot_id}`,
 //! `POST /api/bot-groups/{id}/message`.
 //!
-//! The message endpoint fans a message out to every bot in the group (except
-//! the sender): each bot generates its reply through the real harness turn,
-//! in group order, and every message — the incoming one and each reply — is
-//! persisted to the group's log. Replies are never faked: an unconfigured
-//! harness answers 503, a busy agent 429, a failed turn 500.
+//! GROUP SUNSET: group chats are READ-ONLY. Creating a group, posting a
+//! message (owner or bot dispatch), changing members or the chief, and
+//! toggling reactions all refuse with the stable
+//! [`group_read_only_error`] (HTTP 410, `error: "group_read_only"`).
+//! Reads (list / detail / messages / DMs) keep working, and the owner
+//! can still delete a group outright or hide it from the sidebar
+//! (`POST /api/bot-groups/{id}/hidden`). The way forward from a group
+//! is `POST /api/bot-groups/{id}/continue` — "Continue with a Bot" —
+//! which opens the 1:1 DM with one member bot and carries the group's
+//! last messages into that DM as seeded context.
+//!
+//! Historically the message endpoint fanned a message out to every bot
+//! in the group (except the sender): each bot generated its reply
+//! through the real harness turn, in group order, and every message —
+//! the incoming one and each reply — was persisted to the group's log.
+//! That dispatch machinery remains below, unreachable: the sunset
+//! guard sits at the route AND at the dispatch entry, so no caller —
+//! HTTP or internal — can post into a group any more.
 
 use axum::{
     extract::{Path, State},
@@ -56,6 +69,35 @@ fn sse_event(name: &str, payload: &Value) -> axum::response::sse::Event {
     axum::response::sse::Event::default()
         .event(name)
         .data(serde_json::to_string(payload).unwrap_or_default())
+}
+
+/// Machine-readable code carried by every group-sunset refusal. The
+/// body shape is `{"error": "group_read_only", "message": <human>}`:
+/// `error` is the stable code clients branch on, `message` is the
+/// human-readable explanation.
+pub(crate) const GROUP_READ_ONLY_CODE: &str = "group_read_only";
+
+/// Human-readable half of the sunset refusal.
+pub(crate) const GROUP_READ_ONLY_MESSAGE: &str =
+    "Group chats are read-only. Groups can no longer be created or posted to — \
+     open the group and use \"Continue with a Bot\" to keep talking to one of \
+     its bots in a 1:1 chat instead.";
+
+/// The ONE sunset refusal used by every blocked group write path —
+/// creation, message posts (owner + bot dispatch), membership/chief
+/// changes and reactions — so clients see a single stable contract:
+/// HTTP 410 Gone (the group-chat feature is gone; the data is not).
+pub(crate) fn group_read_only_error() -> ApiError {
+    ApiError::new(StatusCode::GONE, GROUP_READ_ONLY_CODE)
+        .with_extra(json!({ "message": GROUP_READ_ONLY_MESSAGE }))
+}
+
+/// The sunset switch itself: group chats are read-only, for every
+/// group, unconditionally. Every write path below — the HTTP routes
+/// and the internal dispatch entry — checks this one seam first, so
+/// the policy lives in exactly one place.
+pub(crate) fn groups_read_only() -> bool {
+    true
 }
 
 fn storage_error(e: StorageError) -> ApiError {
@@ -108,13 +150,15 @@ fn failed_reply(bot_id: &str, bot_name: &str, err: &ApiError) -> Value {
     })
 }
 
-/// `POST /api/bot-groups` — body `{name, bot_ids?}` → 201 `{ok: true, group}`.
-/// Blank name → 400 `"name is required"`; unknown bot id → 404
-/// `"unknown bot_id: '...'"`.
+/// `POST /api/bot-groups` — SUNSET: group creation is disabled. Every
+/// request refuses with 410 `group_read_only`, whatever the body.
 pub async fn create_bot_group(
     State(state): State<AppState>,
     JsonBody(body): JsonBody,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if groups_read_only() {
+        return Err(group_read_only_error());
+    }
     let name = match body.get("name").and_then(|v| v.as_str()) {
         Some(n) if !n.trim().is_empty() => n.trim().to_string(),
         _ => return Err(ApiError::bad_request("name is required")),
@@ -214,6 +258,13 @@ pub async fn clear_bot_group_messages(
     State(state): State<AppState>,
     Path(group_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    // SUNSET: clearing would DELETE group history — the sunset keeps
+    // history readable and deletes nothing, so the wipe refuses with
+    // the same stable error as every other group write. (Deleting the
+    // group outright stays available as the owner's explicit action.)
+    if groups_read_only() {
+        return Err(group_read_only_error());
+    }
     if state.storage.get_bot_group(&group_id).is_none() {
         return Err(ApiError::not_found(format!(
             "bot group not found: '{group_id}'"
@@ -236,6 +287,10 @@ pub async fn add_bot_to_group(
     Path(group_id): Path<String>,
     JsonBody(body): JsonBody,
 ) -> Result<Json<Value>, ApiError> {
+    // SUNSET: membership is frozen — a read-only group cannot gain members.
+    if groups_read_only() {
+        return Err(group_read_only_error());
+    }
     let bot_id = match body.get("bot_id").and_then(|v| v.as_str()) {
         Some(id) if !id.trim().is_empty() => id.trim().to_string(),
         _ => return Err(ApiError::bad_request("bot_id is required")),
@@ -259,6 +314,10 @@ pub async fn remove_bot_from_group(
     State(state): State<AppState>,
     Path((group_id, bot_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
+    // SUNSET: membership is frozen — a read-only group cannot lose members.
+    if groups_read_only() {
+        return Err(group_read_only_error());
+    }
     match state.storage.remove_bot_from_group(&group_id, &bot_id) {
         Ok(group) => Ok(Json(json!({ "ok": true, "group": group }))),
         Err(e) => Err(storage_error(e)),
@@ -1888,7 +1947,11 @@ impl GroupDmExecutor {
 
         // 5. Visible handoff: the handoff shows in the conversation.
         //    Group DMs get a collapsed marker in the transcript; global DMs don't.
-        if let Some(gid) = &dm_group_id {
+        //    SUNSET: the group log is read-only, so the marker write is
+        //    skipped — the DM itself (the sanctioned 1:1 path) still
+        //    runs and its record still lands in the DM store; only the
+        //    group-transcript furniture is gone.
+        if let Some(gid) = dm_group_id.as_ref().filter(|_| !groups_read_only()) {
             let task_preview: String = task.trim().chars().take(120).collect();
             // The `[dm:<id>]` prefix lets the frontend fetch the full DM
             // record (task / reply / status) when the user expands the card.
@@ -2788,6 +2851,13 @@ pub async fn post_group_message(
     headers: HeaderMap,
     JsonBody(body): JsonBody,
 ) -> Result<Response, ApiError> {
+    // SUNSET: no posts into a group any more — neither the owner's
+    // messages nor a bot's `from_bot_id` dispatch. The refusal comes
+    // before attachment validation so a refused post has no side
+    // effects at all (nothing stored, nothing persisted).
+    if groups_read_only() {
+        return Err(group_read_only_error());
+    }
     // Attachments ride the same validation as the 1:1 chat route; a
     // message may carry images and/or videos with no text at all.
     // Videos are not vision input: validation has already stored
@@ -3155,6 +3225,16 @@ async fn dispatch_group_message(
     thread_incoming: Option<String>,
     incoming_id: &str,
 ) -> Result<Value, ApiError> {
+    // SUNSET (defense in depth): the internal dispatch entry refuses
+    // too, so no present or future internal caller — routine,
+    // trigger, initiative, bot tool — can post into a group even if
+    // it bypasses the HTTP route. Every production caller chain that
+    // used to write group messages (bot replies via `persist_reply`,
+    // park notices, DM transcript markers) is rooted in this
+    // dispatch, so closing it closes them all.
+    if groups_read_only() {
+        return Err(group_read_only_error());
+    }
     match thread_incoming {
         Some(id) => {
             THREAD_REPLY_TO
@@ -3909,6 +3989,10 @@ pub async fn set_group_chief(
     Path(group_id): Path<String>,
     JsonBody(body): JsonBody,
 ) -> Result<Json<Value>, ApiError> {
+    // SUNSET: the chief is frozen with the rest of the group's state.
+    if groups_read_only() {
+        return Err(group_read_only_error());
+    }
     let bot_id = match body.get("bot_id").and_then(|v| v.as_str()) {
         Some(id) if !id.trim().is_empty() => id.trim().to_string(),
         _ => return Err(ApiError::bad_request("bot_id is required")),
@@ -3929,6 +4013,10 @@ pub async fn toggle_message_reaction(
     Path((group_id, msg_id)): Path<(String, String)>,
     JsonBody(body): JsonBody,
 ) -> Result<Json<Value>, ApiError> {
+    // SUNSET: a reaction is a post into the group — frozen like the rest.
+    if groups_read_only() {
+        return Err(group_read_only_error());
+    }
     let emoji = match body.get("emoji").and_then(|v| v.as_str()) {
         Some(e) if !e.trim().is_empty() => e.trim().to_string(),
         _ => return Err(ApiError::bad_request("emoji is required")),
@@ -3951,6 +4039,145 @@ pub async fn toggle_message_reaction(
     }
     match state.storage.toggle_group_message_reaction(&msg_id, &emoji) {
         Ok(reactions) => Ok(Json(json!({ "ok": true, "reactions": reactions }))),
+        Err(e) => Err(storage_error(e)),
+    }
+}
+
+/// How many of a group's newest messages "Continue with a Bot"
+/// carries into the 1:1 DM as seeded context.
+const CONTINUE_CARRY_LIMIT: usize = 10;
+
+/// First line of the context message Continue seeds into a DM:
+/// `[group-continue:<group_id>]`. Doubles as the idempotency mark —
+/// a DM session already carrying a message with this prefix for this
+/// group is never seeded twice.
+fn continue_seed_marker(group_id: &str) -> String {
+    format!("[group-continue:{group_id}]")
+}
+
+/// Render the ONE context message Continue seeds into a DM: a clear
+/// frame (this is carried-over context from a now-read-only group,
+/// not a new instruction) followed by the carried messages in
+/// chronological order, one per line, each attributed to its speaker
+/// ("Bạn" for the owner, the bot's name otherwise). Only group
+/// messages are rendered — by construction every group message was
+/// visible to every member, so nothing crosses the per-bot isolation
+/// boundary; coordination rows (DM / park markers) and empty texts
+/// are transcript furniture and stay behind.
+fn continue_seed_text(group: &BotGroup, bot_name: &str, carried: &[&BotGroupMessage]) -> String {
+    let mut out = format!(
+        "{}\nNgữ cảnh mang sang từ group \"{}\": group này đã chuyển sang chế độ chỉ đọc, \
+         và cuộc trò chuyện tiếp tục tại đây — trong chat 1:1 giữa Bạn và {}. \
+         Dưới đây là {} tin nhắn cuối của group, theo thứ tự thời gian:",
+        continue_seed_marker(&group.id),
+        group.name,
+        bot_name,
+        carried.len(),
+    );
+    for m in carried {
+        let speaker = if m.bot_id.is_empty() { "Bạn" } else { m.bot_name.as_str() };
+        out.push_str(&format!("\n{speaker}: {}", m.text.trim()));
+    }
+    out
+}
+
+/// `POST /api/bot-groups/{id}/continue` — body `{bot_id}` → 200
+/// `{ok: true, session_id, bot_id, group_id, carried}`.
+///
+/// "Continue with a Bot" (group sunset): opens the owner's existing
+/// 1:1 DM with one member bot — the canonical DM session
+/// `botmsg_<bot_id>`, the exact session `/api/bots/{id}/message` and
+/// `/api/chat` use, never a new format — and, the first time only,
+/// seeds it with ONE system context message carrying the group's
+/// last [`CONTINUE_CARRY_LIMIT`] messages (see
+/// [`continue_seed_text`]). Calling it again for the same bot and
+/// group re-opens the same DM and seeds nothing (`carried: 0`).
+///
+/// Unknown group → 404; missing `bot_id` → 400; a bot that is not a
+/// member of the group → 400 (carrying group context to an outsider
+/// would break per-bot isolation).
+pub async fn continue_bot_group(
+    State(state): State<AppState>,
+    Path(group_id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let bot_id = match body.get("bot_id").and_then(|v| v.as_str()) {
+        Some(id) if !id.trim().is_empty() => id.trim().to_string(),
+        _ => return Err(ApiError::bad_request("bot_id is required")),
+    };
+    let group = state
+        .storage
+        .get_bot_group(&group_id)
+        .ok_or_else(|| ApiError::not_found(format!("bot group not found: '{group_id}'")))?;
+    if !group.bot_ids.iter().any(|b| b == &bot_id) {
+        return Err(ApiError::bad_request(format!(
+            "bot '{bot_id}' is not a member of group '{group_id}'"
+        )));
+    }
+    let bot = state
+        .storage
+        .get_bot(&bot_id)
+        .ok_or_else(|| ApiError::not_found(format!("unknown bot_id: '{bot_id}'")))?;
+
+    // Find-or-create the DM session: `touch_session` creates the row
+    // when missing and is a no-op bump when the DM already exists.
+    let session_id = format!("botmsg_{bot_id}");
+    state.storage.touch_session(&session_id);
+
+    let marker = continue_seed_marker(&group_id);
+    let already_seeded = state
+        .storage
+        .list_session_messages(&session_id)
+        .iter()
+        .any(|m| m.content.starts_with(&marker));
+    let mut carried = 0usize;
+    if !already_seeded {
+        let messages = state.storage.list_bot_group_messages(&group_id);
+        let visible: Vec<&BotGroupMessage> = messages
+            .iter()
+            .filter(|m| {
+                m.bot_id != DM_TRANSCRIPT_MARKER
+                    && m.bot_id != PARK_TRANSCRIPT_MARKER
+                    && !m.text.trim().is_empty()
+            })
+            .collect();
+        let tail: Vec<&BotGroupMessage> = visible
+            .iter()
+            .skip(visible.len().saturating_sub(CONTINUE_CARRY_LIMIT))
+            .copied()
+            .collect();
+        carried = tail.len();
+        let seed = continue_seed_text(&group, &bot.name, &tail);
+        state.storage.append_session_message(&session_id, "system", &seed);
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "session_id": session_id,
+        "bot_id": bot_id,
+        "group_id": group_id,
+        "carried": carried,
+    })))
+}
+
+/// `POST /api/bot-groups/{id}/hidden` — body `{hidden: bool}` → 200
+/// `{ok: true, group}`. Sidebar visibility for a read-only group
+/// (group sunset): hiding removes the group from the client's list
+/// WITHOUT deleting any of its data, and un-hiding brings it back.
+/// This is deliberately NOT sunset-frozen — it is the owner's way of
+/// tidying up after the sunset. `GET /api/bot-groups` still returns
+/// hidden groups (with `hidden: true`); clients filter. Missing
+/// group → 404, non-boolean `hidden` → 400.
+pub async fn set_bot_group_hidden(
+    State(state): State<AppState>,
+    Path(group_id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let hidden = match body.get("hidden") {
+        Some(Value::Bool(b)) => *b,
+        _ => return Err(ApiError::bad_request("hidden must be a boolean")),
+    };
+    match state.storage.set_bot_group_hidden(&group_id, hidden) {
+        Ok(group) => Ok(Json(json!({ "ok": true, "group": group }))),
         Err(e) => Err(storage_error(e)),
     }
 }

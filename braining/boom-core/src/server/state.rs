@@ -572,6 +572,12 @@ pub struct BotGroup {
     /// (pre-feature backend).
     #[serde(default)]
     pub last_message: Option<BotGroupLastMessage>,
+    /// Hidden from the sidebar (group sunset: groups are read-only
+    /// history now; the owner can hide one from the roster list
+    /// without deleting its data). Absent from the serialized shape
+    /// when `false`, so pre-sunset payloads stay byte-identical.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
 }
 
 /// Last persisted message of a bot group, embedded in the group object
@@ -878,6 +884,9 @@ pub trait Storage: Send + Sync {
     /// Designate the Chief-of-Staff bot for a group. `NotFound` for an
     /// unknown group or when the bot is not a member.
     fn set_group_chief(&self, group_id: &str, bot_id: &str) -> Result<BotGroup, StorageError>;
+    /// Set a group's sidebar-hidden flag (group sunset). `NotFound`
+    /// for an unknown group.
+    fn set_bot_group_hidden(&self, group_id: &str, hidden: bool) -> Result<BotGroup, StorageError>;
     /// Persist one message in a group's log, together with its persisted
     /// turn trace (`meta`, persist-design §2.3a; pass
     /// `&GroupMessageMeta::default()` for trace-free messages).

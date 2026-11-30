@@ -89,7 +89,8 @@ CREATE TABLE IF NOT EXISTS bot_groups (
     name         TEXT NOT NULL,
     bot_ids      TEXT NOT NULL DEFAULT '[]',
     chief_bot_id TEXT,
-    created_at   INTEGER NOT NULL
+    created_at   INTEGER NOT NULL,
+    hidden       INTEGER NOT NULL DEFAULT 0
 );
 
 -- Persisted message log for bot groups (incoming messages and bot replies).

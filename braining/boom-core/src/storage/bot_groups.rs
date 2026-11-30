@@ -241,6 +241,10 @@ impl<'a> BotGroupStore<'a> {
             chief_bot_id: row.get::<_, Option<String>>(3)?,
             created_at: row.get(4)?,
             last_message,
+            // Column 10 is `g.hidden`, appended AFTER the last-message
+            // join columns so indexes 0..=9 never shift. NULL (a SELECT
+            // from before the column existed) reads as visible.
+            hidden: row.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
         })
     }
 
@@ -332,6 +336,7 @@ impl<'a> BotGroupStore<'a> {
                         created_at,
                         // A brand-new group has no messages yet.
                         last_message: None,
+                        hidden: false,
                     })
                 }
                 Err(e) if is_constraint_violation(&e) => last_err = Some(e),
@@ -350,7 +355,7 @@ impl<'a> BotGroupStore<'a> {
     fn get_on(conn: &Connection, id: &str) -> Result<Option<BotGroup>> {
         let mut stmt = conn.prepare(
             "SELECT g.id, g.name, g.bot_ids, g.chief_bot_id, g.created_at, \
-                    lm.id, lm.bot_id, lm.bot_name, lm.text, lm.created_at \
+                    lm.id, lm.bot_id, lm.bot_name, lm.text, lm.created_at, g.hidden \
                FROM bot_groups AS g \
                LEFT JOIN bot_group_messages AS lm \
                  ON lm.id = ( \
@@ -393,7 +398,7 @@ impl<'a> BotGroupStore<'a> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT g.id, g.name, g.bot_ids, g.chief_bot_id, g.created_at, \
-                    lm.id, lm.bot_id, lm.bot_name, lm.text, lm.created_at \
+                    lm.id, lm.bot_id, lm.bot_name, lm.text, lm.created_at, g.hidden \
                FROM bot_groups AS g \
                LEFT JOIN bot_group_messages AS lm \
                  ON lm.id = ( \
@@ -511,6 +516,25 @@ impl<'a> BotGroupStore<'a> {
             "UPDATE bot_groups SET chief_bot_id = ?1 WHERE id = ?2",
             params![group.chief_bot_id, group_id],
         )?;
+        Ok(Some(group))
+    }
+
+    /// Sets the sidebar-hidden flag (group sunset). Read + write under
+    /// ONE guard, like the membership mutations. Returns `None` when
+    /// the group does not exist.
+    pub fn set_hidden(&self, group_id: &str, hidden: bool) -> Result<Option<BotGroup>> {
+        let conn = self.lock();
+        let mut group = match Self::get_on(&conn, group_id)? {
+            Some(g) => g,
+            None => return Ok(None),
+        };
+        if group.hidden != hidden {
+            conn.execute(
+                "UPDATE bot_groups SET hidden = ?1 WHERE id = ?2",
+                params![hidden as i64, group_id],
+            )?;
+            group.hidden = hidden;
+        }
         Ok(Some(group))
     }
 
@@ -1141,6 +1165,27 @@ mod tests {
         assert!(store.get(&created.id).expect("get").is_none());
         assert!(!store.delete(&created.id).expect("delete again"));
         assert_eq!(store.list().expect("list").len(), 1);
+    }
+
+    #[test]
+    fn hidden_flag_round_trips() {
+        let db = open_test_db();
+        let store = db.bot_groups();
+
+        let g = store
+            .create("Team", &["b1".to_string(), "b2".to_string()])
+            .expect("create");
+        assert!(!g.hidden, "groups start visible");
+
+        let g = store.set_hidden(&g.id, true).expect("set").expect("exists");
+        assert!(g.hidden);
+        let fetched = store.get(&g.id).expect("get").expect("exists");
+        assert!(fetched.hidden, "hidden persists across reads");
+        assert!(store.list().expect("list")[0].hidden);
+
+        let g = store.set_hidden(&g.id, false).expect("unset").expect("exists");
+        assert!(!g.hidden);
+        assert!(store.set_hidden("nope", true).expect("missing").is_none());
     }
 
     #[test]

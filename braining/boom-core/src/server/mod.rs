@@ -878,6 +878,15 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             post(bot_groups::toggle_message_reaction),
         )
         .route("/api/bot-groups/{id}/dms", get(bot_groups::list_group_dms))
+        // Group sunset: "Continue with a Bot" + sidebar visibility.
+        .route(
+            "/api/bot-groups/{id}/continue",
+            post(bot_groups::continue_bot_group),
+        )
+        .route(
+            "/api/bot-groups/{id}/hidden",
+            post(bot_groups::set_bot_group_hidden),
+        )
         .route("/api/bot-dms", get(bot_groups::list_global_dms))
         .route(
             "/api/settings/messaging-between-bots",

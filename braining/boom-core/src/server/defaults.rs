@@ -652,6 +652,7 @@ impl Storage for MemoryStorage {
             created_at: now,
             // A brand-new group has no messages yet.
             last_message: None,
+            hidden: false,
         };
         inner.bot_groups.insert(id, group.clone());
         Ok(group)
@@ -780,6 +781,23 @@ impl Storage for MemoryStorage {
         }
         group.chief_bot_id = Some(bot_id.to_string());
         Ok(group.clone())
+    }
+
+    fn set_bot_group_hidden(&self, group_id: &str, hidden: bool) -> Result<BotGroup, StorageError> {
+        let mut inner = self.inner.lock().map_err(|_| {
+            StorageError::Internal("failed to update bot group".to_string())
+        })?;
+        let stored = {
+            let group = inner
+                .bot_groups
+                .get_mut(group_id)
+                .ok_or_else(|| {
+                    StorageError::NotFound(format!("bot group not found: '{group_id}'"))
+                })?;
+            group.hidden = hidden;
+            group.clone()
+        };
+        Ok(with_last_message(&inner, stored))
     }
 
     fn add_bot_group_message(

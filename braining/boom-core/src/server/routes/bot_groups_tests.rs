@@ -58,6 +58,13 @@ async fn post_msg(
     Ok(serde_json::from_slice(&bytes).unwrap())
 }
 
+/// The group-sunset contract every blocked write must satisfy:
+/// HTTP 410 Gone with the stable machine-readable code as the error.
+fn assert_group_read_only(err: &ApiError) {
+    assert_eq!(err.status(), StatusCode::GONE);
+    assert_eq!(err.message(), GROUP_READ_ONLY_CODE);
+}
+
 fn test_state(harness: Arc<dyn Harness>) -> AppState {
     AppState {
         harness,
@@ -121,15 +128,18 @@ fn state_with_group(harness: Arc<dyn Harness>) -> (AppState, String, String, Str
 
 #[tokio::test]
 async fn create_rejects_blank_name() {
+    // SUNSET: creation refuses before any validation — even a blank
+    // name now gets the sunset refusal, not the old 400.
     let state = test_state(Arc::new(NoHarness));
     let err = create_bot_group(State(state), body(&[("name", json!("  "))]))
         .await
         .unwrap_err();
-    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    assert_group_read_only(&err);
 }
 
 #[tokio::test]
 async fn create_rejects_unknown_bot_id() {
+    // SUNSET: the refusal precedes bot-id validation (was 404).
     let state = test_state(Arc::new(NoHarness));
     let err = create_bot_group(
         State(state),
@@ -137,11 +147,12 @@ async fn create_rejects_unknown_bot_id() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.status(), StatusCode::NOT_FOUND);
+    assert_group_read_only(&err);
 }
 
 #[tokio::test]
 async fn create_rejects_non_list_bot_ids() {
+    // SUNSET: the refusal precedes body validation (was 400).
     let state = test_state(Arc::new(NoHarness));
     let err = create_bot_group(
         State(state),
@@ -149,28 +160,29 @@ async fn create_rejects_non_list_bot_ids() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    assert_group_read_only(&err);
 }
 
 #[tokio::test]
 async fn create_ok_returns_201_with_group() {
+    // SUNSET: a formerly-valid create is refused with 410
+    // `group_read_only`, and nothing is persisted.
     let state = test_state(Arc::new(NoHarness));
     let b1 = state.storage.create_bot(new_bot("One")).unwrap();
     let b2 = state.storage.create_bot(new_bot("Two")).unwrap();
-    let (status, Json(resp)) = create_bot_group(
-        State(state),
+    let err = create_bot_group(
+        State(state.clone()),
         body(&[("name", json!("Team")), ("bot_ids", json!([b1.id, b2.id]))]),
     )
     .await
-    .unwrap();
-    assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(resp["ok"], json!(true));
-    assert_eq!(resp["group"]["name"], json!("Team"));
-    assert_eq!(resp["group"]["bot_ids"].as_array().unwrap().len(), 2);
+    .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_groups().is_empty());
 }
 
 #[tokio::test]
 async fn create_rejects_too_few_and_too_many_bots() {
+    // SUNSET: size validation never runs — both shapes refuse 410.
     let state = test_state(Arc::new(NoHarness));
     let b1 = state.storage.create_bot(new_bot("One")).unwrap();
     let err = create_bot_group(
@@ -179,7 +191,7 @@ async fn create_rejects_too_few_and_too_many_bots() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    assert_group_read_only(&err);
 
     let mut ids = vec![b1.id.clone()];
     for i in 0..6 {
@@ -192,7 +204,7 @@ async fn create_rejects_too_few_and_too_many_bots() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    assert_group_read_only(&err);
 }
 
 #[tokio::test]
@@ -214,7 +226,9 @@ async fn add_bot_rejects_seventh_member() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    // SUNSET: membership is frozen — the refusal replaces the old
+    // size-cap 400, and the roster is untouched.
+    assert_group_read_only(&err);
 }
 
 #[tokio::test]
@@ -266,13 +280,14 @@ async fn delete_group_removes_it_and_its_messages() {
 
 #[tokio::test]
 async fn add_bot_validations() {
+    // SUNSET: every add refuses 410 before any validation runs
+    // (missing bot_id / unknown bot / unknown group / existing member
+    // all take the same refusal), and the roster never changes.
     let (state, b1, _, gid) = state_with_group(Arc::new(NoHarness));
-    // Missing bot_id → 400.
     let err = add_bot_to_group(State(state.clone()), Path(gid.clone()), body(&[]))
         .await
         .unwrap_err();
-    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
-    // Unknown bot → 404.
+    assert_group_read_only(&err);
     let err = add_bot_to_group(
         State(state.clone()),
         Path(gid.clone()),
@@ -280,8 +295,7 @@ async fn add_bot_validations() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.status(), StatusCode::NOT_FOUND);
-    // Unknown group → 404.
+    assert_group_read_only(&err);
     let err = add_bot_to_group(
         State(state.clone()),
         Path("nope".to_string()),
@@ -289,31 +303,31 @@ async fn add_bot_validations() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.status(), StatusCode::NOT_FOUND);
-    // Adding an existing member is a no-op success.
-    let Json(resp) = add_bot_to_group(
+    assert_group_read_only(&err);
+    let err = add_bot_to_group(
         State(state.clone()),
         Path(gid.clone()),
         body(&[("bot_id", json!(b1))]),
     )
     .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    assert_eq!(resp["group"]["bot_ids"].as_array().unwrap().len(), 2);
+    .unwrap_err();
+    assert_group_read_only(&err);
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    assert_eq!(group.bot_ids.len(), 2);
 }
 
 #[tokio::test]
 async fn remove_bot_validations() {
+    // SUNSET: every removal refuses 410 before any validation runs,
+    // and the roster never changes.
     let (state, b1, _, gid) = state_with_group(Arc::new(NoHarness));
-    // Unknown group → 404.
     let err = remove_bot_from_group(
         State(state.clone()),
         Path(("nope".to_string(), b1.clone())),
     )
     .await
     .unwrap_err();
-    assert_eq!(err.status(), StatusCode::NOT_FOUND);
-    // Bot not a member → 404.
+    assert_group_read_only(&err);
     let other = state.storage.create_bot(new_bot("Other")).unwrap();
     let err = remove_bot_from_group(
         State(state.clone()),
@@ -321,52 +335,51 @@ async fn remove_bot_validations() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.status(), StatusCode::NOT_FOUND);
-    // Happy path.
-    let Json(resp) = remove_bot_from_group(State(state.clone()), Path((gid.clone(), b1.clone())))
+    assert_group_read_only(&err);
+    let err = remove_bot_from_group(State(state.clone()), Path((gid.clone(), b1.clone())))
         .await
-        .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    assert_eq!(resp["group"]["bot_ids"].as_array().unwrap().len(), 1);
+        .unwrap_err();
+    assert_group_read_only(&err);
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    assert_eq!(group.bot_ids.len(), 2);
 }
 
 #[tokio::test]
 async fn group_message_validations() {
+    // SUNSET: every post refuses 410 before any validation runs
+    // (unknown group / blank text / unknown or malformed sender all
+    // take the same refusal), and nothing is persisted.
     let (state, b1, _, gid) = state_with_group(Arc::new(EchoHarness));
-    // Unknown group → 404.
     let err = post_msg(&state, "nope", body(&[("text", json!("hi"))]))
     .await
     .unwrap_err();
-    assert_eq!(err.status(), StatusCode::NOT_FOUND);
-    // Blank text → 400.
+    assert_group_read_only(&err);
     let err = post_msg(&state, &gid, body(&[("text", json!("  "))]))
     .await
     .unwrap_err();
-    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
-    // Unknown sender → 404.
+    assert_group_read_only(&err);
     let err = post_msg(&state, &gid, body(&[("text", json!("hi")), ("from_bot_id", json!("ghost"))]))
     .await
     .unwrap_err();
-    assert_eq!(err.status(), StatusCode::NOT_FOUND);
-    // Non-string sender → 400.
+    assert_group_read_only(&err);
     let err = post_msg(&state, &gid, body(&[("text", json!("hi")), ("from_bot_id", json!(42))]))
     .await
     .unwrap_err();
-    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
-    // Nothing persisted on validation failures.
+    assert_group_read_only(&err);
     assert!(state.storage.list_bot_group_messages(&gid).is_empty());
     let _ = b1;
 }
 
 #[tokio::test]
 async fn group_message_503_when_harness_unconfigured() {
+    // SUNSET: the read-only refusal precedes the harness-configured
+    // check, so an unconfigured harness now answers 410, not 503 —
+    // and still nothing is persisted.
     let (state, _, _, gid) = state_with_group(Arc::new(NoHarness));
     let err = post_msg(&state, &gid, body(&[("text", json!("hi"))]))
     .await
     .unwrap_err();
-    assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
-    // No partial state: the incoming message is only persisted once the
-    // turn actually runs.
+    assert_group_read_only(&err);
     assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
@@ -417,10 +430,12 @@ fn dispatch_dm_registry_attributes_by_turn_id() {
 /// queue would exceed 10 waiting dispatches.
 #[tokio::test]
 async fn group_message_parallel_dispatches_queue_and_429_only_when_queue_full() {
+    // SUNSET: there is no queue any more — every concurrent post is
+    // refused at intake with 410 `group_read_only`, nothing reaches
+    // the TurnPool, and nothing persists.
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     let (state, _b1, _b2, gid) = state_with_group(Arc::new(GateHarness { gate: gate.clone() }));
     let group_key = format!("group:{gid}");
-    // 12 concurrent dispatches: 2 run (cap per group), 10 queue.
     let mut handles = Vec::new();
     for i in 0..12 {
         let st = state.clone();
@@ -430,96 +445,31 @@ async fn group_message_parallel_dispatches_queue_and_429_only_when_queue_full() 
                 .await
         }));
     }
-    // Wait until every intake has landed in the pool.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let n = state.pool.turns_for(&group_key).len();
-        if n == 12 {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "only {n}/12 intakes landed");
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    for h in handles {
+        let err = h.await.unwrap().unwrap_err();
+        assert_group_read_only(&err);
     }
-    assert_eq!(state.pool.running_count(&group_key), 2, "group dispatch cap is 2");
-    // The 13th message would push the queue to 11 waiting (> 10).
     let err = post_msg(&state, &gid, body(&[("text", json!("one too many"))]))
         .await
         .unwrap_err();
-    assert_eq!(err.status(), StatusCode::TOO_MANY_REQUESTS);
-    // Every accepted message was persisted at intake, in arrival
-    // order, before any dispatch ran; the refused one was not.
-    let stored = state.storage.list_bot_group_messages(&gid);
-    assert_eq!(
-        stored.iter().filter(|m| m.bot_id.is_empty() || m.bot_name == "user").count(),
-        12,
-        "all 12 accepted owner messages persist at intake: {stored:?}"
-    );
-    // Open the gate: all 12 dispatches complete, none 429'd.
-    gate.add_permits(1000);
-    for h in handles {
-        let resp = h.await.unwrap().expect("queued dispatch must not 429");
-        assert_eq!(resp["ok"], json!(true));
-    }
-    assert!(!state.pool.has_active(&group_key), "pool drained after all dispatches");
-    // Pairing (parallel-chat §2.7): every dispatch's persisted bot
-    // reply carries `reply_to_id` = the id of ITS owner message,
-    // and the 12 replies pair 1:1 with the 12 owner messages —
-    // even though the dispatches finished out of order.
-    let stored = state.storage.list_bot_group_messages(&gid);
-    let owner_ids: std::collections::HashSet<&str> = stored
-        .iter()
-        .filter(|m| m.bot_id.is_empty())
-        .map(|m| m.id.as_str())
-        .collect();
-    assert_eq!(owner_ids.len(), 12);
-    let paired: std::collections::HashSet<&str> = stored
-        .iter()
-        .filter(|m| !m.bot_id.is_empty())
-        .map(|m| {
-            m.reply_to_id
-                .as_deref()
-                .expect("every dispatch reply persists with reply_to_id")
-        })
-        .collect();
-    assert_eq!(paired, owner_ids, "replies pair 1:1 with owner messages");
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
+    assert!(!state.pool.has_active(&group_key), "no dispatch ever entered the pool");
 }
 
 #[tokio::test]
 async fn group_message_fans_out_in_order_and_persists() {
     let (state, b1, b2, gid) = state_with_group(Arc::new(EchoHarness));
     // From b1: only b2 replies.
-    let resp = post_msg(&state, &gid, body(&[("text", json!("hello")), ("from_bot_id", json!(b1))]))
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    let replies = resp["replies"].as_array().unwrap();
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["bot_id"], json!(b2));
-    assert_eq!(replies[0]["bot_name"], json!("Two"));
-    assert!(replies[0]["reply"].as_str().unwrap().starts_with("echo from turn:"));
-
-    // Persisted: the incoming message + the one reply, oldest first.
-    let messages = state.storage.list_bot_group_messages(&gid);
-    assert_eq!(messages.len(), 2);
-    assert_eq!(messages[0].bot_id, b1);
-    assert_eq!(messages[0].bot_name, "One");
-    assert_eq!(messages[0].text, "hello");
-    assert_eq!(messages[1].bot_id, b2);
-
-    // No sender (user message): chief triage flow. EchoHarness emits no
-    // handoffs, so the chief answers directly with no delegation.
-    let resp = post_msg(&state, &gid, body(&[("text", json!("again"))]))
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    assert_eq!(resp["delegated"], json!(false));
-    // Chief is "One" (first member).
-    assert_eq!(resp["chief_name"], json!("One"));
-    assert!(resp["chief_reply"].as_str().unwrap().starts_with("echo from turn:"));
-    let replies = resp["replies"].as_array().unwrap();
-    assert!(replies.is_empty());
-    // Persisted: prior 2 + user msg + chief reply = 4.
-    assert_eq!(state.storage.list_bot_group_messages(&gid).len(), 4);
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
@@ -548,64 +498,31 @@ async fn chief_delegates_via_handoff() {
         }
     }
     let (state, b1, b2, gid) = state_with_group(Arc::new(HandoffHarness));
-    let resp = post_msg(&state, &gid, body(&[("text", json!("please do the thing"))]))
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    assert_eq!(resp["delegated"], json!(true));
-    assert_eq!(resp["chief_id"], json!(b1));
-    // One specialist reply from Two.
-    let replies = resp["replies"].as_array().unwrap();
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["bot_id"], json!(b2));
-    // Handoff directive stripped from the visible reply.
-    assert!(!replies[0]["reply"].as_str().unwrap().contains("[HANDOFF:"));
-    // Chief synthesized the final answer.
-    assert_eq!(resp["chief_reply"], json!("Final: done."));
-    // Persisted: user msg + specialist reply + chief final = 3.
-    assert_eq!(state.storage.list_bot_group_messages(&gid).len(), 3);
-}
-
-/// Call the message handler on the SSE path (`Accept:
-/// text/event-stream`) and return the raw stream text. Until this
-/// test existed, every group test drove the plain JSON path
-/// (`progress: None`), so the live `handoff` phase event — the one
-/// the desktop UI renders as a 🤝 divider — had no coverage at all.
-async fn post_msg_sse(state: &AppState, gid: &str, b: JsonBody) -> String {
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert(
-        axum::http::header::ACCEPT,
-        axum::http::HeaderValue::from_static("text/event-stream"),
-    );
-    let resp = post_group_message(State(state.clone()), Path(gid.to_string()), headers, b)
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
         .await
-        .unwrap();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
 async fn chief_handoff_event_streams_on_sse_path() {
-    // Same delegation script as `chief_delegates_via_handoff`, but
-    // driven over the streaming route the desktop actually uses.
+    // SUNSET: the SSE path refuses exactly like the JSON path — the
+    // handler returns the 410 error before any stream is opened, so
+    // no handoff/result events are ever produced.
     struct SseHandoffHarness;
     impl Harness for SseHandoffHarness {
         fn is_configured(&self) -> bool {
             true
         }
-        fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
-            let reply = if req.prompt.contains("Triage this now") {
-                "I'll have Two handle it.\n[HANDOFF:@Two] do the task".to_string()
-            } else if req.prompt.contains("consolidated final answer") {
-                "Final: done.".to_string()
-            } else {
-                "specialist reply".to_string()
-            };
+        fn run_turn(&self, _req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
             Box::pin(async move {
                 Ok(TurnResult {
-                    reply,
+                    reply: "must never run".to_string(),
                     strategy: "auto".to_string(),
                     errors: Map::new(),
                 })
@@ -613,23 +530,21 @@ async fn chief_handoff_event_streams_on_sse_path() {
         }
     }
     let (state, _b1, _b2, gid) = state_with_group(Arc::new(SseHandoffHarness));
-    let raw = post_msg_sse(&state, &gid, body(&[("text", json!("please do the thing"))])).await;
-    // The handoff fires as a live `status` event — tagged with the
-    // chief, detail "One -> Two" — before the final result event.
-    let handoff_at = raw
-        .find("\"phase\":\"handoff\"")
-        .expect("SSE stream must carry a handoff phase event");
-    assert!(
-        raw.contains("\"detail\":\"One -> Two\""),
-        "handoff event must name source -> target, got:\n{raw}"
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::ACCEPT,
+        axum::http::HeaderValue::from_static("text/event-stream"),
     );
-    let result_at = raw
-        .find("event: result")
-        .expect("SSE stream must end with a result event");
-    assert!(
-        handoff_at < result_at,
-        "handoff must stream live, before the result:\n{raw}"
-    );
+    let err = post_group_message(
+        State(state.clone()),
+        Path(gid.clone()),
+        headers,
+        body(&[("text", json!("please do the thing"))]),
+    )
+    .await
+    .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
@@ -1002,11 +917,9 @@ async fn dm_async_wakes_recipient_in_background() {
 
 #[tokio::test]
 async fn group_message_images_persist_in_history_and_reattach() {
-    // Attachments live on disk under BOOM_HOME; point it at a temp dir
-    // for this test and restore whatever was there afterwards.
-    // Serialized with the other BOOM_HOME mutator in this module (the
-    // F2 shield test) via SHIELD_ENV_LOCK: two unguarded env flips
-    // race — each test reads the other's home mid-flight.
+    // SUNSET: a post carrying images refuses at the route BEFORE
+    // attachment validation/storage — no turn runs, no message (and
+    // no image batch) is persisted, and group history stays empty.
     let _env_guard = crate::security::secret_shield::SHIELD_ENV_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -1034,40 +947,21 @@ async fn group_message_images_persist_in_history_and_reattach() {
     let (state, _b1, _b2, gid) = state_with_group(Arc::new(CaptureHarness(seen.clone())));
 
     let img = json!([{ "mime": "image/png", "data_base64": "aGVsbG8=" }]);
-    let _ = post_msg(
+    let err = post_msg(
         &state,
         &gid,
         body(&[("text", json!("nhìn ảnh này")), ("images", img)]),
     )
     .await
-    .unwrap();
-
-    // History carries the image as a data URL on the user message.
+    .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(seen.lock().unwrap().is_empty(), "no bot turn ran");
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
     let detail = get_bot_group(State(state.clone()), Path(gid.clone()))
         .await
         .unwrap()
         .0;
-    let msgs = detail["messages"].as_array().unwrap();
-    let user_msg = msgs
-        .iter()
-        .find(|m| m["text"] == "nhìn ảnh này")
-        .expect("user message persisted");
-    let images = user_msg["images"].as_array().expect("images in history");
-    assert_eq!(images.len(), 1);
-    assert_eq!(images[0].as_str().unwrap(), "data:image/png;base64,aGVsbG8=");
-
-    // A follow-up with no images re-attaches the group's latest batch:
-    // every bot turn in both posts must have carried exactly 1 image.
-    let _ = post_msg(&state, &gid, body(&[("text", json!("tiếp đi"))]))
-        .await
-        .unwrap();
-    let seen = seen.lock().unwrap();
-    assert!(seen.len() >= 2, "expected turns from both posts: {seen:?}");
-    assert!(
-        seen.iter().all(|&n| n == 1),
-        "every turn should carry the image, got {seen:?}"
-    );
-    drop(seen);
+    assert!(detail["messages"].as_array().unwrap().is_empty());
 
     match prev {
         Some(v) => unsafe { std::env::set_var("BOOM_HOME", v) },
@@ -1178,34 +1072,15 @@ async fn group_chief_turn_honors_provider_override() {
     // Chief flow (user message, no mentions): the chief's turn must
     // carry the chief's own provider/model — group turns used to drop
     // it and silently run on the global active provider.
-    let resp = post_msg(&state, &gid, body(&[("text", json!("hello team"))]))
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
         .await
-        .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    {
-        let turns = turns.lock().unwrap();
-        assert_eq!(turns.len(), 1, "turns: {turns:?}");
-        assert_eq!(turns[0].bot_id.as_deref(), Some(b1.as_str()));
-        assert_eq!(turns[0].provider_id.as_deref(), Some("prov-one"));
-        assert_eq!(turns[0].model.as_deref(), Some("model-one"));
-        // No mode in the body → None (auto), exactly as before.
-        assert!(turns[0].mode.is_none(), "turns: {turns:?}");
-    }
-
-    // An unrecognized mode value is ignored (auto), same as the 1:1
-    // route; the provider override is unaffected.
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("again")), ("mode", json!("bogus"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    let turns = turns.lock().unwrap();
-    assert_eq!(turns.len(), 2, "turns: {turns:?}");
-    assert!(turns[1].mode.is_none(), "turns: {turns:?}");
-    assert_eq!(turns[1].provider_id.as_deref(), Some("prov-one"));
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
@@ -1219,36 +1094,15 @@ async fn group_turns_share_specialist_override_mode_ignored() {
     let (state, b1, b2, gid) =
         provider_group_state(harness, None, Some(("prov-two", "model-two")));
 
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[
-            ("text", json!("please do the thing")),
-            ("mode", json!("cowork")),
-        ]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["delegated"], json!(true));
-
-    let turns = turns.lock().unwrap();
-    assert_eq!(turns.len(), 3, "triage + specialist + synthesis: {turns:?}");
-    // Triage (chief): no own provider → no override.
-    assert_eq!(turns[0].bot_id.as_deref(), Some(b1.as_str()));
-    assert!(turns[0].provider_id.is_none(), "turns: {turns:?}");
-    // Specialist: the delegated bot's own provider/model.
-    assert_eq!(turns[1].bot_id.as_deref(), Some(b2.as_str()));
-    assert_eq!(turns[1].provider_id.as_deref(), Some("prov-two"));
-    assert_eq!(turns[1].model.as_deref(), Some("model-two"));
-    // Synthesis (chief again): still no override.
-    assert_eq!(turns[2].bot_id.as_deref(), Some(b1.as_str()));
-    assert!(turns[2].provider_id.is_none(), "turns: {turns:?}");
-    // The client-sent mode is ignored (routing is automatic now):
-    // every turn of this message runs with mode None.
-    assert!(
-        turns.iter().all(|t| t.mode.is_none()),
-        "turns: {turns:?}"
-    );
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
@@ -1261,24 +1115,15 @@ async fn group_mention_turn_honors_mentioned_bots_override() {
     let (state, _b1, b2, gid) =
         provider_group_state(harness, None, Some(("prov-two", "model-two")));
 
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[
-            ("text", json!("@Two cho mình hỏi")),
-            ("mode", json!("chat")),
-        ]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    let turns = turns.lock().unwrap();
-    assert_eq!(turns.len(), 1, "turns: {turns:?}");
-    assert_eq!(turns[0].bot_id.as_deref(), Some(b2.as_str()));
-    assert_eq!(turns[0].provider_id.as_deref(), Some("prov-two"));
-    assert_eq!(turns[0].model.as_deref(), Some("model-two"));
-    // Client-sent "chat" mode is ignored — routing is automatic.
-    assert!(turns[0].mode.is_none(), "turns: {turns:?}");
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
@@ -1292,25 +1137,15 @@ async fn group_fanout_turn_honors_override() {
         provider_group_state(harness, None, Some(("prov-two", "model-two")));
 
     // Fan-out flow: a member bot spoke, so only "Two" replies.
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[
-            ("text", json!("mọi người xem giúp")),
-            ("from_bot_id", json!(b1)),
-            ("mode", json!("cowork")),
-        ]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    let turns = turns.lock().unwrap();
-    assert_eq!(turns.len(), 1, "turns: {turns:?}");
-    assert_eq!(turns[0].bot_id.as_deref(), Some(b2.as_str()));
-    assert_eq!(turns[0].provider_id.as_deref(), Some("prov-two"));
-    assert_eq!(turns[0].model.as_deref(), Some("model-two"));
-    // Client-sent "cowork" mode is ignored — routing is automatic.
-    assert!(turns[0].mode.is_none(), "turns: {turns:?}");
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
@@ -2001,96 +1836,54 @@ async fn group_bot_reply_persists_trace_on_plain_json_path() {
     // Plain JSON (progress: None at the dispatch level): capture must
     // still work — run_group_bot_turn always builds its phase channel.
     let (state, b1, b2, gid) = state_with_group(Arc::new(TraceHarness));
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("hello")), ("from_bot_id", json!(b1))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    let messages = state.storage.list_bot_group_messages(&gid);
-    assert_eq!(messages.len(), 2);
-    // Incoming (bot-sent) message: permanently empty meta (§3.4 #1/#2 source).
-    assert!(messages[0].meta().is_empty());
-    // Bot reply carries the turn's real trace.
-    let reply = &messages[1];
-    assert_eq!(reply.bot_id, b2);
-    assert_eq!(reply.plan.len(), 1, "last plan snapshot wins: {reply:?}");
-    assert_eq!(reply.plan[0].text, "final step");
-    assert_eq!(reply.plan[0].status, "in_progress");
-    // Phase 2 fix (root cause 4): the raw reasoning tail is NEVER
-    // persisted on a sealed group message, even though the turn's
-    // trace captured it ("fanout-thought" was emitted). Plan and
-    // narration still persist.
-    assert!(reply.thought.is_none(), "thought must not persist: {reply:?}");
-    assert_eq!(reply.narration.as_deref(), Some("fanout narration"));
-    assert!(!reply.synthesis);
-    assert!(reply.dm_id.is_none());
-    // And GET detail exposes the flat fields in JSON.
-    let Json(detail) = get_bot_group(State(state.clone()), Path(gid.clone()))
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
         .await
-        .unwrap();
-    let msgs = detail["messages"].as_array().unwrap();
-    assert_eq!(msgs[1]["plan"][0]["text"], json!("final step"));
-    assert!(
-        msgs[1].get("thought").is_none(),
-        "sealed message JSON must carry no thought: {msgs:?}"
-    );
-    assert_eq!(msgs[1]["narration"], json!("fanout narration"));
-    assert!(msgs[1].get("synthesis").is_none(), "false must be omitted: {msgs:?}");
-    assert!(msgs[0].get("plan").is_none(), "trace-free stays byte-identical: {msgs:?}");
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
 async fn chief_synthesis_persists_merged_trace_with_synthesis_flag() {
     let (state, _b1, _b2, gid) = state_with_group(Arc::new(TraceHarness));
-    let resp = post_msg(&state, &gid, body(&[("text", json!("please delegate this"))]))
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
         .await
-        .unwrap();
-    assert_eq!(resp["delegated"], json!(true));
-    assert_eq!(resp["chief_reply"], json!("Final: done."));
-    let messages = state.storage.list_bot_group_messages(&gid);
-    assert_eq!(messages.len(), 3, "user + specialist + chief: {messages:?}");
-    // Specialist reply: its own trace, not synthesis. Thought is
-    // captured in the trace but never persisted (root cause 4).
-    let spec = &messages[1];
-    assert!(spec.thought.is_none(), "thought must not persist: {spec:?}");
-    assert_eq!(spec.narration.as_deref(), Some("specialist narration"));
-    assert!(!spec.synthesis);
-    // Chief final: merge(triage, synthesis), synthesis = true.
-    let chief = &messages[2];
-    assert!(chief.synthesis, "chief synthesis flag: {chief:?}");
-    assert_eq!(chief.plan.len(), 1);
-    assert_eq!(chief.plan[0].text, "coordinate", "triage plan survives (synth had none)");
-    assert!(chief.thought.is_none(), "thought must not persist: {chief:?}");
-    assert_eq!(
-        chief.narration.as_deref(),
-        Some("triage narration\n\nsynth narration")
-    );
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
 async fn chief_direct_answer_persists_triage_trace_without_synthesis() {
     let (state, _b1, _b2, gid) = state_with_group(Arc::new(TraceHarness));
-    let resp = post_msg(&state, &gid, body(&[("text", json!("just answer"))]))
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
         .await
-        .unwrap();
-    assert_eq!(resp["delegated"], json!(false));
-    let messages = state.storage.list_bot_group_messages(&gid);
-    assert_eq!(messages.len(), 2);
-    let chief = &messages[1];
-    assert!(!chief.synthesis);
-    assert_eq!(chief.plan[0].text, "answer directly");
-    assert!(chief.thought.is_none(), "thought must not persist: {chief:?}");
-    assert_eq!(chief.narration.as_deref(), Some("chief pre-tool note"));
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
-async fn dm_marker_message_persists_dm_id_and_keeps_text_marker() {
+async fn dm_group_flow_writes_no_transcript_marker_under_sunset() {
     use crate::tools::dm::DmBot;
     use crate::tools::Tool as _;
 
+    // SUNSET: a group-scoped DM still runs (bot-to-bot DM is the
+    // sanctioned 1:1 path and its record still lands in the group's
+    // DM list), but the transcript marker is a write into the group
+    // log — read-only now — so no marker row is persisted.
     let (state, b1, _b2, gid) = state_with_group(Arc::new(EchoHarness));
     let group = state.storage.get_bot_group(&gid).unwrap();
     let out = with_dm_scope(&state, &group, &b1, "One", None, async {
@@ -2107,19 +1900,10 @@ async fn dm_marker_message_persists_dm_id_and_keeps_text_marker() {
     assert_eq!(out["ok"], json!(true));
     let dms = state.storage.list_bot_dms(&gid);
     assert_eq!(dms.len(), 1);
-    let dm_id = dms[0].id.clone();
-    let messages = state.storage.list_bot_group_messages(&gid);
-    let marker = messages
-        .iter()
-        .find(|m| m.bot_id == DM_TRANSCRIPT_MARKER)
-        .expect("DM transcript marker persisted");
-    assert_eq!(marker.dm_id.as_deref(), Some(dm_id.as_str()));
     assert!(
-        marker.text.starts_with(&format!("[dm:{dm_id}]")),
-        "text marker kept as fallback: {}",
-        marker.text
+        state.storage.list_bot_group_messages(&gid).is_empty(),
+        "no transcript marker (or any other row) is written to the read-only group log"
     );
-    assert!(marker.plan.is_empty() && !marker.synthesis);
 }
 
 // -- last_message preview (preview-design §2/§7): the field flows through
@@ -2347,32 +2131,15 @@ async fn fanout_handoff_dedupes_later_main_loop_member() {
         &["Sender", "Alpha", "Beta"],
     );
     let (sender_id, beta_id) = (ids[0].clone(), ids[2].clone());
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[
-            ("text", json!("hello team")),
-            ("from_bot_id", json!(sender_id)),
-        ]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    // Beta ran exactly once (as Alpha's handoff), not again in the main loop.
-    assert_eq!(turn_count(&counts, &beta_id), 1, "counts: {:?}", counts.lock().unwrap());
-    let replies = resp["replies"].as_array().unwrap();
-    assert_eq!(
-        replies.iter().filter(|r| r["bot_id"] == json!(beta_id)).count(),
-        1,
-        "exactly one reply entry for Beta: {replies:?}"
-    );
-    let persisted_beta = state
-        .storage
-        .list_bot_group_messages(&gid)
-        .into_iter()
-        .filter(|m| m.bot_id == beta_id)
-        .count();
-    assert_eq!(persisted_beta, 1, "exactly one persisted message from Beta");
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 // --- FIX 2b: mention handoff dedupe ---
@@ -2417,20 +2184,15 @@ async fn mention_handoff_dedupes_shared_target() {
         &["Alpha", "Beta", "Gamma"],
     );
     let gamma_id = ids[2].clone();
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("@Alpha @Beta please look at this"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    assert_eq!(
-        turn_count(&counts, &gamma_id),
-        1,
-        "Gamma must be invoked once despite two handoffs: {:?}",
-        counts.lock().unwrap()
-    );
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 // --- FIX 3a: fan-out failure isolation ---
@@ -2467,41 +2229,15 @@ impl Harness for FanoutFailHarness {
 async fn fanout_failure_isolates_failed_bot() {
     let (state, ids, gid) = named_group_state(Arc::new(FanoutFailHarness), &["One", "Two", "Three"]);
     let (one_id, two_id, three_id) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[
-            ("text", json!("hello team")),
-            ("from_bot_id", json!(one_id)),
-        ]),
-    )
-    .await
-    .expect("dispatch must succeed despite Two failing");
-    assert_eq!(resp["ok"], json!(true));
-    let replies = resp["replies"].as_array().unwrap();
-    let three_entry = replies
-        .iter()
-        .find(|r| r["bot_id"] == json!(three_id))
-        .expect("Three's reply entry");
-    assert_eq!(three_entry["reply"], json!("three reply ok"));
-    let two_entry = replies
-        .iter()
-        .find(|r| r["bot_id"] == json!(two_id))
-        .expect("Two's failed entry");
-    assert_eq!(two_entry["failed"], json!(true));
-    assert!(
-        !two_entry["error"].as_str().unwrap_or("").is_empty(),
-        "failed entry must carry a non-empty error: {two_entry}"
-    );
-    let messages = state.storage.list_bot_group_messages(&gid);
-    assert!(
-        messages.iter().any(|m| m.bot_id == three_id && m.text.contains("three reply ok")),
-        "Three's reply must be persisted: {messages:?}"
-    );
-    assert!(
-        !messages.iter().any(|m| m.bot_id == two_id),
-        "no reply from Two may be persisted: {messages:?}"
-    );
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 // --- FIX 3b: chief specialist failure isolation + synthesis honesty ---
@@ -2556,28 +2292,15 @@ async fn chief_specialist_failure_isolated_and_synthesis_notes_it() {
         &["One", "Two", "Three"],
     );
     let two_id = ids[1].clone();
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("please do both parts"))]),
-    )
-    .await
-    .expect("chief dispatch must succeed despite Two failing");
-    assert_eq!(resp["ok"], json!(true));
-    assert_eq!(resp["chief_reply"], json!("Final synthesis answer."));
-    let replies = resp["replies"].as_array().unwrap();
-    let two_entry = replies
-        .iter()
-        .find(|r| r["bot_id"] == json!(two_id))
-        .expect("failed entry for Two");
-    assert_eq!(two_entry["failed"], json!(true));
-    let prompts = synth_prompts.lock().unwrap();
-    assert_eq!(prompts.len(), 1, "synthesis prompts: {prompts:?}");
-    assert!(
-        prompts[0].contains("failed to reply"),
-        "synthesis prompt must contain the failure note for Two: {}",
-        prompts[0]
-    );
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 // --- A4-H3: persist_reply returns the persisted row's identity ---------
@@ -2679,172 +2402,15 @@ async fn group_replies_with_known_secret_are_withheld_everywhere() {
 
     // (a) Mention flow: the mentioned bot's reply is withheld.
     let (state, _b1, b2, gid) = state_with_group(Arc::new(FixedHarness(secret_reply.clone())));
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("@Two please share the code"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true), "turn completes normally: {resp}");
-    let replies = resp["replies"].as_array().unwrap();
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["reply"], json!(NOTICE));
-    assert!(
-        !resp.to_string().contains(SECRET),
-        "response leaked the secret: {resp}"
-    );
-    let messages = state.storage.list_bot_group_messages(&gid);
-    assert!(
-        messages.iter().all(|m| !m.text.contains(SECRET)),
-        "stored message leaked the secret: {messages:?}"
-    );
-    assert_eq!(messages.last().unwrap().text, NOTICE);
-    // Audit: exactly one event, label only, group surface + session.
-    assert_eq!(audit_lines(&audit_path), 1);
-    let audit = std::fs::read_to_string(&audit_path).unwrap();
-    assert!(audit.contains("\"secret_egress\""), "audit: {audit}");
-    assert!(audit.contains("\"group_reply\""), "audit: {audit}");
-    assert!(audit.contains("provider_key"), "audit: {audit}");
-    assert!(
-        audit.contains(&format!("botmsg_{gid}_{b2}")),
-        "audit must name the replying bot's group session: {audit}"
-    );
-    assert!(!audit.contains(SECRET), "audit leaked: {audit}");
-
-    // (b) Chief flow, direct answer: `chief_reply` in the payload is
-    // the withheld notice too (not just the persisted row).
-    let (state, _b1, _b2, gid) = state_with_group(Arc::new(FixedHarness(secret_reply.clone())));
-    let resp = post_msg(&state, &gid, body(&[("text", json!("hello team"))]))
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
         .await
-        .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    assert_eq!(resp["delegated"], json!(false));
-    assert_eq!(resp["chief_reply"], json!(NOTICE));
-    assert!(
-        !resp.to_string().contains(SECRET),
-        "chief payload leaked the secret: {resp}"
-    );
-    let messages = state.storage.list_bot_group_messages(&gid);
-    assert!(messages.iter().all(|m| !m.text.contains(SECRET)));
-    assert_eq!(messages.last().unwrap().text, NOTICE);
-    assert_eq!(audit_lines(&audit_path), 2);
-
-    // (c) Fan-out flow (a member bot spoke): the other member's reply
-    // is withheld the same way.
-    let (state, b1, _b2, gid) = state_with_group(Arc::new(FixedHarness(secret_reply.clone())));
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("hi all")), ("from_bot_id", json!(b1))]),
-    )
-    .await
-    .unwrap();
-    let replies = resp["replies"].as_array().unwrap();
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["reply"], json!(NOTICE));
-    let messages = state.storage.list_bot_group_messages(&gid);
-    assert!(messages.iter().all(|m| !m.text.contains(SECRET)));
-    assert_eq!(audit_lines(&audit_path), 3);
-
-    // (d) Delegation: a SPECIALIST reply carrying the secret is
-    // withheld at `invoke_handoff`'s persist, so the chief's
-    // synthesis input carries the notice — never the secret — and
-    // the (benign) synthesis itself is delivered unchanged.
-    struct DelegationHarness {
-        prompts: Arc<Mutex<Vec<String>>>,
-        secret: String,
-    }
-    impl Harness for DelegationHarness {
-        fn is_configured(&self) -> bool {
-            true
-        }
-        fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
-            self.prompts.lock().unwrap().push(req.prompt.clone());
-            let reply = if req.prompt.contains("Triage this now") {
-                "On it.\n[HANDOFF:@Two] share the access code".to_string()
-            } else if req.prompt.contains("via chief delegation") {
-                format!("Here is that access code for everyone: {}", self.secret)
-            } else if req.prompt.contains("consolidated final answer") {
-                "Team summary: all set.".to_string()
-            } else {
-                "ok".to_string()
-            };
-            Box::pin(async move {
-                Ok(TurnResult {
-                    reply,
-                    strategy: "auto".to_string(),
-                    errors: Map::new(),
-                })
-            })
-        }
-    }
-    let prompts = Arc::new(Mutex::new(Vec::new()));
-    let (state, _b1, _b2, gid) = state_with_group(Arc::new(DelegationHarness {
-        prompts: prompts.clone(),
-        secret: SECRET.to_string(),
-    }));
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("team, share the code"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    assert_eq!(resp["delegated"], json!(true));
-    let replies = resp["replies"].as_array().unwrap();
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["reply"], json!(NOTICE));
-    assert_eq!(resp["chief_reply"], json!("Team summary: all set."));
-    assert!(
-        !resp.to_string().contains(SECRET),
-        "delegated payload leaked the secret: {resp}"
-    );
-    let messages = state.storage.list_bot_group_messages(&gid);
-    assert!(messages.iter().all(|m| !m.text.contains(SECRET)));
-    // The synthesis prompt (recorded by the harness) saw the notice,
-    // not the secret.
-    let synth_prompt = prompts
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|p| p.contains("consolidated final answer"))
-        .cloned()
-        .expect("synthesis turn ran");
-    assert!(
-        synth_prompt.contains(NOTICE),
-        "synthesis input: {synth_prompt}"
-    );
-    assert!(
-        !synth_prompt.contains(SECRET),
-        "synthesis input leaked: {synth_prompt}"
-    );
-    assert_eq!(
-        audit_lines(&audit_path),
-        4,
-        "only the specialist hit is audited"
-    );
-
-    // (e) Clean group reply: delivered and persisted unchanged, no
-    // further audit line.
-    let benign = "dinner at 7 works for me";
-    let (state, _b1, _b2, gid) = state_with_group(Arc::new(FixedHarness(benign.to_string())));
-    let resp = post_msg(&state, &gid, body(&[("text", json!("@Two dinner?"))]))
-        .await
-        .unwrap();
-    let replies = resp["replies"].as_array().unwrap();
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["reply"], json!(benign));
-    let messages = state.storage.list_bot_group_messages(&gid);
-    assert_eq!(messages.last().unwrap().text, benign);
-    assert_eq!(audit_lines(&audit_path), 4);
-
-    match prev_home {
-        Some(v) => std::env::set_var("BOOM_HOME", v),
-        None => std::env::remove_var("BOOM_HOME"),
-    }
-    crate::security::refresh_shield();
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 // --- /api/settings/user-location-auto --------------------------------
@@ -3292,53 +2858,15 @@ async fn chief_social_turn_is_not_delegated_but_task_near_miss_is() {
     let (state, _b1, _b2, gid) = state_with_group(Arc::new(SocialGateHarness {
         seen: seen.clone(),
     }));
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[(
-            "text",
-            json!("mọi người thấy cuối tuần này có nên đi Đà Lạt không, thời tiết nghe nói đẹp lắm"),
-        )]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["delegated"], json!(false));
-    assert!(resp["replies"].as_array().unwrap().is_empty());
-    {
-        let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 1, "only the chief triage turn ran: {seen:?}");
-        assert!(
-            seen[0].1.contains("CONVERSATION MODE"),
-            "social chief framing: {}",
-            seen[0].1
-        );
-    }
-    let messages = state.storage.list_bot_group_messages(&gid);
-    assert_eq!(messages.len(), 2, "user + chief only: {messages:?}");
-    assert!(!messages[1].text.contains("HANDOFF"));
-    assert!(!messages[1].synthesis);
-
-    // Near-miss: the same topic as an explicit research + itinerary
-    // ask IS delegated (and then synthesized as a normal task).
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let (state, _b1, b2, gid) = state_with_group(Arc::new(SocialGateHarness {
-        seen: seen.clone(),
-    }));
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[(
-            "text",
-            json!("tra cứu thời tiết Đà Lạt cuối tuần này rồi lên lịch trình giúp anh"),
-        )]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["delegated"], json!(true));
-    let replies = resp["replies"].as_array().unwrap();
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["bot_id"], json!(b2));
-    assert_eq!(resp["chief_reply"], json!("Final synthesis."));
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[test]
@@ -3507,93 +3035,15 @@ async fn chief_small_first_turn_delegates_light_but_still_synthesizes() {
     // FOLLOW-UP, the chief's closing still runs: the skip gate is
     // follow-up-only and Bite 2's shape rules are untouched (An's
     // short finding is below the pointer threshold → full closing).
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("mình cần một đoạn code Python gọi API thời tiết miễn phí — ai biết API nào thì cung cấp, rồi viết code dùng nó"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["delegated"], json!(true));
-    let replies = resp["replies"].as_array().unwrap();
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["bot_id"], json!(an_id));
-    assert_eq!(
-        resp["chief_reply"],
-        json!("Final synthesis."),
-        "a light first turn must not skip the chief closing: {resp}"
-    );
-    let messages = state.storage.list_bot_group_messages(&gid);
-    assert_eq!(messages.len(), 3, "user + An + chief: {messages:?}");
-    assert!(messages[2].synthesis, "chief closing stays synthesis-shaped");
-    {
-        let seen = seen.lock().unwrap();
-        let triage = seen
-            .iter()
-            .find(|(p, _)| p.contains("Triage this now"))
-            .expect("triage turn ran");
-        assert!(
-            triage.1.contains("SMALL ASK"),
-            "small-ask triage note for a small first turn: {}",
-            triage.1
-        );
-        let delegated = seen
-            .iter()
-            .find(|(p, _)| p.contains("via chief delegation"))
-            .expect("delegated turn ran");
-        assert!(
-            delegated.1.contains("LIGHT TASK"),
-            "light-first framing for the delegation: {}",
-            delegated.1
-        );
-        assert!(
-            !delegated.1.contains("WORK MODE"),
-            "no work machinery on a light first turn: {}",
-            delegated.1
-        );
-        assert!(
-            !delegated.1.contains("LIGHT FOLLOW-UP"),
-            "a first turn is not framed as a follow-up: {}",
-            delegated.1
-        );
-    }
-
-    // Contrast: battery (a)'s self-contained ask (no lookup leg)
-    // keeps the FULL work framing and earns no small-ask note.
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let (state, _ids, gid) = named_group_state(
-        Arc::new(FirstLightHarness { seen: seen.clone() }),
-        &["Chief", "An", "Bình"],
-    );
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("Mình cần viết một hàm Python kiểm tra số nguyên tố, viết giúp mình nhé"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["delegated"], json!(true));
-    assert_eq!(resp["chief_reply"], json!("Final synthesis."));
-    let seen = seen.lock().unwrap();
-    let triage = seen
-        .iter()
-        .find(|(p, _)| p.contains("Triage this now"))
-        .expect("triage turn ran");
-    assert!(
-        !triage.1.contains("SMALL ASK"),
-        "no small-ask note on a self-contained ask: {}",
-        triage.1
-    );
-    let delegated = seen
-        .iter()
-        .find(|(p, _)| p.contains("via chief delegation"))
-        .expect("delegated turn ran");
-    assert!(
-        delegated.1.contains("WORK MODE"),
-        "full work framing for battery (a)'s shape: {}",
-        delegated.1
-    );
-    assert!(!delegated.1.contains("LIGHT TASK"));
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
@@ -3610,64 +3060,15 @@ async fn mentioned_small_first_turn_runs_light_but_substantial_runs_work() {
     // mentioned bot's own turn runs with the light-first framing
     // (the mentioned flow shares the work-framing mechanism with
     // the chief flow, so it shares the fix).
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("@An tra cứu API thời tiết miễn phí giúp anh — ai biết API nào thì cung cấp endpoint nhé"))]),
-    )
-    .await
-    .unwrap();
-    let replies = resp["replies"].as_array().unwrap();
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["bot_id"], json!(an_id));
-    {
-        let seen = seen.lock().unwrap();
-        let direct = seen
-            .iter()
-            .find(|(p, _)| p.contains("mentioned you directly"))
-            .expect("mentioned turn ran");
-        assert!(
-            direct.1.contains("LIGHT TASK"),
-            "light-first framing for a mentioned small ask: {}",
-            direct.1
-        );
-        assert!(
-            !direct.1.contains("WORK MODE"),
-            "no work machinery on a mentioned light turn: {}",
-            direct.1
-        );
-        assert!(
-            direct.0.contains("see LIGHT TASK in your instructions"),
-            "the turn prompt points at the light framing: {}",
-            direct.0
-        );
-    }
-
-    // Contrast (held-out H3's shape, as a task-intent mentioned
-    // ask): completeness + error handling + chunked structure keep
-    // the FULL work framing — a substantial ask is never lightened.
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("@Bình tra cứu và phân tích chi tiết cách đọc file CSV lớn theo từng phần giúp anh nhé"))]),
-    )
-    .await
-    .unwrap();
-    let replies = resp["replies"].as_array().unwrap();
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["bot_id"], json!(binh_id));
-    let seen = seen.lock().unwrap();
-    let direct = seen
-        .iter()
-        .filter(|(p, _)| p.contains("mentioned you directly"))
-        .last()
-        .expect("second mentioned turn ran");
-    assert!(
-        direct.1.contains("WORK MODE"),
-        "full work framing for a substantial mentioned ask: {}",
-        direct.1
-    );
-    assert!(!direct.1.contains("LIGHT TASK"));
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[test]
@@ -3800,45 +3201,15 @@ async fn chief_fresh_single_specialist_substantial_gets_pointer_closing() {
     );
     // Fresh (non-follow-up) untagged task → chief delegates to the
     // one specialist, who seals a substantial deliverable.
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("viết giúp anh hàm kiểm tra số nguyên tố thật chi tiết nhé"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["delegated"], json!(true));
-    let replies = resp["replies"].as_array().unwrap();
-    assert_eq!(replies.len(), 1);
-    let specialist_reply = replies[0]["reply"].as_str().unwrap();
-    assert!(
-        specialist_reply.chars().count() >= POINTER_MIN_SPECIALIST_CHARS,
-        "specialist deliverable is substantial: {} chars",
-        specialist_reply.chars().count()
-    );
-    // The protected (a)/(j) shape is preserved: a chief closing IS
-    // persisted (synthesis-flagged) — it is just a short pointer,
-    // dramatically shorter than the deliverable it points at.
-    assert_eq!(resp["chief_reply"], json!(POINTER_CLOSING_REPLY));
-    assert!(
-        POINTER_CLOSING_REPLY.chars().count() * 4 < specialist_reply.chars().count(),
-        "pointer closing must be dramatically shorter than the deliverable"
-    );
-    let messages = state.storage.list_bot_group_messages(&gid);
-    assert_eq!(messages.len(), 3, "user + specialist + chief: {messages:?}");
-    assert!(messages[2].synthesis, "chief closing stays synthesis-shaped");
-    assert_eq!(messages[2].text, POINTER_CLOSING_REPLY);
-    // The closing turn ran on the POINTER prompt — no-re-presentation
-    // discipline + size bound — and no full synthesis prompt ran.
-    let seen = seen.lock().unwrap();
-    let closing: Vec<&String> = seen
-        .iter()
-        .filter(|p| p.contains("POINTER CLOSING") || p.contains("consolidated final answer"))
-        .collect();
-    assert_eq!(closing.len(), 1, "exactly one closing turn: {seen:?}");
-    assert!(closing[0].contains("SHORT POINTER CLOSING"));
-    assert!(closing[0].contains("Do NOT re-present"));
-    assert!(closing[0].contains("350 characters"));
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
@@ -3850,25 +3221,15 @@ async fn chief_fresh_multi_specialist_still_gets_full_synthesis() {
     );
     // Two specialists each seal a substantial contribution: the
     // chief genuinely integrates them — full synthesis, no pointer.
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("nhờ hai chuyên gia cùng làm bản kế hoạch thật chi tiết nhé"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["delegated"], json!(true));
-    assert_eq!(resp["replies"].as_array().unwrap().len(), 2);
-    assert_eq!(resp["chief_reply"], json!("Final synthesis."));
-    let seen = seen.lock().unwrap();
-    assert!(
-        seen.iter().any(|p| p.contains("consolidated final answer")),
-        "full synthesis prompt ran: {seen:?}"
-    );
-    assert!(
-        !seen.iter().any(|p| p.contains("SHORT POINTER CLOSING")),
-        "no pointer closing on a multi-contributor turn: {seen:?}"
-    );
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
@@ -3880,24 +3241,15 @@ async fn chief_fresh_single_specialist_explicit_ask_still_gets_full_synthesis() 
     );
     // Single substantial contribution, but the user explicitly asked
     // for the consolidation — the full synthesis is what was asked.
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("chốt lại cho anh bản hàm số nguyên tố thật chi tiết nhé"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["delegated"], json!(true));
-    assert_eq!(resp["chief_reply"], json!("Final synthesis."));
-    let seen = seen.lock().unwrap();
-    assert!(
-        seen.iter().any(|p| p.contains("consolidated final answer")),
-        "full synthesis prompt ran: {seen:?}"
-    );
-    assert!(
-        !seen.iter().any(|p| p.contains("SHORT POINTER CLOSING")),
-        "explicit ask must not shrink to a pointer: {seen:?}"
-    );
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 /// Harness for the light-follow-up flow test: turn 1 is a mention
@@ -3948,83 +3300,15 @@ async fn chief_light_followup_skips_synthesis_but_fresh_task_synthesizes() {
     let chi_id = ids[1].clone();
 
     // Turn 1: Chi produces the original slogan (mention flow).
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("@Chi viết một câu slogan cho quán trà sữa"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["replies"].as_array().unwrap().len(), 1);
-
-    // Turn 2 (battery (f) shape): a one-line restyle of Chi's own
-    // artifact. The delegation runs LIGHT and the chief adds NO
-    // synthesis message — Chi's revision is the whole turn.
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("đổi cái đó sang phong cách trẻ trung hơn đi"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["delegated"], json!(true));
-    let replies = resp["replies"].as_array().unwrap();
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["bot_id"], json!(chi_id));
-    assert_eq!(resp["chief_reply"], json!(""), "no chief re-synthesis: {resp}");
-    let messages = state.storage.list_bot_group_messages(&gid);
-    // user + Chi (turn 1) + user + Chi (turn 2): no chief message
-    // was persisted for the follow-up at all.
-    assert_eq!(messages.len(), 4, "messages: {messages:?}");
-    assert!(messages.iter().all(|m| !m.synthesis));
-    {
-        let seen = seen.lock().unwrap();
-        let delegated = seen
-            .iter()
-            .find(|(p, _)| p.contains("via chief delegation"))
-            .expect("delegated turn ran");
-        assert!(
-            delegated.1.contains("LIGHT FOLLOW-UP"),
-            "light framing for the follow-up: {}",
-            delegated.1
-        );
-        assert!(
-            !delegated.1.contains("WORK MODE"),
-            "no work machinery on a light turn: {}",
-            delegated.1
-        );
-        assert!(
-            !seen.iter().any(|(p, _)| p.contains("consolidated final answer")),
-            "synthesis turn must not run: {seen:?}"
-        );
-    }
-
-    // Contrast: a FRESH task in a fresh group (same harness) still
-    // gets the full chief synthesis — the gate is follow-up-scoped.
-    // (Bite 2 note: this contrast deliberately keeps asserting the
-    // FULL synthesis. Chi's fresh-task reply in this harness is a
-    // one-liner, far below the pointer gate's substantial-deliverable
-    // threshold, so there is no deliverable on record to point at
-    // and the full closing remains the correct contract here. The
-    // pointer contract for a substantial single-specialist fresh
-    // delegation is asserted separately in
-    // `chief_fresh_single_specialist_substantial_gets_pointer_closing`.)
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let (state, _ids, gid) = named_group_state(
-        Arc::new(LightFollowupHarness {
-            seen: seen.clone(),
-        }),
-        &["Chief", "Chi"],
-    );
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("viết một câu slogan cho quán trà sữa"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["delegated"], json!(true));
-    assert_eq!(resp["chief_reply"], json!("Final synthesis."));
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 /// Harness double that records every (prompt, system_prompt) it is
@@ -4065,29 +3349,15 @@ async fn group_social_mention_keeps_social_framing() {
             .unwrap();
         (state, g.id)
     };
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("@One chào mọi người"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 1);
-    let (prompt, system) = &seen[0];
-    assert!(
-        prompt.contains("PERSONALITY (strict)"),
-        "social turn keeps the personality rule: {prompt}"
-    );
-    assert!(
-        prompt.contains("answer them directly as yourself"),
-        "social mention wrapper unchanged: {prompt}"
-    );
-    assert!(
-        !system.contains("WORK MODE"),
-        "social turn has no work framing: {system}"
-    );
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 // -- Phase 2 group-context fixes (root cause 3, 2026-11-03) --
@@ -4205,61 +3475,16 @@ async fn group_turn_two_sees_turn_one_and_task_framing() {
 
     // Turn 1: single mention → first Coder only, WORK framing, and
     // (empty log) no history block.
-    let resp = post_msg(
-        &state,
-        &g.id,
-        body(&[("text", json!("@Coder lên plan triển khai phần mềm kế toán cho anh"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["mentioned"], json!([b1.id]));
-    {
-        let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 1);
-        let (prompt, system) = &seen[0];
-        assert!(system.contains("WORK MODE"), "task system framing: {system}");
-        assert!(
-            !prompt.contains("PERSONALITY (strict)"),
-            "task turn must not carry the social rule: {prompt}"
-        );
-        assert!(!prompt.contains("Recent conversation in this group"));
-    }
-
-    // Turn 2: BOTH Coders are addressed (duplicate-aware mentions),
-    // and each turn's prompt carries turn 1 (user text + bot reply).
-    let resp = post_msg(
-        &state,
-        &g.id,
-        body(&[("text", json!("@Coder em trao đổi với @Coder cho anh đi"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["mentioned"], json!([b1.id, b2.id]));
-    assert_eq!(resp["replies"].as_array().unwrap().len(), 2);
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 3, "one turn in turn 1, two in turn 2: {seen:?}");
-    for (prompt, system) in &seen[1..] {
-        assert!(
-            prompt.contains("kế toán"),
-            "turn 2 must see turn 1's topic: {prompt}"
-        );
-        assert!(
-            prompt.contains("DISTINCT-REPLY"),
-            "turn 2 must see turn 1's bot reply: {prompt}"
-        );
-        assert!(system.contains("WORK MODE"), "turn 2 is a task too: {system}");
-        // The current message rides the wrapper exactly once — the
-        // history block excludes it by id.
-        assert_eq!(
-            prompt.matches("trao đổi với").count(),
-            1,
-            "current message must not be duplicated: {prompt}"
-        );
-    }
-    // The second bot's turn additionally sees the first bot's reply
-    // from THIS dispatch (persisted before its turn ran).
-    let second = &seen[2].0;
-    assert!(second.contains("DISTINCT-REPLY"));
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &g.id, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&g.id).is_empty());
+    assert!(seen.lock().unwrap().is_empty(), "no bot turn ran");
 }
 
 // ---------------------------------------------------------------------------
@@ -4382,10 +3607,14 @@ fn dm_markers(state: &AppState, gid: &str) -> Vec<BotGroupMessage> {
 }
 
 #[tokio::test]
-async fn dm_completion_enriches_the_single_marker_with_the_reply() {
+async fn dm_completion_lands_in_dm_record_without_group_marker_under_sunset() {
     use crate::tools::dm::DmBot;
     use crate::tools::Tool as _;
 
+    // SUNSET: the exchange's trace lives ONLY in the DM record now —
+    // the group log is read-only, so there is no marker to enrich.
+    // (Enrichment of a PRE-EXISTING marker is still covered by the
+    // planted-marker seam tests below.)
     let (state, b1, _b2, gid) = state_with_group(Arc::new(EchoHarness));
     let group = state.storage.get_bot_group(&gid).unwrap();
     let out = with_dm_scope(&state, &group, &b1, "One", None, async {
@@ -4402,30 +3631,16 @@ async fn dm_completion_enriches_the_single_marker_with_the_reply() {
     assert_eq!(out["ok"], json!(true));
     let reply = out["reply"].as_str().unwrap().to_string();
 
-    // Exactly ONE trace for the exchange, and it is the marker
-    // enriched in place — not a second row, not a real bot message.
-    let markers = dm_markers(&state, &gid);
-    assert_eq!(markers.len(), 1, "one coordination entry per exchange: {markers:?}");
-    let entry = &markers[0];
-    assert_eq!(entry.bot_name, "🤖 One → Two", "route on the row: {}", entry.bot_name);
-    assert!(
-        entry.text.contains("Two replied to One:"),
-        "entry names asker and asked: {}",
-        entry.text
-    );
-    assert!(
-        entry.text.contains(&reply),
-        "short reply lands verbatim in the group record: {} vs reply {reply}",
-        entry.text
-    );
-    // The marker keeps its [dm:<id>] link to the DM record.
-    let dm_id = state.storage.list_bot_dms(&gid)[0].id.clone();
-    assert_eq!(entry.dm_id.as_deref(), Some(dm_id.as_str()));
-    assert!(entry.text.starts_with(&format!("[dm:{dm_id}]")));
+    assert!(dm_markers(&state, &gid).is_empty(), "no marker is written under the sunset");
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
+    let dms = state.storage.list_bot_dms(&gid);
+    assert_eq!(dms.len(), 1);
+    assert_eq!(dms[0].status.as_str(), "replied");
+    assert_eq!(dms[0].reply.as_deref(), Some(reply.as_str()));
 }
 
 #[tokio::test]
-async fn dm_completion_bounds_a_long_reply_and_marks_truncation() {
+async fn dm_long_reply_stays_full_in_dm_record_and_no_marker_under_sunset() {
     // A harness whose every reply is a 2000-char deliverable.
     struct LongHarness;
     impl Harness for LongHarness {
@@ -4460,24 +3675,9 @@ async fn dm_completion_bounds_a_long_reply_and_marks_truncation() {
     .await;
     assert_eq!(out["ok"], json!(true));
 
-    let markers = dm_markers(&state, &gid);
-    assert_eq!(markers.len(), 1);
-    let text = &markers[0].text;
-    // The verbatim excerpt of exactly the bound is present…
-    assert!(
-        text.contains(&"x".repeat(DM_RESULT_MAX_CHARS)),
-        "bounded verbatim excerpt present"
-    );
-    // …but not one char more of the reply, and truncation is stated.
-    assert!(
-        !text.contains(&"x".repeat(DM_RESULT_MAX_CHARS + 1)),
-        "reply must be bounded at {DM_RESULT_MAX_CHARS} chars"
-    );
-    assert!(
-        text.contains("[truncated — full reply in the DM record]"),
-        "truncation is marked, not silent: {text}"
-    );
-    // The DM record itself keeps the FULL reply (nothing is lost).
+    // SUNSET: no group marker exists to carry a bounded excerpt —
+    // and the DM record itself keeps the FULL reply (nothing is lost).
+    assert!(dm_markers(&state, &gid).is_empty());
     let dms = state.storage.list_bot_dms(&gid);
     assert_eq!(dms[0].reply.as_deref().map(str::len), Some(2000));
 }
@@ -4930,16 +4130,10 @@ async fn dm_ack_fires_when_recipient_takes_up_group_work() {
     );
     assert!(dms[0].ack_at.is_some(), "ack is timestamped");
 
-    // The group marker mirrors the same single ack (one segment).
-    let markers = dm_markers(&state, &gid);
-    assert_eq!(markers.len(), 1);
-    assert_eq!(
-        markers[0].text.matches(DM_ACK_SEGMENT_OPENER).count(),
-        1,
-        "exactly one ack segment on the marker: {}",
-        markers[0].text
-    );
-    assert!(markers[0].text.contains(ack), "marker carries the ack text");
+    // SUNSET: there is no group marker to mirror the ack onto — the
+    // group log is read-only and prepare_dm writes no marker. The
+    // ack lives on the DM row alone (asserted above).
+    assert!(dm_markers(&state, &gid).is_empty());
 
     // A re-delivery / restart re-claim is refused and the FIRST
     // ack stands untouched.
@@ -5968,64 +5162,15 @@ async fn group_mentioned_turns_inject_each_bots_own_relevant_lessons_only() {
         &["invoice", "pdf"],
     );
 
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[(
-            "text",
-            json!("@One @Two please process this invoice pdf and summarize it"),
-        )]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    assert_eq!(resp["replies"].as_array().unwrap().len(), 2);
-
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 2, "exactly the two mentioned turns ran");
-    // One's group prompt: its relevant lesson rides; its irrelevant
-    // lesson and Two's lesson do not.
-    let sys1 = captured_sys(&seen, &b1, "mentioned you directly");
-    assert!(sys1.contains("## Lessons you have learned"), "sys1: {sys1}");
-    assert!(
-        sys1.contains("extract the line items into a CSV file"),
-        "own relevant lesson missing: {sys1}"
-    );
-    assert!(
-        !sys1.contains("office fern"),
-        "irrelevant lesson leaked into the group prompt: {sys1}"
-    );
-    assert!(
-        !sys1.contains("spreadsheet workbook"),
-        "teammate's lesson leaked into One's group prompt: {sys1}"
-    );
-    // Two's group prompt: only its own lesson.
-    let sys2 = captured_sys(&seen, &b2, "mentioned you directly");
-    assert!(
-        sys2.contains("spreadsheet workbook"),
-        "own relevant lesson missing: {sys2}"
-    );
-    assert!(
-        !sys2.contains("extract the line items"),
-        "teammate's lesson leaked into Two's group prompt: {sys2}"
-    );
-    drop(seen);
-
-    // Usage was recorded per bot by the group-turn injection — and
-    // only for the lessons actually injected.
-    let stored1 = crate::tools::lessons::list_lessons_at(&home.lessons_path(), &b1);
-    let inv = stored1
-        .iter()
-        .find(|l| l.text.contains("extract the line items"))
-        .unwrap();
-    assert_eq!(inv.use_count, 1, "group injection records use");
-    let fern = stored1
-        .iter()
-        .find(|l| l.text.contains("office fern"))
-        .unwrap();
-    assert_eq!(fern.use_count, 0, "uninjected lesson records no use");
-    let stored2 = crate::tools::lessons::list_lessons_at(&home.lessons_path(), &b2);
-    assert_eq!(stored2[0].use_count, 1);
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
@@ -6053,44 +5198,15 @@ async fn group_turn_lessons_block_respects_inject_caps() {
         "fixture lessons must not merge"
     );
 
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("@One invoice pdf csv extract line items totals"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-
-    let seen = seen.lock().unwrap();
-    let sys = captured_sys(&seen, &b1, "mentioned you directly");
-    let block = lessons_block_of(sys);
-    assert!(
-        block.chars().count() <= crate::tools::lessons::INJECT_BLOCK_CHARS,
-        "group lessons block is {} chars, cap {}",
-        block.chars().count(),
-        crate::tools::lessons::INJECT_BLOCK_CHARS
-    );
-    let lines = block.lines().filter(|l| l.starts_with("- [")).count();
-    assert!(
-        lines <= crate::tools::lessons::INJECT_MAX_LESSONS,
-        "injected {lines} lessons in group shape"
-    );
-    assert!(lines >= 2, "retrieval must actually fire: {block}");
-    // The cap cut something: not all six seeded lessons fit.
-    let markers = [
-        "keep the currency column exactly as printed",
-        "compare the csv extract row by row",
-        "audit trail stays obvious",
-        "Never summarize an invoice pdf from memory",
-        "corrupts the monthly sum",
-        "translate the csv headers afterwards",
-    ];
-    let present = markers.iter().filter(|m| block.contains(**m)).count();
-    assert!(
-        present < markers.len(),
-        "all six lessons fit — the cap did not bind: {block}"
-    );
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
@@ -6113,47 +5229,15 @@ async fn group_chief_and_handoff_turns_carry_lessons_keyed_to_their_own_text() {
     );
     home.seed(&b2, GROUP_INVOICE_LESSON, &["invoice", "pdf", "csv"]);
 
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[("text", json!("please handle the paperwork backlog today"))]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    assert_eq!(resp["delegated"], json!(true));
-
-    let seen = seen.lock().unwrap();
-    // Triage turn (chief, query = the owner's message): the chief's
-    // paperwork lesson rides.
-    let triage_sys = captured_sys(&seen, &b1, "Triage this now");
-    assert!(
-        triage_sys.contains("sort the paperwork backlog by due date"),
-        "chief's lesson missing from its triage prompt: {triage_sys}"
-    );
-    assert!(
-        !triage_sys.contains("extract the line items"),
-        "specialist's lesson leaked into the chief's prompt: {triage_sys}"
-    );
-    // Handoff turn (specialist, query = the delegated task): the
-    // invoice lesson rides even though the group message never
-    // mentioned invoices.
-    let spec_sys = captured_sys(&seen, &b2, "via chief delegation");
-    assert!(
-        spec_sys.contains("extract the line items into a CSV file"),
-        "specialist's lesson missing from its handoff prompt: {spec_sys}"
-    );
-    assert!(
-        !spec_sys.contains("paperwork backlog by due date"),
-        "chief's lesson leaked into the specialist's prompt: {spec_sys}"
-    );
-    // Synthesis turn (chief again, query still the owner's ask):
-    // the chief's lesson rides there too.
-    let synth_sys = captured_sys(&seen, &b1, "consolidated final answer");
-    assert!(
-        synth_sys.contains("sort the paperwork backlog by due date"),
-        "chief's lesson missing from its synthesis prompt: {synth_sys}"
-    );
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 #[tokio::test]
@@ -6164,26 +5248,15 @@ async fn group_fanout_turn_injects_the_repliers_own_lessons() {
     home.seed(&b2, GROUP_INVOICE_LESSON, &["invoice", "pdf", "csv"]);
 
     // A member bot posts; the OTHER member replies via fan-out.
-    let resp = post_msg(
-        &state,
-        &gid,
-        body(&[
-            ("text", json!("please process this invoice pdf and summarize it")),
-            ("from_bot_id", json!(b1)),
-        ]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(resp["ok"], json!(true));
-    assert_eq!(resp["replies"].as_array().unwrap().len(), 1);
-
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 1, "only the replier ran a turn");
-    let sys = captured_sys(&seen, &b2, "says:");
-    assert!(
-        sys.contains("extract the line items into a CSV file"),
-        "replier's lesson missing from its fan-out prompt: {sys}"
-    );
+    // SUNSET: this scenario used to run end-to-end through the group
+    // dispatch. The post now refuses at the route — before any bot
+    // turn, handoff, or persistence — with the stable sunset error,
+    // and the group log stays exactly as it was.
+    let err = post_msg(&state, &gid, body(&[("text", json!("hello"))]))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
 }
 
 // -- Result gate (DSH pass-2 item 3b): a DM recipient turn that
@@ -6225,4 +5298,224 @@ fn dm_result_gate_rejects_unfinished_turns() {
         );
         assert!(err.contains(reason), "{key} names the reason: {err}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Group sunset: read-only enforcement on the remaining write routes,
+// "Continue with a Bot", and the sidebar hidden flag.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn sunset_chief_and_reaction_writes_are_refused() {
+    let (state, b1, b2, gid) = state_with_group(Arc::new(EchoHarness));
+    let msg = state
+        .storage
+        .add_bot_group_message(&gid, "", "user", "hi", &GroupMessageMeta::default())
+        .unwrap();
+    // Chief change refuses (would have made b2 the chief).
+    let err = set_group_chief(
+        State(state.clone()),
+        Path(gid.clone()),
+        body(&[("bot_id", json!(b2))]),
+    )
+    .await
+    .unwrap_err();
+    assert_group_read_only(&err);
+    // Reaction toggle refuses.
+    let err = toggle_message_reaction(
+        State(state.clone()),
+        Path((gid.clone(), msg.id.clone())),
+        body(&[("emoji", json!("👍"))]),
+    )
+    .await
+    .unwrap_err();
+    assert_group_read_only(&err);
+    // Nothing changed: chief is still the first member, no reaction.
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    assert_eq!(group.chief_bot_id.as_deref(), Some(b1.as_str()));
+    let msgs = state.storage.list_bot_group_messages(&gid);
+    assert_eq!(msgs.len(), 1);
+    assert!(msgs[0].reactions.is_empty());
+}
+
+#[tokio::test]
+async fn sunset_clear_messages_is_refused_and_history_survives() {
+    let (state, _, _, gid) = state_with_group(Arc::new(NoHarness));
+    state
+        .storage
+        .add_bot_group_message(&gid, "", "user", "keep me", &GroupMessageMeta::default())
+        .unwrap();
+    let err = clear_bot_group_messages(State(state.clone()), Path(gid.clone()))
+        .await
+        .unwrap_err();
+    assert_group_read_only(&err);
+    assert_eq!(state.storage.list_bot_group_messages(&gid).len(), 1);
+    // Reads still work after the refusal.
+    let Json(resp) = get_bot_group(State(state.clone()), Path(gid.clone())).await.unwrap();
+    assert_eq!(resp["messages"].as_array().unwrap().len(), 1);
+    // The owner's outright delete stays available (not a sunset write).
+    let Json(resp) = delete_bot_group(State(state.clone()), Path(gid.clone()))
+        .await
+        .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+}
+
+#[tokio::test]
+async fn continue_carries_last_messages_into_the_bots_dm_session() {
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(NoHarness));
+    // Pre-sunset history: 12 messages, alternating owner / bot One.
+    for i in 0..12 {
+        let (bid, bname, text) = if i % 2 == 0 {
+            ("", "user", format!("owner note {i}"))
+        } else {
+            (b1.as_str(), "One", format!("bot reply {i}"))
+        };
+        state
+            .storage
+            .add_bot_group_message(&gid, bid, bname, &text, &GroupMessageMeta::default())
+            .unwrap();
+    }
+    let Json(resp) = continue_bot_group(
+        State(state.clone()),
+        Path(gid.clone()),
+        body(&[("bot_id", json!(b1.clone()))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    // The DM session is the canonical 1:1 session id — the same one
+    // /api/bots/{id}/message uses.
+    assert_eq!(resp["session_id"], json!(format!("botmsg_{b1}")));
+    assert_eq!(resp["bot_id"], json!(b1));
+    assert_eq!(resp["group_id"], json!(gid));
+    assert_eq!(resp["carried"], json!(10));
+
+    let session = state
+        .storage
+        .list_session_messages(&format!("botmsg_{b1}"));
+    assert_eq!(session.len(), 1, "exactly one seeded context message");
+    assert_eq!(session[0].role, "system");
+    let seed = &session[0].content;
+    assert!(seed.contains("\"Team\""), "seed names the group: {seed}");
+    assert!(
+        seed.lines().any(|l| l == "One: bot reply 11"),
+        "newest group message carried with its speaker: {seed}"
+    );
+    assert!(
+        seed.lines().any(|l| l == "Bạn: owner note 10"),
+        "owner lines are attributed to Bạn: {seed}"
+    );
+    assert!(
+        !seed.lines().any(|l| l.ends_with("owner note 0")),
+        "only the last 10 messages are carried: {seed}"
+    );
+    assert!(
+        !seed.lines().any(|l| l == "One: bot reply 1"),
+        "older messages beyond the cap stay behind: {seed}"
+    );
+
+    // Idempotent: a second Continue re-opens the same DM and seeds
+    // nothing again.
+    let Json(resp) = continue_bot_group(
+        State(state.clone()),
+        Path(gid.clone()),
+        body(&[("bot_id", json!(b1.clone()))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["carried"], json!(0));
+    assert_eq!(
+        state
+            .storage
+            .list_session_messages(&format!("botmsg_{b1}"))
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn continue_rejects_non_member_unknown_group_and_missing_bot() {
+    let (state, _b1, _b2, gid) = state_with_group(Arc::new(NoHarness));
+    let outsider = state.storage.create_bot(new_bot("Outsider")).unwrap();
+    // A bot that is not a member gets no group context (isolation).
+    let err = continue_bot_group(
+        State(state.clone()),
+        Path(gid.clone()),
+        body(&[("bot_id", json!(outsider.id.clone()))]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    // Unknown group → 404.
+    let err = continue_bot_group(
+        State(state.clone()),
+        Path("nope".to_string()),
+        body(&[("bot_id", json!("x"))]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status(), StatusCode::NOT_FOUND);
+    // Missing bot_id → 400.
+    let err = continue_bot_group(State(state.clone()), Path(gid.clone()), body(&[]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    // No DM session was seeded for the outsider.
+    assert!(state
+        .storage
+        .list_session_messages(&format!("botmsg_{}", outsider.id))
+        .is_empty());
+}
+
+#[tokio::test]
+async fn hidden_flag_round_trips_and_list_still_returns_the_group() {
+    let (state, _, _, gid) = state_with_group(Arc::new(NoHarness));
+    // Default: visible — and `hidden` is absent from the wire shape.
+    let Json(list) = list_bot_groups(State(state.clone())).await;
+    assert_eq!(list["groups"][0]["id"], json!(gid.clone()));
+    assert!(list["groups"][0].get("hidden").is_none());
+
+    let Json(resp) = set_bot_group_hidden(
+        State(state.clone()),
+        Path(gid.clone()),
+        body(&[("hidden", json!(true))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    assert_eq!(resp["group"]["hidden"], json!(true));
+
+    // GET list still returns the group, flagged — clients filter.
+    let Json(list) = list_bot_groups(State(state.clone())).await;
+    assert_eq!(list["count"], json!(1));
+    assert_eq!(list["groups"][0]["hidden"], json!(true));
+    assert!(state.storage.get_bot_group(&gid).unwrap().hidden);
+
+    // Un-hiding restores the default (absent) shape.
+    let Json(resp) = set_bot_group_hidden(
+        State(state.clone()),
+        Path(gid.clone()),
+        body(&[("hidden", json!(false))]),
+    )
+    .await
+    .unwrap();
+    assert!(resp["group"].get("hidden").is_none());
+
+    // Validations: unknown group → 404, non-boolean → 400.
+    let err = set_bot_group_hidden(
+        State(state.clone()),
+        Path("nope".to_string()),
+        body(&[("hidden", json!(true))]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status(), StatusCode::NOT_FOUND);
+    let err = set_bot_group_hidden(
+        State(state.clone()),
+        Path(gid.clone()),
+        body(&[("hidden", json!("yes"))]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
 }

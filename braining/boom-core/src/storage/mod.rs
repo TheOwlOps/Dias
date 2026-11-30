@@ -184,6 +184,27 @@ impl Storage {
             }
         }
 
+        // Group-sunset column: `hidden` (sidebar visibility) on
+        // bot_groups — same additive probe-then-ALTER pattern as
+        // `chief_bot_id` above. Old rows read back 0 = visible.
+        {
+            let has_hidden: bool = conn
+                .prepare("PRAGMA table_info(bot_groups)")
+                .and_then(|mut stmt| {
+                    let cols = stmt
+                        .query_map([], |row| row.get::<_, String>(1))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    Ok(cols.iter().any(|c| c == "hidden"))
+                })
+                .unwrap_or(false);
+            if !has_hidden {
+                let _ = conn.execute(
+                    "ALTER TABLE bot_groups ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+                    [],
+                );
+            }
+        }
+
         // Turn-trace columns on bot_group_messages (persist-design §2.2):
         // same additive pattern as `chief_bot_id` above — probe the
         // existing columns once, then ALTER in each missing one. Old rows
