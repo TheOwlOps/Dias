@@ -143,7 +143,7 @@ fun BotListContent(
             .fillMaxSize()
             .padding(horizontal = 16.dp),
     ) {
-        // Section row (STUDY §4.2): small uppercase label + a 40dp ghost
+        // Section row (STUDY §4.2): small uppercase label + a 48dp ghost
         // refresh icon button — no toolbar bar, no headline block.
         Row(
             modifier = Modifier
@@ -157,7 +157,7 @@ fun BotListContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = onRetry, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onRetry, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.Filled.Refresh,
                     contentDescription = "Làm mới danh sách bot",
@@ -231,7 +231,7 @@ private fun BotRow(
                     .fillMaxWidth()
                     .heightIn(min = 72.dp)
                     .clickable(onClick = onClick)
-                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                    .padding(horizontal = 4.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BotAvatar(
@@ -336,7 +336,7 @@ private fun LoadingRows() {
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 72.dp)
-                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                    .padding(horizontal = 4.dp, vertical = 12.dp),
             ) {
                 ShimmerBox(modifier = Modifier.size(48.dp))
                 Spacer(Modifier.width(12.dp))

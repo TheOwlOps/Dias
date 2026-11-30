@@ -668,7 +668,7 @@ private fun MessageBubble(message: ChatMessage, bot: BotInfo? = null) {
                         if (darkTheme) BoomBubbleUser
                         else MaterialTheme.colorScheme.primaryContainer
                     )
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Text(
                     text = message.text,
@@ -680,7 +680,9 @@ private fun MessageBubble(message: ChatMessage, bot: BotInfo? = null) {
             Text(
                 text = timeFormat.format(Date(message.timestamp)),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                // onSurfaceVariant alone is ~6.4:1 on black; stacking an
+                // extra 0.6 alpha dropped the timestamp to ~3.4:1.
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp, end = 2.dp),
             )
         }
@@ -704,7 +706,7 @@ private fun MessageBubble(message: ChatMessage, bot: BotInfo? = null) {
             variantName = bot?.avatarVariant,
             colorHex = bot?.avatarColor,
         )
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(12.dp))
         MarkdownText(
             text = message.text,
             streaming = message.streaming,
@@ -749,7 +751,7 @@ private fun TypingIndicatorBubble(bot: BotInfo? = null) {
             variantName = bot?.avatarVariant,
             colorHex = bot?.avatarColor,
         )
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(12.dp))
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,

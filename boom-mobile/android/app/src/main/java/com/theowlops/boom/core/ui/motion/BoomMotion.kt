@@ -48,8 +48,9 @@ object BoomMotion {
      *  decelerate — mirrors the PWA `--m-push` token (STUDY M2). */
     const val Push = 320
 
-    /** Pushed screen exit / pop back, shorter and accelerating (STUDY M3). */
-    const val Pop = 260
+    /** Pushed screen exit / pop back, shorter and accelerating (STUDY M3).
+     *  220ms ≈ 69% of Push — exits run at 60–70% of the entrance. */
+    const val Pop = 220
 
     /** Dialog entrance. */
     const val Modal = 300
@@ -60,8 +61,8 @@ object BoomMotion {
     /** Movement of an element across the screen. */
     const val Move = 250
 
-    /** Delay step between staggered list-item entrances. */
-    const val StaggerStep = 60
+    /** Delay step between staggered list-item entrances (30–50ms band). */
+    const val StaggerStep = 50
 
     /** Tighter stagger for roster/settings rows (STUDY M9: 40ms). */
     const val StaggerStepSm = 40

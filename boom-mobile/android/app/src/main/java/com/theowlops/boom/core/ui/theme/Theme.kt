@@ -157,7 +157,7 @@ val BoomCardShape = RoundedCornerShape(16.dp)
 // Typography — Boom's own type scale (STUDY mobile-ux-redesign §4.0),
 // one source of truth shared with the PWA: screen titles 20sp/700,
 // roster names 16sp/600, chat body 16sp at line-height 1.55, secondary
-// 13.5sp, section labels 12sp/600 uppercase, captions 11.5sp.
+// 14sp, section labels 12sp/600 uppercase, captions 12sp.
 // ---------------------------------------------------------------------------
 private val BoomTypography: Typography
     @Composable
@@ -187,14 +187,14 @@ private val BoomTypography: Typography
                 lineHeight = (16 * 1.55).sp,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Normal,
             ),
-            bodyMedium = base.bodyMedium.copy(fontSize = 14.5.sp, lineHeight = 21.sp),
-            bodySmall = base.bodySmall.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
+            bodyMedium = base.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
+            bodySmall = base.bodySmall.copy(fontSize = 14.sp, lineHeight = 19.sp),
             labelLarge = base.labelLarge,
             labelMedium = base.labelMedium.copy(
                 fontSize = 12.sp,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
             ),
-            labelSmall = base.labelSmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
+            labelSmall = base.labelSmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
         )
     }
 
@@ -202,7 +202,7 @@ private val BoomTypography: Typography
 // Theme
 // ---------------------------------------------------------------------------
 
-private const val ThemeTransitionMs = 400
+private const val ThemeTransitionMs = 300
 
 /**
  * Boom app theme. Follows the system dark/light setting by default.
