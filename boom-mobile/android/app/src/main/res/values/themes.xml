@@ -9,4 +9,15 @@
         <item name="android:navigationBarColor">#000000</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
+
+    <!-- Launch theme (MainActivity only): SplashScreen compat — black
+         ground + the Boomi foreground mark centred, mirroring the PWA
+         launch overlay; hands over to Theme.Boom once the first frame is
+         ready. Splash duration itself is platform-driven; the custom exit
+         (fade + slight forward zoom, 280ms) is set in MainActivity. -->
+    <style name="Theme.Boom.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#000000</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="postSplashScreenTheme">@style/Theme.Boom</item>
+    </style>
 </resources>

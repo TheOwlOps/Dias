@@ -51,6 +51,10 @@ dependencies {
     androidTestImplementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.13.1")
+    // SplashScreen compat: launch screen (black ground + Boomi mark) on
+    // every supported API (minSdk 26); maps to the native Android 12+
+    // splash on API 31+. Exit animation lives in MainActivity.
+    implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.3")
     // Required for androidx.lifecycle.compose.collectAsStateWithLifecycle,
     // used to observe DataStore flows from composables.
