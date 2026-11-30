@@ -213,7 +213,10 @@ describe("whisper locale guard", () => {
     // auth, quota, network, server, model, generic, errorsCount).
     // Count re-anchored by measurement at 2068 (video-attach wave:
     // +composer.videoTooLarge / composer.tooManyVideos × 8 locales).
-    expect(sets[0].length).toBe(2068);
+    // Count re-anchored by measurement at 2076 (group-sunset wave:
+    // +group.readOnly x8: banner, composerNote, continueWithBot,
+    // hideFromSidebar, notice, pickerHint, pickerTitle, short).
+    expect(sets[0].length).toBe(2076);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

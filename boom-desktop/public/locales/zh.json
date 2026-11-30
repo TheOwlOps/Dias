@@ -432,6 +432,16 @@
     "pinned": "已置顶"
   },
   "group": {
+    "readOnly": {
+      "banner": "此群组现已变为只读，并将很快下线。如需继续与其中某个机器人协作，请转到 1:1 聊天。",
+      "composerNote": "此群组为只读状态，无法再发送新消息。",
+      "continueWithBot": "与某个机器人继续",
+      "hideFromSidebar": "从侧边栏隐藏",
+      "notice": "此群组为只读状态，该操作已不可用。",
+      "pickerHint": "选择一个成员机器人，在 1:1 聊天中继续——群组的上下文会一并带过去。",
+      "pickerTitle": "与某个机器人继续",
+      "short": "只读"
+    },
     "active": "活跃",
     "activeCount": "{count} 名活跃",
     "add": "添加",

@@ -42,16 +42,15 @@ function html(props: GroupOnboardingEmptyProps): string {
 }
 
 describe("GroupOnboardingEmpty no-groups", () => {
-  it("GO-01: no-groups shows title, description, both CTAs and the sleeping animation", () => {
+  it("GO-01: no-groups shows title, description, the create-bot CTA and the sleeping animation (no create-group CTA — group sunset)", () => {
     const out = html({
       variant: "no-groups",
       botCount: 0,
-      onCreateGroup: noop,
       onCreateBot: noop,
     });
     expect(out).toContain("group.noBotGroupsYet");
     expect(out).toContain("group.noBotGroupsDesc");
-    expect(out).toContain("group.newGroup");
+    expect(out).not.toContain("group.newGroup");
     expect(out).toContain("sidebar.createBot");
     expect(out).toContain('src="/boomi-sleeping.mp4"');
   });
@@ -61,10 +60,11 @@ describe("GroupOnboardingEmpty no-groups", () => {
     expect(out).not.toContain("<button");
   });
 
-  it("GO-03: no-groups with only onCreateGroup shows the primary CTA and no secondary", () => {
-    const out = html({ variant: "no-groups", botCount: 0, onCreateGroup: noop });
-    expect(out).toContain("group.newGroup");
+  it("GO-03: no-groups without onCreateBot renders no CTA at all (create-group is gone — group sunset)", () => {
+    const out = html({ variant: "no-groups", botCount: 0 });
+    expect(out).not.toContain("group.newGroup");
     expect(out).not.toContain("sidebar.createBot");
+    expect(out).not.toContain("<button");
   });
 
   it("GO-20: members stack renders even for no-groups (showMembers is not variant-gated, pin); progress stays gated", () => {
@@ -72,7 +72,6 @@ describe("GroupOnboardingEmpty no-groups", () => {
       variant: "no-groups",
       botCount: 99,
       members: [ala, bee],
-      onCreateGroup: noop,
     });
     expect(out).toContain("Ala");
     expect(out).toContain('aria-label="Ala, Bee"');
@@ -203,7 +202,6 @@ describe("GroupOnboardingEmpty empty-chat", () => {
       botCount: 0,
       samples: ["S1"],
       onSamplePrompt: noop,
-      onCreateGroup: noop,
     });
     expect(out).not.toContain("S1");
   });

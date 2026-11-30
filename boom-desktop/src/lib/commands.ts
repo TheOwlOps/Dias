@@ -90,7 +90,6 @@ export interface CommandContext {
   groups: CommandGroupLike[];
   sessions: Session[];
   onNewChat: () => void;
-  onCreateGroup: () => void;
   onToggleSidebar: () => void;
   /** Opens the Marketplace (its single Bots tab). Argument-less:
    *  connections live in the ConnectionsDialog since Wave 3. */
@@ -424,14 +423,6 @@ export function buildCommands(ctx: CommandContext): CommandDef[] {
       aliases: ["new chat", "chat moi", "tao chat", "create session", "conversation"],
       icon: Plus,
       run: ctx.onNewChat,
-    },
-    {
-      id: "create-group",
-      section: "actions",
-      title: t("command.createGroup"),
-      aliases: ["create group", "tao nhom", "new group", "nhom moi"],
-      icon: Users,
-      run: ctx.onCreateGroup,
     },
     {
       id: "toggle-sidebar",

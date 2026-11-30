@@ -432,6 +432,16 @@
     "pinned": "Angeheftet"
   },
   "group": {
+    "readOnly": {
+      "banner": "Diese Gruppe ist jetzt schreibgeschützt und wird bald entfernt. Um mit einem ihrer Bots weiterzuarbeiten, wechsle in einen 1:1-Chat.",
+      "composerNote": "Diese Gruppe ist schreibgeschützt — hier können keine neuen Nachrichten gesendet werden.",
+      "continueWithBot": "Mit einem Bot fortfahren",
+      "hideFromSidebar": "Aus der Seitenleiste ausblenden",
+      "notice": "Diese Gruppe ist schreibgeschützt, daher ist diese Aktion nicht mehr verfügbar.",
+      "pickerHint": "Wähle einen Mitglieds-Bot, um im 1:1-Chat weiterzumachen — der Kontext der Gruppe wird übernommen.",
+      "pickerTitle": "Mit einem Bot fortfahren",
+      "short": "Schreibgeschützt"
+    },
     "active": "aktiv",
     "activeCount": "{count} aktiv",
     "add": "Hinzufügen",

@@ -4,7 +4,6 @@ import Sidebar from "./components/Sidebar";
 import BotPanel from "./components/BotPanel";
 import { ChatView, type BotApi } from "./components/ChatView";
 import GroupChatView from "./components/GroupChatView";
-import { NewGroupModal } from "./components/BotGroupManager";
 import { SettingsModal, isSettingsSection, type SettingsSection } from "./components/SettingsModal";
 import { Marketplace } from "./components/Marketplace";
 import { ConnectionsDialog, type ConnectionsFocus } from "./components/ConnectionsDialog";
@@ -369,7 +368,6 @@ function AppContent() {
   const [loadingGroups, setLoadingGroups] = useState(false);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [groupPreviews, setGroupPreviews] = useState<Record<string, GroupPreview>>({});
-  const [creatingGroup, setCreatingGroup] = useState(false);
   useEffect(() => {
     if (!activeBotId || botPanelOpen || activeGroupId) return;
     let cancelled = false;
@@ -643,10 +641,6 @@ function AppContent() {
     },
     [showToast],
   );
-  const handleCreateGroup = useCallback(() => {
-    setCreatingGroup(true);
-    setMobileNavOpen(false);
-  }, []);
   const handleOpenSettings = useCallback(() => {
     setSettingsSection(undefined);
     setSettingsOpen(true);
@@ -718,7 +712,6 @@ function AppContent() {
     onSelectGroup: handleSelectGroup,
     onNewChat: handleNewChat,
     onBotsChanged: handleBotsChanged,
-    onCreateGroup: handleCreateGroup,
     onOpenSettings: handleOpenSettings,
     onOpenMarketplace: handleOpenMarketplace,
     workingBotIds,
@@ -868,17 +861,6 @@ function AppContent() {
         anyBotWorking={workingBotId !== null}
       />
 
-      {creatingGroup && (
-        <NewGroupModal
-          bots={bots.map((b) => ({ id: b.id, name: b.name, avatar_emoji: b.avatar_emoji }))}
-          onClose={() => setCreatingGroup(false)}
-          onCreated={(group) => {
-            setCreatingGroup(false);
-            void loadGroups().then(() => setActiveGroupId(group.id));
-          }}
-        />
-      )}
-
       {/* Sonner toast host (P3.2 config; visuals in styles/toast.css). */}
       <Toaster
         position="bottom-right"
@@ -903,7 +885,6 @@ function AppContent() {
               : undefined
         }
         onNewChat={handleNewChat}
-        onCreateGroup={handleCreateGroup}
         onToggleSidebar={handleToggleSidebar}
         onOpenMarketplace={handleOpenMarketplace}
         onOpenConnections={handleOpenConnections}
@@ -932,7 +913,6 @@ function CommandPaletteHost(props: {
   sessions: Session[];
   contextLabel?: string;
   onNewChat: () => void;
-  onCreateGroup: () => void;
   onToggleSidebar: () => void;
   onOpenMarketplace: () => void;
   onOpenConnections: (focus?: ConnectionsFocus | null) => void;
@@ -953,7 +933,6 @@ function CommandPaletteHost(props: {
         groups: props.groups,
         sessions: props.sessions,
         onNewChat: props.onNewChat,
-        onCreateGroup: props.onCreateGroup,
         onToggleSidebar: props.onToggleSidebar,
         onOpenMarketplace: props.onOpenMarketplace,
         onOpenConnections: props.onOpenConnections,

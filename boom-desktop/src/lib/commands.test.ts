@@ -111,7 +111,6 @@ describe("multi-word token matching (C7)", () => {
 describe("Vietnamese no-diacritic palette search (C7)", () => {
   const T: Record<string, string> = {
     "command.newChat": "New chat",
-    "command.createGroup": "Create group",
     "command.toggleSidebar": "Toggle sidebar",
     "command.openMarketplace": "Open marketplace",
     "command.switchModel": "Switch model…",
@@ -134,7 +133,6 @@ describe("Vietnamese no-diacritic palette search (C7)", () => {
     groups: [],
     sessions: [],
     onNewChat: () => {},
-    onCreateGroup: () => {},
     onToggleSidebar: () => {},
     onOpenMarketplace: () => {},
     onOpenConnections: () => {},
@@ -158,8 +156,9 @@ describe("Vietnamese no-diacritic palette search (C7)", () => {
     expect(rankCommands(defs, "cai dat").some((d) => d.id.startsWith("settings-"))).toBe(true);
   });
 
-  it("'nhom' surfaces create-group (control)", () => {
-    expect(rankCommands(defs, "nhom").map((d) => d.id)).toContain("create-group");
+  it("'nhom' surfaces nothing — the create-group command is gone (group sunset)", () => {
+    expect(defs.some((d) => d.id === "create-group")).toBe(false);
+    expect(rankCommands(defs, "nhom").map((d) => d.id)).not.toContain("create-group");
   });
 });
 
@@ -211,7 +210,6 @@ describe("buildCommands", () => {
         { id: "s1", title: "Hello", updated_at: "2026-10-27T00:00:00Z", message_count: 2 },
       ],
       onNewChat: () => calls.push("new"),
-      onCreateGroup: () => calls.push("group"),
       onToggleSidebar: () => calls.push("sidebar"),
       onOpenMarketplace: () => calls.push("market"),
       onOpenConnections: () => {},
@@ -259,7 +257,6 @@ describe("buildCommands", () => {
       groups: [],
       sessions: [],
       onNewChat: () => {},
-      onCreateGroup: () => {},
       onToggleSidebar: () => {},
       onOpenMarketplace: () => {},
     onOpenConnections: () => {},
@@ -284,7 +281,6 @@ describe("buildCommands", () => {
       groups: [],
       sessions: [],
       onNewChat: () => {},
-      onCreateGroup: () => {},
       onToggleSidebar: () => {},
       onOpenMarketplace: () => {
         opened.push("marketplace");
@@ -323,7 +319,6 @@ describe("buildCommands", () => {
       groups: [],
       sessions: [],
       onNewChat: () => {},
-      onCreateGroup: () => {},
       onToggleSidebar: () => {},
       onOpenMarketplace: () => {},
       onOpenConnections: (focus) => opened.push(focus),

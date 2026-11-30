@@ -7,7 +7,13 @@
  * (avatar + name + chief/synthesis badges); the header and the docked
  * composer keep their group-specific chrome.
  *
- * Sending fans out to every member via POST /api/bot-groups/:id/message.
+ * GROUP SUNSET: groups are read-only. The view is a history surface —
+ * a fixed banner offers the two ways forward (continue 1:1 with a
+ * member bot, or hide the group from the sidebar), the composer is
+ * disabled, and member/chief administration is gone. The send
+ * pipeline below is kept but unreachable in practice: send() refuses
+ * while the composer is disabled, and the server refuses mutations
+ * with `group_read_only` anyway.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -15,7 +21,9 @@ import {
   ChevronDown,
   Crown,
   Download,
+  EyeOff,
   ImagePlus,
+  Lock,
   ArrowLeft,
   MessageSquareReply,
   MessagesSquare,
@@ -27,8 +35,6 @@ import {
   SendHorizonal,
   Trash2,
   User,
-  UserMinus,
-  UserPlus,
   X,
 } from "lucide-react";
 import { formatFullTime, formatSmartTime, sameLocalDay } from "../lib/formatTime";
@@ -48,9 +54,9 @@ import {
   type MessageReaction,
   apiGetGroupDetail,
   apiDeleteGroup,
-  apiAddBotToGroup,
-  apiRemoveBotFromGroup,
-  apiSetGroupChief,
+  apiContinueWithBot,
+  apiSetGroupHidden,
+  isGroupReadOnlyError,
   apiMessageGroup,
   apiMessageGroupStream,
   adoptServerIds,
@@ -84,7 +90,6 @@ import { GroupOnboardingEmpty } from "./GroupOnboardingEmpty";
 import { DeleteGroupModal, MemberAvatarStack } from "./BotGroupManager";
 import { DmHandoffCard } from "./DmHandoffCard";
 import { DaySeparator } from "./DaySeparator";
-import { GroupMenuSelect } from "./GroupMenuSelect";
 import { HeaderModelPill } from "./ComposerMenu";
 import type { SettingsSection } from "./SettingsModal";
 import type { ThoughtStep } from "../lib/types";
@@ -316,10 +321,17 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
       membersToggleRef.current?.focus();
     }
   }, [membersOpen]);
-  const [addBotId, setAddBotId] = useState("");
-  const [adding, setAdding] = useState(false);
-  const [removingId, setRemovingId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // Group sunset: the read-only banner's two actions + the notice
+  // shown when a leftover control hits the server's group_read_only
+  // refusal.
+  const [continueOpen, setContinueOpen] = useState(false);
+  const [continuingId, setContinuingId] = useState<string | null>(null);
+  const [hiding, setHiding] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const showReadOnlyNotice = useCallback(() => {
+    setNotice(t("group.readOnly.notice"));
+  }, [t]);
   // @mention autocomplete: null when closed.
   const [mention, setMention] = useState<{ query: string; start: number; index: number } | null>(null);
   // Names of bots currently replying (for the typing indicator).
@@ -613,6 +625,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
     setSendError(null);
     setBrowserBotId(null);
     setMention(null);
+    setNotice(null);
+    setContinueOpen(false);
     // Scroll restore (P2.12): stash the outgoing group's position
     // (DOM still shows it), arm the incoming group's saved position.
     saveScrollSnapshot(prevScrollKeyRef.current);
@@ -717,10 +731,6 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
         .filter((b): b is BotRef => b !== undefined),
     [group, botById],
   );
-  const addableBots = useMemo(
-    () => bots.filter((b) => !(group?.bot_ids ?? []).includes(b.id)),
-    [bots, group],
-  );
   const chief = useMemo(
     () => members.find((m) => m.id === group?.chief_bot_id) ?? null,
     [group?.chief_bot_id, members],
@@ -729,16 +739,49 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
     () => new Set(streamBots.map((b) => b.bot_id)),
     [streamBots],
   );
-  const mentionMember = useCallback(
-    (member: BotRef) => {
-      const prefix = input && !/\s$/.test(input) ? `${input} ` : input;
-      setInput(`${prefix}@${member.name} `);
-      requestAnimationFrame(() => inputRef.current?.focus());
+  // Group sunset — continue 1:1 with a member bot: the server opens
+  // (or creates) the DM session and seeds it with the group's
+  // context; navigation reuses the app's open-DM path (onOpenBot).
+  const continueWithBot = useCallback(
+    async (botId: string) => {
+      if (continuingId) return;
+      setContinuingId(botId);
+      try {
+        const result = await apiContinueWithBot(groupId, botId);
+        setContinueOpen(false);
+        onOpenBot?.(result.bot_id);
+      } catch (err) {
+        if (isGroupReadOnlyError(err)) showReadOnlyNotice();
+        else setNotice(err instanceof Error ? err.message : t("group.readOnly.notice"));
+      } finally {
+        setContinuingId(null);
+      }
     },
-    [input, setInput],
+    [continuingId, groupId, onOpenBot, showReadOnlyNotice, t],
   );
 
+  // Group sunset — hide this group from the sidebar, then leave the
+  // (now unlisted) group view for the main roster view.
+  const hideFromSidebar = useCallback(async () => {
+    if (hiding) return;
+    setHiding(true);
+    try {
+      await apiSetGroupHidden(groupId, true);
+      onChanged?.();
+      onClose();
+    } catch (err) {
+      if (isGroupReadOnlyError(err)) showReadOnlyNotice();
+      else setNotice(err instanceof Error ? err.message : t("group.readOnly.notice"));
+    } finally {
+      setHiding(false);
+    }
+  }, [groupId, hiding, onChanged, onClose, showReadOnlyNotice, t]);
+
   const send = useCallback(async () => {
+    // Group sunset: groups are read-only and the composer textarea
+    // is disabled, so a submit can only arrive programmatically —
+    // refuse it here too (the server would answer group_read_only).
+    if (inputRef.current?.disabled) return;
     const text = input.trim();
     if ((!text && attachments.length === 0) || sending || remoteBusyRef.current) return;
     const sentAttachments = attachments;
@@ -1265,55 +1308,6 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
     syncMention(el.value, el.selectionStart ?? el.value.length);
   };
 
-  const addBot = async () => {
-    if (!addBotId || adding) return;
-    setAdding(true);
-    try {
-      const updated = await apiAddBotToGroup(groupId, addBotId);
-      setGroup(updated);
-      setAddBotId("");
-      onChanged?.();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("group.addBotFailed"));
-    } finally {
-      setAdding(false);
-    }
-  };
-
-  // Leave motion: the member row fades on the exit token BEFORE the
-  // removal lands, instead of vanishing the moment the API answers.
-  // Skipped entirely under reduced motion.
-  const [leavingId, setLeavingId] = useState<string | null>(null);
-  const removeBot = async (botId: string) => {
-    if (removingId || leavingId) return;
-    setLeavingId(botId);
-    if (!reducedMotion) {
-      await new Promise((r) => setTimeout(r, 150));
-    }
-    setRemovingId(botId);
-    try {
-      const updated = await apiRemoveBotFromGroup(groupId, botId);
-      setGroup(updated);
-      if (fromBotId === botId) setFromBotId("");
-      onChanged?.();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("group.removeBotFailed"));
-    } finally {
-      setRemovingId(null);
-      setLeavingId(null);
-    }
-  };
-
-  const setChief = async (botId: string) => {
-    try {
-      const updated = await apiSetGroupChief(groupId, botId);
-      setGroup(updated);
-      onChanged?.();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("group.setChiefFailed"));
-    }
-  };
-
   const toggleReaction = useCallback(
     async (messageId: string, emoji: string) => {
       try {
@@ -1321,19 +1315,21 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
         setMessages((prev) =>
           prev.map((m) => (m.id === messageId ? { ...m, reactions } : m)),
         );
-      } catch {
-        // Reaction failure is non-fatal; the message stays as-is.
+      } catch (err) {
+        // Reaction failure is non-fatal; the message stays as-is. In
+        // the read-only era the server refuses with group_read_only —
+        // surface the localized notice instead of failing silently.
+        if (isGroupReadOnlyError(err)) showReadOnlyNotice();
       }
     },
-    [groupId],
+    [groupId, showReadOnlyNotice],
   );
 
-  const startReply = useCallback((id: string, botName: string, text: string) => {
-    setReplyTo({ id, botName, text });
-    inputRef.current?.focus();
-  }, []);
-
-  const canSend = !busy && (input.trim().length > 0 || attachments.length > 0);
+  // Replying would feed the (disabled) composer, so the reply action
+  // now just explains the read-only state.
+  const startReply = useCallback(() => {
+    showReadOnlyNotice();
+  }, [showReadOnlyNotice]);
 
   // Who will actually receive the current draft, mirroring the backend's
   // dispatch order (send-as fan-out > @mentions > chief triage). Shown as
@@ -1509,6 +1505,44 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
 
       <div className="group-workspace">
         <div className="group-conversation">
+      {/* Group sunset: fixed read-only banner with the two ways
+          forward — continue 1:1 with a member bot, or hide the
+          group from the sidebar. */}
+      <div className="group-readonly-banner" role="note">
+        <Lock size={14} aria-hidden="true" className="group-readonly-banner-icon" />
+        <span className="group-readonly-banner-text">{t("group.readOnly.banner")}</span>
+        <span className="group-readonly-banner-actions">
+          <button
+            type="button"
+            className="group-readonly-banner-btn is-primary"
+            onClick={() => setContinueOpen(true)}
+          >
+            {t("group.readOnly.continueWithBot")}
+          </button>
+          <button
+            type="button"
+            className="group-readonly-banner-btn"
+            onClick={() => void hideFromSidebar()}
+            disabled={hiding}
+          >
+            <EyeOff size={13} aria-hidden="true" />
+            {t("group.readOnly.hideFromSidebar")}
+          </button>
+        </span>
+      </div>
+      {notice && (
+        <div className="group-readonly-notice" role="status">
+          <span>{notice}</span>
+          <button
+            type="button"
+            className="group-readonly-notice-close"
+            aria-label={t("group.close")}
+            onClick={() => setNotice(null)}
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        </div>
+      )}
       {/* Messages. */}
       <div className="chat-scroll-anchor">
       <div className="chat-messages group-doc-list" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("group.groupMessages")} style={restoringScroll ? { visibility: "hidden" } : undefined}>
@@ -1561,12 +1595,6 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
             members={members}
             chiefBotId={group?.chief_bot_id}
             botCount={members.length}
-            onSamplePrompt={(text) => {
-              setInput(text);
-              requestAnimationFrame(() => inputRef.current?.focus());
-            }}
-            samples={[t("group.onboard.sample1"), t("group.onboard.sample2"), t("group.onboard.sample3")]}
-            samplesNote={t("group.onboard.samplesNote")}
           />
         )}
 
@@ -1687,7 +1715,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                   className="msg-action-btn"
                   title={t("group.replyToNamed", { name: targetName })}
                   aria-label={t("group.replyToNamed", { name: targetName })}
-                  onClick={() => startReply(m.id, isYou ? t("group.you") : m.bot_name, m.text)}
+                  onClick={() => startReply()}
                 >
                   <MessageSquareReply size={13} />
                 </button>
@@ -2111,26 +2139,10 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
           aria-label={t("composer.addFile")}
           title={t("composer.addFile")}
           onClick={() => attachInputRef.current?.click()}
+          disabled
         >
           <ImagePlus size={18} aria-hidden="true" />
         </button>
-        {members.length > 0 && (
-          <GroupMenuSelect
-            value={fromBotId}
-            onChange={setFromBotId}
-            ariaLabel={t("group.sendAs")}
-            title={t("group.sendAsTitle")}
-            placement="up"
-            className="group-send-as"
-            options={[
-              { value: "", label: t("group.everyone") },
-              ...members.map((m) => ({
-                value: m.id,
-                label: t("group.sendAsOptionNamed", { name: m.name }),
-              })),
-            ]}
-          />
-        )}
         <div className="tc-input-wrap">
           <textarea
             ref={inputRef}
@@ -2140,8 +2152,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
             onChange={handleInput}
             onSelect={handleSelect}
             onKeyDown={handleKeyDown}
-            placeholder={busy ? t("group.composerSending") : rotatingPh.text || t("group.messageToGroup", { name: group?.name ?? t("group.groupWord") })}
-            disabled={busy}
+            placeholder={t("group.readOnly.composerNote")}
+            disabled
             aria-label={t("group.messageInput")}
             role="combobox"
             aria-expanded={activeMention !== undefined}
@@ -2185,7 +2197,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
             <Square size={14} aria-hidden="true" />
           </button>
         ) : (
-          <button type="submit" className="tc-send" disabled={!canSend} aria-label={t("group.sendMessage")}>
+          <button type="submit" className="tc-send" disabled aria-label={t("group.sendMessage")}>
             <SendHorizonal size={18} />
           </button>
         )}
@@ -2253,7 +2265,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                   <button
                     type="button"
                     className="group-mention-button"
-                    onClick={() => mentionMember(chief)}
+                    onClick={showReadOnlyNotice}
                     title={t("group.mentionChief")}
                   >
                     <AtSign size={13} aria-hidden="true" /> {t("group.mentionChief")}
@@ -2307,7 +2319,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                     return (
                       <li
                         key={m.id}
-                        className={`group-member-row${working ? " is-working" : ""}${leavingId === m.id ? " is-leaving" : ""}`}
+                        className={`group-member-row${working ? " is-working" : ""}`}
                         style={botIdentityVars(identityFor(m.id))}
                       >
                         <BotAvatar
@@ -2332,37 +2344,18 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                             {working ? t("group.workingNow") : t("group.ready")}
                           </span>
                         </div>
+                        {/* Read-only: the only per-member action left
+                            is mentioning, which now just explains the
+                            read-only state. Chief/remove administration
+                            is gone with the sunset. */}
                         <div className="group-member-actions">
                           <button
                             type="button"
-                            onClick={() => mentionMember(m)}
+                            onClick={showReadOnlyNotice}
                             aria-label={t("group.mentionBotNamed", { name: m.name })}
                             title={t("group.mentionBotNamed", { name: m.name })}
                           >
                             <AtSign size={14} aria-hidden="true" />
-                          </button>
-                          {group.chief_bot_id !== m.id && (
-                            <button
-                              type="button"
-                              onClick={() => void setChief(m.id)}
-                              aria-label={t("group.setChiefAria", { name: m.name })}
-                              title={t("group.setChiefAria", { name: m.name })}
-                            >
-                              <Crown size={14} aria-hidden="true" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => void removeBot(m.id)}
-                            disabled={removingId !== null}
-                            aria-label={t("group.removeFromGroupAria", { name: m.name })}
-                            title={t("group.removeFromGroupAria", { name: m.name })}
-                          >
-                            {removingId === m.id ? (
-                              <RefreshCw size={14} className="animate-spin" aria-hidden="true" />
-                            ) : (
-                              <UserMinus size={14} aria-hidden="true" />
-                            )}
                           </button>
                         </div>
                       </li>
@@ -2370,29 +2363,70 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
                   })}
                 </ul>
               )}
-              {addableBots.length > 0 && (
-                <div className="group-add-bot">
-                  <GroupMenuSelect
-                    value={addBotId}
-                    onChange={setAddBotId}
-                    ariaLabel={t("group.botToAdd")}
-                    placeholder={t("group.addABot")}
-                    options={addableBots.map((b) => ({ value: b.id, label: b.name }))}
-                  />
-                  <button type="button" onClick={() => void addBot()} disabled={!addBotId || adding}>
-                    {adding ? t("group.adding") : (
-                      <>
-                        <UserPlus size={14} aria-hidden="true" /> {t("group.add")}
-                      </>
-                    )}
-                  </button>
-                </div>
-              )}
             </section>
 
           </aside>
         )}
       </div>
+
+      {continueOpen && (
+        <div
+          className="group-continue-overlay fade-in"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("group.readOnly.pickerTitle")}
+          onClick={() => setContinueOpen(false)}
+        >
+          <div className="group-continue-panel dialog-pop-in" onClick={(e) => e.stopPropagation()}>
+            <div className="group-continue-head">
+              <h3>{t("group.readOnly.pickerTitle")}</h3>
+              <button
+                type="button"
+                className="group-continue-close"
+                aria-label={t("group.close")}
+                onClick={() => setContinueOpen(false)}
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
+            <p className="group-continue-hint">{t("group.readOnly.pickerHint")}</p>
+            {notice && (
+              <p className="group-continue-error" role="alert">{notice}</p>
+            )}
+            <ul className="group-continue-list">
+              {members.map((m) => (
+                <li key={m.id}>
+                  <button
+                    type="button"
+                    className="group-continue-item"
+                    disabled={continuingId !== null}
+                    onClick={() => void continueWithBot(m.id)}
+                  >
+                    <BotAvatar
+                      botId={m.id}
+                      avatarVariant={m.avatar_variant}
+                      color={m.avatar_color ?? undefined}
+                      name={m.name}
+                      emoji={m.avatar_emoji}
+                      size={32}
+                      status="idle"
+                    />
+                    <span className="group-continue-name">{m.name}</span>
+                    {group?.chief_bot_id === m.id && (
+                      <span className="group-chief-badge" title={t("group.chiefTitle")}>
+                        <Crown size={10} aria-hidden="true" /> {t("group.chief")}
+                      </span>
+                    )}
+                    {continuingId === m.id && (
+                      <RefreshCw size={14} className="animate-spin" aria-hidden="true" />
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
 
       {confirmDelete && group && (
         <DeleteGroupModal

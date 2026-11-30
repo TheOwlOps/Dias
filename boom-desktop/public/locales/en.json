@@ -432,6 +432,16 @@
     "pinned": "Pinned"
   },
   "group": {
+    "readOnly": {
+      "banner": "This group is now read-only and will be retired soon. To keep working with one of its bots, continue in a 1:1 chat.",
+      "composerNote": "This group is read-only — new messages can't be sent here.",
+      "continueWithBot": "Continue with a Bot",
+      "hideFromSidebar": "Hide from sidebar",
+      "notice": "This group is read-only, so that action is no longer available.",
+      "pickerHint": "Pick a member bot to keep going in a 1:1 chat — the group's context carries over.",
+      "pickerTitle": "Continue with a Bot",
+      "short": "Read-only"
+    },
     "active": "active",
     "activeCount": "{count} active",
     "add": "Add",

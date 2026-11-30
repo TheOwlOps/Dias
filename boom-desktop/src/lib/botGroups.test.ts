@@ -191,7 +191,7 @@ describe("lib/botGroups parseGroup id/name validation", () => {
     expect(parseGroup(baseGroup({ name: "" })).name).toBe("");
   });
 
-  it("returns exactly the 6 BotGroup keys, ignoring unknown extra fields", () => {
+  it("returns exactly the 7 BotGroup keys, ignoring unknown extra fields", () => {
     const group = parseGroup(
       baseGroup({ extra_field: "ignored", another: 123 }),
     );
@@ -201,9 +201,10 @@ describe("lib/botGroups parseGroup id/name validation", () => {
       bot_ids: ["a", "b"],
       chief_bot_id: "a",
       created_at: "2026-01-01T00:00:00Z",
+      hidden: undefined,
       last_message: undefined,
     });
-    expect(Object.keys(group)).toHaveLength(6);
+    expect(Object.keys(group)).toHaveLength(7);
   });
 });
 

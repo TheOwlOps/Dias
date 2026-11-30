@@ -420,6 +420,37 @@
   flex-shrink: 0;
 }
 
+/* Group sunset: read-only marker on group rows — same quiet pill
+   language as the chief badge, muted so it reads as a state, not an
+   action. */
+.teammate-readonly-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 112px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: var(--text-micro-size);
+  font-weight: 600;
+  line-height: 1.4;
+  flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.teammate-readonly-badge svg {
+  flex-shrink: 0;
+}
+
+/* Collapsed rail: read-only groups sit slightly dimmed. */
+.teammate-rail-item.is-readonly {
+  opacity: 0.55;
+}
+
 /* ---- Inline bot create / rename / delete ---- */
 
 .teammate-item-editing {

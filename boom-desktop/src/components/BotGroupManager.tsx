@@ -1,64 +1,45 @@
 /**
- * BotGroupManager — create and manage groups of bots, and message them.
+ * BotGroupManager — shared group pieces for the desktop UI.
  *
- * A bot group is a named set of bots that can be addressed together:
- * sending a message to a group fans out to every member, and replies
- * are shown per bot. Groups are conversation spaces where multiple
- * bot personas can weigh in on the same thread.
+ * Group sunset: groups are read-only and can no longer be created, so
+ * this module no longer carries a create flow or a group composer.
+ * What remains is on real execution paths: the DeleteGroupModal and
+ * MemberAvatarStack (used by GroupChatView, the Sidebar and
+ * GroupOnboardingEmpty) plus a read-only list/detail manager that
+ * shows group history and still allows deleting a group.
  *
  * Endpoints (backed by the gateway bot-groups routes):
- *   POST   /api/bot-groups               {name, bot_ids[]} -> 201 {ok, group}
  *   GET    /api/bot-groups               -> {groups: [...], count}
  *   GET    /api/bot-groups/:id           -> {ok, group, messages: [...]}
  *   DELETE /api/bot-groups/:id           -> {ok: true}
- *   POST   /api/bot-groups/:id/bots      {bot_id} -> {ok, group}
- *   DELETE /api/bot-groups/:id/bots/:bot -> {ok, group}
- *   POST   /api/bot-groups/:id/message   {text, from_bot_id?} -> {ok, replies: [...]}
  *
  * All responses are validated at runtime (unknown + narrowing, same pattern
  * as BotManager / lib/api.ts); malformed shapes throw instead of rendering
  * garbage.
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
   MessageSquare,
-  Plus,
   RefreshCw,
-  Search,
-  Send,
   Trash2,
-  UserMinus,
-  UserPlus,
   Users,
-  X,
 } from "lucide-react";
 import { formatFullTime, formatSmartTime } from "../lib/formatTime";
 import {
   type BotGroup,
   type BotRef,
   type GroupMessage,
-  type GroupReply,
   getGroups,
   getBotsRef,
-  apiCreateGroup,
   apiGetGroupDetail,
   apiDeleteGroup,
-  apiAddBotToGroup,
-  apiRemoveBotFromGroup,
-  apiMessageGroup,
-  apiSetGroupChief,
 } from "../lib/botGroups";
 import { BoomiEmptyState } from "./BoomiEmptyState";
 import { BotAvatar } from "./BotAvatar";
-import { ChiefPicker } from "./group-create/ChiefPicker";
 import { useLanguage } from "../lib/language";
-import { groupWizardValidity } from "../lib/groupWizard";
 
 /* ------------------------------------------------------------ shared modal */
-
-const inputCls =
-  "w-full rounded border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--muted)] focus:outline-none";
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -187,354 +168,6 @@ function ModalShell({
     </div>
   );
 }
-
-/* ---------------------------------------------------------- new group modal */
-
-export function NewGroupModal({
-  bots,
-  onClose,
-  onCreated,
-}: {
-  bots: BotRef[];
-  onClose(): void;
-  onCreated(group: BotGroup): void;
-}) {
-  const { t } = useLanguage();
-  // The 4-step wizard (Members → Name → Chief → Review)
-  // collapsed into ONE dialog — name, member toggles with search,
-  // and the chief picker inline. Boom's chief concept survives as
-  // the inline ChiefPicker;
-  // the review step's job (showing errors + the chief-retry path)
-  // moves into the dialog body above the footer.
-  const [name, setName] = useState("");
-  const [selected, setSelected] = useState<string[]>([]);
-  const [chiefId, setChiefId] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
-  const [showNameError, setShowNameError] = useState(false);
-  const [phase, setPhase] = useState<"idle" | "creating" | "setting-chief">("idle");
-  const [formError, setFormError] = useState<string | null>(null);
-  const [chiefError, setChiefError] = useState<string | null>(null);
-  const createdGroupRef = useRef<BotGroup | null>(null);
-  const inFlightRef = useRef(false);
-  const nameInputId = useId();
-  const nameErrorId = useId();
-
-  const saving = phase !== "idle";
-  // While a submit is in flight the dialog locks itself: backdrop clicks,
-  // the X and Cancel all route through this guard instead of closing.
-  const handleClose = useCallback(() => {
-    if (!saving) onClose();
-  }, [saving, onClose]);
-
-  // Chief invariant: the chief is always a selected member. The default is
-  // the first selected bot; deselecting the chief falls back to the new
-  // first selection, and an empty selection clears the chief (which then
-  // blocks Create via chiefValid).
-  useEffect(() => {
-    setChiefId((prev) => {
-      if (selected.length === 0) return null;
-      if (prev !== null && selected.includes(prev)) return prev;
-      return selected[0];
-    });
-  }, [selected]);
-
-  const selectedBots = useMemo(
-    () =>
-      selected
-        .map((id) => bots.find((b) => b.id === id))
-        .filter((b): b is BotRef => b !== undefined),
-    [selected, bots],
-  );
-
-  const filteredBots = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return bots;
-    return bots.filter((b) => b.name.toLowerCase().includes(q));
-  }, [bots, query]);
-
-  const { atCap, nameValid, membersValid, chiefValid, canSubmit } =
-    groupWizardValidity({ name, selected, chiefId });
-
-  const toggle = (botId: string) => {
-    setSelected((prev) => {
-      if (prev.includes(botId)) return prev.filter((b) => b !== botId);
-      // A group holds at most 6 bots (backend enforces the same rule).
-      if (prev.length >= 6) return prev;
-      return [...prev, botId];
-    });
-  };
-
-  // Submit. The POST runs at most once: the created group is kept in
-  // createdGroupRef, so a failed chief PUT can be retried (PUT only) or
-  // skipped (finish with the server's default chief) without ever
-  // creating a duplicate group.
-  const create = async () => {
-    if (inFlightRef.current) return;
-    if (createdGroupRef.current) return;
-    if (!canSubmit) return;
-    setFormError(null);
-    setChiefError(null);
-    inFlightRef.current = true;
-    setPhase("creating");
-    try {
-      // Selection order is meaningful downstream — never sorted.
-      const group = await apiCreateGroup(name.trim(), selected);
-      createdGroupRef.current = group;
-      if (chiefId !== null && chiefId !== group.chief_bot_id) {
-        setPhase("setting-chief");
-        try {
-          const updated = await apiSetGroupChief(group.id, chiefId);
-          onCreated(updated);
-        } catch {
-          setChiefError(t("group.setChiefFailed"));
-        }
-      } else {
-        onCreated(group);
-      }
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : t("group.createFailed"));
-    } finally {
-      inFlightRef.current = false;
-      setPhase("idle");
-    }
-  };
-
-  // Create pressed with an empty name: surface the name error in place
-  // (the old wizard did this when leaving the name step) instead of
-  // silently doing nothing.
-  const attemptCreate = () => {
-    if (saving) return;
-    if (!nameValid) {
-      setShowNameError(true);
-      return;
-    }
-    void create();
-  };
-
-  const retrySetChief = async () => {
-    const group = createdGroupRef.current;
-    if (!group || chiefId === null || inFlightRef.current) return;
-    setChiefError(null);
-    inFlightRef.current = true;
-    setPhase("setting-chief");
-    try {
-      const updated = await apiSetGroupChief(group.id, chiefId);
-      onCreated(updated);
-    } catch {
-      setChiefError(t("group.setChiefFailed"));
-    } finally {
-      inFlightRef.current = false;
-      setPhase("idle");
-    }
-  };
-
-  const continueWithDefaultChief = () => {
-    const group = createdGroupRef.current;
-    if (group) onCreated(group);
-  };
-
-  return (
-    <ModalShell label={t("group.newBotGroup")} maxWidth="max-w-2xl" onClose={handleClose}>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <h3 className="min-w-0 flex-1 font-semibold text-[var(--text)]">{t("group.newBotGroup")}</h3>
-        <button
-          onClick={handleClose}
-          disabled={saving}
-          aria-label={t("group.close")}
-          className="shrink-0 text-[var(--muted)] hover:text-[var(--text)] disabled:opacity-50"
-        >
-          <X size={18} />
-        </button>
-      </div>
-
-      <div className="mb-4">
-        <label htmlFor={nameInputId} className="mb-1 block text-xs text-[var(--muted)]">
-          {t("group.groupName")}
-        </label>
-        <input
-          id={nameInputId}
-          value={name}
-          onChange={(e) => {
-            setName(e.target.value);
-            if (e.target.value.trim()) setShowNameError(false);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              attemptCreate();
-            }
-          }}
-          placeholder={t("group.groupNamePlaceholder")}
-          autoFocus
-          disabled={saving}
-          aria-invalid={showNameError && !nameValid ? true : undefined}
-          aria-describedby={showNameError && !nameValid ? nameErrorId : undefined}
-          className={inputCls}
-        />
-        {showNameError && !nameValid && (
-          <p id={nameErrorId} role="alert" className="mt-2 text-sm text-[var(--text)]">
-            {t("group.nameRequired")}
-          </p>
-        )}
-      </div>
-
-      <div className="mb-4">
-        <div className="mb-1 flex items-center justify-between gap-2">
-          <span className="text-xs text-[var(--muted)]">
-            {t("group.members")} ({selected.length}/6)
-          </span>
-          {selected.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setSelected([])}
-              disabled={saving}
-              aria-label={t("group.create.clearSelection")}
-              title={t("group.create.clearSelection")}
-              className="rounded p-1 text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)] disabled:opacity-50"
-            >
-              <X size={14} />
-            </button>
-          )}
-        </div>
-        <p className="mb-2 text-xs text-[var(--muted)]">
-          {t("group.selectedCount", { count: selected.length })} — {t("group.sizeRule")}
-        </p>
-        {bots.length < 2 ? (
-          <p className="rounded border border-[var(--border)] px-3 py-3 text-sm italic text-[var(--muted)]">
-            {t("group.noBotsYet")}
-          </p>
-        ) : (
-          <>
-            <div className="relative mb-2">
-              <Search
-                size={14}
-                aria-hidden="true"
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)]"
-              />
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={t("common.search")}
-                aria-label={t("common.search")}
-                disabled={saving}
-                className={`${inputCls} pl-8`}
-              />
-            </div>
-            <div className="max-h-56 overflow-y-auto rounded border border-[var(--border)]">
-              <ul className="divide-y divide-[var(--border)]">
-                {filteredBots.map((b) => {
-                  const checked = selected.includes(b.id);
-                  const disabled = saving || (!checked && atCap);
-                  return (
-                    <li key={b.id}>
-                      <label
-                        className={`flex items-center gap-3 px-3 py-2 ${
-                          disabled
-                            ? "cursor-not-allowed opacity-50"
-                            : "cursor-pointer hover:bg-[color-mix(in_srgb,var(--surface-2)_50%,transparent)]"
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          disabled={disabled}
-                          onChange={() => toggle(b.id)}
-                          className="h-4 w-4 accent-[var(--muted)]"
-                        />
-                        <BotAvatar botId={b.id} avatarVariant={b.avatar_variant} color={b.avatar_color ?? undefined} name={b.name} emoji={b.avatar_emoji} size={24} status="idle" />
-                        <span className="text-sm text-[var(--text)]">{b.name}</span>
-                      </label>
-                    </li>
-                  );
-                })}
-              </ul>
-              {filteredBots.length === 0 && (
-                <p className="px-3 py-3 text-sm italic text-[var(--muted)]">
-                  {t("group.create.noBotMatches")}
-                </p>
-              )}
-            </div>
-            {atCap && (
-              <p className="mt-2 text-xs text-[var(--muted)]">{t("group.sizeRule")}</p>
-            )}
-          </>
-        )}
-      </div>
-
-      <div className="mb-4">
-        <ChiefPicker
-          members={selectedBots}
-          value={chiefId}
-          onChange={setChiefId}
-          disabled={saving}
-        />
-      </div>
-
-      {formError && (
-        <p
-          role="alert"
-          className="mb-3 rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2 text-sm text-[var(--text)]"
-        >
-          {formError}
-        </p>
-      )}
-      {chiefError && (
-        <div className="mb-3">
-          <p
-            role="alert"
-            className="rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2 text-sm text-[var(--text)]"
-          >
-            {chiefError}
-          </p>
-          <div className="mt-2 flex flex-wrap justify-end gap-2">
-            <button
-              type="button"
-              onClick={continueWithDefaultChief}
-              disabled={saving}
-              className="rounded border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-2)] disabled:opacity-50"
-            >
-              {t("group.createGroup")}
-            </button>
-            <button
-              type="button"
-              onClick={() => void retrySetChief()}
-              disabled={saving}
-              className="rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
-            >
-              {t("common.retry")}
-            </button>
-          </div>
-        </div>
-      )}
-
-      <div className="flex items-center justify-end gap-2">
-        <button
-          type="button"
-          onClick={handleClose}
-          disabled={saving}
-          className="rounded border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-2)] disabled:opacity-50"
-        >
-          {t("group.cancel")}
-        </button>
-        {!chiefError && (
-          <button
-            type="button"
-            onClick={attemptCreate}
-            disabled={saving || !membersValid || !chiefValid}
-            className="rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
-          >
-            {saving
-              ? phase === "setting-chief"
-                ? t("group.saving")
-                : t("group.creating")
-              : t("group.createGroup")}
-          </button>
-        )}
-      </div>
-    </ModalShell>
-  );
-}
-
 
 /* -------------------------------------------------------- delete group modal */
 
@@ -693,7 +326,6 @@ function GroupListView({
   error,
   onReload,
   onOpen,
-  onNew,
   onDeleted,
 }: {
   groups: BotGroup[];
@@ -702,7 +334,6 @@ function GroupListView({
   error: string | null;
   onReload(): void;
   onOpen(id: string): void;
-  onNew(): void;
   onDeleted(id: string): void;
 }) {
   const { t } = useLanguage();
@@ -727,12 +358,6 @@ function GroupListView({
         className="shrink-0 rounded border border-[var(--border)] px-2.5 py-2 text-[var(--text)] hover:bg-[var(--surface-2)]"
       >
         <RefreshCw size={14} />
-      </button>
-      <button
-        onClick={onNew}
-        className="flex shrink-0 items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-2 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)]"
-      >
-        <Plus size={14} /> {t("group.newGroup")}
       </button>
     </div>
   );
@@ -774,8 +399,6 @@ function GroupListView({
           animation="sleeping"
           title={t("group.noBotGroupsYet")}
           description={t("group.noBotGroupsDesc")}
-          actionLabel={`＋ ${t("group.newGroup")}`}
-          onAction={onNew}
         />
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -858,13 +481,6 @@ function GroupDetailView({
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [input, setInput] = useState("");
-  const [fromBotId, setFromBotId] = useState("");
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const [addBotId, setAddBotId] = useState("");
-  const [adding, setAdding] = useState(false);
-  const [removingId, setRemovingId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const firstRender = useRef(true);
@@ -897,67 +513,6 @@ function GroupDetailView({
     }
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
-
-  const send = async () => {
-    setSendError(null);
-    const text = input.trim();
-    if (!text || sending) return;
-    setSending(true);
-    try {
-      const replies = await apiMessageGroup(groupId, text, fromBotId || undefined);
-      const now = new Date().toISOString();
-      const userEntry: GroupMessage = {
-        id: `local-${Date.now()}`,
-        bot_id: fromBotId,
-        bot_name: fromBotId ? (botById.get(fromBotId)?.name ?? "You") : "You",
-        text,
-        created_at: now,
-        reactions: [],
-      };
-      const replyEntries: GroupMessage[] = replies.map((r, i) => ({
-        id: `reply-${Date.now()}-${i}`,
-        bot_id: r.bot_id,
-        bot_name: r.bot_name,
-        text: r.reply,
-        created_at: now,
-        reactions: [],
-      }));
-      setMessages((prev) => [...prev, userEntry, ...replyEntries]);
-      setInput("");
-    } catch (err) {
-      setSendError(err instanceof Error ? err.message : t("group.sendFailed"));
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const addBot = async () => {
-    if (!addBotId || adding) return;
-    setAdding(true);
-    try {
-      const updated = await apiAddBotToGroup(groupId, addBotId);
-      setGroup(updated);
-      setAddBotId("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("group.addBotFailed"));
-    } finally {
-      setAdding(false);
-    }
-  };
-
-  const removeBot = async (botId: string) => {
-    if (removingId) return;
-    setRemovingId(botId);
-    try {
-      const updated = await apiRemoveBotFromGroup(groupId, botId);
-      setGroup(updated);
-      if (fromBotId === botId) setFromBotId("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("group.removeBotFailed"));
-    } finally {
-      setRemovingId(null);
-    }
-  };
 
   if (loading) {
     return (
@@ -997,7 +552,6 @@ function GroupDetailView({
   const members = group.bot_ids
     .map((id) => botById.get(id))
     .filter((b): b is BotRef => b !== undefined);
-  const addableBots = bots.filter((b) => !group.bot_ids.includes(b.id));
 
   return (
     <div className="min-w-0">
@@ -1046,50 +600,9 @@ function GroupDetailView({
               <li key={m.id} className="flex min-w-0 items-center gap-2">
                 <BotAvatar botId={m.id} avatarVariant={m.avatar_variant} color={m.avatar_color ?? undefined} name={m.name} emoji={m.avatar_emoji} size={28} status="idle" />
                 <span className="min-w-0 flex-1 break-words text-sm text-[var(--text)]">{m.name}</span>
-                <button
-                  onClick={() => void removeBot(m.id)}
-                  disabled={removingId !== null}
-                  aria-label={t("group.removeFromGroupAria", { name: m.name })}
-                  title={t("group.removeFromGroupAria", { name: m.name })}
-                  className="shrink-0 rounded p-1 text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] disabled:opacity-50"
-                >
-                  {removingId === m.id ? (
-                    <RefreshCw size={14} className="animate-spin" />
-                  ) : (
-                    <UserMinus size={14} />
-                  )}
-                </button>
               </li>
             ))}
           </ul>
-        )}
-        {addableBots.length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            <select
-              value={addBotId}
-              onChange={(e) => setAddBotId(e.target.value)}
-              aria-label={t("group.botToAdd")}
-              className="min-w-0 flex-1 basis-40 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-sm text-[var(--text)]"
-            >
-              <option value="">{t("group.addABot")}</option>
-              {addableBots.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-            <button
-              onClick={() => void addBot()}
-              disabled={!addBotId || adding}
-              className="flex shrink-0 items-center gap-1 rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
-            >
-              {adding ? t("group.adding") : (
-                <>
-                  <UserPlus size={14} /> {t("group.add")}
-                </>
-              )}
-            </button>
-          </div>
         )}
       </div>
 
@@ -1099,9 +612,6 @@ function GroupDetailView({
           <div className="flex h-40 flex-col items-center justify-center text-center">
             <MessageSquare size={24} className="mb-2 text-[var(--muted)]" />
             <p className="text-sm text-[var(--muted)]">{t("group.noMessagesYet")}</p>
-            <p className="mt-1 text-xs text-[var(--muted)]">
-              {t("group.sayHelloHint")}
-            </p>
           </div>
         ) : (
           <ul className="space-y-3">
@@ -1141,48 +651,10 @@ function GroupDetailView({
         )}
       </div>
 
-      {/* Composer */}
-      {sendError && (
-        <p className="mb-2 rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2 text-sm text-[var(--text)]">
-          {sendError}
-        </p>
-      )}
-      <div className="flex flex-wrap gap-2">
-        {members.length > 0 && (
-          <select
-            value={fromBotId}
-            onChange={(e) => setFromBotId(e.target.value)}
-            aria-label={t("group.sendAs")}
-            title={t("group.sendAsTitle")}
-            className="w-full min-w-0 max-w-full rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-2 text-sm text-[var(--text)] sm:w-auto sm:max-w-36"
-          >
-            <option value="">{t("group.everyone")}</option>
-            {members.map((m) => (
-              <option key={m.id} value={m.id}>
-                {t("group.sendAsOptionNamed", { name: m.name })}
-              </option>
-            ))}
-          </select>
-        )}
-        <input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void send();
-          }}
-          placeholder={t("group.messageToGroup", { name: group.name })}
-          aria-label={t("group.messageTheGroup")}
-          className="min-w-0 flex-1 basis-40 rounded border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)]"
-        />
-        <button
-          onClick={() => void send()}
-          disabled={sending || !input.trim()}
-          aria-label={t("group.sendMessage")}
-          className="shrink-0 rounded bg-[var(--accent)] px-3 py-2 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
-        >
-          {sending ? <RefreshCw size={16} className="animate-spin" /> : <Send size={16} />}
-        </button>
-      </div>
+      {/* Group sunset: no composer — the group is read-only history. */}
+      <p className="rounded border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--muted)]" role="note">
+        {t("group.readOnly.banner")}
+      </p>
 
       {confirmDelete && (
         <DeleteGroupModal
@@ -1207,14 +679,14 @@ export default function BotGroupManager() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const [g, b] = await Promise.all([getGroups(), getBotsRef()]);
-      setGroups(g);
+      // Hidden groups (group sunset) stay out of this list too.
+      setGroups(g.filter((x) => !x.hidden));
       setBots(b);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load bot groups");
@@ -1226,12 +698,6 @@ export default function BotGroupManager() {
   useEffect(() => {
     void load();
   }, [load]);
-
-  const handleCreated = (group: BotGroup) => {
-    setGroups((prev) => [...prev, group]);
-    setCreating(false);
-    setOpenId(group.id);
-  };
 
   const handleDeleted = (id: string) => {
     setGroups((prev) => prev.filter((g) => g.id !== id));
@@ -1258,13 +724,8 @@ export default function BotGroupManager() {
           error={error}
           onReload={() => void load()}
           onOpen={setOpenId}
-          onNew={() => setCreating(true)}
           onDeleted={handleDeleted}
         />
-      )}
-
-      {creating && (
-        <NewGroupModal bots={bots} onClose={() => setCreating(false)} onCreated={handleCreated} />
       )}
     </div>
   );

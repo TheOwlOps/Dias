@@ -432,6 +432,16 @@
     "pinned": "고정됨"
   },
   "group": {
+    "readOnly": {
+      "banner": "이 그룹은 이제 읽기 전용이며 곧 종료됩니다. 그룹의 봇과 계속 작업하려면 1:1 채팅으로 이어가세요.",
+      "composerNote": "이 그룹은 읽기 전용이라 새 메시지를 보낼 수 없습니다.",
+      "continueWithBot": "봇과 계속하기",
+      "hideFromSidebar": "사이드바에서 숨기기",
+      "notice": "이 그룹은 읽기 전용이라 해당 작업을 더 이상 사용할 수 없습니다.",
+      "pickerHint": "멤버 봇을 선택하면 1:1 채팅으로 이어갈 수 있으며, 그룹의 맥락도 함께 전달됩니다.",
+      "pickerTitle": "봇과 계속하기",
+      "short": "읽기 전용"
+    },
     "active": "활동 중",
     "activeCount": "{count}명 활동 중",
     "add": "추가",

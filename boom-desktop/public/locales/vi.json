@@ -432,6 +432,16 @@
     "pinned": "Đã ghim"
   },
   "group": {
+    "readOnly": {
+      "banner": "Nhóm này nay đã chuyển sang chỉ đọc và sắp bị bỏ. Muốn tiếp tục làm việc với một bot trong nhóm, hãy chuyển sang chat 1:1.",
+      "composerNote": "Nhóm này đang ở chế độ chỉ đọc — không gửi thêm tin nhắn được nữa.",
+      "continueWithBot": "Tiếp tục với một Bot",
+      "hideFromSidebar": "Ẩn khỏi thanh bên",
+      "notice": "Nhóm này đang ở chế độ chỉ đọc nên thao tác đó không còn dùng được.",
+      "pickerHint": "Chọn một bot thành viên để tiếp tục trong chat 1:1 — ngữ cảnh của nhóm sẽ được mang theo.",
+      "pickerTitle": "Tiếp tục với một Bot",
+      "short": "Chỉ đọc"
+    },
     "active": "đang hoạt động",
     "activeCount": "{count} đang hoạt động",
     "add": "Thêm",

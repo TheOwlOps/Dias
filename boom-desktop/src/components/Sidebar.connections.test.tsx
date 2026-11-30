@@ -79,7 +79,6 @@ async function renderSidebar(collapsed: boolean) {
         activeGroupId={null}
         onSelectGroup={() => {}}
         onNewChat={() => {}}
-        onCreateGroup={() => {}}
         onOpenSettings={onOpenSettings}
         onOpenMarketplace={onOpenMarketplace}
         onBotsChanged={() => {}}

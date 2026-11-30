@@ -1,5 +1,5 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useState, useRef, useEffect } from "react";
-import { PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, ShieldAlert, Store, Bot as BotIcon, Users, X, Pencil, Crown, Pin, PinOff, Trash2 } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, ShieldAlert, Store, Bot as BotIcon, Lock, X, Pencil, Crown, Pin, PinOff, Trash2 } from "lucide-react";
 import { isOrphanBotId } from "../lib/approvalPlacement";
 import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, deleteBot, getSidebarOrder, setSidebarOrder, getSidebarPins, setSidebarPins, getApprovals, getNeedsHumanTickets } from "../lib/api";
@@ -218,7 +218,6 @@ export interface SidebarProps {
   activeGroupId: string | null;
   onSelectGroup(id: string): void;
   onNewChat(): void;
-  onCreateGroup(): void;
   onOpenSettings(): void;
   /** Opens the Marketplace overlay (owned by App). Optional for other call sites. */
   onOpenMarketplace?: () => void;
@@ -696,6 +695,12 @@ const GroupRow = memo(function GroupRow({
               {chiefName}
             </span>
           )}
+          {/* Group sunset: every group is read-only now — a quiet
+              state badge in the chief badge's pill language. */}
+          <span className="teammate-readonly-badge">
+            <Lock size={9} aria-hidden="true" />
+            {t("group.readOnly.short")}
+          </span>
           {time && <span className="teammate-time">{time}</span>}
         </span>
         {attention ? (
@@ -722,7 +727,6 @@ export default function Sidebar({
   activeGroupId,
   onSelectGroup,
   onNewChat,
-  onCreateGroup,
   onOpenSettings,
   onOpenMarketplace,
   onBotsChanged,
@@ -881,9 +885,11 @@ export default function Sidebar({
   }, [bots, query]);
 
   const filteredGroups = useMemo(() => {
+    // Group sunset: hidden groups never render, whatever the query.
+    const visible = groups.filter((g) => !g.hidden);
     const q = query.trim().toLowerCase();
-    if (!q) return groups;
-    return groups.filter((g) => g.name.toLowerCase().includes(q));
+    if (!q) return visible;
+    return visible.filter((g) => g.name.toLowerCase().includes(q));
   }, [groups, query]);
 
   // Unified sidebar ordering: ONE list for groups + bots.
@@ -1156,10 +1162,6 @@ export default function Sidebar({
                 <BotIcon size={15} className="shrink-0 text-[var(--muted)]" />
                 {t("sidebar.createBot")}
               </button>
-              <button type="button" role="menuitem" onClick={closeAnd(onCreateGroup)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
-                <Users size={15} className="shrink-0 text-[var(--muted)]" />
-                {t("sidebar.createGroup")}
-              </button>
             </div>
           )}
         </div>
@@ -1194,7 +1196,7 @@ export default function Sidebar({
               <button
                 key={g.id}
                 type="button"
-                className={`teammate-rail-item${g.id === activeGroupId ? " active" : ""}`}
+                className={`teammate-rail-item is-readonly${g.id === activeGroupId ? " active" : ""}`}
                 onClick={() => onSelectGroup(g.id)}
                 title={g.name}
                 aria-label={g.name}
@@ -1231,9 +1233,10 @@ export default function Sidebar({
           <div className="relative sidebar-create-wrap" ref={menuRef}>
             {/* UI Slim S3 (G10, owner override): the create affordance is
                 a bare "+" ghost icon button — no slab, no label on the
-                face. It opens the SAME create menu (bot / group) as
-                before; the tooltip + aria-label carry the "Create bot"
-                copy for discoverability. */}
+                face. It opens the create menu (bot only — group
+                creation is gone with the group sunset); the tooltip +
+                aria-label carry the "Create bot" copy for
+                discoverability. */}
             <button type="button" data-tauri-drag-region="false" className="sidebar-create-plus-btn" onClick={toggleMenu} title={t("sidebar.createBot")} aria-label={t("sidebar.createBot")} aria-haspopup="menu" aria-expanded={menuOpen}>
               <Plus size={16} aria-hidden="true" />
             </button>
@@ -1242,10 +1245,6 @@ export default function Sidebar({
                 <button type="button" data-tauri-drag-region="false" role="menuitem" onClick={closeAnd(startCreatingBot)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
                   <BotIcon size={15} className="shrink-0 text-[var(--muted)]" />
                   {t("sidebar.createBot")}
-                </button>
-                <button type="button" data-tauri-drag-region="false" role="menuitem" onClick={closeAnd(onCreateGroup)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
-                  <Users size={15} className="shrink-0 text-[var(--muted)]" />
-                  {t("sidebar.createGroup")}
                 </button>
               </div>
             )}

@@ -48,7 +48,6 @@ export interface GroupOnboardingEmptyProps {
   chiefBotId?: string | null;
   /** Total number of bots that exist (drives the x/2 progress line). */
   botCount: number;
-  onCreateGroup?: () => void;
   onCreateBot?: () => void;
   onAddBot?: () => void;
   /** Fill the composer with a sample prompt — never auto-send. */
@@ -71,7 +70,6 @@ export function GroupOnboardingEmpty({
   members,
   chiefBotId,
   botCount,
-  onCreateGroup,
   onCreateBot,
   onAddBot,
   onSamplePrompt,
@@ -119,13 +117,11 @@ export function GroupOnboardingEmpty({
   let onSecondaryAction: (() => void) | undefined;
   switch (variant) {
     case "no-groups":
-      if (onCreateGroup) {
-        actionLabel = t("group.newGroup");
-        onAction = onCreateGroup;
-      }
+      // Group sunset: there is no create-group action anymore; the
+      // only CTA left for an empty roster state is creating a bot.
       if (onCreateBot) {
-        secondaryActionLabel = t("sidebar.createBot");
-        onSecondaryAction = onCreateBot;
+        actionLabel = t("sidebar.createBot");
+        onAction = onCreateBot;
       }
       break;
     case "no-bots":

@@ -432,6 +432,16 @@
     "pinned": "Fijado"
   },
   "group": {
+    "readOnly": {
+      "banner": "Este grupo ahora es de solo lectura y pronto será retirado. Para seguir trabajando con uno de sus bots, continúa en un chat 1:1.",
+      "composerNote": "Este grupo es de solo lectura: ya no se pueden enviar mensajes nuevos aquí.",
+      "continueWithBot": "Continuar con un bot",
+      "hideFromSidebar": "Ocultar de la barra lateral",
+      "notice": "Este grupo es de solo lectura, así que esa acción ya no está disponible.",
+      "pickerHint": "Elige un bot miembro para seguir en un chat 1:1: el contexto del grupo se traslada.",
+      "pickerTitle": "Continuar con un bot",
+      "short": "Solo lectura"
+    },
     "active": "activo",
     "activeCount": "{count} activos",
     "add": "Añadir",

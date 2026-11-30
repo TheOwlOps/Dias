@@ -5,13 +5,20 @@
  * and the full-page GroupChatView can share one implementation.
  *
  * Endpoints (backed by the gateway bot-groups routes):
- *   POST   /api/bot-groups               {name, bot_ids[]} -> 201 {ok, group}
  *   GET    /api/bot-groups               -> {groups: [...], count}
  *   GET    /api/bot-groups/:id           -> {ok, group, messages: [...]}
  *   DELETE /api/bot-groups/:id           -> {ok: true}
  *   POST   /api/bot-groups/:id/bots      {bot_id} -> {ok, group}
  *   DELETE /api/bot-groups/:id/bots/:bot -> {ok, group}
  *   POST   /api/bot-groups/:id/message   {text, from_bot_id?} -> {ok, replies: [...]}
+ *   POST   /api/bot-groups/:id/continue  {bot_id} -> {ok, session_id, bot_id, group_id, carried}
+ *   POST   /api/bot-groups/:id/hidden    {hidden} -> {ok, group}
+ *
+ * Group sunset: groups are READ-ONLY and can no longer be created.
+ * Creating a group and every mutating group call are refused by the
+ * server with the error code `group_read_only` (see
+ * isGroupReadOnlyError); the supported ways forward are continuing
+ * with a member bot 1:1 (continue) and hiding the group (hidden).
  *
  * All responses are validated at runtime (unknown + narrowing); malformed
  * shapes throw instead of rendering garbage.
@@ -49,6 +56,12 @@ export interface BotGroup {
   bot_ids: string[];
   chief_bot_id?: string | null;
   created_at: string;
+  /**
+   * True when the owner hid this group (group sunset): hidden groups
+   * stay on the server but never render in the sidebar. Absent/false
+   * on pre-feature backends means visible.
+   */
+  hidden?: boolean;
   /**
    * undefined = field absent (pre-feature backend) → legacy fallback;
    * null      = backend computed it: group has no messages (or the
@@ -231,6 +244,7 @@ export function parseGroup(v: unknown): BotGroup {
     bot_ids: stringList(v.bot_ids),
     chief_bot_id: typeof v.chief_bot_id === "string" ? v.chief_bot_id : null,
     created_at: epochOrIsoToIso(v.created_at),
+    hidden: v.hidden === true ? true : undefined,
     last_message: parseLastMessage(v.last_message),
   };
 }
@@ -357,17 +371,69 @@ export async function getBotsRef(): Promise<BotRef[]> {
   return body.bots.map(parseBotRef);
 }
 
-export async function apiCreateGroup(name: string, botIds: string[]): Promise<BotGroup> {
-  const res = await fetch(`${API_BASE}/api/bot-groups`, await authedInit({
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, bot_ids: botIds }),
-  }));
-  const body = await parseJsonBody(res, "POST /api/bot-groups");
-  if (!isRecord(body) || !isRecord(body.group)) {
-    throw new Error("malformed response: POST /api/bot-groups");
+/** Server error code refusing every mutating group call (group sunset). */
+export const GROUP_READ_ONLY_ERROR = "group_read_only";
+
+/**
+ * True when `err` is the server's read-only refusal. parseJsonBody
+ * surfaces the body's `error` string as the Error message, so the
+ * code survives as the message; views translate it into the localized
+ * read-only notice instead of showing the raw code.
+ */
+export function isGroupReadOnlyError(err: unknown): boolean {
+  return err instanceof Error && err.message === GROUP_READ_ONLY_ERROR;
+}
+
+/** Outcome of continuing a group with one member bot (1:1 DM). */
+export interface GroupContinueResult {
+  session_id: string;
+  bot_id: string;
+  group_id: string;
+  /** How much group context was carried into the DM (server-defined). */
+  carried: unknown;
+}
+
+/**
+ * Continue this group 1:1 with a member bot: the server opens (or
+ * creates) the owner's DM session with that bot and seeds it with the
+ * group's context. The caller navigates to the bot's DM with the
+ * returned bot_id.
+ */
+export async function apiContinueWithBot(
+  groupId: string,
+  botId: string,
+): Promise<GroupContinueResult> {
+  const res = await fetch(
+    `${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/continue`,
+    await authedInit({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bot_id: botId }),
+    }),
+  );
+  const body = await parseJsonBody(res, "POST /api/bot-groups/:id/continue");
+  if (!isRecord(body) || typeof body.session_id !== "string" || typeof body.bot_id !== "string") {
+    throw new Error("malformed response: POST /api/bot-groups/:id/continue");
   }
-  return parseGroup(body.group);
+  return {
+    session_id: body.session_id,
+    bot_id: body.bot_id,
+    group_id: typeof body.group_id === "string" ? body.group_id : groupId,
+    carried: body.carried,
+  };
+}
+
+/** Hide (or unhide) a group: hidden groups leave the sidebar. */
+export async function apiSetGroupHidden(groupId: string, hidden: boolean): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/hidden`,
+    await authedInit({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ hidden }),
+    }),
+  );
+  await parseJsonBody(res, "POST /api/bot-groups/:id/hidden");
 }
 
 export async function apiGetGroupDetail(id: string): Promise<{ group: BotGroup; messages: GroupMessage[] }> {
@@ -815,6 +881,7 @@ export function sameGroupValue(a: BotGroup, b: BotGroup): boolean {
     a.name === b.name &&
     a.chief_bot_id === b.chief_bot_id &&
     a.created_at === b.created_at &&
+    (a.hidden === true) === (b.hidden === true) &&
     a.bot_ids.length === b.bot_ids.length &&
     a.bot_ids.every((id, i) => id === b.bot_ids[i])
   );

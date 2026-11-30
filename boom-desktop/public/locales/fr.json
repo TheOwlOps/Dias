@@ -432,6 +432,16 @@
     "pinned": "Épinglé"
   },
   "group": {
+    "readOnly": {
+      "banner": "Ce groupe est désormais en lecture seule et sera bientôt supprimé. Pour continuer avec l'un de ses bots, passez à une discussion 1:1.",
+      "composerNote": "Ce groupe est en lecture seule : aucun nouveau message ne peut y être envoyé.",
+      "continueWithBot": "Continuer avec un bot",
+      "hideFromSidebar": "Masquer de la barre latérale",
+      "notice": "Ce groupe est en lecture seule, cette action n'est donc plus disponible.",
+      "pickerHint": "Choisissez un bot membre pour continuer en discussion 1:1 : le contexte du groupe est repris.",
+      "pickerTitle": "Continuer avec un bot",
+      "short": "Lecture seule"
+    },
     "active": "actif",
     "activeCount": "{count} actifs",
     "add": "Ajouter",
