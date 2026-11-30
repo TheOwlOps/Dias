@@ -1,16 +1,15 @@
 /** @vitest-environment jsdom */
 /**
- * Sidebar Connections entry (Connections Wave 1, DESIGN §5.1):
- *  - the expanded footer gains a full-width "Connections" pill above
- *    the Marketplace/Settings row, carrying the favicon strip of
- *    connected services (connectors first, then channels, max 5
- *    marks, the rest folded into the overflow);
- *  - the collapsed rail gains a Plug icon-button with a count badge;
- *  - both fire onOpenConnections (arrow-wrapped, so no MouseEvent
- *    leaks into the opener as a focus argument).
+ * Sidebar footer entries after the Connections entry removal
+ * (owner order 2026-11-30): Connections already lives behind the
+ * Marketplace's "Kết nối" button, so the sidebar no longer carries
+ * its own Connections entry — neither the expanded footer pill nor
+ * the collapsed rail's Plug button. The footer keeps exactly the
+ * Marketplace and Settings entries, and both still fire.
  *
  * Rendered without a LanguageProvider: `t` returns the i18n key.
- * Statuses ride a per-route global fetch mock.
+ * The Sidebar's remaining mount traffic (attention poll) rides a
+ * per-route global fetch mock.
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -34,39 +33,8 @@ function jsonRes(body: unknown, status = 200): MockRes {
   };
 }
 
-const CONNECTED_CONNECTORS = ["gmail", "github"];
-const ALL_CONNECTORS = ["gmail", "github", "spotify", "email"];
-
-function channelFixture(id: string, connected: boolean) {
-  return {
-    id,
-    name: id,
-    state: connected ? "connected" : "not-configured",
-    detail: null,
-    connected,
-    bot_id: null,
-    auto_reply: false,
-    risk_acknowledged: false,
-    risk_acknowledged_at: null,
-  };
-}
-
 const fetchMock = vi.fn(async (input: unknown) => {
   const url = String(input);
-  if (url.includes("/api/connectors")) {
-    return jsonRes({
-      connectors: ALL_CONNECTORS.map((id) => ({
-        id,
-        name: id,
-        connected: CONNECTED_CONNECTORS.includes(id),
-      })),
-    });
-  }
-  if (url.includes("/api/channels")) {
-    return jsonRes({
-      channels: [channelFixture("telegram", true), channelFixture("discord", false)],
-    });
-  }
   if (url.includes("/api/approvals")) {
     return jsonRes({ pending: [], grants: [], broker_timeout_secs: null });
   }
@@ -76,12 +44,14 @@ const fetchMock = vi.fn(async (input: unknown) => {
 
 let container: HTMLDivElement;
 let root: Root;
-let onOpenConnections: ReturnType<typeof vi.fn>;
+let onOpenMarketplace: ReturnType<typeof vi.fn>;
+let onOpenSettings: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockClear();
-  onOpenConnections = vi.fn();
+  onOpenMarketplace = vi.fn();
+  onOpenSettings = vi.fn();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -110,9 +80,8 @@ async function renderSidebar(collapsed: boolean) {
         onSelectGroup={() => {}}
         onNewChat={() => {}}
         onCreateGroup={() => {}}
-        onOpenSettings={() => {}}
-        onOpenMarketplace={() => {}}
-        onOpenConnections={onOpenConnections}
+        onOpenSettings={onOpenSettings}
+        onOpenMarketplace={onOpenMarketplace}
         onBotsChanged={() => {}}
       />,
     );
@@ -121,49 +90,48 @@ async function renderSidebar(collapsed: boolean) {
   await act(async () => {});
 }
 
-/** Flush until the async connection-status fetch lands (the strip /
- *  badge render only once it resolves), or give up after N rounds. */
-async function flushUntil(selector: string): Promise<boolean> {
-  for (let i = 0; i < 30; i++) {
-    if (container.querySelector(selector)) return true;
-    await act(async () => {});
-  }
-  return container.querySelector(selector) !== null;
-}
-
-describe("Sidebar Connections entry", () => {
-  it("expanded pill shows the favicon strip of connected services and opens the dialog", async () => {
+describe("Sidebar footer entries (Connections entry removed)", () => {
+  it("expanded footer has no Connections entry; Marketplace and Settings remain and fire", async () => {
     await renderSidebar(false);
-    await flushUntil(".connections-strip");
-    const pill = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="connections.title"]',
+    expect(
+      container.querySelector('button[aria-label="connections.title"]'),
+    ).toBeNull();
+    expect(container.querySelector(".connections-strip")).toBeNull();
+    const marketplace = container.querySelector<HTMLButtonElement>(
+      '.sidebar-footer button[aria-label="marketplace.open"]',
     );
-    if (!pill) throw new Error("connections pill not found");
-    const strip = pill.querySelector(".connections-strip");
-    if (!strip) throw new Error("favicon strip not rendered");
-    // gmail + github (connectors) + telegram (channel) = 3 marks, no overflow.
-    expect(strip.childElementCount).toBe(3);
+    if (!marketplace) throw new Error("marketplace footer button not found");
+    const settings = container.querySelector<HTMLButtonElement>(
+      '.sidebar-footer button[aria-label="sidebar.openSettings"]',
+    );
+    if (!settings) throw new Error("settings footer button not found");
     await act(async () => {
-      pill.click();
+      marketplace.click();
     });
-    expect(onOpenConnections).toHaveBeenCalledTimes(1);
-    // Arrow-wrapped: the opener receives no MouseEvent as focus.
-    expect(onOpenConnections.mock.calls[0].length).toBe(0);
+    expect(onOpenMarketplace).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      settings.click();
+    });
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
-  it("collapsed rail shows a Plug button with the connected count badge", async () => {
+  it("collapsed rail has no Plug/Connections button; Marketplace and Settings remain", async () => {
     await renderSidebar(true);
-    await flushUntil(".connections-count-badge");
-    const btn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="connections.title"]',
+    expect(
+      container.querySelector('button[aria-label="connections.title"]'),
+    ).toBeNull();
+    expect(container.querySelector(".connections-count-badge")).toBeNull();
+    const marketplace = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="marketplace.open"]',
     );
-    if (!btn) throw new Error("collapsed connections button not found");
-    const badge = btn.querySelector(".connections-count-badge");
-    if (!badge) throw new Error("count badge not rendered");
-    expect(badge.textContent).toBe("3");
+    if (!marketplace) throw new Error("marketplace rail button not found");
+    const settings = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="sidebar.openSettings"]',
+    );
+    if (!settings) throw new Error("settings rail button not found");
     await act(async () => {
-      btn.click();
+      marketplace.click();
     });
-    expect(onOpenConnections).toHaveBeenCalledTimes(1);
+    expect(onOpenMarketplace).toHaveBeenCalledTimes(1);
   });
 });

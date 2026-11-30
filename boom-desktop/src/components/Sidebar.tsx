@@ -1,13 +1,9 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useState, useRef, useEffect } from "react";
-import { PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, ShieldAlert, Store, Bot as BotIcon, Users, X, Pencil, Crown, Pin, PinOff, Trash2 } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, ShieldAlert, Store, Bot as BotIcon, Users, X, Pencil, Crown, Pin, PinOff, Trash2 } from "lucide-react";
 import { isOrphanBotId } from "../lib/approvalPlacement";
 import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, deleteBot, getSidebarOrder, setSidebarOrder, getSidebarPins, setSidebarPins, getApprovals, getNeedsHumanTickets } from "../lib/api";
 import { derivePinsAfterDrop, isPinned as botKeyIsPinned, partitionPinned, pinKeyForBot, togglePin } from "../lib/sidebarPins";
-import { fetchConnectionStatus, type ConnectionStatus } from "../lib/connectionStatus";
-import ConnectorLogo, { GENERIC_CONNECTOR_ICONS, hasConnectorLogo } from "./ConnectorLogo";
-import ChannelLogo, { hasChannelLogo } from "./ChannelLogo";
-import type { ConnectionsFocus } from "./ConnectionsDialog";
 import { CreateBotDialog } from "./CreateBotDialog";
 import { type BotGroup, type BotRef, type GroupPreview } from "../lib/botGroups";
 import { formatSmartTime } from "../lib/formatTime";
@@ -226,11 +222,6 @@ export interface SidebarProps {
   onOpenSettings(): void;
   /** Opens the Marketplace overlay (owned by App). Optional for other call sites. */
   onOpenMarketplace?: () => void;
-  /** Opens the Connections dialog (owned by App). Optional for other call sites. */
-  onOpenConnections?: (focus?: ConnectionsFocus | null) => void;
-  /** Whether the Connections dialog is currently open (App-owned);
-   *  the footer strip refetches when it closes. */
-  connectionsOpen?: boolean;
   /** Called after a bot is created/renamed/deleted inline — parent refreshes the list.
    *  Receives the new bot's id when a bot was just created (to auto-select it). */
   onBotsChanged(selectBotId?: string): void;
@@ -239,104 +230,6 @@ export interface SidebarProps {
    *  legacy per-bot `working` field is consulted (which the backend never
    *  sets, so rows would never light up). */
   workingBotIds?: ReadonlySet<string>;
-}
-
-/** Strip/poll cadence for the Connections footer entry (DESIGN §5.1:
- *  refresh when the dialog closes + a slow 60s poll, visible only). */
-const CONNECTIONS_STRIP_POLL_MS = 60_000;
-/** Max brand marks shown on the expanded pill before the +N fold. */
-const CONNECTIONS_STRIP_MAX_MARKS = 5;
-
-/**
- * Connected-services status for the footer Connections entry.
- * Fetches on mount, refetches when the dialog closes (connects and
- * disconnects happen in there), and polls slowly while the window
- * is visible. Best-effort: a rejected status read degrades to the
- * empty state instead of surfacing as an unhandled rejection (the
- * legs inside fetchConnectionStatus catch their own failures, but
- * its post-Promise.all mapping is not protected).
- */
-function useConnectionStatus(connectionsOpen?: boolean): ConnectionStatus | null {
-  const [status, setStatus] = useState<ConnectionStatus | null>(null);
-  const wasOpenRef = useRef(false);
-  useEffect(() => {
-    let cancelled = false;
-    const load = () => {
-      void fetchConnectionStatus()
-        .then((s) => {
-          if (!cancelled) setStatus(s);
-        })
-        .catch(() => {
-          if (!cancelled) setStatus(null);
-        });
-    };
-    load();
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") load();
-    }, CONNECTIONS_STRIP_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, []);
-  useEffect(() => {
-    if (wasOpenRef.current && !connectionsOpen) {
-      void fetchConnectionStatus()
-        .then((s) => setStatus(s))
-        .catch(() => setStatus(null));
-    }
-    wasOpenRef.current = !!connectionsOpen;
-  }, [connectionsOpen]);
-  return status;
-}
-
-/** One 16px brand mark for a connected service id, or null when the
- *  id has no renderable mark (the +N fold still counts it). */
-function ConnectedMark({ kind, id }: { kind: "connector" | "channel"; id: string }) {
-  if (kind === "connector") {
-    if (hasConnectorLogo(id)) {
-      return <ConnectorLogo connectorId={id} size={16} className="shrink-0" />;
-    }
-    const GenericIcon = GENERIC_CONNECTOR_ICONS[id];
-    if (GenericIcon) {
-      return <GenericIcon size={16} className="shrink-0 text-[var(--muted)]" aria-hidden />;
-    }
-    return null;
-  }
-  if (hasChannelLogo(id)) {
-    return <ChannelLogo channelId={id} size={16} className="shrink-0" />;
-  }
-  return null;
-}
-
-/**
- * Favicon strip on the expanded Connections pill: marks of the
- * connected services — connectors first, then channels — up to 5,
- * the rest folded into a "+N" (DESIGN §5.1). Renders nothing while
- * nothing is connected.
- */
-function ConnectionsStrip({ status }: { status: ConnectionStatus | null }) {
-  const { t } = useLanguage();
-  if (!status) return null;
-  const ordered: Array<{ kind: "connector" | "channel"; id: string }> = [
-    ...status.connectedConnectorIds.map((id) => ({ kind: "connector" as const, id })),
-    ...status.connectedChannelIds.map((id) => ({ kind: "channel" as const, id })),
-  ];
-  if (ordered.length === 0) return null;
-  const shown = ordered.slice(0, CONNECTIONS_STRIP_MAX_MARKS);
-  const overflow = ordered.length - shown.length;
-  return (
-    <span className="connections-strip" role="img" aria-label={t("connections.stripLabel")}>
-      {shown.map((s) => (
-        <ConnectedMark key={`${s.kind}-${s.id}`} kind={s.kind} id={s.id} />
-      ))}
-      {overflow > 0 && (
-        <span className="connections-strip-overflow">
-          {t("connections.moreCount", { count: overflow })}
-        </span>
-      )}
-    </span>
-  );
 }
 
 /** Inline input row for creating a new bot (VS Code style). Enter = create, Esc = cancel. */
@@ -832,8 +725,6 @@ export default function Sidebar({
   onCreateGroup,
   onOpenSettings,
   onOpenMarketplace,
-  onOpenConnections,
-  connectionsOpen,
   onBotsChanged,
   workingBotIds,
 }: SidebarProps) {
@@ -842,13 +733,6 @@ export default function Sidebar({
   const menuRef = useRef<HTMLDivElement>(null);
   /** True while the "new bot" dialog is shown. */
   const { t } = useLanguage();
-  // Connected-services status behind the footer Connections entry
-  // (favicon strip on the pill, count badge on the collapsed rail).
-  const connectionStatus = useConnectionStatus(connectionsOpen);
-  const connectedServiceCount = connectionStatus
-    ? connectionStatus.connectedConnectorIds.length +
-      connectionStatus.connectedChannelIds.length
-    : 0;
   const [creatingBot, setCreatingBot] = useState(false);
   // A just-created bot celebrates in the list:
   // its avatar draws from the engine's celebrate pool for one
@@ -1321,19 +1205,6 @@ export default function Sidebar({
           </div>
         )}
         <div className="sidebar-collapsed-spacer" />
-        {onOpenConnections && (
-          // Arrow-wrapped like the Marketplace button below: passing
-          // the handler directly would hand it the click MouseEvent
-          // as its first argument.
-          <button className="icon-btn connections-rail-btn" onClick={() => onOpenConnections()} title={t("connections.title")} aria-label={t("connections.title")}>
-            <Plug size={18} />
-            {connectedServiceCount > 0 && (
-              <span className="connections-count-badge" aria-hidden="true">
-                {connectedServiceCount}
-              </span>
-            )}
-          </button>
-        )}
         {onOpenMarketplace && (
           // Wrapped in an arrow on purpose: passing the handler
           // directly would hand it the click MouseEvent as its first
@@ -1521,13 +1392,6 @@ export default function Sidebar({
 
 
       <footer className="sidebar-footer">
-        {onOpenConnections && (
-          <button type="button" className="settings-btn" onClick={() => onOpenConnections()} aria-label={t("connections.title")}>
-            <Plug size={18} aria-hidden="true" />
-            <span>{t("connections.title")}</span>
-            <ConnectionsStrip status={connectionStatus} />
-          </button>
-        )}
         {onOpenMarketplace && (
           <button type="button" className="settings-btn" onClick={() => onOpenMarketplace()} aria-label={t("marketplace.open")}>
             <Store size={18} aria-hidden="true" />

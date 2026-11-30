@@ -721,8 +721,6 @@ function AppContent() {
     onCreateGroup: handleCreateGroup,
     onOpenSettings: handleOpenSettings,
     onOpenMarketplace: handleOpenMarketplace,
-    onOpenConnections: handleOpenConnections,
-    connectionsOpen,
     workingBotIds,
   };
 
