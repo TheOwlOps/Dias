@@ -203,8 +203,18 @@
   .roster-empty .t{font-size:16px; font-weight:600;}
   .roster-empty .s{font-size:14px; color:var(--muted);}
   /* ---------- Chat (STUDY §4.3): neo đáy, bot chữ thuần + markdown ---------- */
-  #chatScroll{padding:8px var(--pad) 12px; display:flex; flex-direction:column;}
-  #chatlog{display:flex; flex-direction:column; justify-content:flex-end; flex:1; min-height:100%;}
+  #chatScroll{padding:8px var(--pad) 0; display:flex; flex-direction:column;}
+  /* Neo đáy mà vẫn cuộn được: #chatlog không co dưới chiều cao nội dung
+   * (flex-shrink:0 + min-height:100%), tin đầu tiên nhận margin-top:auto —
+   * nội dung ngắn thì khoảng trống dồn lên trên (neo đáy, .chatempty vẫn
+   * căn giữa), nội dung dài thì log cao bằng nội dung và tràn về phía
+   * cuối khung nên Blink tính đủ vào scrollHeight. Cách cũ (flex:1 +
+   * justify-content:flex-end) khoá chiều cao log bằng khung chứa, phần
+   * tràn ở cạnh trên không được tính vào vùng cuộn — chat không cuộn lên
+   * xem tin cũ được. Đệm đáy 12px chuyển từ #chatScroll vào #chatlog để
+   * ở cuối cuộn tin cuối vẫn cách composer 12px. */
+  #chatlog{display:flex; flex-direction:column; flex-shrink:0; min-height:100%; padding-bottom:12px;}
+  #chatlog > :first-child{margin-top:auto;}
   .msgwrap{display:flex; flex-direction:column; margin-top:16px;}
   .msgwrap.cluster{margin-top:4px;}
   .msgwrap:first-child{margin-top:0;}
