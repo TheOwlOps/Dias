@@ -934,6 +934,7 @@
   "connections": {
     "title": "Connexions",
     "subtitle": "Connectez vos bots aux canaux de discussion, aux applications et à d'autres machines.",
+    "loadError": "Impossible de charger l'état des connexions. Vérifiez que Boom est en cours d'exécution, puis réessayez.",
     "connectedLabel": "Connecté",
     "summaryChannels": "{count} canaux",
     "summaryServices": "{count} applications",
@@ -1793,6 +1794,8 @@
       "installing": "Installation…",
       "failed": "Impossible d'installer ce bot. Veuillez réessayer."
     },
+    "shareLink": "Partager le lien",
+    "shareLinkCopied": "Lien copié",
     "share": {
       "button": "Partager comme modèle",
       "title": "Partager comme modèle",
@@ -2343,6 +2346,7 @@
       "title": "Surveillance des prix",
       "empty": "Aucune surveillance de prix pour le moment — demandez à ce bot de surveiller le prix d'un produit.",
       "dropped": "Le prix a baissé : {old} → {new}",
+      "dropPct": "\u2212{pct}%",
       "markSeen": "Marquer comme vu",
       "lastPrice": "Dernier prix {price}",
       "target": "Objectif {price}",

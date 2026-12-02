@@ -934,6 +934,7 @@
   "connections": {
     "title": "接続",
     "subtitle": "ボットをチャットチャンネル、アプリ、他のマシンに接続します。",
+    "loadError": "接続ステータスを読み込めませんでした。Boom が起動しているか確認して、もう一度お試しください。",
     "connectedLabel": "接続済み",
     "summaryChannels": "{count} チャンネル",
     "summaryServices": "{count} アプリ",
@@ -1793,6 +1794,8 @@
       "installing": "インストール中…",
       "failed": "このボットをインストールできませんでした。もう一度お試しください。"
     },
+    "shareLink": "リンクを共有",
+    "shareLinkCopied": "リンクをコピーしました",
     "share": {
       "button": "テンプレートとして共有",
       "title": "テンプレートとして共有",
@@ -2343,6 +2346,7 @@
       "title": "価格ウォッチ",
       "empty": "価格ウォッチはまだありません — このボットに商品の価格を見張らせてみましょう。",
       "dropped": "値下がり：{old} → {new}",
+      "dropPct": "\u2212{pct}%",
       "markSeen": "既読にする",
       "lastPrice": "最新価格 {price}",
       "target": "目標 {price}",

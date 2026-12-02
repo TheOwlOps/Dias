@@ -934,6 +934,7 @@
   "connections": {
     "title": "Verbindungen",
     "subtitle": "Verbinden Sie Ihre Bots mit Chat-Kanälen, Apps und anderen Computern.",
+    "loadError": "Verbindungsstatus konnte nicht geladen werden. Prüfen Sie, ob Boom läuft, und versuchen Sie es erneut.",
     "connectedLabel": "Verbunden",
     "summaryChannels": "{count} Kanäle",
     "summaryServices": "{count} Apps",
@@ -1793,6 +1794,8 @@
       "installing": "Installieren…",
       "failed": "Dieser Bot konnte nicht installiert werden. Bitte erneut versuchen."
     },
+    "shareLink": "Link teilen",
+    "shareLinkCopied": "Link kopiert",
     "share": {
       "button": "Als Vorlage teilen",
       "title": "Als Vorlage teilen",
@@ -2343,6 +2346,7 @@
       "title": "Preisbeobachtungen",
       "empty": "Noch keine Preisbeobachtungen — bitten Sie diesen Bot, den Preis eines Produkts zu beobachten.",
       "dropped": "Preis gesunken: {old} → {new}",
+      "dropPct": "\u2212{pct}%",
       "markSeen": "Als gesehen markieren",
       "lastPrice": "Letzter Preis {price}",
       "target": "Ziel {price}",

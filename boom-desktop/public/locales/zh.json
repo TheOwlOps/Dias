@@ -934,6 +934,7 @@
   "connections": {
     "title": "连接",
     "subtitle": "将您的机器人连接到聊天频道、应用和其他机器。",
+    "loadError": "无法加载连接状态。请确认 Boom 正在运行，然后重试。",
     "connectedLabel": "已连接",
     "summaryChannels": "{count} 个频道",
     "summaryServices": "{count} 个应用",
@@ -1793,6 +1794,8 @@
       "installing": "正在安装…",
       "failed": "无法安装此机器人。请重试。"
     },
+    "shareLink": "分享链接",
+    "shareLinkCopied": "链接已复制",
     "share": {
       "button": "分享为模板",
       "title": "分享为模板",
@@ -2343,6 +2346,7 @@
       "title": "价格监控",
       "empty": "尚无价格监控——让这个机器人监控某件商品的价格。",
       "dropped": "价格下降：{old} → {new}",
+      "dropPct": "\u2212{pct}%",
       "markSeen": "标记为已读",
       "lastPrice": "最新价格 {price}",
       "target": "目标 {price}",

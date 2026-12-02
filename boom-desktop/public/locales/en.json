@@ -934,6 +934,7 @@
   "connections": {
     "title": "Connections",
     "subtitle": "Connect your bots to chat channels, apps and other machines.",
+    "loadError": "Couldn't load connection status. Check that Boom is running, then try again.",
     "connectedLabel": "Connected",
     "summaryChannels": "{count} channels",
     "summaryServices": "{count} apps",
@@ -1793,6 +1794,8 @@
       "installing": "Installing…",
       "failed": "Could not install this bot. Please try again."
     },
+    "shareLink": "Share link",
+    "shareLinkCopied": "Link copied",
     "share": {
       "button": "Share as Template",
       "title": "Share as Template",
@@ -2343,6 +2346,7 @@
       "title": "Price watches",
       "empty": "No price watches yet — ask this bot to watch a product's price.",
       "dropped": "Price dropped: {old} → {new}",
+      "dropPct": "\u2212{pct}%",
       "markSeen": "Mark as seen",
       "lastPrice": "Last price {price}",
       "target": "Target {price}",

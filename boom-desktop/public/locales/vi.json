@@ -934,6 +934,7 @@
   "connections": {
     "title": "Kết nối",
     "subtitle": "Nối bot của bạn với kênh chat, ứng dụng và các máy khác.",
+    "loadError": "Không tải được trạng thái kết nối. Kiểm tra Boom đang chạy rồi thử lại.",
     "connectedLabel": "Đã kết nối",
     "summaryChannels": "{count} kênh",
     "summaryServices": "{count} ứng dụng",
@@ -1793,6 +1794,8 @@
       "installing": "Đang cài…",
       "failed": "Không cài được bot này. Vui lòng thử lại."
     },
+    "shareLink": "Chia sẻ liên kết",
+    "shareLinkCopied": "Đã chép liên kết",
     "share": {
       "button": "Chia sẻ làm mẫu",
       "title": "Chia sẻ làm mẫu",
@@ -2343,6 +2346,7 @@
       "title": "Theo dõi giá",
       "empty": "Chưa có mục theo dõi giá — hãy bảo bot này canh giá một sản phẩm.",
       "dropped": "Giá đã giảm: {old} → {new}",
+      "dropPct": "\u2212{pct}%",
       "markSeen": "Đánh dấu đã xem",
       "lastPrice": "Giá gần nhất {price}",
       "target": "Mục tiêu {price}",

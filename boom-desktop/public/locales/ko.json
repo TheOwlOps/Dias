@@ -934,6 +934,7 @@
   "connections": {
     "title": "연결",
     "subtitle": "봇을 채팅 채널, 앱 및 다른 기기에 연결하세요.",
+    "loadError": "연결 상태를 불러오지 못했습니다. Boom이 실행 중인지 확인한 뒤 다시 시도하세요.",
     "connectedLabel": "연결됨",
     "summaryChannels": "채널 {count}개",
     "summaryServices": "앱 {count}개",
@@ -1793,6 +1794,8 @@
       "installing": "설치 중…",
       "failed": "이 봇을 설치할 수 없습니다. 다시 시도해 주세요."
     },
+    "shareLink": "링크 공유",
+    "shareLinkCopied": "링크가 복사됨",
     "share": {
       "button": "템플릿으로 공유",
       "title": "템플릿으로 공유",
@@ -2343,6 +2346,7 @@
       "title": "가격 감시",
       "empty": "아직 가격 감시가 없습니다 — 이 봇에게 상품 가격을 감시하게 해보세요.",
       "dropped": "가격 하락: {old} → {new}",
+      "dropPct": "\u2212{pct}%",
       "markSeen": "읽음으로 표시",
       "lastPrice": "최근 가격 {price}",
       "target": "목표 {price}",

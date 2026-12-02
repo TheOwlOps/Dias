@@ -221,8 +221,8 @@ describe("whisper locale guard", () => {
     // tooLate, alreadyDecided, continuationPending/Done/Failed/
     // Skipped; pending stack x3: stackTitle, stackExpand,
     // stackCollapse).
-    // Count re-anchored by measurement at 2091.
-    expect(sets[0].length).toBe(2091);
+    // Count re-anchored by measurement at 2095.
+    expect(sets[0].length).toBe(2095);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }
