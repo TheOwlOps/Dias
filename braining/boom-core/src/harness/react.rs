@@ -124,6 +124,19 @@ async fn flush_tap(tap: Option<TapFlush>) {
 pub trait ToolPolicy: Send + Sync {
     async fn check(&self, call: &ToolCall) -> Result<(), String>;
 
+    /// Post-execution seam: runs on the observation of a call that
+    /// actually executed, after the secret-shield redaction and
+    /// before the observation is recorded anywhere (trace,
+    /// trajectory, model message). A policy that released the call
+    /// in `check` may annotate what the model is about to see —
+    /// e.g. the approval gate flags an approved payment whose
+    /// result carries no confirmation signal. Annotation only:
+    /// implementations must not block, fail, or rewrite the tool's
+    /// own result. Default: identity.
+    async fn after_execution(&self, call: &ToolCall, observation: String) -> String {
+        observation
+    }
+
     /// The bot this policy attributes its turns to, when the policy
     /// knows one (the approval gate does — it is built per bot
     /// turn). Keys per-bot budgets (the subagent fan-out cap) to
@@ -3412,6 +3425,21 @@ async fn execute_one(
         outcome.2,
         duration,
     );
+    // Policy post-execution seam: `execute_one` is the single choke
+    // point for the sequential path, the parallel path and
+    // `run_single_tool`, so annotating here covers every surface
+    // that records an observation. The policy only annotates calls
+    // it released in `check` (its own bookkeeping decides); every
+    // other call passes through unchanged.
+    let outcome = match &shared.policy {
+        Some(policy) => (
+            outcome.0.clone(),
+            policy.after_execution(&outcome.0, outcome.1).await,
+            outcome.2,
+            outcome.3,
+        ),
+        None => outcome,
+    };
     // Loop guard (P1): record the result the model will actually
     // see — post-redaction, panic outcomes included — against the
     // fingerprint registered at dispatch. Detection bookkeeping

@@ -758,6 +758,47 @@ async fn policy_refusal_becomes_error_observation() {
 }
 
 #[tokio::test]
+async fn policy_after_execution_annotates_the_recorded_observation() {
+    // The post-execution seam: a policy that released a call can
+    // annotate its observation before the model (and the trace)
+    // sees it; calls it did not release pass through unchanged.
+    struct AnnotateShell;
+    #[async_trait]
+    impl ToolPolicy for AnnotateShell {
+        async fn check(&self, _call: &ToolCall) -> Result<(), String> {
+            Ok(())
+        }
+        async fn after_execution(&self, call: &ToolCall, observation: String) -> String {
+            if call.name == "shell_run" {
+                format!("{observation}\n[annotated]")
+            } else {
+                observation
+            }
+        }
+    }
+    let mut h = harness(
+        vec![
+            resp("", vec![tc("c1", "shell_run", json!({})), tc("c2", "read_file", json!({}))]),
+            resp("ok", vec![]),
+        ],
+        tools_map(&[("shell_run", "ran"), ("read_file", "content")]),
+    )
+    .with_policy(Arc::new(AnnotateShell));
+    let r = h.run_turn("x").await.unwrap();
+    assert!(r.success);
+    assert_eq!(
+        r.steps[0].observation.as_deref(),
+        Some("ran\n[annotated]"),
+        "released call's observation carries the annotation"
+    );
+    assert_eq!(
+        r.steps[1].observation.as_deref(),
+        Some("content"),
+        "other calls pass through byte-identical"
+    );
+}
+
+#[tokio::test]
 async fn run_single_tool_executes_without_model() {
     let mut h = harness(vec![], tools_map(&[("read_file", "content")]));
     let step = h

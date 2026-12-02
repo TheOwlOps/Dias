@@ -38,6 +38,7 @@
 //! everything else to the legacy gate, byte-identical to before.
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
@@ -327,6 +328,15 @@ pub struct ApprovalGatePolicy {
     session_id: Option<String>,
     turn_key: String,
     autonomous: bool,
+    /// Payments this policy released in `check` (owner-approved on
+    /// the card, or released by Auto Review), keyed by call id,
+    /// valued by the amount shown on the card when one was known.
+    /// Consumed by `after_execution`: an approved payment whose
+    /// result carries no confirmation signal gets an explicit
+    /// not-confirmed note appended to its observation, so the
+    /// model cannot present an ambiguous checkout result as a
+    /// completed purchase. Per-turn like the policy itself.
+    approved_payments: std::sync::Mutex<HashMap<String, Option<String>>>,
 }
 
 impl ApprovalGatePolicy {
@@ -337,6 +347,7 @@ impl ApprovalGatePolicy {
             session_id: None,
             turn_key: next_turn_key(),
             autonomous: false,
+            approved_payments: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -361,6 +372,7 @@ impl ApprovalGatePolicy {
             session_id: Some(session_id),
             turn_key: next_turn_key(),
             autonomous,
+            approved_payments: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -376,7 +388,25 @@ impl ApprovalGatePolicy {
             session_id,
             turn_key: next_turn_key(),
             autonomous: false,
+            approved_payments: std::sync::Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Remember that `check` released this call as a Payment, with
+    /// the amount the card showed (None when the card carried no
+    /// amount — browser seams). One-shot: `after_execution`
+    /// consumes the entry.
+    fn record_approved_payment(&self, call: &ToolCall, amount: Option<String>) {
+        if let Ok(mut map) = self.approved_payments.lock() {
+            map.insert(call.id.clone(), amount);
+        }
+    }
+
+    /// Take the released-payment record for this call, if any:
+    /// `Some(amount)` — the outer Option is "was released as a
+    /// payment", the inner one the card amount.
+    fn take_approved_payment(&self, call: &ToolCall) -> Option<Option<String>> {
+        self.approved_payments.lock().ok()?.remove(&call.id)
     }
 
     fn identity(&self) -> TurnIdentity {
@@ -470,7 +500,7 @@ impl ToolPolicy for ApprovalGatePolicy {
                             payment: None,
                         };
                         let cancel = crate::harness::cancel::current();
-                        return self
+                        let result = self
                             .broker
                             .evaluate(
                                 &identity,
@@ -480,6 +510,10 @@ impl ToolPolicy for ApprovalGatePolicy {
                                 cancel,
                             )
                             .await;
+                        if result.is_ok() {
+                            self.record_approved_payment(call, None);
+                        }
+                        return result;
                     }
                     match type_gate_decision(&probe) {
                     TypeGateDecision::Consent { summary } => {
@@ -554,16 +588,21 @@ impl ToolPolicy for ApprovalGatePolicy {
                         None,
                     ),
                 };
+                let card_amount = payment.as_ref().and_then(|p| p.amount.clone());
                 let classified = Classified {
                     class: BrokerClass::Payment,
                     summary,
                     payment,
                 };
                 let cancel = crate::harness::cancel::current();
-                return self
+                let result = self
                     .broker
                     .evaluate(&identity, &call.name, &call.arguments, &classified, cancel)
                     .await;
+                if result.is_ok() {
+                    self.record_approved_payment(call, card_amount);
+                }
+                return result;
             }
             if let Some(reviewed) = self.broker.classify_reviewed_call(&call.name, &call.arguments) {
                 let cancel = crate::harness::cancel::current();
@@ -576,10 +615,19 @@ impl ToolPolicy for ApprovalGatePolicy {
         if let Some(classified) = self.broker.classify_call(&call.name, &call.arguments) {
             let identity = self.identity();
             let cancel = crate::harness::cancel::current();
-            return self
+            let is_payment = classified.class == BrokerClass::Payment;
+            let card_amount = classified
+                .payment
+                .as_ref()
+                .and_then(|p| p.amount.clone());
+            let result = self
                 .broker
                 .evaluate(&identity, &call.name, &call.arguments, &classified, cancel)
                 .await;
+            if is_payment && result.is_ok() {
+                self.record_approved_payment(call, card_amount);
+            }
+            return result;
         }
         if let Some(reviewed) = self.broker.classify_reviewed_call(&call.name, &call.arguments) {
             let identity = self.identity();
@@ -591,6 +639,188 @@ impl ToolPolicy for ApprovalGatePolicy {
         }
         gate_check(&call.name, &call.arguments)
     }
+
+    /// Honest post-payment state (Q21): a Payment this policy
+    /// released was executed, but its result is the only evidence
+    /// the model has. When that result carries no confirmation
+    /// signal (no total matching the card amount, no order /
+    /// transaction / receipt identifier), append the
+    /// not-confirmed note so every surface fed by the observation
+    /// — the chat answer, proactive and shift reports — states
+    /// plainly that nothing was paid or ordered yet. The tool
+    /// result itself is never altered or blocked; the note is
+    /// appended after it. Conservative by design: when in doubt,
+    /// flag — one redundant honest sentence is cheaper than one
+    /// false "paid" report.
+    async fn after_execution(&self, call: &ToolCall, observation: String) -> String {
+        let Some(card_amount) = self.take_approved_payment(call) else {
+            return observation;
+        };
+        if payment_result_confirmed(&observation, card_amount.as_deref()) {
+            observation
+        } else {
+            format!("{observation}\n\n{PAYMENT_UNCONFIRMED_NOTE}")
+        }
+    }
+}
+
+/// Appended to the observation of an owner-approved payment whose
+/// execution result confirms nothing. Bilingual because the owner
+/// reads the answer in either language; the instruction is to the
+/// model, the wording it must use is stated in both.
+pub const PAYMENT_UNCONFIRMED_NOTE: &str = "[SYSTEM NOTE — PAYMENT NOT CONFIRMED / THANH TOÁN CHƯA ĐƯỢC XÁC NHẬN] \
+The tool result above does NOT confirm that this payment or order was completed: it carries neither \
+the approved total nor an order, transaction or receipt identifier. Tell the owner plainly that it is \
+NOT yet paid and NOT yet ordered (chưa trả / chưa đặt) — never present it as a completed purchase. \
+Verify the actual payment/order status before claiming otherwise. \
+(Kết quả trên CHƯA xác nhận đã thanh toán hay đã đặt hàng: không có tổng tiền khớp với số đã duyệt, \
+cũng không có mã đơn / mã giao dịch / biên nhận. Phải nói thẳng với chủ là chưa trả / chưa đặt.)";
+
+/// Identifier keys whose presence WITH a value confirms a payment
+/// or order landed: order / transaction / receipt / booking
+/// references, in the shapes tool results actually use (JSON keys,
+/// `key: value` lines, Vietnamese labels).
+const PAYMENT_ID_KEYS: &[&str] = &[
+    "order_id",
+    "orderid",
+    "order id",
+    "order_number",
+    "order_no",
+    "transaction_id",
+    "transactionid",
+    "transaction id",
+    "txn_id",
+    "payment_id",
+    "payment id",
+    "charge_id",
+    "charge id",
+    "receipt_id",
+    "receipt id",
+    "receipt_no",
+    "invoice_id",
+    "invoice id",
+    "confirmation_code",
+    "confirmation code",
+    "booking_id",
+    "booking id",
+    "transaction_ref",
+    "payment_ref",
+    "mã đơn hàng",
+    "mã đơn",
+    "mã giao dịch",
+    "số biên nhận",
+];
+
+/// True when the observation names one of the identifier keys
+/// followed by an actual value (a bare key, or `null` / `pending`,
+/// confirms nothing).
+fn observation_has_payment_identifier(observation: &str) -> bool {
+    let lower = observation.to_lowercase();
+    for key in PAYMENT_ID_KEYS {
+        let mut from = 0;
+        while let Some(pos) = lower[from..].find(key) {
+            let start = from + pos;
+            // Word-boundary guard: `border_id` must not read as
+            // `order_id`.
+            if start > 0 {
+                let prev = lower.as_bytes()[start - 1];
+                if prev.is_ascii_alphanumeric() || prev == b'_' {
+                    from = start + key.len();
+                    continue;
+                }
+            }
+            let after = &lower[start + key.len()..];
+            let value: String = after
+                .trim_start_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, ':' | '=' | '"' | '\'')
+                })
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+                .collect();
+            if value.len() >= 3
+                && !matches!(
+                    value.as_str(),
+                    "null" | "none" | "pending" | "undefined" | "false"
+                )
+            {
+                return true;
+            }
+            from = start + key.len();
+        }
+    }
+    false
+}
+
+/// Numeric candidates in a text: maximal digit runs with `,` / `.`
+/// separators, read under the common groupings (plain, comma
+/// thousands, dot thousands, decimal comma) so a formatted total
+/// can match the card amount whichever locale rendered it.
+fn observation_amount_candidates(observation: &str) -> Vec<f64> {
+    let chars: Vec<char> = observation.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut end = i;
+        while end < chars.len()
+            && (chars[end].is_ascii_digit() || matches!(chars[end], ',' | '.'))
+        {
+            end += 1;
+        }
+        while end > start && !chars[end - 1].is_ascii_digit() {
+            end -= 1;
+        }
+        let token: String = chars[start..end].iter().collect();
+        i = end;
+        if token.is_empty() {
+            continue;
+        }
+        let plain = token.replace(',', "");
+        if let Ok(v) = plain.parse::<f64>() {
+            out.push(v);
+        }
+        // Dot-thousands (1.299.000) and decimal-comma (1299,50)
+        // readings of the same token.
+        if token.matches('.').count() > 1 {
+            if let Ok(v) = token.replace('.', "").replace(',', "").parse::<f64>() {
+                out.push(v);
+            }
+        }
+        if token.contains(',') && !token.contains('.') {
+            if let Ok(v) = token.replace(',', ".").parse::<f64>() {
+                out.push(v);
+            }
+        }
+    }
+    out
+}
+
+/// Whether an executed approved payment's result confirms the
+/// charge landed: an order / transaction / receipt identifier
+/// with a value, OR a number matching the amount the owner
+/// approved on the card. No card amount (browser seams) means
+/// only an identifier can confirm. Anything else — a bare success
+/// word, a page snapshot, a "submitted" message — confirms
+/// nothing.
+pub fn payment_result_confirmed(observation: &str, card_amount: Option<&str>) -> bool {
+    if observation_has_payment_identifier(observation) {
+        return true;
+    }
+    let Some(target) = card_amount
+        .and_then(clean_amount_string)
+        .and_then(|a| a.parse::<f64>().ok())
+    else {
+        return false;
+    };
+    // Tolerance is float noise only: a one-cent difference is a
+    // DIFFERENT total and must not confirm.
+    observation_amount_candidates(observation)
+        .iter()
+        .any(|v| (v - target).abs() < 0.001)
 }
 
 // ---------------------------------------------------------------------------

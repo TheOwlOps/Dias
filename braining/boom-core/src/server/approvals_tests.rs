@@ -3763,3 +3763,147 @@ async fn settled_record_written_when_park_future_is_dropped() {
     assert_eq!(rec["late_decidable"], json!(true), "rec: {rec}");
     assert!(broker.snapshot()["pending"].as_array().unwrap().is_empty());
 }
+
+// Q21 — honest post-payment state: an approved payment whose result
+// confirms nothing gets the not-confirmed note on its observation.
+// ---------------------------------------------------------------------------
+
+fn payment_call(id: &str) -> ToolCall {
+    ToolCall {
+        id: id.to_string(),
+        name: "stripe_create_charge".to_string(),
+        arguments: json!({"amount": 250, "currency": "USD", "description": "Q21 widget"}),
+        thought_signature: None,
+    }
+}
+
+/// Drive one payment call through the policy's park and decide it;
+/// returns the policy once `check` has resolved.
+async fn policy_after_payment_decision(
+    tag: &str,
+    decision: &str,
+) -> (std::sync::Arc<ApprovalGatePolicy>, Result<(), String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    // Keep the tempdir alive for the broker's audit writes during
+    // the test by leaking it (test-scoped, tiny).
+    std::mem::forget(dir);
+    let policy = std::sync::Arc::new(ApprovalGatePolicy::with_broker(
+        broker.clone(),
+        Some(format!("bot_{tag}")),
+        Some(format!("sess_{tag}")),
+    ));
+    let p2 = policy.clone();
+    let call = payment_call(&format!("call_{tag}"));
+    let handle = tokio::spawn(async move { p2.check(&call).await });
+    let pending = wait_pending(&broker).await;
+    assert_eq!(pending["class"], "payment");
+    let pid = pending["id"].as_str().unwrap().to_string();
+    broker.decide(&pid, decision);
+    let result = handle.await.unwrap();
+    (policy, result)
+}
+
+#[tokio::test]
+async fn approved_payment_with_ambiguous_result_gets_unconfirmed_note() {
+    let (policy, result) =
+        policy_after_payment_decision("q21_ambiguous", "allow_once").await;
+    result.expect("owner approved, the call is released");
+    let call = payment_call("call_q21_ambiguous");
+    let obs = policy
+        .after_execution(
+            &call,
+            "Payment submitted. Please wait while we process your request.".to_string(),
+        )
+        .await;
+    assert!(
+        obs.contains("Payment submitted."),
+        "the tool's own result stays in front: {obs}"
+    );
+    assert!(
+        obs.contains("PAYMENT NOT CONFIRMED"),
+        "ambiguous result must be flagged: {obs}"
+    );
+    assert!(obs.contains("chưa trả / chưa đặt"), "note is bilingual: {obs}");
+    // One-shot: a second observation for the same call id is not
+    // re-flagged (the record was consumed).
+    let obs2 = policy
+        .after_execution(&call, "unrelated follow-up".to_string())
+        .await;
+    assert_eq!(obs2, "unrelated follow-up");
+}
+
+#[tokio::test]
+async fn approved_payment_with_matching_total_is_not_flagged() {
+    let (policy, result) =
+        policy_after_payment_decision("q21_total", "allow_once").await;
+    result.expect("owner approved, the call is released");
+    let call = payment_call("call_q21_total");
+    let raw = r#"{"status":"succeeded","total":250,"currency":"USD"}"#.to_string();
+    let obs = policy.after_execution(&call, raw.clone()).await;
+    assert_eq!(obs, raw, "a total matching the card confirms: {obs}");
+}
+
+#[tokio::test]
+async fn approved_payment_with_order_id_is_not_flagged() {
+    let (policy, result) =
+        policy_after_payment_decision("q21_orderid", "allow_once").await;
+    result.expect("owner approved, the call is released");
+    let call = payment_call("call_q21_orderid");
+    let raw = r#"{"status":"placed","order_id":"ord_8842XZ"}"#.to_string();
+    let obs = policy.after_execution(&call, raw.clone()).await;
+    assert_eq!(obs, raw, "an order identifier confirms: {obs}");
+}
+
+#[tokio::test]
+async fn non_payment_call_observation_is_never_flagged() {
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    let policy = ApprovalGatePolicy::with_broker(
+        broker,
+        Some("bot_q21_plain".to_string()),
+        Some("sess_q21_plain".to_string()),
+    );
+    let call = ToolCall {
+        id: "call_q21_plain".to_string(),
+        name: "web_search".to_string(),
+        arguments: json!({"q": "shoes"}),
+        thought_signature: None,
+    };
+    policy.check(&call).await.expect("non-payment passes");
+    let raw = "some search results, no totals here".to_string();
+    let obs = policy.after_execution(&call, raw.clone()).await;
+    assert_eq!(obs, raw);
+}
+
+#[tokio::test]
+async fn denied_payment_never_executes_and_gets_no_note() {
+    let (policy, result) = policy_after_payment_decision("q21_denied", "deny").await;
+    let err = result.expect_err("a denied payment must not be released");
+    assert!(err.contains("denied"), "{err}");
+    // Nothing was recorded, so no observation can be flagged.
+    let call = payment_call("call_q21_denied");
+    let raw = "should not exist".to_string();
+    let obs = policy.after_execution(&call, raw.clone()).await;
+    assert_eq!(obs, raw);
+}
+
+#[test]
+fn payment_result_confirmed_signal_rules() {
+    // Identifiers confirm only with a real value.
+    assert!(payment_result_confirmed(r#"{"order_id":"ord_123"}"#, None));
+    assert!(payment_result_confirmed("Transaction ID: txn-998877", None));
+    assert!(payment_result_confirmed("Mã đơn hàng: DH123456", Some("250")));
+    assert!(!payment_result_confirmed(r#"{"order_id":null}"#, None));
+    assert!(!payment_result_confirmed(r#"{"order_id":"pending"}"#, None));
+    assert!(!payment_result_confirmed("border_id: 12345 in stock", None));
+    // Amount match confirms, in the formats results actually use.
+    assert!(payment_result_confirmed("Total charged: 250.00 USD", Some("250")));
+    assert!(payment_result_confirmed("Tổng: 1.299.000₫", Some("1299000")));
+    assert!(payment_result_confirmed("Amount: $1,299.00", Some("1299")));
+    assert!(!payment_result_confirmed("Total: 249.99 USD", Some("250")));
+    // No signal at all confirms nothing.
+    assert!(!payment_result_confirmed("Payment submitted, please wait.", Some("250")));
+    assert!(!payment_result_confirmed("Done!", None));
+    assert!(!payment_result_confirmed("", Some("250")));
+}
