@@ -24,6 +24,15 @@
 //!   all resolve parked requests to Deny, and every outcome is
 //!   audited to `$BOOM_HOME/approval-decisions.jsonl`.
 //!
+//! * The SETTLED LEDGER (Q11/Q18): every park resolution also
+//!   lands in `$BOOM_HOME/approval-settled.json`, so a decided
+//!   card keeps its final state (approved / denied / expired)
+//!   instead of vanishing with the pending. An expired record can
+//!   be decided late inside [`LATE_DECISION_WINDOW_SECS`]; the
+//!   late decision executes nothing — it is recorded, audited, and
+//!   a continuation turn (`approval_followup`) wakes the bot with
+//!   the verdict.
+//!
 //! The ReAct loop consults [`ApprovalGatePolicy`] before executing
 //! a tool; the policy routes brokered calls to the broker and
 //! everything else to the legacy gate, byte-identical to before.
@@ -634,6 +643,10 @@ pub fn snapshot() -> Value {
         list.extend(super::plan_gate::snapshot_entries());
     }
     out["grants"] = broker["grants"].clone();
+    // Settled ledger (Q11): resolved cards with their final state,
+    // merged the same way as the broker pendings above — additive;
+    // surfaces that predate it ignore the key.
+    out["settled"] = broker["settled"].clone();
     out["broker_timeout_secs"] = json!(BROKER_TIMEOUT_SECS);
     // Owner questions (MRTR) ride the same snapshot under their own
     // key — additive; desktops that predate questions ignore it.
@@ -986,6 +999,12 @@ pub fn decide(id: &str, decision: &str) -> DecideOutcome {
     }
 }
 
+/// Decide an expired approval late on the production broker
+/// (Q11/Q18; see [`Broker::decide_late`]).
+pub fn decide_late(id: &str, decision: &str) -> LateDecideOutcome {
+    global_broker().decide_late(id, decision)
+}
+
 fn legacy_decide(id: &str, decision: &str) -> DecideOutcome {
     let now = now_secs();
     let mut st = state().write().unwrap();
@@ -1072,7 +1091,7 @@ impl BrokerClass {
 /// own values, verbatim — never rescaled (a connector's minor-unit
 /// amount is shown as given; inventing a conversion could misstate
 /// money on a confirmation card).
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct PaymentDetails {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub amount: Option<String>,
@@ -2037,11 +2056,117 @@ fn append_audit_at(path: &std::path::Path, line: &Value) {
     }
 }
 
+/// How long after a parked request expires the owner may still
+/// decide it late (Q11/Q18). The owner normally answers within the
+/// day; past 24 h the context of the charge (price, cart,
+/// recipient) is stale, so asking fresh is the honest path. The
+/// window also bounds the settled ledger's useful life: records
+/// are pruned after 30 days regardless.
+pub const LATE_DECISION_WINDOW_SECS: u64 = 24 * 3600;
+
+/// The settled-ledger state of a late-decision continuation turn
+/// (Q11): queued when the late decision lands, then running /
+/// done / failed as the follow-up turn proceeds, or skipped when
+/// there is no bot to wake (the owner's own main chat).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContinuationState {
+    pub state: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub finished_at: Option<u64>,
+}
+
+/// One resolved broker park, kept in the durable settled ledger
+/// (`approval-settled.json`) after the pending itself is gone.
+/// The pending list only ever shows LIVE parks, so without this
+/// ledger a decided card would vanish and an expired card could
+/// never be decided late — the card's final state
+/// (approved / denied / expired) and any late decision live here.
+/// The audit JSONL remains the forensic source of truth; this
+/// ledger is the surface-facing record derived from it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettledApproval {
+    pub id: String,
+    pub bot_id: String,
+    pub session_id: String,
+    #[serde(default)]
+    pub turn_id: Option<String>,
+    pub tool: String,
+    pub class: String,
+    pub kind: String,
+    pub summary: String,
+    #[serde(default)]
+    pub payment: Option<PaymentDetails>,
+    #[serde(default)]
+    pub review: Option<Value>,
+    pub created_at: u64,
+    pub expires_at: u64,
+    /// "approved" | "denied" | "expired"
+    pub state: String,
+    /// "decided" | "timeout" | "turn_end"
+    pub resolution: String,
+    #[serde(default)]
+    pub decided_at: Option<u64>,
+    /// The owner's late decision on an expired record:
+    /// "allow" | "deny". Set at most once.
+    #[serde(default)]
+    pub late_decision: Option<String>,
+    #[serde(default)]
+    pub late_decided_at: Option<u64>,
+    #[serde(default)]
+    pub continuation: Option<ContinuationState>,
+}
+
+/// Whether an expired settled record can still be decided late
+/// at `now`: only expired records, only once, and only inside
+/// [`LATE_DECISION_WINDOW_SECS`] past the park's expiry. Pure so
+/// the window rule is unit-testable without a broker.
+pub fn late_decidable_at(rec: &SettledApproval, now: u64) -> bool {
+    rec.state == "expired"
+        && rec.late_decision.is_none()
+        && now <= rec.expires_at + LATE_DECISION_WINDOW_SECS
+}
+
+/// Outcome of a late decision on an expired approval
+/// ([`Broker::decide_late`]).
+#[derive(Debug, Clone)]
+pub enum LateDecideOutcome {
+    /// The late decision was recorded; carries the updated record
+    /// so the caller can open the continuation turn from it.
+    LateDecided(SettledApproval),
+    /// The record already carries a final (or late) decision.
+    AlreadyDecided,
+    /// The record expired beyond the late-decision window.
+    TooLate,
+    /// No settled record with this id.
+    NotFound,
+}
+
+/// Map a settled record's stored class string back to the enum
+/// the audit writer takes. Settled records are only written from
+/// parks, whose classes are the brokered set; an unknown string
+/// (hand-edited file) falls back to Payment, the only class that
+/// parks under the current policy.
+fn broker_class_from_str(s: &str) -> BrokerClass {
+    match s {
+        "shell" => BrokerClass::Shell,
+        "file_outside_workspace" => BrokerClass::FileOutsideWorkspace,
+        "outbound_send" => BrokerClass::OutboundSend,
+        "skill_install" => BrokerClass::SkillInstall,
+        "credential_fill" => BrokerClass::CredentialFill,
+        "file_write" => BrokerClass::FileWrite,
+        "browser_action" => BrokerClass::BrowserAction,
+        _ => BrokerClass::Payment,
+    }
+}
+
 /// Where the broker reads/writes. Production values come from
 /// `$BOOM_HOME`; tests inject temp paths + a short timeout.
 #[derive(Clone)]
 pub struct BrokerEnv {
     pub approvals_path: PathBuf,
+    pub settled_path: PathBuf,
     pub audit_path: PathBuf,
     pub browser_permissions_path: PathBuf,
     pub timeout: Duration,
@@ -2055,6 +2180,7 @@ impl BrokerEnv {
         let providers_path = home.join("providers.json");
         Self {
             approvals_path: home.join("approvals.json"),
+            settled_path: home.join("approval-settled.json"),
             audit_path: home.join("approval-decisions.jsonl"),
             browser_permissions_path: home.join("browser-permissions.json"),
             timeout: Duration::from_secs(BROKER_TIMEOUT_SECS),
@@ -2103,6 +2229,17 @@ struct PendingBroker {
     review: Option<Value>,
 }
 
+enum SettledStore {
+    NotLoaded,
+    Ready(Vec<SettledApproval>),
+}
+
+impl Default for SettledStore {
+    fn default() -> Self {
+        SettledStore::NotLoaded
+    }
+}
+
 enum GrantStore {
     NotLoaded,
     Ready(Vec<BrokerGrant>),
@@ -2119,6 +2256,7 @@ enum GrantStore {
 struct BrokerInner {
     pending: Vec<PendingBroker>,
     grants: GrantStore,
+    settled: SettledStore,
     /// ALLOW cache: (bot, tool, args sha) -> (cached at, verdict,
     /// ruleset hash the verdict was judged under). Fix 2
     /// (2026-11-03): the hash is validated on every hit — ANY
@@ -2181,6 +2319,186 @@ impl Broker {
     /// by the caller only on success.
     fn persist_grants(&self, grants: &[BrokerGrant]) -> Result<(), String> {
         save_approvals_file(&self.env.approvals_path, grants)
+    }
+
+    /// Load the settled ledger on first use. A missing file is an
+    /// empty ledger. A CORRUPT file also starts empty — safe
+    /// because the ledger fabricates nothing: a late decision
+    /// requires a record to exist, and the audit JSONL (written
+    /// independently at every resolution) remains the forensic
+    /// original from which the truth can always be recovered.
+    fn ensure_settled(&self, inner: &mut BrokerInner) {
+        if matches!(inner.settled, SettledStore::NotLoaded) {
+            let records = std::fs::read_to_string(&self.env.settled_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<Vec<SettledApproval>>(&s).ok())
+                .unwrap_or_default();
+            inner.settled = SettledStore::Ready(records);
+        }
+    }
+
+    /// Persist the settled ledger (whole-array JSON via the shared
+    /// tmp+rename writer), pruning first: records older than 30
+    /// days are dropped and at most the 200 newest are kept, so
+    /// the file stays a small recent window, not an archive — the
+    /// audit JSONL is the archive.
+    fn persist_settled(&self, inner: &mut BrokerInner) {
+        let SettledStore::Ready(records) = &mut inner.settled else {
+            return;
+        };
+        let cutoff = now_secs().saturating_sub(30 * 24 * 3600);
+        records.retain(|r| r.created_at >= cutoff);
+        if records.len() > 200 {
+            records.sort_by_key(|r| r.created_at);
+            let excess = records.len() - 200;
+            records.drain(..excess);
+        }
+        if let Ok(body) = serde_json::to_string_pretty(&*records) {
+            // Best-effort like the audit append: a failed persist
+            // must never fail the owner's decision or the parked
+            // turn; the audit line for the same event is already
+            // on disk.
+            let _ = atomic_write_at(&self.env.settled_path, &body);
+        }
+    }
+
+    /// Record one resolved park in the settled ledger. Called
+    /// from `park()` — the choke point every resolution
+    /// (decided / timeout / turn end) funnels through — and from
+    /// `ParkGuard::drop` for a park whose future was aborted
+    /// before it could reach that match.
+    fn record_settled(&self, rec: SettledApproval) {
+        let mut inner = self.lock();
+        self.ensure_settled(&mut inner);
+        if let SettledStore::Ready(records) = &mut inner.settled {
+            records.push(rec);
+        }
+        self.persist_settled(&mut inner);
+    }
+
+    /// The settled records for the snapshot: oldest first, each
+    /// annotated with its late-decision eligibility computed at
+    /// snapshot time (the window is time-relative, so it is never
+    /// stored on the record itself).
+    fn settled_snapshot(&self) -> Vec<Value> {
+        let now = now_secs();
+        let mut inner = self.lock();
+        self.ensure_settled(&mut inner);
+        let SettledStore::Ready(records) = &inner.settled else {
+            return Vec::new();
+        };
+        let mut sorted: Vec<&SettledApproval> = records.iter().collect();
+        sorted.sort_by_key(|r| r.created_at);
+        sorted
+            .into_iter()
+            .map(|rec| {
+                let mut v = serde_json::to_value(rec).unwrap_or(Value::Null);
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("late_decidable".to_string(), json!(late_decidable_at(rec, now)));
+                    obj.insert(
+                        "late_window_ends_at".to_string(),
+                        if rec.state == "expired" {
+                            json!(rec.expires_at + LATE_DECISION_WINDOW_SECS)
+                        } else {
+                            Value::Null
+                        },
+                    );
+                }
+                v
+            })
+            .collect()
+    }
+
+    /// Decide an EXPIRED approval late (Q11/Q18): the pending is
+    /// long gone (its turn timed out and was denied), but the
+    /// settled record still stands, and inside
+    /// [`LATE_DECISION_WINDOW_SECS`] the owner may settle it for
+    /// real. The decision itself executes nothing — it is recorded
+    /// on the record, audited, and the caller opens a continuation
+    /// turn so the bot learns the outcome and may re-ask through
+    /// the normal approval path if the work is still wanted.
+    pub fn decide_late(&self, id: &str, decision: &str) -> LateDecideOutcome {
+        let now = now_secs();
+        let rec = {
+            let mut inner = self.lock();
+            self.ensure_settled(&mut inner);
+            let SettledStore::Ready(records) = &mut inner.settled else {
+                return LateDecideOutcome::NotFound;
+            };
+            let Some(rec) = records.iter_mut().find(|r| r.id == id) else {
+                return LateDecideOutcome::NotFound;
+            };
+            if rec.state != "expired" || rec.late_decision.is_some() {
+                return LateDecideOutcome::AlreadyDecided;
+            }
+            if !late_decidable_at(rec, now) {
+                return LateDecideOutcome::TooLate;
+            }
+            let late = if matches!(decision, "allow_once" | "always") {
+                "allow"
+            } else {
+                "deny"
+            };
+            rec.late_decision = Some(late.to_string());
+            rec.late_decided_at = Some(now);
+            rec.continuation = Some(ContinuationState {
+                state: "queued".to_string(),
+                error: None,
+                finished_at: None,
+            });
+            let cloned = rec.clone();
+            self.persist_settled(&mut inner);
+            cloned
+        };
+        self.audit(
+            "late_decision",
+            &rec.id,
+            &rec.bot_id,
+            &rec.session_id,
+            &rec.tool,
+            broker_class_from_str(&rec.class),
+            &rec.summary,
+            "user",
+            rec.late_decision.as_deref().unwrap_or("deny"),
+            Some(json!({
+                "late": true,
+                "expired_at": rec.expires_at,
+                "resolution": rec.resolution,
+            })),
+        );
+        LateDecideOutcome::LateDecided(rec)
+    }
+
+    /// Advance one settled record's continuation state (Q11) as
+    /// the follow-up turn progresses. Terminal states
+    /// (done / failed / skipped) stamp `finished_at`.
+    pub fn update_continuation(&self, id: &str, state: &str, error: Option<String>) {
+        let mut inner = self.lock();
+        self.ensure_settled(&mut inner);
+        let SettledStore::Ready(records) = &mut inner.settled else {
+            return;
+        };
+        let Some(rec) = records.iter_mut().find(|r| r.id == id) else {
+            return;
+        };
+        let terminal = matches!(state, "done" | "failed" | "skipped");
+        match &mut rec.continuation {
+            Some(cont) => {
+                cont.state = state.to_string();
+                cont.error = error;
+                if terminal {
+                    cont.finished_at = Some(now_secs());
+                }
+            }
+            None => {
+                rec.continuation = Some(ContinuationState {
+                    state: state.to_string(),
+                    error,
+                    finished_at: if terminal { Some(now_secs()) } else { None },
+                });
+            }
+        }
+        self.persist_settled(&mut inner);
     }
 
     /// The persisted grants (empty when the store is broken — the
@@ -2389,6 +2707,17 @@ struct ParkGuard<'a> {
     class: BrokerClass,
     summary: String,
     armed: bool,
+    // Settled-ledger capture (Q11): the same fields `park()`
+    // records at its outcome match, kept here so a park whose
+    // future is DROPPED while armed (turn task aborted — the one
+    // resolution path that never reaches the match) still lands
+    // in the ledger as expired/turn_end instead of vanishing.
+    turn_id: Option<String>,
+    kind: &'static str,
+    payment: Option<PaymentDetails>,
+    review: Option<Value>,
+    created_at: u64,
+    expires_at: u64,
 }
 
 impl Drop for ParkGuard<'_> {
@@ -2407,6 +2736,31 @@ impl Drop for ParkGuard<'_> {
                 "deny",
                 None,
             );
+            // Settled ledger (Q11): the dropped park resolves as
+            // expired/turn_end — the same final state the outcome
+            // match in `park()` records for a turn that ends under
+            // a live park — so its card settles instead of
+            // disappearing with the aborted turn.
+            self.broker.record_settled(SettledApproval {
+                id: self.id.clone(),
+                bot_id: self.bot_id.clone(),
+                session_id: self.session_id.clone(),
+                turn_id: self.turn_id.clone(),
+                tool: self.tool.clone(),
+                class: self.class.as_str().to_string(),
+                kind: self.kind.to_string(),
+                summary: self.summary.clone(),
+                payment: self.payment.clone(),
+                review: self.review.clone(),
+                created_at: self.created_at,
+                expires_at: self.expires_at,
+                state: "expired".to_string(),
+                resolution: "turn_end".to_string(),
+                decided_at: None,
+                late_decision: None,
+                late_decided_at: None,
+                continuation: None,
+            });
             // IDEA 1 blocked wiring: this park is gone; if it was
             // the session's last live park, its ticket unblocks.
             self.broker.unblock_if_session_clear(&self.session_id);
@@ -3101,22 +3455,28 @@ impl Broker {
     ) -> Result<(), String> {
         let (tx, rx) = tokio::sync::oneshot::channel::<Decision>();
         let now = now_secs();
+        // Settled-ledger capture (Q11): the pending's own
+        // timestamps + turn stamp, taken at registration so the
+        // record written at resolution below describes the park
+        // exactly as the card showed it.
+        let turn_id = current_park_turn_id();
+        let expires_at = now + self.env.timeout.as_secs();
         {
             let mut inner = self.lock();
             inner.pending.push(PendingBroker {
                 id: request_id.clone(),
                 bot_id: ident.bot_id.clone(),
                 session_id: ident.session_id.clone(),
-                turn_id: current_park_turn_id(),
+                turn_id: turn_id.clone(),
                 tool: tool.to_string(),
                 class: classified.class,
                 kind,
                 summary: classified.summary.clone(),
                 payment: classified.payment.clone(),
                 created_at: now,
-                expires_at: now + self.env.timeout.as_secs(),
+                expires_at,
                 sender: Some(tx),
-                review,
+                review: review.clone(),
             });
         }
         self.audit(
@@ -3163,6 +3523,12 @@ impl Broker {
             class: classified.class,
             summary: classified.summary.clone(),
             armed: true,
+            turn_id: turn_id.clone(),
+            kind,
+            payment: classified.payment.clone(),
+            review: review.clone(),
+            created_at: now,
+            expires_at,
         };
         let cancel_wait = async {
             match &cancel {
@@ -3191,6 +3557,42 @@ impl Broker {
         // deny / timeout / turn end) funnels through here — unblock
         // the ticket when this was the session's last live park.
         self.unblock_if_session_clear(&ident.session_id);
+        // Settled ledger (Q11): this match is the single choke
+        // point every resolution funnels through, so the record is
+        // written here exactly once per park — decided parks close
+        // as approved/denied, timeout and turn-end resolutions
+        // close as expired (the only records a late decision can
+        // later settle).
+        let (settled_state, settled_resolution, settled_decided_at) = match &outcome {
+            ParkOutcome::Decided(Decision::AllowOnce) => {
+                ("approved", "decided", Some(now_secs()))
+            }
+            ParkOutcome::Decided(Decision::Deny) => ("denied", "decided", Some(now_secs())),
+            ParkOutcome::Decided(Decision::DenyTurnEnd) | ParkOutcome::TurnEnded => {
+                ("expired", "turn_end", None)
+            }
+            ParkOutcome::Timeout => ("expired", "timeout", None),
+        };
+        self.record_settled(SettledApproval {
+            id: request_id.clone(),
+            bot_id: ident.bot_id.clone(),
+            session_id: ident.session_id.clone(),
+            turn_id,
+            tool: tool.to_string(),
+            class: classified.class.as_str().to_string(),
+            kind: kind.to_string(),
+            summary: classified.summary.clone(),
+            payment: classified.payment.clone(),
+            review,
+            created_at: now,
+            expires_at,
+            state: settled_state.to_string(),
+            resolution: settled_resolution.to_string(),
+            decided_at: settled_decided_at,
+            late_decision: None,
+            late_decided_at: None,
+            continuation: None,
+        });
         match outcome {
             ParkOutcome::Decided(Decision::AllowOnce) => {
                 self.audit(
@@ -3494,6 +3896,7 @@ impl Broker {
     pub fn snapshot(&self) -> Value {
         let now = now_secs();
         let grants = self.grants_snapshot();
+        let settled = self.settled_snapshot();
         let inner = self.lock();
         let pending: Vec<Value> = inner
             .pending
@@ -3519,6 +3922,7 @@ impl Broker {
         json!({
             "pending": pending,
             "grants": grants,
+            "settled": settled,
         })
     }
 }

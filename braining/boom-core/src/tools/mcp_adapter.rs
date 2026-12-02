@@ -672,6 +672,7 @@ for line in sys.stdin:
         mgr.refresh().await.expect("refresh");
         let broker = Arc::new(Broker::new(BrokerEnv {
             approvals_path: dir.path().join("approvals.json"),
+            settled_path: dir.path().join("approval-settled.json"),
             audit_path: dir.path().join("approval-decisions.jsonl"),
             browser_permissions_path: dir.path().join("browser-permissions.json"),
             timeout: std::time::Duration::from_secs(900),

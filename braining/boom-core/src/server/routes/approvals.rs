@@ -7,14 +7,23 @@
 //! calls (permission broker, DESIGN §2) park here until decided;
 //! `allow_remember` persists an exact grant for broker requests and
 //! is rejected for consent-kind requests.
+//!
+//! Late decisions (Q11/Q18): a decide for an id whose park already
+//! expired falls through to the settled ledger — inside the
+//! 24 h late-decision window the decision is recorded on the
+//! settled record and a continuation turn wakes the bot with the
+//! verdict (`approval_followup`); past the window it is 410, and a
+//! record that already carries a decision is 409.
 
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::Json;
 use serde_json::{json, Value};
 
+use super::super::approval_followup;
 use super::super::approvals::{
-    answer_question, auto_review_snapshot, decide, deny_question, revoke_grant,
-    save_auto_review, snapshot, DecideOutcome,
+    answer_question, auto_review_snapshot, decide, decide_late, deny_question, revoke_grant,
+    save_auto_review, snapshot, DecideOutcome, LateDecideOutcome,
 };
 use super::super::auto_review::AutoReviewConfig;
 use super::super::state::AppState;
@@ -32,7 +41,7 @@ pub async fn list_approvals(State(_state): State<AppState>) -> Json<Value> {
 /// declines — plus their own: `approve` | `edit` (with `steps`)
 /// | `decline`.
 pub async fn decide_approval(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     JsonBody(body): JsonBody,
 ) -> Result<Json<Value>, ApiError> {
     let id = body
@@ -82,7 +91,39 @@ pub async fn decide_approval(
     }
     match decide(id, decision) {
         DecideOutcome::NotFound => {
-            Err(ApiError::not_found("approval request not found or expired"))
+            // No live pending carries this id — but the settled
+            // ledger may: an expired card can still be decided
+            // late inside its window (Q11/Q18). The late decision
+            // executes nothing; it is recorded on the settled
+            // record and a continuation turn wakes the bot.
+            match decide_late(id, decision) {
+                LateDecideOutcome::LateDecided(rec) => {
+                    let outcome = if rec.late_decision.as_deref() == Some("allow") {
+                        "late_granted"
+                    } else {
+                        "late_denied"
+                    };
+                    approval_followup::spawn_late_continuation(state.clone(), rec);
+                    Ok(Json(json!({
+                        "ok": true,
+                        "outcome": outcome,
+                        "continuation": "queued",
+                    })))
+                }
+                LateDecideOutcome::AlreadyDecided => Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "this approval was already decided",
+                )
+                .with_code("approval_already_decided")),
+                LateDecideOutcome::TooLate => Err(ApiError::new(
+                    StatusCode::GONE,
+                    "approval expired beyond the late-decision window",
+                )
+                .with_code("approval_too_late")),
+                LateDecideOutcome::NotFound => {
+                    Err(ApiError::not_found("approval request not found or expired"))
+                }
+            }
         }
         DecideOutcome::RememberNotAllowed => Err(ApiError::bad_request(
             "allow_remember is not available for consent requests",

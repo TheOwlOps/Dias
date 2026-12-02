@@ -31,6 +31,7 @@ mod attention_rig_tests;
 mod primary_bot_tests;
 pub mod attachments;
 pub mod auth;
+pub mod approval_followup;
 pub mod approvals;
 pub mod auto_review;
 

@@ -561,6 +561,7 @@ async fn broker_file_targets_in_granted_root_are_brokered() {
 fn broker_env(dir: &std::path::Path, timeout_secs: u64) -> BrokerEnv {
     BrokerEnv {
         approvals_path: dir.join("approvals.json"),
+        settled_path: dir.join("approval-settled.json"),
         audit_path: dir.join("approval-decisions.jsonl"),
         browser_permissions_path: dir.join("browser-permissions.json"),
         timeout: std::time::Duration::from_secs(timeout_secs),
@@ -3538,5 +3539,227 @@ async fn broker_parks_carry_turn_id_and_release_only_the_owning_turn() {
     assert_eq!(broker.deny_turn_id_pendings("turn-b"), 1);
     let err = handle_b.await.unwrap().unwrap_err();
     assert!(err.contains("turn ended"), "{err}");
+    assert!(broker.snapshot()["pending"].as_array().unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Settled ledger + late decisions (Q11/Q18)
+// ---------------------------------------------------------------------------
+
+fn settled_of(broker: &Broker) -> Vec<Value> {
+    broker.snapshot()["settled"]
+        .as_array()
+        .expect("snapshot carries a settled array")
+        .clone()
+}
+
+/// Park a payment on a spawned task and return (handle, pending id).
+async fn spawn_payment_park(
+    broker: &std::sync::Arc<Broker>,
+    bot: &str,
+    session: &str,
+) -> (tokio::task::JoinHandle<Result<(), String>>, String) {
+    let b2 = broker.clone();
+    let bot = bot.to_string();
+    let session = session.to_string();
+    let handle = tokio::spawn(async move {
+        let args = json!({"amount": 100});
+        let classified = b2.classify_call("stripe_create_charge", &args).unwrap();
+        b2.evaluate(&ident(&bot, &session, "t"), "stripe_create_charge", &args, &classified, None)
+            .await
+    });
+    let pending = wait_pending(broker).await;
+    let id = pending["id"].as_str().unwrap().to_string();
+    (handle, id)
+}
+
+#[tokio::test]
+async fn settled_record_written_on_in_window_decide() {
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    let (handle, pid) = spawn_payment_park(&broker, "bot_settled_ok", "sess_settled_ok").await;
+    assert!(matches!(
+        broker.decide(&pid, "allow_once"),
+        DecideOutcome::GrantedOnce
+    ));
+    handle.await.unwrap().unwrap();
+    let settled = settled_of(&broker);
+    assert_eq!(settled.len(), 1, "settled: {settled:?}");
+    let rec = &settled[0];
+    assert_eq!(rec["id"], json!(pid));
+    assert_eq!(rec["state"], "approved");
+    assert_eq!(rec["resolution"], "decided");
+    assert!(rec["decided_at"].as_u64().is_some(), "rec: {rec}");
+    assert_eq!(rec["late_decidable"], json!(false));
+    assert_eq!(rec["late_window_ends_at"], Value::Null);
+    // The ledger is durable: the file exists on disk.
+    assert!(
+        dir.path().join("approval-settled.json").exists(),
+        "settled file must be persisted"
+    );
+}
+
+#[tokio::test]
+async fn settled_record_written_on_timeout_is_late_decidable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = broker_env(dir.path(), 900);
+    env.timeout = std::time::Duration::from_millis(60);
+    let broker = Broker::new(env);
+    let args = json!({"amount": 100});
+    let classified = broker.classify_call("stripe_create_charge", &args).unwrap();
+    let err = broker
+        .evaluate(&ident("bot_settled_to", "s", "t"), "stripe_create_charge", &args, &classified, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("timed out"), "{err}");
+    let settled = settled_of(&broker);
+    assert_eq!(settled.len(), 1, "settled: {settled:?}");
+    let rec = &settled[0];
+    assert_eq!(rec["state"], "expired");
+    assert_eq!(rec["resolution"], "timeout");
+    assert_eq!(rec["decided_at"], Value::Null);
+    assert_eq!(rec["late_decidable"], json!(true), "rec: {rec}");
+    let ends = rec["late_window_ends_at"].as_u64().expect("window end stamped");
+    assert_eq!(ends, rec["expires_at"].as_u64().unwrap() + LATE_DECISION_WINDOW_SECS);
+}
+
+#[tokio::test]
+async fn decide_late_allow_records_and_second_decide_is_already_decided() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = broker_env(dir.path(), 900);
+    env.timeout = std::time::Duration::from_millis(60);
+    let broker = Broker::new(env);
+    let args = json!({"amount": 100});
+    let classified = broker.classify_call("stripe_create_charge", &args).unwrap();
+    let _ = broker
+        .evaluate(&ident("bot_late", "s", "t"), "stripe_create_charge", &args, &classified, None)
+        .await;
+    let settled = settled_of(&broker);
+    let pid = settled[0]["id"].as_str().unwrap().to_string();
+
+    let LateDecideOutcome::LateDecided(rec) = broker.decide_late(&pid, "allow_once") else {
+        panic!("first late decide must succeed");
+    };
+    assert_eq!(rec.late_decision.as_deref(), Some("allow"));
+    assert!(rec.late_decided_at.is_some());
+    let cont = rec.continuation.expect("continuation queued");
+    assert_eq!(cont.state, "queued");
+
+    // The audit trail carries the late decision, marked late.
+    let audit = read_audit(dir.path());
+    assert!(
+        audit.iter().any(|l| l["event"] == "late_decision"
+            && l["decision"] == "allow"
+            && l["late"] == json!(true)),
+        "audit: {audit:?}"
+    );
+
+    // A settled record can be late-decided at most once.
+    assert!(matches!(
+        broker.decide_late(&pid, "deny"),
+        LateDecideOutcome::AlreadyDecided
+    ));
+    // Unknown ids stay NotFound.
+    assert!(matches!(
+        broker.decide_late("brok_nope", "allow_once"),
+        LateDecideOutcome::NotFound
+    ));
+    // Continuation updates persist on the same record.
+    broker.update_continuation(&pid, "done", None);
+    let settled = settled_of(&broker);
+    assert_eq!(settled[0]["continuation"]["state"], "done");
+    assert!(settled[0]["continuation"]["finished_at"].as_u64().is_some());
+}
+
+#[test]
+fn late_decidable_window_and_too_late_decide() {
+    let dir = tempfile::tempdir().unwrap();
+    let broker = broker_in(dir.path());
+    // Craft an expired record whose park expired long past the
+    // late window (child module: private store access is the
+    // honest way to age a record without waiting a day).
+    let old = SettledApproval {
+        id: "brok_old".to_string(),
+        bot_id: "bot_old".to_string(),
+        session_id: "s".to_string(),
+        turn_id: None,
+        tool: "stripe_create_charge".to_string(),
+        class: "payment".to_string(),
+        kind: "broker".to_string(),
+        summary: "stripe_create_charge".to_string(),
+        payment: None,
+        review: None,
+        created_at: 1_000,
+        expires_at: 1_900,
+        state: "expired".to_string(),
+        resolution: "timeout".to_string(),
+        decided_at: None,
+        late_decision: None,
+        late_decided_at: None,
+        continuation: None,
+    };
+    // Inside the window (at the boundary) it is decidable…
+    assert!(late_decidable_at(&old, 1_900 + LATE_DECISION_WINDOW_SECS));
+    // …one second past it, it is not.
+    assert!(!late_decidable_at(&old, 1_900 + LATE_DECISION_WINDOW_SECS + 1));
+    // A decided record is never late-decidable.
+    let mut decided = old.clone();
+    decided.state = "approved".to_string();
+    assert!(!late_decidable_at(&decided, 1_900));
+
+    {
+        let mut inner = broker.lock();
+        broker.ensure_settled(&mut inner);
+        let SettledStore::Ready(records) = &mut inner.settled else {
+            panic!("settled store must load");
+        };
+        records.push(old);
+    }
+    assert!(matches!(
+        broker.decide_late("brok_old", "allow_once"),
+        LateDecideOutcome::TooLate
+    ));
+}
+
+#[tokio::test]
+async fn settled_records_survive_a_fresh_broker() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid = {
+        let broker = std::sync::Arc::new(broker_in(dir.path()));
+        let (handle, pid) = spawn_payment_park(&broker, "bot_persist", "sess_persist").await;
+        assert!(matches!(
+            broker.decide(&pid, "deny"),
+            DecideOutcome::Denied
+        ));
+        assert!(handle.await.unwrap().is_err());
+        pid
+    };
+    // A new broker over the same env paths lazy-loads the ledger.
+    let broker2 = broker_in(dir.path());
+    let settled = settled_of(&broker2);
+    assert_eq!(settled.len(), 1, "settled: {settled:?}");
+    assert_eq!(settled[0]["id"], json!(pid));
+    assert_eq!(settled[0]["state"], "denied");
+    assert_eq!(settled[0]["resolution"], "decided");
+}
+
+#[tokio::test]
+async fn settled_record_written_when_park_future_is_dropped() {
+    // A park whose turn task is ABORTED never reaches the outcome
+    // match in `park()` — the ParkGuard drop path must still
+    // settle its card (expired / turn_end), or the card would
+    // vanish with the dead turn, which is the Q11a complaint.
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    let (handle, pid) = spawn_payment_park(&broker, "bot_drop", "sess_drop").await;
+    handle.abort();
+    let _ = handle.await; // JoinError::Cancelled — the future is dropped.
+    let settled = settled_of(&broker);
+    assert_eq!(settled.len(), 1, "settled: {settled:?}");
+    let rec = &settled[0];
+    assert_eq!(rec["id"], json!(pid));
+    assert_eq!(rec["state"], "expired");
+    assert_eq!(rec["resolution"], "turn_end");
+    assert_eq!(rec["late_decidable"], json!(true), "rec: {rec}");
     assert!(broker.snapshot()["pending"].as_array().unwrap().is_empty());
 }

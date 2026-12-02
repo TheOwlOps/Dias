@@ -5119,6 +5119,7 @@ async fn deck_payment_call_still_parks_via_broker() {
     let dir = tempfile::tempdir().unwrap();
     let broker = Arc::new(Broker::new(BrokerEnv {
         approvals_path: dir.path().join("approvals.json"),
+        settled_path: dir.path().join("approval-settled.json"),
         audit_path: dir.path().join("approval-decisions.jsonl"),
         browser_permissions_path: dir.path().join("browser-permissions.json"),
         timeout: Duration::from_secs(900),
