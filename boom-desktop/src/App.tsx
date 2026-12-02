@@ -45,6 +45,10 @@ import {
 import { buildCommands, type CommandDef } from "./lib/commands";
 import { useLanguage } from "./lib/language";
 import { parseMcpInstallDeeplink } from "./lib/mcpDeeplink";
+import {
+  parseMarketplaceDeeplink,
+  parseMarketplaceHash,
+} from "./lib/marketplaceDeeplink";
 import { queueMcpReview } from "./lib/mcpReviewBus";
 
 /**
@@ -170,6 +174,11 @@ function AppContent() {
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [marketplaceOpen, setMarketplaceOpen] = useState(false);
+  /** Listing key a boom://marketplace/<key> link (or the web-build
+   *  #/marketplace/<key> hash) asked the Marketplace to focus; the
+   *  Marketplace consumes it once its catalog has loaded. Plain
+   *  opens leave it null and land on the catalog home. */
+  const [marketplaceFocusKey, setMarketplaceFocusKey] = useState<string | null>(null);
   const [connectionsOpen, setConnectionsOpen] = useState(false);
   const [tasksOpen, setTasksOpen] = useState(false);
   /** Section the Connections dialog should land on; set per opening
@@ -193,7 +202,17 @@ function AppContent() {
     let unlisten: (() => void) | undefined;
     const handleUrls = async (urls: string[]) => {
       for (const url of urls) {
-        if (!parseMcpInstallDeeplink(url)) continue;
+        if (!parseMcpInstallDeeplink(url)) {
+          // Not an MCP link — try a Marketplace share link
+          // (boom://marketplace/<key>): focus that listing's
+          // detail view. Anything else is ignored as before.
+          const marketplaceLink = parseMarketplaceDeeplink(url);
+          if (marketplaceLink) {
+            setMarketplaceFocusKey(marketplaceLink.key);
+            setMarketplaceOpen(true);
+          }
+          continue;
+        }
         try {
           const preview = await previewMcpImport(url);
           if (cancelled) return;
@@ -224,6 +243,18 @@ function AppContent() {
       cancelled = true;
       unlisten?.();
     };
+  }, []);
+
+  // Web-build counterpart of the boom://marketplace/<key> link:
+  // a #/marketplace/<key> location hash focuses the same listing.
+  // Runs in every environment (no Tauri guard) so the web build —
+  // and drills — exercise the same parser + focus path.
+  useEffect(() => {
+    const key = parseMarketplaceHash(window.location.hash);
+    if (key) {
+      setMarketplaceFocusKey(key);
+      setMarketplaceOpen(true);
+    }
   }, []);
   // Explicit Settings section requested by the palette / a deep link;
   // undefined = plain open, which lands on the last-used section (or
@@ -537,6 +568,9 @@ function AppContent() {
     // left to corrupt. The Marketplace has exactly one tab (Bots)
     // since the Connections wave; connections open through
     // handleOpenConnections instead.
+    // A plain open clears any stale deeplink focus: the focus is
+    // for the open the link asked for, not for later manual opens.
+    setMarketplaceFocusKey(null);
     setMarketplaceOpen(true);
   }, []);
 
@@ -839,9 +873,13 @@ function AppContent() {
 
       {marketplaceOpen && (
         <Marketplace
-          onClose={() => setMarketplaceOpen(false)}
+          onClose={() => {
+            setMarketplaceOpen(false);
+            setMarketplaceFocusKey(null);
+          }}
           onBotAdded={() => handleBotsChanged()}
           onOpenConnections={() => handleOpenConnections()}
+          focusKey={marketplaceFocusKey}
         />
       )}
       {connectionsOpen && (

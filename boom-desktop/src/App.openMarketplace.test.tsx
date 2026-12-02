@@ -49,7 +49,7 @@ const mocks = vi.hoisted(() => ({
   listBots: vi.fn(),
   setActiveBot: vi.fn(),
   never: () => new Promise<never>(() => {}),
-  marketplaceOpens: [] as Array<{ hasOpenConnections: boolean }>,
+  marketplaceOpens: [] as Array<{ hasOpenConnections: boolean; focusKey: string | null }>,
 }));
 const never = mocks.never;
 
@@ -149,9 +149,11 @@ vi.mock("./components/Marketplace", () => ({
   Marketplace: (props: {
     onClose: () => void;
     onOpenConnections: () => void;
+    focusKey?: string | null;
   }) => {
     mocks.marketplaceOpens.push({
       hasOpenConnections: typeof props.onOpenConnections === "function",
+      focusKey: props.focusKey ?? null,
     });
     return (
       <div className="marketplace-dialog">
@@ -213,6 +215,7 @@ afterEach(() => {
   root = null;
   host = null;
   localStorage.clear();
+  window.location.hash = "";
 });
 
 async function flush(times = 6) {
@@ -274,5 +277,28 @@ describe("App open-Marketplace wiring (blank first-open defect)", () => {
     localStorage.setItem("boom.sidebarCollapsed", "true");
     await renderApp();
     await openViaSidebarAndAssertBotsTab();
+  });
+
+  // Q10 share links: the boom://marketplace/<key> deeplink itself is
+  // dispatched by the Tauri deep-link plugin, which this suite does
+  // not mock (App's effect early-returns without __TAURI_INTERNALS__)
+  // — so the focused open is exercised through the web-build hash
+  // route, which runs the same parser + focus state in App. The
+  // boom:// parser itself is covered by marketplaceDeeplink.test.ts
+  // and the detail landing by Marketplace.test.tsx (focusKey suite).
+  it("a #/marketplace/<key> hash opens the Marketplace focused on that listing", async () => {
+    window.location.hash = "/marketplace/scout";
+    await renderApp();
+    expect(host!.querySelector(".marketplace-dialog")).not.toBeNull();
+    const last = mocks.marketplaceOpens[mocks.marketplaceOpens.length - 1];
+    expect(last, "marketplace props recorded").toBeTruthy();
+    expect(last.focusKey).toBe("scout");
+  });
+
+  it("a plain sidebar open carries no stale focus key", async () => {
+    await renderApp();
+    await openViaSidebarAndAssertBotsTab();
+    const last = mocks.marketplaceOpens[mocks.marketplaceOpens.length - 1];
+    expect(last.focusKey).toBeNull();
   });
 });

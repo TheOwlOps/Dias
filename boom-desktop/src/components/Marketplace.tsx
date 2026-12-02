@@ -44,11 +44,19 @@
  * (CommunityInstallDialog) — never a silent install: the review
  * lists what arrives switched off / unconnected before the confirm
  * calls POST /api/bot-templates/use-community.
+ *
+ * Share links (Q10): every card footer and the detail view carry a
+ * Share button that copies the listing's boom://marketplace/<key>
+ * link (lib/marketplaceDeeplink). Opening such a link — or its
+ * web-build #/marketplace/<key> hash form — mounts this dialog with
+ * `focusKey` set, and the detail view for that key opens once the
+ * catalog has loaded (an unknown key just lands on the home view).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Check, Plug, Plus, Search, Store, X } from "lucide-react";
+import { ArrowLeft, Check, Plug, Plus, Search, Share2, Store, X } from "lucide-react";
 import { useLanguage } from "../lib/language";
 import { getBotTemplatePackage, listBotTemplates, useBotTemplate } from "../lib/api";
+import { marketplaceShareLink } from "../lib/marketplaceDeeplink";
 import { domainsSuggest, hostFromLinkLikeQuery } from "../lib/catalogMatch";
 import type { Bot, BotPackageDetail, BotTemplate } from "../lib/types";
 import { BotAvatar } from "./BotAvatar";
@@ -82,9 +90,16 @@ interface Props {
    * dialog plays its fade-out close right after firing it.
    */
   onOpenConnections(): void;
+  /**
+   * Listing key a share link asked to focus (App parses
+   * boom://marketplace/<key> deeplinks and #/marketplace/<key>
+   * hashes). Consumed once, after the catalog loads: a known key
+   * opens its detail view; an unknown key leaves the home view.
+   */
+  focusKey?: string | null;
 }
 
-export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
+export function Marketplace({ onClose, onBotAdded, onOpenConnections, focusKey }: Props) {
   const { t } = useLanguage();
   const [templates, setTemplates] = useState<BotTemplate[] | null>(null);
   const [view, setView] = useState<View>({ kind: "home" });
@@ -133,6 +148,67 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
       live = false;
     };
   }, []);
+
+  // Share-link focus: once the catalog has loaded, open the focused
+  // listing's detail. Each distinct key is consumed at most once
+  // (the ref guards re-renders and catalog refreshes); an unknown
+  // key is consumed too and simply leaves the home view up.
+  const focusConsumedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusKey || templates === null) return;
+    if (focusConsumedRef.current === focusKey) return;
+    focusConsumedRef.current = focusKey;
+    if (templates.some((tpl) => tpl.key === focusKey)) {
+      setView({ kind: "detail", key: focusKey });
+    }
+  }, [focusKey, templates]);
+
+  // Share buttons: which listing's link was just copied (the button
+  // shows its "copied" state for ~2s), plus the reset timer.
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copiedTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+    },
+    [],
+  );
+  const copyShareLink = async (tpl: BotTemplate) => {
+    try {
+      await navigator.clipboard.writeText(marketplaceShareLink(tpl.key));
+    } catch {
+      /* clipboard unavailable — leave the button in its idle state */
+      return;
+    }
+    setCopiedKey(tpl.key);
+    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+    copiedTimer.current = window.setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  const shareButton = (tpl: BotTemplate, withLabel = false) => {
+    const copied = copiedKey === tpl.key;
+    return (
+      <button
+        type="button"
+        aria-label={t(copied ? "marketplace.shareLinkCopied" : "marketplace.shareLink")}
+        onClick={(e) => {
+          e.stopPropagation();
+          void copyShareLink(tpl);
+        }}
+        className={`inline-flex flex-none items-center justify-center gap-1 rounded-full border border-[var(--border)] font-medium text-[var(--text)] transition hover:bg-[var(--surface-2)] ${
+          withLabel ? "h-11 px-4 text-sm" : "h-[30px] w-[30px]"
+        }`}
+      >
+        {copied ? (
+          <Check className="h-4 w-4" aria-hidden="true" />
+        ) : (
+          <Share2 className="h-4 w-4" aria-hidden="true" />
+        )}
+        {withLabel &&
+          t(copied ? "marketplace.shareLinkCopied" : "marketplace.shareLink")}
+      </button>
+    );
+  };
   // Escape: back out of the template detail first, then close.
   // (The nested-overlay discipline this dialog used to need moved
   // with the connect surfaces into the ConnectionsDialog.)
@@ -374,7 +450,10 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
           {tpl.category}
           {tpl.source === "community" ? ` · ${t("marketplace.detail.sourceCommunity")}` : ""}
         </span>
-        {tpl.source === "community" ? communityAddButton(tpl) : addButton(tpl)}
+        <span className="flex flex-none items-center gap-1.5">
+          {shareButton(tpl)}
+          {tpl.source === "community" ? communityAddButton(tpl) : addButton(tpl)}
+        </span>
       </span>
     </div>
     );
@@ -599,9 +678,12 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
                     {detail.description}
                   </p>
                 </div>
-                {detail.source === "community"
-                  ? communityAddButton(detail, true)
-                  : addButton(detail, true, "marketplace.detail.addBot")}
+                <span className="flex flex-none items-start gap-2">
+                  {shareButton(detail, true)}
+                  {detail.source === "community"
+                    ? communityAddButton(detail, true)
+                    : addButton(detail, true, "marketplace.detail.addBot")}
+                </span>
               </div>
 
               {addedKeys.has(detail.key) && (

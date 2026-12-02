@@ -486,6 +486,114 @@ describe("Marketplace Bots tab — community listings (Đường A W2)", () => {
   });
 });
 
+describe("Marketplace share links + focusKey (Q10)", () => {
+  const writeText = vi.fn(async () => {});
+
+  function shareTemplate(overrides: Record<string, unknown>): Record<string, unknown> {
+    return {
+      key: "scout",
+      name: "Scout",
+      description: "Watches things.",
+      system_prompt: "You are Scout.",
+      avatar_variant: "bloub",
+      avatar_color: "#888888",
+      allowed_tools: [],
+      skill_names: [],
+      author: "Boom",
+      category: "Research",
+      featured: false,
+      instructions: "Scout instructions, only visible in detail.",
+      install_count: 0,
+      source: "builtin",
+      ...overrides,
+    };
+  }
+
+  async function mountMarketplace(focusKey?: string | null) {
+    await act(async () => {
+      root.render(
+        <Marketplace
+          onClose={() => {}}
+          onBotAdded={() => {}}
+          onOpenConnections={() => {}}
+          focusKey={focusKey}
+        />,
+      );
+    });
+    await flushUntil(() => dialogText().includes("Scout"));
+  }
+
+  function shareButtons(): HTMLButtonElement[] {
+    return [...container.querySelectorAll<HTMLButtonElement>("button")].filter(
+      (b) =>
+        b.getAttribute("aria-label") === "marketplace.shareLink" ||
+        b.getAttribute("aria-label") === "marketplace.shareLinkCopied",
+    );
+  }
+
+  beforeEach(() => {
+    writeText.mockClear();
+    Object.defineProperty(window.navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+  });
+
+  it("focusKey opens the focused listing's detail once the catalog loads", async () => {
+    botTemplatesFixture = [shareTemplate({})];
+    await mountMarketplace("scout");
+    await flushUntil(() =>
+      dialogText().includes("Scout instructions, only visible in detail."),
+    );
+    expect(dialogText()).toContain("Scout instructions, only visible in detail.");
+  });
+
+  it("an unknown focusKey leaves the home view up without crashing", async () => {
+    botTemplatesFixture = [shareTemplate({})];
+    await mountMarketplace("no-such-listing");
+    await act(async () => {});
+    expect(dialogText()).toContain("Scout");
+    expect(dialogText()).not.toContain("Scout instructions, only visible in detail.");
+  });
+
+  it("the card Share button copies the boom:// link and does NOT open the detail", async () => {
+    botTemplatesFixture = [shareTemplate({})];
+    await mountMarketplace();
+    const btn = shareButtons()[0];
+    expect(btn).toBeTruthy();
+    await act(async () => {
+      btn!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {});
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith("boom://marketplace/scout");
+    // Still on the home view: the detail-only instructions never render.
+    expect(dialogText()).not.toContain("Scout instructions, only visible in detail.");
+    // The button flipped to its copied state.
+    expect(shareButtons()[0].getAttribute("aria-label")).toBe("marketplace.shareLinkCopied");
+  });
+
+  it("the detail Share button copies the same link for a slash-carrying key", async () => {
+    botTemplatesFixture = [
+      shareTemplate({ key: "gh-ryanowlops/scout", source: "builtin" }),
+    ];
+    await mountMarketplace("gh-ryanowlops/scout");
+    await flushUntil(() =>
+      dialogText().includes("Scout instructions, only visible in detail."),
+    );
+    const btn = shareButtons()[0];
+    expect(btn).toBeTruthy();
+    await act(async () => {
+      btn!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {});
+    expect(writeText).toHaveBeenCalledWith(
+      "boom://marketplace/gh-ryanowlops%2Fscout",
+    );
+    expect(btn!.textContent).toContain("marketplace.shareLinkCopied");
+  });
+});
+
 describe("Marketplace Bots tab — discovery metadata (keywords / domains / components)", () => {
   const discovered = {
     key: "gh-ryanowlops/scout",
