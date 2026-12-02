@@ -42,7 +42,18 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({
+const mocks = vi.hoisted(() => {
+  /** Mirror of lib/api's ApprovalRequestError (status-carrying). */
+  class ApprovalRequestError extends Error {
+    readonly status: number;
+    constructor(status: number, message: string) {
+      super(message);
+      this.name = "ApprovalRequestError";
+      this.status = status;
+    }
+  }
+  return {
+  ApprovalRequestError,
   getApprovals: vi.fn(),
   decideApproval: vi.fn(async (_id: string, _decision: string) => {}),
   decidePlanApproval: vi.fn(
@@ -56,9 +67,11 @@ const mocks = vi.hoisted(() => ({
   requeueTicket: vi.fn(async (_id: string) => {}),
   discardTicket: vi.fn(async (_id: string) => {}),
   notifyTaskComplete: vi.fn((_title: string, _body?: string) => {}),
-}));
+  };
+});
 
 vi.mock("../lib/api", () => ({
+  ApprovalRequestError: mocks.ApprovalRequestError,
   getApprovals: mocks.getApprovals,
   decideApproval: mocks.decideApproval,
   decidePlanApproval: mocks.decidePlanApproval,
@@ -86,18 +99,22 @@ vi.mock("../lib/language", () => ({
 
 import {
   ApprovalPendingCardView,
+  ApprovalPendingStack,
   ApprovalQuestionCardView,
+  ApprovalSettledCardView,
   ApprovalsEndArea,
   NeedsHumanTicketCardView,
   brokerActionKey,
   buildInputResponses,
   formatPaymentAmount,
   questionAnswerComplete,
+  sumPaymentAmounts,
   useApprovalsSurface,
 } from "./ApprovalCard";
 import type {
   ApprovalPending,
   ApprovalQuestion,
+  ApprovalSettled,
   TicketSummary,
 } from "../lib/api";
 
@@ -126,6 +143,15 @@ function ApprovalSurfaceHarness({
           busy={s.busyId === p.id}
           onDecide={(pend, d) => void s.decide(pend, d)}
           onDecidePlan={(pend, d, steps) => void s.decidePlan(pend, d, steps)}
+        />
+      ))}
+      {s.settled.map((rec) => (
+        <ApprovalSettledCardView
+          key={rec.id}
+          settled={rec}
+          botNames={botNames}
+          busy={s.busyId === rec.id}
+          onDecide={(r, d) => void s.decideSettled(r, d)}
         />
       ))}
       {s.questions.map((q) => (
@@ -245,6 +271,8 @@ let container: HTMLDivElement;
 let root: Root;
 /** The snapshot the mocked getApprovals currently serves. */
 let snapshot: { pending: ApprovalPending[]; grants?: unknown[] };
+/** The settled records the mocked snapshot currently serves. */
+let snapshotSettled: ApprovalSettled[];
 /** The owner questions the mocked snapshot currently serves. */
 let snapshotQuestions: ApprovalQuestion[];
 /** The needs-human tickets the mocked route currently serves. */
@@ -253,6 +281,7 @@ let needsHuman: TicketSummary[];
 beforeEach(() => {
   vi.useFakeTimers();
   snapshot = { pending: [] };
+  snapshotSettled = [];
   snapshotQuestions = [];
   needsHuman = [];
   mocks.getNeedsHumanTickets.mockReset();
@@ -265,6 +294,7 @@ beforeEach(() => {
   mocks.getApprovals.mockImplementation(async () => ({
     pending: snapshot.pending,
     questions: snapshotQuestions,
+    settled: snapshotSettled,
     grants: snapshot.grants ?? [],
     broker_timeout_secs: 900,
   }));
@@ -1043,5 +1073,288 @@ describe("ApprovalCard plan pending (P3)", () => {
       "Research only vendor A",
       "Write the report",
     ]);
+  });
+});
+
+/** A settled record in the PARSED shape getApprovals serves. */
+function settledRecord(
+  overrides: Partial<ApprovalSettled> = {},
+): ApprovalSettled {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    id: "brok_settled_1",
+    bot_id: "bot-7",
+    session_id: "s1",
+    turn_id: null,
+    tool: "stripe_create_charge",
+    class: "payment",
+    kind: "broker",
+    summary: "Charge a card via Stripe",
+    payment: { amount: "2500", currency: "USD", description: "Pro plan" },
+    review: null,
+    created_at: now - 600,
+    expires_at: now - 60,
+    state: "approved",
+    resolution: "decided",
+    decided_at: now - 30,
+    late_decision: null,
+    late_decided_at: null,
+    late_decidable: false,
+    late_window_ends_at: null,
+    continuation: null,
+    ...overrides,
+  };
+}
+
+describe("ApprovalCard settled receipts (Q11)", () => {
+  it("an approved settled record shows the payment facts + Approved badge, bot NAME — no buttons, no raw ids", async () => {
+    snapshotSettled = [settledRecord()];
+    await mount(new Map([["bot-7", "RigBot Seven"]]));
+    const card = container.querySelector('[data-kind="settled"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("approvals.settledApproved");
+    expect(card!.querySelector(".approval-prompt-amount")?.textContent).toBe(
+      `${formatPaymentAmount("2500")}USD`,
+    );
+    expect(card!.textContent).toContain("Pro plan");
+    expect(card!.textContent).toContain("approvals.botLabel|RigBot Seven");
+    expect(card!.textContent).not.toContain("bot-7");
+    expect(card!.textContent).not.toContain("stripe_create_charge");
+    // A receipt has no decision buttons at all.
+    expect([...card!.querySelectorAll("button")]).toEqual([]);
+  });
+
+  it("a denied settled record shows the Denied badge", async () => {
+    snapshotSettled = [settledRecord({ state: "denied" })];
+    await mount();
+    const card = container.querySelector('[data-kind="settled"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("approvals.settledDenied");
+    expect(card!.textContent).not.toContain("approvals.settledApproved");
+  });
+
+  it("an expired record inside its late window shows the hint + Allow once/Deny, deciding via the same route", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    snapshotSettled = [
+      settledRecord({
+        state: "expired",
+        resolution: "timeout",
+        decided_at: null,
+        late_decidable: true,
+        late_window_ends_at: now + 3600,
+      }),
+    ];
+    await mount();
+    const card = container.querySelector('[data-kind="settled"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("approvals.settledExpired");
+    expect(card!.textContent).toContain("approvals.lateHint");
+    const labels = [...card!.querySelectorAll("button")].map((b) => b.textContent);
+    expect(labels).toEqual(["approvals.allowOnce", "approvals.deny"]);
+    await act(async () => {
+      buttonByText("approvals.allowOnce").click();
+    });
+    expect(mocks.decideApproval).toHaveBeenCalledWith(
+      "brok_settled_1",
+      "allow_once",
+    );
+    mocks.decideApproval.mockClear();
+    await act(async () => {
+      buttonByText("approvals.deny").click();
+    });
+    expect(mocks.decideApproval).toHaveBeenCalledWith("brok_settled_1", "deny");
+  });
+
+  it("an expired record past its late window shows only the Expired badge — no buttons", async () => {
+    snapshotSettled = [
+      settledRecord({
+        state: "expired",
+        resolution: "timeout",
+        decided_at: null,
+        late_decidable: false,
+      }),
+    ];
+    await mount();
+    const card = container.querySelector('[data-kind="settled"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("approvals.settledExpired");
+    expect(card!.textContent).not.toContain("approvals.lateHint");
+    expect([...card!.querySelectorAll("button")]).toEqual([]);
+  });
+
+  it("a late-denied record shows the late badge + the finished continuation line", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    snapshotSettled = [
+      settledRecord({
+        state: "expired",
+        resolution: "timeout",
+        decided_at: null,
+        late_decision: "deny",
+        late_decided_at: now - 120,
+        continuation: { state: "done", error: null, finished_at: now - 60 },
+      }),
+    ];
+    await mount();
+    const card = container.querySelector('[data-kind="settled"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("approvals.lateDenied");
+    expect(card!.textContent).toContain("approvals.continuationDone");
+    expect([...card!.querySelectorAll("button")]).toEqual([]);
+  });
+
+  it("a late-approved record with a running continuation shows the pending continuation line", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    snapshotSettled = [
+      settledRecord({
+        state: "expired",
+        resolution: "timeout",
+        decided_at: null,
+        late_decision: "allow",
+        late_decided_at: now - 120,
+        continuation: { state: "running", error: null, finished_at: null },
+      }),
+    ];
+    await mount();
+    const card = container.querySelector('[data-kind="settled"]');
+    expect(card!.textContent).toContain("approvals.lateApproved");
+    expect(card!.textContent).toContain("approvals.continuationPending");
+  });
+
+  it("a 410 late decide (window closed) surfaces the too-late note; a 409 surfaces already-decided", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    snapshotSettled = [
+      settledRecord({
+        state: "expired",
+        resolution: "timeout",
+        decided_at: null,
+        late_decidable: true,
+        late_window_ends_at: now + 3600,
+      }),
+    ];
+    await mount();
+    mocks.decideApproval.mockImplementation(async () => {
+      throw new mocks.ApprovalRequestError(410, "approval_too_late");
+    });
+    await act(async () => {
+      buttonByText("approvals.allowOnce").click();
+    });
+    expect(container.textContent).toContain("approvals.tooLate");
+    mocks.decideApproval.mockImplementation(async () => {
+      throw new mocks.ApprovalRequestError(409, "approval_already_decided");
+    });
+    await act(async () => {
+      buttonByText("approvals.deny").click();
+    });
+    expect(container.textContent).toContain("approvals.alreadyDecided");
+  });
+
+  it("settled records are scoped like pendings: another existing bot's receipt stays out of this DM", async () => {
+    snapshotSettled = [settledRecord({ bot_id: "bot-9" })];
+    await mount(undefined, ["bot-7", "bot-9"]);
+    expect(container.querySelector('[data-kind="settled"]')).toBeNull();
+  });
+});
+
+describe("sumPaymentAmounts", () => {
+  it("adds amount strings exactly, across scales and signs", () => {
+    expect(sumPaymentAmounts(["2500", "100"])).toBe("2600");
+    expect(sumPaymentAmounts(["2500.50", "0.25"])).toBe("2500.75");
+    expect(sumPaymentAmounts(["100", "250.50", "50"])).toBe("400.50");
+    expect(sumPaymentAmounts(["-25.50", "10"])).toBe("-15.50");
+    expect(sumPaymentAmounts(["0.1", "0.2"])).toBe("0.3");
+  });
+
+  it("returns null for a non-numeric amount", () => {
+    expect(sumPaymentAmounts(["25.00 USD", "10"])).toBeNull();
+    expect(sumPaymentAmounts(["", "10"])).toBeNull();
+  });
+});
+
+const stackDecide = vi.fn(
+  (_p: ApprovalPending, _d: "allow_once" | "deny") => {},
+);
+
+function stackPending(id: string, amount: string, currency = "USD"): ApprovalPending {
+  return {
+    ...richPaymentPending(),
+    id,
+    summary: `Charge a card via Stripe — ${id} (${amount} ${currency})`,
+    payment: { amount, currency, description: `Charge ${id}` },
+  };
+}
+
+async function mountStack(pendings: ApprovalPending[]) {
+  await act(async () => {
+    root.render(
+      <ApprovalPendingStack
+        pendings={pendings}
+        busyId={null}
+        onDecide={(p, d) => stackDecide(p, d)}
+      />,
+    );
+  });
+}
+
+describe("ApprovalPendingStack (Q18)", () => {
+  it("renders collapsed: count title + summed total for one shared currency, no cards", async () => {
+    stackDecide.mockClear();
+    await mountStack([
+      stackPending("brok_a", "100"),
+      stackPending("brok_b", "250.50"),
+      stackPending("brok_c", "50"),
+    ]);
+    expect(container.querySelectorAll('[data-kind="broker"]')).toHaveLength(0);
+    const head = container.querySelector(".approval-prompt-stack-head");
+    expect(head).not.toBeNull();
+    expect(head!.textContent).toContain("approvals.stackTitle|3");
+    expect(head!.textContent).toContain("400.50");
+    expect(head!.textContent).toContain("USD");
+    expect(head!.getAttribute("aria-label")).toBe("approvals.stackExpand");
+    expect(head!.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("shows no total when the pendings mix currencies", async () => {
+    await mountStack([
+      stackPending("brok_a", "100", "USD"),
+      stackPending("brok_b", "50", "EUR"),
+    ]);
+    expect(container.querySelector(".approval-prompt-stack-total")).toBeNull();
+    expect(
+      container.querySelector(".approval-prompt-stack-head")!.textContent,
+    ).toContain("approvals.stackTitle|2");
+  });
+
+  it("expands to the individual cards; deciding one calls back with that pending only, and the stack stays expanded after it leaves", async () => {
+    stackDecide.mockClear();
+    const three = [
+      stackPending("brok_a", "100"),
+      stackPending("brok_b", "250.50"),
+      stackPending("brok_c", "50"),
+    ];
+    await mountStack(three);
+    const head = container.querySelector(
+      ".approval-prompt-stack-head",
+    ) as HTMLButtonElement;
+    await act(async () => {
+      head.click();
+    });
+    expect(head.getAttribute("aria-label")).toBe("approvals.stackCollapse");
+    expect(container.querySelectorAll('[data-kind="broker"]')).toHaveLength(3);
+    // Decide the FIRST card in the stack (its own Allow once).
+    const firstCard = container.querySelector('[data-kind="broker"]')!;
+    const allow = [...firstCard.querySelectorAll("button")].find(
+      (b) => b.textContent === "approvals.allowOnce",
+    )!;
+    await act(async () => {
+      allow.click();
+    });
+    expect(stackDecide).toHaveBeenCalledTimes(1);
+    expect(stackDecide).toHaveBeenCalledWith(three[0], "allow_once");
+    // The decided card leaves the snapshot; the other two stay
+    // visible WITHOUT re-expanding (expanded state survives).
+    await mountStack(three.slice(1));
+    expect(container.querySelectorAll('[data-kind="broker"]')).toHaveLength(2);
+    expect(container.textContent).toContain("Charge brok_b");
+    expect(container.textContent).toContain("Charge brok_c");
   });
 });

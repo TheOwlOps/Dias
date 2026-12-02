@@ -36,6 +36,15 @@
  *   (POST /api/approvals/answer); declining fails the waiting
  *   call and approves nothing. Its labels are its own (Answer /
  *   Decline to answer) — no Allow/Deny, no payment accent.
+ * - `ApprovalSettledCardView` — the receipt of a decision already
+ *   made (Q11): a settled record renders like the payment card,
+ *   closed by its final-state badge. An EXPIRED record inside its
+ *   late window still offers Allow once / Deny — deciding it posts
+ *   to the same decide route and the server opens a continuation
+ *   turn, whose progress the card then reports.
+ * - `ApprovalPendingStack` — a bucket of ≥2 pendings collapsed to
+ *   one header row (Q18: count + summed total when every pending
+ *   shares one currency), expanding to the ordinary cards.
  * - `ApprovalsEndArea` — only the failure note (when a decision
  *   could not be recorded) at the end of the transcript; it renders
  *   nothing at rest.
@@ -62,10 +71,19 @@
  * disappears instead of going dead.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { HelpCircle, ListChecks, ShieldAlert, TriangleAlert, Wallet } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronUp,
+  HelpCircle,
+  ListChecks,
+  ShieldAlert,
+  TriangleAlert,
+  Wallet,
+} from "lucide-react";
 import { useLanguage } from "../lib/language";
 import {
   answerApprovalQuestion,
+  ApprovalRequestError,
   decideApproval,
   decidePlanApproval,
   denyApprovalQuestion,
@@ -77,6 +95,8 @@ import {
   type ApprovalPending,
   type ApprovalQuestion,
   type ApprovalQuestionField,
+  type ApprovalReview,
+  type ApprovalSettled,
   type PlanApprovalDecision,
   type TicketSummary,
 } from "../lib/api";
@@ -89,10 +109,17 @@ const POLL_MS = 2000;
 export interface ApprovalsSurface {
   pending: ApprovalPending[];
   questions: ApprovalQuestion[];
+  /** Settled approvals (Q11/Q18): decided/expired receipts that
+   *  stay in the transcript; expired ones may still take a late
+   *  decision inside their late window. */
+  settled: ApprovalSettled[];
   tickets: TicketSummary[];
   notice: string | null;
   busyId: string | null;
   decide: (p: ApprovalPending, decision: ApprovalDecision) => Promise<void>;
+  /** Late decision on an expired settled record (same decide
+   *  route; the server opens the continuation turn). */
+  decideSettled: (s: ApprovalSettled, decision: ApprovalDecision) => Promise<void>;
   /** P3: decide a parked plan (approve / edit with steps / decline). */
   decidePlan: (
     p: ApprovalPending,
@@ -122,6 +149,7 @@ export function useApprovalsSurface(
 ): ApprovalsSurface {
   const { t } = useLanguage();
   const [allPending, setAllPending] = useState<ApprovalPending[]>([]);
+  const [allSettled, setAllSettled] = useState<ApprovalSettled[]>([]);
   const [allQuestions, setAllQuestions] = useState<ApprovalQuestion[]>([]);
   const [allTickets, setAllTickets] = useState<TicketSummary[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
@@ -158,6 +186,10 @@ export function useApprovalsSurface(
         }
       }
       setAllPending(snap.pending);
+      // Settled receipts ride the same snapshot under their own
+      // additive key (an older server simply never sends it).
+      // They never notify: a receipt is history, not a wait.
+      setAllSettled(snap.settled ?? []);
       // Owner questions ride the same snapshot under their own key
       // (additive — an older server simply never sends it).
       for (const q of snap.questions) {
@@ -223,6 +255,29 @@ export function useApprovalsSurface(
         // remember-rejection: say so, then refresh so the stale
         // pending disappears rather than leaving a dead button.
         setNotice(t("approvals.decideFailed"));
+      } finally {
+        setBusyId(null);
+        void refresh();
+      }
+    },
+    [refresh, t],
+  );
+
+  const decideSettled = useCallback(
+    async (s: ApprovalSettled, decision: ApprovalDecision) => {
+      setBusyId(s.id);
+      try {
+        await decideApproval(s.id, decision);
+        setNotice(null);
+      } catch (err) {
+        // Late-window races get their own honest notes: 410 = the
+        // late window closed between render and click, 409 = the
+        // record was already decided (e.g. from another surface).
+        // Anything else keeps the generic decide-failure note.
+        const status = err instanceof ApprovalRequestError ? err.status : null;
+        if (status === 410) setNotice(t("approvals.tooLate"));
+        else if (status === 409) setNotice(t("approvals.alreadyDecided"));
+        else setNotice(t("approvals.decideFailed"));
       } finally {
         setBusyId(null);
         void refresh();
@@ -307,6 +362,9 @@ export function useApprovalsSurface(
   const pending = allPending.filter((p) =>
     pendingVisibleInDm(p.bot_id, botId, rosterSet),
   );
+  const settled = allSettled.filter((s) =>
+    pendingVisibleInDm(s.bot_id, botId, rosterSet),
+  );
   const questions = allQuestions.filter((q) =>
     pendingVisibleInDm(q.bot_id, botId, rosterSet),
   );
@@ -316,10 +374,12 @@ export function useApprovalsSurface(
   return {
     pending,
     questions,
+    settled,
     tickets,
     notice,
     busyId,
     decide,
+    decideSettled,
     decidePlan,
     answerQuestion,
     declineQuestion,
@@ -338,10 +398,10 @@ function useBotLabel(botNames?: ReadonlyMap<string, string>) {
   };
 }
 
-function ReviewNote({ p }: { p: ApprovalPending }) {
+function ReviewNote({ review }: { review: ApprovalReview | null }) {
   const { t } = useLanguage();
-  if (!p.review) return null;
-  if (p.review.status === "unavailable") {
+  if (!review) return null;
+  if (review.status === "unavailable") {
     return (
       <div className="approval-prompt-review">
         {t("approvals.reviewLabel")}: {t("approvals.reviewUnavailable")}
@@ -349,16 +409,16 @@ function ReviewNote({ p }: { p: ApprovalPending }) {
     );
   }
   const verdictKey =
-    p.review.verdict === "allow"
+    review.verdict === "allow"
       ? "approvals.reviewAllow"
-      : p.review.verdict === "deny"
+      : review.verdict === "deny"
         ? "approvals.reviewDeny"
         : "approvals.reviewAsk";
   return (
     <div className="approval-prompt-review">
       {t("approvals.reviewLabel")}: {t(verdictKey)}
-      {p.review.reason ? ` — ${p.review.reason}` : ""}
-      {p.review.rules.map((r) => (
+      {review.reason ? ` — ${review.reason}` : ""}
+      {review.rules.map((r) => (
         <div key={r} className="approval-prompt-review-rule">
           {r}
         </div>
@@ -440,7 +500,7 @@ function PaymentPendingCard({
           <div className="approval-prompt-desc">{description}</div>
         )}
         {description && <HiddenCharsNote text={description} />}
-        <ReviewNote p={p} />
+        <ReviewNote review={p.review} />
         <div className="approval-prompt-foot">
           <span className="approval-prompt-hint-inline">
             {t("approvals.promptHint")}
@@ -1022,7 +1082,7 @@ export function ApprovalPendingCardView({
           </div>
         )}
         {p.summary && <HiddenCharsNote text={p.summary} />}
-        <ReviewNote p={p} />
+        <ReviewNote review={p.review} />
       </div>
       <div className="approval-prompt-actions">
         <button
@@ -1042,6 +1102,246 @@ export function ApprovalPendingCardView({
           {t("approvals.deny")}
         </button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The settled receipt card (Q11/Q18): the same payment layout as
+ * the pending card — payment facts + summary + bot NAME, never the
+ * raw bot_id and never a raw tool name on a payment — closed out by
+ * a final status line instead of decision buttons:
+ * - approved / denied → the decision badge;
+ * - expired → the expired badge; while the late window is open the
+ *   card offers Allow once / Deny again (a late decision posts to
+ *   the same decide route and the server opens a continuation
+ *   turn); once a late decision exists, its badge replaces the
+ *   buttons and the continuation's progress renders under it.
+ * A settled card is a receipt, not an alert — no role="alert".
+ */
+export function ApprovalSettledCardView({
+  settled: s,
+  botNames,
+  busy,
+  onDecide,
+}: {
+  settled: ApprovalSettled;
+  botNames?: ReadonlyMap<string, string>;
+  busy: boolean;
+  onDecide: (s: ApprovalSettled, decision: ApprovalDecision) => void;
+}) {
+  const { t } = useLanguage();
+  const botLabel = useBotLabel(botNames);
+  const pay = s.payment;
+  const description = pay?.description ?? s.summary;
+  const isPayment = s.class === "payment" || pay !== null;
+  const lateDecidable =
+    s.state === "expired" && s.late_decision === null && s.late_decidable;
+  const continuationKey =
+    s.continuation === null
+      ? null
+      : s.continuation.state === "queued" || s.continuation.state === "running"
+        ? "approvals.continuationPending"
+        : s.continuation.state === "done"
+          ? "approvals.continuationDone"
+          : s.continuation.state === "failed"
+            ? "approvals.continuationFailed"
+            : "approvals.continuationSkipped";
+  return (
+    <div
+      className="approval-prompt-card approval-prompt-card--payment approval-prompt-card--settled"
+      data-kind="settled"
+    >
+      <div className="approval-prompt-main">
+        <div className="approval-prompt-head">
+          <span className="approval-prompt-paychip" aria-hidden="true">
+            {isPayment ? <Wallet size={15} /> : <ShieldAlert size={15} />}
+          </span>
+          <span className="approval-prompt-title">
+            {isPayment ? t("approvals.paymentTitle") : t("approvals.brokerTitle")}
+          </span>
+          {botLabel(s.bot_id) !== null && (
+            <span className="approval-prompt-bot">{botLabel(s.bot_id)}</span>
+          )}
+        </div>
+        {pay?.amount && (
+          <div className="approval-prompt-amount">
+            {formatPaymentAmount(pay.amount)}
+            {pay.currency && (
+              <span className="approval-prompt-currency">{pay.currency}</span>
+            )}
+          </div>
+        )}
+        {description && <div className="approval-prompt-desc">{description}</div>}
+        {description && <HiddenCharsNote text={description} />}
+        <ReviewNote review={s.review} />
+        <div className="approval-prompt-foot">
+          {s.state === "approved" && (
+            <span className="approval-prompt-badge approval-prompt-badge--approved">
+              {t("approvals.settledApproved")}
+            </span>
+          )}
+          {s.state === "denied" && (
+            <span className="approval-prompt-badge approval-prompt-badge--denied">
+              {t("approvals.settledDenied")}
+            </span>
+          )}
+          {s.state === "expired" && s.late_decision !== null && (
+            <span className="approval-prompt-badge approval-prompt-badge--late">
+              {t(
+                s.late_decision === "allow"
+                  ? "approvals.lateApproved"
+                  : "approvals.lateDenied",
+              )}
+            </span>
+          )}
+          {s.state === "expired" && s.late_decision === null && (
+            <span className="approval-prompt-badge approval-prompt-badge--expired">
+              {t("approvals.settledExpired")}
+            </span>
+          )}
+          {continuationKey !== null && (
+            <span className="approval-prompt-continuation">
+              {t(continuationKey)}
+            </span>
+          )}
+        </div>
+        {lateDecidable && (
+          <div className="approval-prompt-hint">{t("approvals.lateHint")}</div>
+        )}
+      </div>
+      {lateDecidable && (
+        <div className="approval-prompt-actions">
+          <button
+            type="button"
+            className="approval-prompt-allow"
+            disabled={busy}
+            onClick={() => onDecide(s, "allow_once")}
+          >
+            {t("approvals.allowOnce")}
+          </button>
+          <button
+            type="button"
+            className="approval-prompt-deny"
+            disabled={busy}
+            onClick={() => onDecide(s, "deny")}
+          >
+            {t("approvals.deny")}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Exact decimal addition of amount strings for the stack total.
+ * Amounts are summed as scaled BigInts — never parsed to floats —
+ * so the total keeps the calls' exact digits (the same
+ * never-rescale rule `formatPaymentAmount` documents). Returns
+ * null when any amount is not a plain numeric literal.
+ */
+export function sumPaymentAmounts(amounts: readonly string[]): string | null {
+  let scale = 0;
+  const parts: { neg: boolean; digits: bigint; fracLen: number }[] = [];
+  for (const a of amounts) {
+    if (!/^-?\d+(\.\d+)?$/.test(a)) return null;
+    const neg = a.startsWith("-");
+    const body = neg ? a.slice(1) : a;
+    const dot = body.indexOf(".");
+    const int = dot === -1 ? body : body.slice(0, dot);
+    const frac = dot === -1 ? "" : body.slice(dot + 1);
+    parts.push({ neg, digits: BigInt(int + frac), fracLen: frac.length });
+    if (frac.length > scale) scale = frac.length;
+  }
+  let total = 0n;
+  for (const p of parts) {
+    const v = p.digits * 10n ** BigInt(scale - p.fracLen);
+    total += p.neg ? -v : v;
+  }
+  const neg = total < 0n;
+  const abs = (neg ? -total : total).toString().padStart(scale + 1, "0");
+  const intPart = scale === 0 ? abs : abs.slice(0, abs.length - scale);
+  const fracPart = scale === 0 ? "" : abs.slice(abs.length - scale);
+  return `${neg ? "-" : ""}${intPart}${fracPart ? `.${fracPart}` : ""}`;
+}
+
+/**
+ * A collapsed stack of ≥2 pendings sharing one transcript bucket
+ * (Q18): one header row — icon, count title, the summed total when
+ * EVERY pending carries an amount in ONE shared currency, and a
+ * chevron toggle — expanding to the ordinary per-pending cards.
+ * Decisions stay per-card and server-side by id; the expanded
+ * state lives in this component, and hosts key it by bucket (not
+ * by the id list) so deciding one card never collapses the rest.
+ */
+export function ApprovalPendingStack({
+  pendings,
+  botNames,
+  busyId,
+  onDecide,
+  onDecidePlan,
+}: {
+  pendings: ApprovalPending[];
+  botNames?: ReadonlyMap<string, string>;
+  busyId: string | null;
+  onDecide: (p: ApprovalPending, decision: ApprovalDecision) => void;
+  onDecidePlan?: (
+    p: ApprovalPending,
+    decision: PlanApprovalDecision,
+    steps?: string[],
+  ) => void;
+}) {
+  const { t } = useLanguage();
+  const [expanded, setExpanded] = useState(false);
+  const amounts = pendings.map((p) => p.payment?.amount ?? null);
+  const currencies = new Set(pendings.map((p) => p.payment?.currency ?? null));
+  const total =
+    amounts.every((a): a is string => a !== null) && currencies.size === 1
+      ? sumPaymentAmounts(amounts as string[])
+      : null;
+  const totalCurrency = total !== null ? (pendings[0].payment?.currency ?? null) : null;
+  const allPayment = pendings.every(
+    (p) => p.class === "payment" || p.payment !== null,
+  );
+  return (
+    <div className="approval-prompt-stack">
+      <button
+        type="button"
+        className="approval-prompt-stack-head"
+        aria-expanded={expanded}
+        aria-label={t(expanded ? "approvals.stackCollapse" : "approvals.stackExpand")}
+        onClick={() => setExpanded((v) => !v)}
+      >
+        <span className="approval-prompt-paychip" aria-hidden="true">
+          {allPayment ? <Wallet size={15} /> : <ShieldAlert size={15} />}
+        </span>
+        <span className="approval-prompt-stack-title">
+          {t("approvals.stackTitle", { count: pendings.length })}
+        </span>
+        {total !== null && (
+          <span className="approval-prompt-stack-total">
+            {formatPaymentAmount(total)}
+            {totalCurrency && (
+              <span className="approval-prompt-currency">{totalCurrency}</span>
+            )}
+          </span>
+        )}
+        <span className="approval-prompt-stack-chevron" aria-hidden="true">
+          {expanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+        </span>
+      </button>
+      {expanded &&
+        pendings.map((p) => (
+          <ApprovalPendingCardView
+            key={p.id}
+            pending={p}
+            botNames={botNames}
+            busy={busyId === p.id}
+            onDecide={onDecide}
+            onDecidePlan={onDecidePlan}
+          />
+        ))}
     </div>
   );
 }

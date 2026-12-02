@@ -36,11 +36,14 @@ import { BotAvatar } from "./BotAvatar";
 import BackendStatus from "./BackendStatus";
 import {
   ApprovalPendingCardView,
+  ApprovalPendingStack,
   ApprovalQuestionCardView,
+  ApprovalSettledCardView,
   ApprovalsEndArea,
   NeedsHumanTicketCardView,
   useApprovalsSurface,
 } from "./ApprovalCard";
+import type { ApprovalPending } from "../lib/api";
 import { placeByTurnSpan, placePendings } from "../lib/approvalPlacement";
 import {
   InitiativeSuggestionCard,
@@ -613,6 +616,45 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     () => placePendings(messages, sessionIdForBot, approvals.questions),
     [messages, sessionIdForBot, approvals.questions],
   );
+  // Settled receipts (Q11) carry the same session_id/created_at
+  // linkage, so they anchor after the message that opened their
+  // turn exactly like the pendings they settled from.
+  const settledPlacement = useMemo(
+    () => placePendings(messages, sessionIdForBot, approvals.settled),
+    [messages, sessionIdForBot, approvals.settled],
+  );
+  // One transcript bucket of pendings: ≥2 collapse into the stack
+  // (Q18), keyed by BUCKET (message id / transcript end) so the
+  // stack's expanded state survives deciding one of its cards; a
+  // lone pending keeps the plain card render it has always had.
+  const renderPendingBucket = (list: ApprovalPending[], stackKey: string) => {
+    if (list.length >= 2) {
+      return (
+        <ApprovalPendingStack
+          key={stackKey}
+          pendings={list}
+          botNames={botNames}
+          busyId={approvals.busyId}
+          onDecide={(pend, d) => void approvals.decide(pend, d)}
+          onDecidePlan={(pend, d, steps) =>
+            void approvals.decidePlan(pend, d, steps)
+          }
+        />
+      );
+    }
+    return list.map((p) => (
+      <ApprovalPendingCardView
+        key={p.id}
+        pending={p}
+        botNames={botNames}
+        busy={approvals.busyId === p.id}
+        onDecide={(pend, d) => void approvals.decide(pend, d)}
+        onDecidePlan={(pend, d, steps) =>
+          void approvals.decidePlan(pend, d, steps)
+        }
+      />
+    ));
+  };
   // Wave 4, item 2: routine drafts staged from chat turns render as
   // compact cards at their turn (span rule — drafts carry no
   // session). The card only opens the staged draft in the Routines
@@ -2522,16 +2564,23 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 message's turn render in the flow right after it
                 (placement re-derived per render — see
                 lib/approvalPlacement). */}
-            {pendingPlacement.byMessage.get(msg.id)?.map((p) => (
-              <div key={p.id} className="approval-prompt approval-prompt--flow">
-                <ApprovalPendingCardView
-                  pending={p}
+            {(pendingPlacement.byMessage.get(msg.id)?.length ?? 0) > 0 && (
+              <div className="approval-prompt approval-prompt--flow">
+                {renderPendingBucket(
+                  pendingPlacement.byMessage.get(msg.id) ?? [],
+                  `stack-${msg.id}`,
+                )}
+              </div>
+            )}
+            {/* Q11: settled receipts of THIS message's turn render
+                right after its pending cards. */}
+            {settledPlacement.byMessage.get(msg.id)?.map((s) => (
+              <div key={s.id} className="approval-prompt approval-prompt--flow">
+                <ApprovalSettledCardView
+                  settled={s}
                   botNames={botNames}
-                  busy={approvals.busyId === p.id}
-                  onDecide={(pend, d) => void approvals.decide(pend, d)}
-                  onDecidePlan={(pend, d, steps) =>
-                    void approvals.decidePlan(pend, d, steps)
-                  }
+                  busy={approvals.busyId === s.id}
+                  onDecide={(rec, d) => void approvals.decideSettled(rec, d)}
                 />
               </div>
             ))}
@@ -2587,20 +2636,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         {(pendingPlacement.atEnd.length > 0 ||
           questionPlacement.atEnd.length > 0 ||
           approvals.tickets.length > 0 ||
-          draftPlacement.atEnd.length > 0) && (
+          draftPlacement.atEnd.length > 0 ||
+          settledPlacement.atEnd.length > 0) && (
           <div className="approval-prompt approval-prompt--flow">
-            {pendingPlacement.atEnd.map((p) => (
-              <ApprovalPendingCardView
-                key={p.id}
-                pending={p}
-                botNames={botNames}
-                busy={approvals.busyId === p.id}
-                onDecide={(pend, d) => void approvals.decide(pend, d)}
-                onDecidePlan={(pend, d, steps) =>
-                  void approvals.decidePlan(pend, d, steps)
-                }
-              />
-            ))}
+            {renderPendingBucket(pendingPlacement.atEnd, "stack-end")}
             {questionPlacement.atEnd.map((q) => (
               <ApprovalQuestionCardView
                 key={q.id}
@@ -2627,6 +2666,18 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 onOpen={(draft) =>
                   activeBotId && openRoutineDraft(activeBotId, draft.id)
                 }
+              />
+            ))}
+            {/* Q11: settled receipts whose turn is not in this
+                transcript close out the end area, after tickets
+                and drafts. */}
+            {settledPlacement.atEnd.map((s) => (
+              <ApprovalSettledCardView
+                key={s.id}
+                settled={s}
+                botNames={botNames}
+                busy={approvals.busyId === s.id}
+                onDecide={(rec, d) => void approvals.decideSettled(rec, d)}
               />
             ))}
           </div>

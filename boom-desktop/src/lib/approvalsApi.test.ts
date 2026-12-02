@@ -378,6 +378,108 @@ describe("park questions in the approvals snapshot (Q3 UI)", () => {
   });
 });
 
+describe("settled records in the approvals snapshot (Q11/Q18)", () => {
+  it("parseApprovalsSnapshot maps the settled key, late window + continuation included", () => {
+    const snap = parseApprovalsSnapshot({
+      pending: [],
+      settled: [
+        {
+          id: "brok_done",
+          bot_id: "bot-7",
+          session_id: "botmsg_bot-7",
+          turn_id: "turn_1",
+          tool: "stripe_create_charge",
+          class: "payment",
+          kind: "broker",
+          summary: "Charge a card via Stripe — Pro plan (2500 USD)",
+          payment: { amount: "2500", currency: "USD", description: "Pro plan" },
+          review: null,
+          created_at: NOW,
+          expires_at: NOW + 900,
+          state: "approved",
+          resolution: "decided",
+          decided_at: NOW + 60,
+          late_decision: null,
+          late_decided_at: null,
+          late_decidable: false,
+          late_window_ends_at: null,
+          continuation: null,
+        },
+        {
+          id: "brok_late",
+          bot_id: "bot-7",
+          session_id: "botmsg_bot-7",
+          turn_id: null,
+          tool: "stripe_create_charge",
+          class: "payment",
+          kind: "broker",
+          summary: "Charge a card via Stripe",
+          payment: null,
+          review: null,
+          created_at: NOW,
+          expires_at: NOW + 900,
+          state: "expired",
+          resolution: "timeout",
+          decided_at: null,
+          late_decision: "deny",
+          late_decided_at: NOW + 1200,
+          late_decidable: false,
+          late_window_ends_at: NOW + 3600,
+          continuation: { state: "done", error: null, finished_at: NOW + 1500 },
+        },
+      ],
+    });
+    expect(snap.settled).toHaveLength(2);
+    expect(snap.settled[0]).toMatchObject({
+      id: "brok_done",
+      state: "approved",
+      resolution: "decided",
+      decided_at: NOW + 60,
+      late_decision: null,
+      late_decidable: false,
+      continuation: null,
+    });
+    expect(snap.settled[0].payment).toEqual({
+      amount: "2500",
+      currency: "USD",
+      description: "Pro plan",
+    });
+    expect(snap.settled[1]).toMatchObject({
+      id: "brok_late",
+      state: "expired",
+      resolution: "timeout",
+      late_decision: "deny",
+      late_decidable: false,
+    });
+    expect(snap.settled[1].continuation).toEqual({
+      state: "done",
+      error: null,
+      finished_at: NOW + 1500,
+    });
+  });
+
+  it("malformed settled entries are skipped, not fatal; absent key defaults to []", () => {
+    const snap = parseApprovalsSnapshot({
+      pending: [],
+      settled: [
+        { id: "brok_ok", state: "denied" },
+        { state: "approved" },
+        { id: "brok_bad_state", state: "pending" },
+        "junk",
+        null,
+      ],
+    });
+    expect(snap.settled.map((s) => s.id)).toEqual(["brok_ok"]);
+    expect(snap.settled[0]).toMatchObject({
+      state: "denied",
+      resolution: "decided",
+      late_decidable: false,
+      continuation: null,
+    });
+    expect(parseApprovalsSnapshot({ pending: [] }).settled).toEqual([]);
+  });
+});
+
 describe("bot-dms client (Q3 UI cold-DM inbox)", () => {
   it("parseBotDms maps the real GET /api/bot-dms shape", async () => {
     const { parseBotDms } = await import("./api");

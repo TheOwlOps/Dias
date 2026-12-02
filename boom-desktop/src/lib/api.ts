@@ -3964,6 +3964,115 @@ export function parseApprovalQuestion(v: unknown): ApprovalQuestion | null {
   };
 }
 
+/** The follow-up turn a LATE decision on an expired settled record
+ *  opened server-side (Q11/Q18): a fresh bot turn told what was
+ *  parked and what the owner just decided. The late decision itself
+ *  executes NOTHING — if the bot re-attempts the work, it goes
+ *  through the normal approval path again (a fresh card). The
+ *  client only reports the continuation's progress. */
+export interface ApprovalContinuation {
+  state: "queued" | "running" | "done" | "failed" | "skipped";
+  error: string | null;
+  finished_at: number | null;
+}
+
+/**
+ * One SETTLED approval from the snapshot's additive `settled` key
+ * (Q11/Q18): a broker pending that already reached its final state —
+ * approved/denied by the owner, or expired when its park window ran
+ * out. The card stays in the transcript as the decision's receipt.
+ * An EXPIRED record can still be decided inside its late window
+ * (`late_decidable` until `late_window_ends_at`): deciding it posts
+ * to the same decide route, and the server opens a continuation
+ * turn (see `continuation`). Mirrors the settled record core serves
+ * from `GET /api/approvals` (server/approvals.rs).
+ */
+export interface ApprovalSettled {
+  id: string;
+  bot_id: string | null;
+  session_id: string | null;
+  turn_id: string | null;
+  tool: string;
+  /** Brokered class ("payment", …) or null for legacy records. */
+  class: string | null;
+  kind: "broker" | "consent";
+  summary: string | null;
+  payment: ApprovalPaymentDetails | null;
+  review: ApprovalReview | null;
+  created_at: number;
+  expires_at: number;
+  state: "approved" | "denied" | "expired";
+  /** How the record settled: the owner decided, the park timed out,
+   *  or the owning turn ended first. */
+  resolution: "decided" | "timeout" | "turn_end";
+  decided_at: number | null;
+  /** The owner's late decision on an expired record, once made. */
+  late_decision: "allow" | "deny" | null;
+  late_decided_at: number | null;
+  /** True while an expired record can still take a late decision. */
+  late_decidable: boolean;
+  late_window_ends_at: number | null;
+  continuation: ApprovalContinuation | null;
+}
+
+function parseApprovalContinuation(v: unknown): ApprovalContinuation | null {
+  if (!isRecord(v)) return null;
+  const states = ["queued", "running", "done", "failed", "skipped"];
+  if (typeof v.state !== "string" || !states.includes(v.state)) return null;
+  return {
+    state: v.state as ApprovalContinuation["state"],
+    error: typeof v.error === "string" && v.error !== "" ? v.error : null,
+    finished_at: typeof v.finished_at === "number" ? v.finished_at : null,
+  };
+}
+
+/**
+ * Parse one snapshot settled entry. Returns null for a malformed
+ * entry — `settled` is an additive key, so a bad entry is skipped
+ * rather than failing the whole approvals snapshot (the same
+ * discipline as parseApprovalQuestion).
+ */
+export function parseApprovalSettled(v: unknown): ApprovalSettled | null {
+  if (!isRecord(v)) return null;
+  if (typeof v.id !== "string" || v.id === "") return null;
+  if (v.state !== "approved" && v.state !== "denied" && v.state !== "expired") {
+    return null;
+  }
+  const num = (x: unknown): number | null => (typeof x === "number" ? x : null);
+  return {
+    id: v.id,
+    bot_id: typeof v.bot_id === "string" && v.bot_id !== "" ? v.bot_id : null,
+    session_id: typeof v.session_id === "string" ? v.session_id : null,
+    turn_id: typeof v.turn_id === "string" ? v.turn_id : null,
+    tool: typeof v.tool === "string" ? v.tool : "",
+    class: typeof v.class === "string" ? v.class : null,
+    kind: v.kind === "consent" ? ("consent" as const) : ("broker" as const),
+    summary: typeof v.summary === "string" && v.summary !== "" ? v.summary : null,
+    payment: parseApprovalPayment(v.payment),
+    review: parseApprovalReview(v.review),
+    created_at: typeof v.created_at === "number" ? v.created_at : 0,
+    expires_at: typeof v.expires_at === "number" ? v.expires_at : 0,
+    state: v.state,
+    resolution:
+      v.resolution === "timeout"
+        ? "timeout"
+        : v.resolution === "turn_end"
+          ? "turn_end"
+          : "decided",
+    decided_at: num(v.decided_at),
+    late_decision:
+      v.late_decision === "allow"
+        ? "allow"
+        : v.late_decision === "deny"
+          ? "deny"
+          : null,
+    late_decided_at: num(v.late_decided_at),
+    late_decidable: v.late_decidable === true,
+    late_window_ends_at: num(v.late_window_ends_at),
+    continuation: parseApprovalContinuation(v.continuation),
+  };
+}
+
 /**
  * One durable owner-waiting park from the snapshot's `park_questions`
  * key (core `server/park_questions.rs`): a payment approval, a human
@@ -3986,6 +4095,9 @@ export interface ParkQuestionView {
 export interface ApprovalsSnapshot {
   pending: ApprovalPending[];
   questions: ApprovalQuestion[];
+  /** Settled approvals (Q11/Q18 receipts) — additive key; an older
+   *  server simply never sends it, so this parses to []. */
+  settled: ApprovalSettled[];
   broker_timeout_secs: number | null;
   park_questions: ParkQuestionView[];
 }
@@ -4020,6 +4132,9 @@ export function parseApprovalsSnapshot(v: unknown): ApprovalsSnapshot {
   const questions: ApprovalQuestion[] = (Array.isArray(v.questions) ? v.questions : [])
     .map(parseApprovalQuestion)
     .filter((q): q is ApprovalQuestion => q !== null);
+  const settled: ApprovalSettled[] = (Array.isArray(v.settled) ? v.settled : [])
+    .map(parseApprovalSettled)
+    .filter((s): s is ApprovalSettled => s !== null);
   const park_questions: ParkQuestionView[] = (Array.isArray(v.park_questions) ? v.park_questions : [])
     .filter(isRecord)
     .map((p) => ({
@@ -4036,6 +4151,7 @@ export function parseApprovalsSnapshot(v: unknown): ApprovalsSnapshot {
   return {
     pending,
     questions,
+    settled,
     broker_timeout_secs: typeof v.broker_timeout_secs === "number" ? v.broker_timeout_secs : null,
     park_questions,
   };

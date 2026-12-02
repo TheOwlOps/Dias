@@ -216,7 +216,13 @@ describe("whisper locale guard", () => {
     // Count re-anchored by measurement at 2076 (group-sunset wave:
     // +group.readOnly x8: banner, composerNote, continueWithBot,
     // hideFromSidebar, notice, pickerHint, pickerTitle, short).
-    expect(sets[0].length).toBe(2076);
+    // +15 in the Q11/Q18 approvals wave (settled receipts x12:
+    // settledApproved/Denied/Expired, lateApproved/Denied, lateHint,
+    // tooLate, alreadyDecided, continuationPending/Done/Failed/
+    // Skipped; pending stack x3: stackTitle, stackExpand,
+    // stackCollapse).
+    // Count re-anchored by measurement at 2091.
+    expect(sets[0].length).toBe(2091);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

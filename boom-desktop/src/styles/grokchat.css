@@ -1421,6 +1421,26 @@
 .approval-prompt-qopt--selected { background: var(--accent); color: var(--accent-fg); border-color: transparent; font-weight: 600; }
 .approval-prompt-qopt--selected:hover:not(:disabled) { background: var(--accent-hover); }
 
+/* Settled receipt cards (Q11): the payment card geometry with the
+   decision already made — the status badge is a quiet text pill
+   (border + text tokens only, no new colors), and the continuation
+   line after a late decision rides beside it in the footer. */
+.approval-prompt-card--settled .approval-prompt-actions { align-self: flex-end; }
+.approval-prompt-badge { font-size: var(--text-micro-size); font-weight: 600; color: var(--text-2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.approval-prompt-badge--approved, .approval-prompt-badge--late { color: var(--text); border-color: var(--border-strong, var(--border)); }
+.approval-prompt-continuation { font-size: var(--text-caption-size); color: var(--text-2); }
+
+/* Pending stack (Q18): a collapsed bucket header in the same card
+   family — surface + 1px border, the pay chip and title of the
+   single card, the summed total set like an amount, and a chevron
+   toggle. Expanded cards stack under it with the flow's own gap. */
+.approval-prompt-stack { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.approval-prompt-stack-head { display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box; border: 1px solid var(--border); background: var(--surface); border-radius: 10px; padding: 7px 10px; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.approval-prompt-stack-head:hover { background: var(--fill-hover); }
+.approval-prompt-stack-title { font-size: 13px; font-weight: 600; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.approval-prompt-stack-total { display: inline-flex; align-items: baseline; gap: 6px; font-weight: 700; white-space: nowrap; }
+.approval-prompt-stack-chevron { display: inline-flex; color: var(--text-2); flex: none; }
+
 /* Needs-human ticket cards (IDEA 1): same card family, told apart
    by the alert icon + wording; no new colors, no animation. */
 .approval-prompt-ticket .approval-prompt-icon { color: var(--danger); }
