@@ -425,6 +425,20 @@ pub fn should_alert(
     }
 }
 
+/// Whole-percent drop from `old_price` to `new_price`, rounded —
+/// the one arithmetic every deal surface (proactive alert text,
+/// the tool's bot-facing alert JSON, the desktop Deal Watcher)
+/// agrees on. `None` when there is no usable drop to state: no
+/// previous price, a non-positive previous price, or the new
+/// price is not actually lower.
+pub fn drop_pct(old_price: f64, new_price: f64) -> Option<i64> {
+    if old_price > 0.0 && new_price < old_price {
+        Some(((old_price - new_price) / old_price * 100.0).round() as i64)
+    } else {
+        None
+    }
+}
+
 /// Record one successful check: append the price point, move the
 /// watch's last-price state, and create an alert when the rule
 /// fires. `baseline = true` is the create-time first observation:
@@ -767,6 +781,9 @@ pub fn alert_json(a: &PriceAlert) -> Value {
         "note": a.note,
         "old_price": a.old_price,
         "new_price": a.new_price,
+        // Bot-facing percent drop, same arithmetic as the owner
+        // surfaces (see `drop_pct`); null when not calculable.
+        "drop_pct": a.old_price.and_then(|old| drop_pct(old, a.new_price)),
         "target_price": a.target_price,
         "currency": a.currency,
         "created_at": a.created_at,

@@ -93,6 +93,36 @@ fn alert_rule_target_and_any_drop() {
     assert!(!should_alert(None, None, None, 50.0));
 }
 
+#[test]
+fn drop_pct_rounds_and_rejects_non_drops() {
+    assert_eq!(drop_pct(100.0, 80.0), Some(20));
+    assert_eq!(drop_pct(3.0, 2.0), Some(33));
+    assert_eq!(drop_pct(200.0, 199.0), Some(1)); // 0.5% rounds up
+    assert_eq!(drop_pct(100.0, 100.0), None);
+    assert_eq!(drop_pct(100.0, 120.0), None);
+    assert_eq!(drop_pct(0.0, 0.0), None);
+}
+
+#[test]
+fn alert_json_carries_drop_pct_for_the_bot() {
+    let alert = PriceAlert {
+        id: "alert_1".to_string(),
+        watch_id: "watch_1".to_string(),
+        bot_id: "bot_a".to_string(),
+        url: "https://example.com/p1".to_string(),
+        note: "Widget".to_string(),
+        old_price: Some(100.0),
+        new_price: 80.0,
+        target_price: None,
+        currency: Some("USD".to_string()),
+        created_at: T0,
+        seen: false,
+    };
+    assert_eq!(alert_json(&alert)["drop_pct"], serde_json::json!(20));
+    let no_old = PriceAlert { old_price: None, ..alert };
+    assert!(alert_json(&no_old)["drop_pct"].is_null());
+}
+
 // ---------------------------------------------------------------------------
 // Store: isolation, lifecycle, dedupe
 // ---------------------------------------------------------------------------

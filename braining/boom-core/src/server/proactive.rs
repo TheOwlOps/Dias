@@ -576,13 +576,22 @@ pub fn project_signals_at(home: &Path, bot_id: &str, now: i64) -> Vec<ProactiveS
         };
         let currency = alert.currency.as_deref().unwrap_or("");
         let text = match alert.old_price {
-            Some(old) => format!(
-                "Price drop: {} — {} → {} {}",
-                excerpt(&label, 120),
-                format_price(old),
-                format_price(alert.new_price),
-                currency
-            ),
+            Some(old) => {
+                let base = format!(
+                    "Price drop: {} — {} → {} {}",
+                    excerpt(&label, 120),
+                    format_price(old),
+                    format_price(alert.new_price),
+                    currency
+                );
+                // Same rounded percent the Deal Watcher screen
+                // shows (shared arithmetic in `pw::drop_pct`);
+                // absent when no real drop percent exists.
+                match pw::drop_pct(old, alert.new_price) {
+                    Some(pct) => format!("{} (−{pct}%)", base.trim_end()),
+                    None => base,
+                }
+            }
             None => format!(
                 "Price alert: {} — now {} {}",
                 excerpt(&label, 120),

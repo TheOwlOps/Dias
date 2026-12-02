@@ -2948,6 +2948,18 @@ export function BotWaitingParks({ botId }: { botId: string }) {
  * schedule; there is deliberately no "check now" here because the
  * core offers no such route.
  */
+/**
+ * Whole-percent drop for one alert, rounded — the same arithmetic
+ * the core uses on its deal surfaces. Null when no real percent
+ * exists (no old price, non-positive old price, or the new price
+ * is not actually lower), so the UI never invents a figure.
+ */
+function priceDropPct(a: PriceAlertView): number | null {
+  if (a.old_price === null || a.new_price === null) return null;
+  if (a.old_price <= 0 || a.new_price >= a.old_price) return null;
+  return Math.round(((a.old_price - a.new_price) / a.old_price) * 100);
+}
+
 export function BotPriceWatches({ botId }: { botId: string }) {
   const { t } = useLanguage();
   const [watches, setWatches] = useState<PriceWatchView[] | null>(null);
@@ -2980,7 +2992,9 @@ export function BotPriceWatches({ botId }: { botId: string }) {
         <p className="botpanel-note">{t("botPanel.priceWatches.empty")}</p>
       ) : (
         <div className="botpanel-parks">
-          {unseen.map((a) => (
+          {unseen.map((a) => {
+            const pct = priceDropPct(a);
+            return (
             <div key={a.id} className="botpanel-park-row">
               <div className="botpanel-park-head">
                 <span className="botpanel-park-kind">
@@ -2989,6 +3003,11 @@ export function BotPriceWatches({ botId }: { botId: string }) {
                     new: priceText(a.new_price, a.currency),
                   })}
                 </span>
+                {pct !== null && (
+                  <span className="botpanel-price-drop-pct">
+                    {t("botPanel.priceWatches.dropPct", { pct })}
+                  </span>
+                )}
                 <span className="botpanel-history-time" title={formatFullTime(routineEpochMs(a.created_at))}>
                   {formatSmartTime(routineEpochMs(a.created_at)) || formatFullTime(routineEpochMs(a.created_at))}
                 </span>
@@ -3007,7 +3026,8 @@ export function BotPriceWatches({ botId }: { botId: string }) {
                 {t("botPanel.priceWatches.markSeen")}
               </button>
             </div>
-          ))}
+            );
+          })}
           {watches.map((w) => (
             <div key={w.id} className="botpanel-park-row">
               <div className="botpanel-park-head">

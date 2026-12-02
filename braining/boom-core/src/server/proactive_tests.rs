@@ -196,6 +196,24 @@ fn seed_price_alerts(home: &Path, bot_id: &str, count: usize, at: i64) {
     std::fs::write(home.join("price_watches.json"), body.to_string()).unwrap();
 }
 
+fn seed_one_price_alert(home: &Path, bot_id: &str, old_price: Option<f64>, new_price: f64, at: i64) {
+    let alert = PriceAlert {
+        id: "alert_solo".to_string(),
+        watch_id: "watch_solo".to_string(),
+        bot_id: bot_id.to_string(),
+        url: "https://example.com/solo".to_string(),
+        note: "Solo item".to_string(),
+        old_price,
+        new_price,
+        target_price: None,
+        currency: Some("USD".to_string()),
+        created_at: at,
+        seen: false,
+    };
+    let body = json!({ "watches": [], "alerts": [alert] });
+    std::fs::write(home.join("price_watches.json"), body.to_string()).unwrap();
+}
+
 fn set_quiet_around(home: &Path, bot_id: &str, at: i64) {
     // A two-hour window centred on `at` (local time).
     let local = chrono::Local.timestamp_opt(at, 0).single().unwrap();
@@ -336,6 +354,43 @@ fn tick_respects_daily_cap_but_not_for_park_class() {
         ledger.iter().filter(|m| m.kind == ProactiveKind::ParkWaiting).count(),
         1
     );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn price_alert_text_includes_rounded_drop_percent() {
+    let home = temp_home("price-pct");
+    let storage = MemoryStorage::new();
+    let bot = plain_bot(&storage);
+    enable_global(&storage, 5);
+    let at = now();
+    // 100 → 80 is exactly −20%.
+    seed_one_price_alert(&home, &bot.id, Some(100.0), 80.0, at - 60);
+    let out = tick_at(&home, &storage, at);
+    assert_eq!(out.sent, 1);
+    let msgs = dm_messages(&storage, &bot.id);
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(
+        msgs[0], "Price drop: Solo item — 100 → 80 USD (−20%)",
+        "text: {}", msgs[0]
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn price_alert_text_without_old_price_has_no_percent() {
+    let home = temp_home("price-no-old");
+    let storage = MemoryStorage::new();
+    let bot = plain_bot(&storage);
+    enable_global(&storage, 5);
+    let at = now();
+    seed_one_price_alert(&home, &bot.id, None, 80.0, at - 60);
+    let out = tick_at(&home, &storage, at);
+    assert_eq!(out.sent, 1);
+    let msgs = dm_messages(&storage, &bot.id);
+    assert_eq!(msgs.len(), 1);
+    // The no-old branch is unchanged: no arrow, no percent.
+    assert_eq!(msgs[0], "Price alert: Solo item — now 80 USD", "text: {}", msgs[0]);
     let _ = std::fs::remove_dir_all(&home);
 }
 
