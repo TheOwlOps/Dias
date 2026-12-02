@@ -12,6 +12,12 @@
  * endpoints (DESIGN §7). The Marketplace keeps its own Connections
  * tab until Wave 3 shrinks it to a button opening this dialog.
  *
+ * The summary line reads through the STRICT status fetch: when the
+ * backend cannot be read at all, a persistent error banner with a
+ * Retry button sits under the header instead of a misleading
+ * all-zero summary. Retry re-runs the summary read and remounts the
+ * sections so each one re-reads its own source.
+ *
  * Nested-overlay discipline mirrors the Marketplace: sub-dialogs
  * (connect forms, QR panels, the RunModal, the MCP review) render
  * inside this dialog's root and none of them handle Escape, so
@@ -20,9 +26,9 @@
  * overlay is up.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Plug, Search, X } from "lucide-react";
+import { Plug, RefreshCw, Search, X } from "lucide-react";
 import { useLanguage } from "../lib/language";
-import { fetchConnectionStatus, type ConnectionStatus } from "../lib/connectionStatus";
+import { fetchConnectionStatusStrict, type ConnectionStatus } from "../lib/connectionStatus";
 import { McpSection } from "./McpSection";
 import { SshHosts } from "./SshHosts";
 import ToolManager from "./ToolManager";
@@ -49,7 +55,24 @@ export function ConnectionsDialog({ onClose, initialFocus }: Props) {
   const [chip, setChip] = useState<Chip>(initialFocus ?? "all");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<ConnectionStatus | null>(null);
+  // Persistent load-failure state for the summary read: while set,
+  // the banner under the header offers a retry. A failed first load
+  // leaves `status` null (no misleading all-zero summary line); a
+  // failed poll keeps the last good summary on screen.
+  const [loadError, setLoadError] = useState(false);
+  // Bumped by the retry button and used as the sections' key, so a
+  // retry also remounts ToolManager / McpSection / SshHosts and they
+  // re-read their own sources — dialog-level state (chip, query)
+  // lives here and survives the remount.
+  const [retryNonce, setRetryNonce] = useState(0);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Per-open initial focus, ref-tracked like the Marketplace's: a
   // new focus arriving while mounted (palette / deeplink) re-seeds
@@ -65,20 +88,34 @@ export function ConnectionsDialog({ onClose, initialFocus }: Props) {
 
   // Summary counts: fetch on mount, then poll slowly while open so
   // connects/disconnects done inside the dialog show up on the line.
-  useEffect(() => {
-    let cancelled = false;
-    const load = () => {
-      void fetchConnectionStatus().then((s) => {
-        if (!cancelled) setStatus(s);
-      });
-    };
-    load();
-    const id = setInterval(load, SUMMARY_REFRESH_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
+  // The strict read rejects when the backend cannot be read at all,
+  // so a dead backend surfaces as the retry banner instead of an
+  // all-zero summary (or silence). The try/catch also absorbs a
+  // synchronous throw, keeping the poll loop alive across failures.
+  const loadStatus = useCallback(async () => {
+    try {
+      const s = await fetchConnectionStatusStrict();
+      if (!mountedRef.current) return;
+      setStatus(s);
+      setLoadError(false);
+    } catch {
+      if (!mountedRef.current) return;
+      setLoadError(true);
+    }
   }, []);
+  useEffect(() => {
+    void loadStatus();
+    const id = setInterval(() => void loadStatus(), SUMMARY_REFRESH_MS);
+    return () => clearInterval(id);
+  }, [loadStatus]);
+
+  // Retry: re-run the summary read AND remount the sections (via
+  // retryNonce keys below) so each section re-reads its own source.
+  // The dialog stays open; chip/query state is untouched.
+  const handleRetry = useCallback(() => {
+    setRetryNonce((n) => n + 1);
+    void loadStatus();
+  }, [loadStatus]);
 
   // Exit motion, same pair as the Marketplace: closes this dialog
   // owns play a 140ms fade-out before the parent's onClose unmounts.
@@ -205,6 +242,25 @@ export function ConnectionsDialog({ onClose, initialFocus }: Props) {
           )}
         </header>
 
+        {loadError && (
+          <div
+            role="alert"
+            className="mx-7 mb-4 flex items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 py-3"
+          >
+            <p className="flex-1 text-[13px] text-[var(--text)]">
+              {t("connections.loadError")}
+            </p>
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border)] px-3 py-1.5 text-[13px] font-medium text-[var(--text)] transition hover:bg-[var(--surface)]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("common.retry")}
+            </button>
+          </div>
+        )}
+
         <div className="px-7 pb-4">
           {/* The dialog search covers channels + services only: the
               MCP section carries its own catalog search and SSH has
@@ -238,6 +294,7 @@ export function ConnectionsDialog({ onClose, initialFocus }: Props) {
         <div className="min-h-0 flex-1 overflow-y-auto px-7 pb-7">
           {chip !== "mcp" && chip !== "ssh" && (
             <ToolManager
+              key={`toolmanager-${retryNonce}`}
               view="connections"
               query={query}
               onQueryChange={setQuery}
@@ -262,13 +319,13 @@ export function ConnectionsDialog({ onClose, initialFocus }: Props) {
           {(chip === "mcp" ||
             chip === "connected" ||
             (chip === "all" && query.trim() === "")) && (
-            <div className={chip === "all" ? "mt-10" : undefined}>
+            <div key={`mcp-${retryNonce}`} className={chip === "all" ? "mt-10" : undefined}>
               <McpSection variant={chip === "connected" ? "installed" : "full"} />
             </div>
           )}
 
           {(chip === "ssh" || (chip === "all" && query.trim() === "")) && (
-            <div className={chip === "all" ? "mt-10" : undefined}>
+            <div key={`ssh-${retryNonce}`} className={chip === "all" ? "mt-10" : undefined}>
               <h2 className="text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
                 {t("marketplace.ssh.title")}
               </h2>
