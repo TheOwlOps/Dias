@@ -1182,6 +1182,7 @@ async fn pump_redrive_defers_paused_routine_and_fires_after_resume() {
         deliver_to: None,
         consecutive_failures: 0,
         disabled_reason: None,
+        source_stuck: None,
         history: Vec::new(),
     };
     let write_job = |j: &cron_tools::CronJob| {
@@ -1316,6 +1317,7 @@ async fn pump_redrive_defers_accept_mode_off_and_fires_when_mode_returns() {
         deliver_to: None,
         consecutive_failures: 0,
         disabled_reason: None,
+        source_stuck: None,
         history: Vec::new(),
     };
     let write_job = |j: &cron_tools::CronJob| {

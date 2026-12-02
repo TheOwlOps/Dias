@@ -451,6 +451,7 @@ fn routine_signal_owned_by_initiative_is_not_proactive() {
         deliver_to: None,
         consecutive_failures: 2,
         disabled_reason: None,
+        source_stuck: None,
         history: vec![CronOutcome {
             at: at - 120,
             status: CronOutcomeStatus::Error,
@@ -495,6 +496,7 @@ fn routine_signal_owned_by_initiative_is_not_proactive() {
         deliver_to: None,
         consecutive_failures: 2,
         disabled_reason: None,
+        source_stuck: None,
         history: vec![CronOutcome {
             at: at - 120,
             status: CronOutcomeStatus::Error,
@@ -653,5 +655,123 @@ fn bot_note_cap_is_error() {
     let err = send_bot_note_at(&home, &storage, &bot, "cron_job_1", "second", at).unwrap_err();
     assert!(err.contains("cap"), "err: {err}");
     assert_eq!(load_messages_at(&home).len(), 1);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+// -- source-stuck pause report (Q19) ------------------------------------------
+
+#[test]
+fn stuck_source_pause_reports_exactly_once_with_reason() {
+    let home = temp_home("stuck-report");
+    let storage = MemoryStorage::new();
+    let bot = plain_bot(&storage);
+    enable_global(&storage, 5);
+    let at = now();
+    let job = CronJob {
+        id: "job_stuck".to_string(),
+        bot_id: bot.id.clone(),
+        name: Some("Price watch".to_string()),
+        prompt: "watch the price page".to_string(),
+        schedule: None,
+        trigger: Some(crate::tools::cron::CronTrigger::WebChange {
+            url: "https://shop.example/prices".to_string(),
+            only_main_content: true,
+        }),
+        accept_mode: AcceptMode::Auto,
+        enabled: true,
+        paused: true,
+        created_at: at - 86_400,
+        last_run_at: None,
+        next_run_at: 0,
+        deliver_to: None,
+        consecutive_failures: 0,
+        disabled_reason: None,
+        source_stuck: Some(crate::tools::cron::SourceStuck {
+            source: "web_change".to_string(),
+            label: "https://shop.example/prices".to_string(),
+            since: at - 3700,
+            paused_at: at - 60,
+            checks: 5,
+            last_error: "fetch refused with status 403 (possible bot wall)".to_string(),
+        }),
+        history: Vec::new(),
+    };
+    std::fs::write(
+        home.join("crons.json"),
+        json!({ "jobs": [job] }).to_string(),
+    )
+    .unwrap();
+
+    let out = tick_at(&home, &storage, at);
+    assert_eq!(out.sent, 1, "the pause is reported once: {out:?}");
+    let msgs = load_messages_at(&home);
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].kind, ProactiveKind::RoutineSourceStuck);
+    assert_eq!(
+        msgs[0].dedupe_key,
+        format!("routine_stuck:job_stuck:{}", at - 60)
+    );
+    // The report names the routine, the source, and the last
+    // error — the three facts the owner needs.
+    assert!(msgs[0].text.contains("Price watch"), "text: {}", msgs[0].text);
+    assert!(
+        msgs[0].text.contains("https://shop.example/prices"),
+        "text: {}",
+        msgs[0].text
+    );
+    assert!(msgs[0].text.contains("403"), "text: {}", msgs[0].text);
+
+    // A later tick does not repeat it (ledger dedupe on the
+    // pause event, not on the job).
+    let out = tick_at(&home, &storage, at + 600);
+    assert_eq!(out.sent, 0, "no repeat report: {out:?}");
+    assert_eq!(load_messages_at(&home).len(), 1);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn stuck_source_pause_older_than_freshness_window_is_not_reported() {
+    let home = temp_home("stuck-stale");
+    let storage = MemoryStorage::new();
+    let bot = plain_bot(&storage);
+    enable_global(&storage, 5);
+    let at = now();
+    let job = CronJob {
+        id: "job_stale".to_string(),
+        bot_id: bot.id.clone(),
+        name: Some("Old watch".to_string()),
+        prompt: "watch".to_string(),
+        schedule: None,
+        trigger: Some(crate::tools::cron::CronTrigger::WebChange {
+            url: "https://shop.example/old".to_string(),
+            only_main_content: true,
+        }),
+        accept_mode: AcceptMode::Auto,
+        enabled: true,
+        paused: true,
+        created_at: at - 900_000,
+        last_run_at: None,
+        next_run_at: 0,
+        deliver_to: None,
+        consecutive_failures: 0,
+        disabled_reason: None,
+        source_stuck: Some(crate::tools::cron::SourceStuck {
+            source: "web_change".to_string(),
+            label: "https://shop.example/old".to_string(),
+            since: at - 900_000,
+            paused_at: at - 8 * 86_400,
+            checks: 6,
+            last_error: "connection refused".to_string(),
+        }),
+        history: Vec::new(),
+    };
+    std::fs::write(
+        home.join("crons.json"),
+        json!({ "jobs": [job] }).to_string(),
+    )
+    .unwrap();
+    let out = tick_at(&home, &storage, at);
+    assert_eq!(out.sent, 0, "a week-old pause is not news: {out:?}");
+    assert!(load_messages_at(&home).is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }

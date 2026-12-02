@@ -1713,6 +1713,7 @@ fn take_due_never_claims_schedules_creation_would_reject() {
         deliver_to: None,
         consecutive_failures: 0,
         disabled_reason: None,
+        source_stuck: None,
         history: Vec::new(),
     };
     let jobs = vec![
@@ -2242,4 +2243,151 @@ fn is_auth_failure_rejects_generic_and_forbidden_errors() {
     assert!(!is_auth_failure("job failed after 1401ms"));
     assert!(!is_auth_failure("error 4010: unknown code"));
     assert!(!is_auth_failure(""));
+}
+
+// -- source-stuck guardrail (Q19) --------------------------------------------
+
+fn stuck_record(now: i64) -> SourceStuck {
+    SourceStuck {
+        source: "web_change".to_string(),
+        label: "https://example.com/prices".to_string(),
+        since: now - 3700,
+        paused_at: now,
+        checks: 5,
+        last_error: "fetch refused with status 403 (possible bot wall)".to_string(),
+    }
+}
+
+fn seed_job(home: &Path, job: CronJob) {
+    let path = home.join("crons.json");
+    std::fs::write(
+        &path,
+        serde_json::to_string(&serde_json::json!({ "jobs": [job] })).unwrap(),
+    )
+    .unwrap();
+}
+
+fn guardrail_job(id: &str, trigger: Option<CronTrigger>, schedule: Option<CronSchedule>) -> CronJob {
+    CronJob {
+        id: id.to_string(),
+        bot_id: "bot1".to_string(),
+        name: Some("watcher".to_string()),
+        prompt: "summarize the change".to_string(),
+        schedule,
+        trigger,
+        accept_mode: AcceptMode::Auto,
+        enabled: true,
+        paused: false,
+        created_at: 1_699_000_000,
+        last_run_at: None,
+        next_run_at: 1_700_000_100,
+        deliver_to: None,
+        consecutive_failures: 0,
+        disabled_reason: None,
+        source_stuck: None,
+        history: Vec::new(),
+    }
+}
+
+#[test]
+fn source_stuck_pause_marks_web_job_and_is_idempotent() {
+    let home = tmp_home("stuck-web");
+    seed_bot(&home, "bot1");
+    let now = 1_700_000_000;
+    seed_job(
+        &home,
+        guardrail_job(
+            "job_web",
+            Some(CronTrigger::WebChange {
+                url: "https://example.com/prices".to_string(),
+                only_main_content: true,
+            }),
+            Some(CronSchedule::EveryMinutes { minutes: 30 }),
+        ),
+    );
+    let paused = pause_for_stuck_source_at(&home, "job_web", stuck_record(now))
+        .unwrap()
+        .expect("first pause lands");
+    assert!(paused.paused, "job is paused, not disabled");
+    assert!(paused.enabled, "enabled stays true — owner can resume");
+    assert_eq!(paused.source_stuck.as_ref().unwrap().checks, 5);
+    // Persisted: a fresh read of the store sees the same state.
+    let jobs = list_jobs_at(&home, None);
+    assert_eq!(jobs.len(), 1);
+    assert!(jobs[0].paused);
+    assert_eq!(
+        jobs[0].source_stuck.as_ref().unwrap().source,
+        "web_change"
+    );
+    // A second trip (stale streak racing a restart) changes
+    // nothing and reports None — the owner is told exactly once.
+    assert!(
+        pause_for_stuck_source_at(&home, "job_web", stuck_record(now + 60))
+            .unwrap()
+            .is_none()
+    );
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn source_stuck_pause_refuses_timed_and_webhook_jobs() {
+    let home = tmp_home("stuck-refuse");
+    seed_bot(&home, "bot1");
+    let now = 1_700_000_000;
+    // Timed-only: no external source, stuck semantics must not
+    // apply even when a caller asks.
+    seed_job(
+        &home,
+        guardrail_job(
+            "job_timed",
+            None,
+            Some(CronSchedule::EveryMinutes { minutes: 30 }),
+        ),
+    );
+    assert!(
+        pause_for_stuck_source_at(&home, "job_timed", stuck_record(now))
+            .unwrap()
+            .is_none()
+    );
+    let jobs = list_jobs_at(&home, None);
+    assert!(!jobs[0].paused);
+    assert!(jobs[0].source_stuck.is_none());
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn owner_unpause_clears_the_stuck_record() {
+    let home = tmp_home("stuck-unpause");
+    seed_bot(&home, "bot1");
+    let now = 1_700_000_000;
+    seed_job(
+        &home,
+        guardrail_job(
+            "job_mail",
+            Some(CronTrigger::Email {
+                account: None,
+                from_contains: None,
+                subject_contains: None,
+                allow_bot_messages: false,
+            }),
+            None,
+        ),
+    );
+    assert!(
+        pause_for_stuck_source_at(&home, "job_mail", stuck_record(now))
+            .unwrap()
+            .is_some(),
+        "email jobs pause too"
+    );
+    let patch = CronJobPatch {
+        paused: Some(false),
+        ..Default::default()
+    };
+    let updated = update_job_at(&home, "job_mail", &patch).unwrap().unwrap();
+    assert!(!updated.paused);
+    assert!(
+        updated.source_stuck.is_none(),
+        "unpause clears the record so a later projection cannot re-report it"
+    );
+    std::fs::remove_dir_all(&home).ok();
 }

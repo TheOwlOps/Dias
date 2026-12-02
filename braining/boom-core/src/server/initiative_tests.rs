@@ -59,6 +59,7 @@ fn cron_job(
         deliver_to: None,
         consecutive_failures,
         disabled_reason: disabled_reason.map(str::to_string),
+        source_stuck: None,
         history: vec![CronOutcome {
             at: last_run_at,
             status: last_status,

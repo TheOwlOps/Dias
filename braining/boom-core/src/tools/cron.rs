@@ -393,6 +393,31 @@ impl AcceptMode {
     }
 }
 
+/// The durable record of a source-stuck auto-pause (Q19): the
+/// trigger's external source stayed unreadable past the stuck
+/// threshold, so the guardrail paused the job instead of letting
+/// it poll a dead source forever. Kept on the job itself so the
+/// pause, its reason and its report all travel together; the
+/// proactive projection turns it into exactly one owner message
+/// per pause (dedupe key = job id + `paused_at`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SourceStuck {
+    /// Which source kind went stuck: `"web_change"` | `"email"`.
+    pub source: String,
+    /// Human-facing label of the concrete source (the watched
+    /// URL, or the mailbox account) for the owner's report.
+    pub label: String,
+    /// Epoch seconds of the FIRST failed check of the streak that
+    /// tripped the guardrail — "stuck since".
+    pub since: i64,
+    /// Epoch seconds when the guardrail paused the job.
+    pub paused_at: i64,
+    /// Consecutive failed checks in the tripping streak.
+    pub checks: u32,
+    /// The last check's failure reason, verbatim.
+    pub last_error: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CronJob {
     pub id: String,
@@ -450,6 +475,19 @@ pub struct CronJob {
     /// the job stays disabled until a human removes/re-adds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled_reason: Option<String>,
+    /// Set when the source-stuck guardrail (Q19) auto-paused this
+    /// job because the external source its trigger reads (a watched
+    /// page, the Gmail mailbox) stayed unreadable past the stuck
+    /// threshold. The record is the durable audit of the pause —
+    /// which source, stuck since when, the last error — and the
+    /// proactive projection reads it to tell the owner exactly
+    /// once per pause. Cleared when the owner unpauses the job (a
+    /// later stuck episode starts a fresh record and may report
+    /// again). Only source-bearing triggers (`web_change`,
+    /// `email`) can ever carry it; see
+    /// [`pause_for_stuck_source_at`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_stuck: Option<SourceStuck>,
     /// Bounded run history, oldest first, capped at
     /// [`MAX_OUTCOME_HISTORY`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1212,6 +1250,7 @@ fn add_job_inner(
         deliver_to,
         consecutive_failures: 0,
         disabled_reason: None,
+        source_stuck: None,
         history: Vec::new(),
     };
     jobs.push(job.clone());
@@ -1348,6 +1387,15 @@ pub fn update_job_at(
     }
     if let Some(paused) = patch.paused {
         job.paused = paused;
+        if !paused {
+            // An owner unpause also settles a source-stuck
+            // auto-pause (Q19): the stuck record is spent — the
+            // owner has seen the report and chosen to run the
+            // routine again — so a future stuck episode starts a
+            // fresh record (and may report again) instead of
+            // staying muted by this one.
+            job.source_stuck = None;
+        }
     }
     if let Some(name) = &patch.name {
         job.name = name
@@ -1523,6 +1571,42 @@ pub fn record_outcome_once_at(
     outcome: CronOutcome,
 ) -> Result<Option<(CronJob, bool)>, ToolError> {
     record_outcome_inner(path, job_id, outcome, true)
+}
+
+/// The source-stuck guardrail (Q19): pause `job_id` and stamp its
+/// [`SourceStuck`] record, under the same file-lock discipline as
+/// every other job mutation. Returns the updated job ONLY when
+/// this call actually paused it — a job that is gone, disabled,
+/// already paused, already carrying a stuck record, or whose
+/// trigger reads no external source (timed, channel, webhook,
+/// location jobs) is left untouched and yields `None`, so callers
+/// can log/report exactly once per pause. The job stays `enabled`
+/// and fully configured: the owner reverses the pause with the
+/// ordinary unpause, which also clears the record
+/// (see [`update_job_at`]).
+pub fn pause_for_stuck_source_at(
+    home: &Path,
+    job_id: &str,
+    stuck: SourceStuck,
+) -> Result<Option<CronJob>, ToolError> {
+    let _guard = FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let path = home.join("crons.json");
+    let mut jobs = load_jobs_at(&path);
+    let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) else {
+        return Ok(None);
+    };
+    let source_bearing = matches!(
+        job.trigger,
+        Some(CronTrigger::WebChange { .. }) | Some(CronTrigger::Email { .. })
+    );
+    if !source_bearing || !job.enabled || job.paused || job.source_stuck.is_some() {
+        return Ok(None);
+    }
+    job.paused = true;
+    job.source_stuck = Some(stuck);
+    let updated = job.clone();
+    save_jobs_at(&path, &jobs)?;
+    Ok(Some(updated))
 }
 
 fn record_outcome_inner(

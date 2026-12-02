@@ -25,6 +25,19 @@
 //!   a real content change fires, with a compact diff as payload.
 //!   Fetch failures and bot walls are recorded as the watch's
 //!   status and never fire.
+//!
+//! **Source-stuck guardrail (Q19)** — the web-change and email
+//! sources also feed a stuck streak (consecutive failed checks /
+//! polls, spanning at least an hour — see [`source_stuck_trips`]).
+//! When it trips, the affected jobs are auto-PAUSED (never
+//! disabled; the owner unpauses to resume) with a
+//! `SourceStuck` record on the job, and the proactive projection
+//! reports the pause to the owner exactly once, with the source,
+//! the stuck-since time and the last error. Webhook routines have
+//! no pollable source (silence from a sender is not evidence of a
+//! stuck source) and timed routines have no source at all, so the
+//! guardrail never applies to them; their run failures remain the
+//! consecutive-failure auto-disable's business.
 //! * **Location** — [`poll_location_triggers`] runs on the same
 //!   tick (throttled to a 60 s cadence): for each `location` job
 //!   it resolves the owner's current position and evaluates the
@@ -124,6 +137,16 @@ pub struct WebWatchState {
     /// Epoch seconds of the last detected change, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_changed_at: Option<i64>,
+    /// Consecutive failed checks (Q19 source-stuck streak):
+    /// incremented by every failed check, reset by any successful
+    /// fetch and by the guardrail itself when it pauses the job
+    /// (so an owner unpause starts a genuinely fresh streak).
+    #[serde(default)]
+    pub consecutive_errors: u32,
+    /// Epoch seconds of the first failed check of the current
+    /// streak — the "stuck since" the guardrail reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_error_at: Option<i64>,
 }
 
 impl WebWatchState {
@@ -136,6 +159,8 @@ impl WebWatchState {
             last_status: String::new(),
             last_error: None,
             last_changed_at: None,
+            consecutive_errors: 0,
+            first_error_at: None,
         }
     }
 }
@@ -174,6 +199,23 @@ impl Default for LocationState {
     }
 }
 
+/// Health of the ONE Gmail source behind every email trigger
+/// (Q19): the mailbox is a single shared source, so its stuck
+/// streak is tracked once, not per job. `first_error_at` is the
+/// "stuck since" reported when the guardrail trips.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailSourceHealth {
+    /// Consecutive failed polls (account read or inbox list).
+    #[serde(default)]
+    pub consecutive_errors: u32,
+    /// Epoch seconds of the first failed poll of the streak.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_error_at: Option<i64>,
+    /// The most recent poll failure, verbatim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
 /// The on-disk shape of `routine_trigger_state.json`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct TriggerStateFile {
@@ -191,6 +233,9 @@ struct TriggerStateFile {
     /// [`LocationState`] for the privacy boundary).
     #[serde(default)]
     location_states: HashMap<String, LocationState>,
+    /// The shared Gmail source's stuck streak (Q19).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    email_source: Option<EmailSourceHealth>,
 }
 
 /// Store for the trigger runtime state that must survive restarts:
@@ -327,6 +372,16 @@ impl TriggerStateStore {
 
     fn web_watch(&self, job_id: &str) -> Option<WebWatchState> {
         self.lock().web_watches.get(job_id).cloned()
+    }
+
+    fn email_source_health(&self) -> Option<EmailSourceHealth> {
+        self.lock().email_source.clone()
+    }
+
+    fn set_email_source_health(&self, health: Option<EmailSourceHealth>) {
+        let mut file = self.lock();
+        file.email_source = health;
+        let _ = self.save(&file);
     }
 
     fn set_web_watch(&self, job_id: &str, watch: WebWatchState) {
@@ -1108,6 +1163,7 @@ async fn poll_email_triggers_inner(state: &AppState) {
         Ok(a) => a,
         Err(e) => {
             state.api_log(format!("routine trigger: email poll failed: {e}"));
+            note_email_poll_failure(state, &jobs, &e.to_string(), now_epoch());
             return;
         }
     };
@@ -1115,9 +1171,13 @@ async fn poll_email_triggers_inner(state: &AppState) {
         Ok(m) => m,
         Err(e) => {
             state.api_log(format!("routine trigger: email poll failed: {e}"));
+            note_email_poll_failure(state, &jobs, &e.to_string(), now_epoch());
             return;
         }
     };
+    // A poll that reached the inbox proves the source is alive:
+    // any stuck streak ends here.
+    trigger_state_store().set_email_source_health(None);
     msgs.sort_by(|a, b| (a.internal_ms, &a.id).cmp(&(b.internal_ms, &b.id)));
     let now_ms = now_epoch() * 1000;
     let store = trigger_state_store();
@@ -1159,6 +1219,59 @@ async fn poll_email_triggers_inner(state: &AppState) {
             }
             advance_email_watermark(&mut watermark, mail);
             store.set_email_watermark(&job.id, watermark.clone());
+        }
+    }
+}
+
+/// Q19: feed one failed email poll into the shared Gmail source
+/// streak, and when the streak trips the stuck threshold, pause
+/// every live email job (each pause is reported to its owner once
+/// by the proactive projection off the job's stuck record). The
+/// streak resets on the trip itself: if the owner unpauses into
+/// a still-dead mailbox, a full new streak must accumulate before
+/// it can pause again. A merely DISCONNECTED mailbox never lands
+/// here — that state has its own waiting log and reconnect path;
+/// only hard poll errors (revoked token, API failures) count.
+fn note_email_poll_failure(state: &AppState, jobs: &[CronJob], error: &str, now: i64) {
+    let store = trigger_state_store();
+    let mut health = store.email_source_health().unwrap_or_default();
+    health.consecutive_errors = health.consecutive_errors.saturating_add(1);
+    if health.first_error_at.is_none() {
+        health.first_error_at = Some(now);
+    }
+    health.last_error = Some(error.to_string());
+    if !source_stuck_trips(health.consecutive_errors, health.first_error_at, now) {
+        store.set_email_source_health(Some(health));
+        return;
+    }
+    let since = health.first_error_at.unwrap_or(now);
+    let checks = health.consecutive_errors;
+    store.set_email_source_health(None);
+    for job in jobs {
+        let stuck = cron_tools::SourceStuck {
+            source: "email".to_string(),
+            label: "Gmail mailbox".to_string(),
+            since,
+            paused_at: now,
+            checks,
+            last_error: error.to_string(),
+        };
+        match cron_tools::pause_for_stuck_source_at(&boom_home_dir(), &job.id, stuck) {
+            Ok(Some(_)) => {
+                state.api_log(format!(
+                    "routine trigger: job {} auto-paused — source stuck: Gmail mailbox \
+                     unreadable for {checks} consecutive polls since {since}; \
+                     last error: {error}",
+                    job.id
+                ));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                state.api_log(format!(
+                    "routine trigger: job {} source-stuck pause failed: {e}",
+                    job.id
+                ));
+            }
         }
     }
 }
@@ -1425,6 +1538,37 @@ pub enum WatchDecision {
     Failed(String),
 }
 
+// ---------------------------------------------------------------------------
+// Source-stuck guardrail (Q19)
+// ---------------------------------------------------------------------------
+
+/// Failed source checks in a row before a source counts as stuck.
+/// Mirrors the run-failure guardrail's threshold
+/// (`MAX_CONSECUTIVE_FAILURES` in `tools::cron`): one mechanism,
+/// one number for "this is not a blip any more".
+pub const SOURCE_STUCK_MIN_ERRORS: u32 = crate::tools::cron::MAX_CONSECUTIVE_FAILURES;
+/// …and the failures must also SPAN at least this long. A burst
+/// of failures inside one bad hour (a site's deploy window, a
+/// proxy hiccup) must not pause a routine whose checks run every
+/// few minutes; an hour of continuous unreadability, confirmed by
+/// [`SOURCE_STUCK_MIN_ERRORS`] separate checks, is a stuck
+/// source. With hourly checks the count dominates instead —
+/// either way both conditions must hold.
+pub const SOURCE_STUCK_MIN_SPAN_SECS: i64 = 3600;
+
+/// Pure trip test for the source-stuck guardrail, shared by the
+/// web-change and email sources: enough consecutive failures,
+/// spanning long enough, ending now.
+pub fn source_stuck_trips(consecutive_errors: u32, first_error_at: Option<i64>, now: i64) -> bool {
+    if consecutive_errors < SOURCE_STUCK_MIN_ERRORS {
+        return false;
+    }
+    match first_error_at {
+        Some(first) => now - first >= SOURCE_STUCK_MIN_SPAN_SECS,
+        None => false,
+    }
+}
+
 /// The pure watch step: given the persisted state and one fetch
 /// outcome, decide what happens and compute the new state to
 /// persist. The caller fires on `Changed` (after admission + the
@@ -1444,12 +1588,23 @@ pub fn evaluate_watch_check(
         WatchFetch::Failed(reason) => {
             state.last_status = "error".to_string();
             state.last_error = Some(reason.clone());
+            // Q19: feed the source-stuck streak. The streak lives
+            // here (not in the decision) so every caller of the
+            // evaluator sees the same count.
+            state.consecutive_errors = state.consecutive_errors.saturating_add(1);
+            if state.first_error_at.is_none() {
+                state.first_error_at = Some(now);
+            }
             (WatchDecision::Failed(reason.clone()), state)
         }
         WatchFetch::Content { markdown, final_url } => {
             let new_hash = sha256_hex(markdown.as_bytes());
             let (snapshot, truncated) = cap_snapshot(markdown);
             state.last_error = None;
+            // Any readable page — changed or not — proves the
+            // source is alive again: the stuck streak ends.
+            state.consecutive_errors = 0;
+            state.first_error_at = None;
             match prev.and_then(|p| p.content_hash.as_deref()) {
                 None => {
                     state.content_hash = Some(new_hash);
@@ -1586,7 +1741,54 @@ async fn check_one_watch(
     // Fetch failures log on TRANSITION only: a dead URL would
     // otherwise spam every check interval forever.
     let was_error = prev.as_ref().map(|p| p.last_status.as_str()) == Some("error");
+    let streak_errors = new_state.consecutive_errors;
+    let streak_first = new_state.first_error_at;
+    let streak_error = new_state.last_error.clone();
     store.set_web_watch(&job.id, new_state);
+    // Q19: a source that stays unreadable past the stuck
+    // threshold pauses the job (owner-reversible) instead of
+    // being polled forever; the pause is reported to the owner
+    // once by the proactive projection off the job's stuck
+    // record. The streak resets here so that if the owner
+    // unpauses into a still-dead source, a FULL new streak must
+    // accumulate before it can pause (and report) again.
+    if matches!(decision, WatchDecision::Failed(_))
+        && source_stuck_trips(streak_errors, streak_first, now)
+    {
+        let stuck = cron_tools::SourceStuck {
+            source: "web_change".to_string(),
+            label: url.to_string(),
+            since: streak_first.unwrap_or(now),
+            paused_at: now,
+            checks: streak_errors,
+            last_error: streak_error.clone().unwrap_or_default(),
+        };
+        match cron_tools::pause_for_stuck_source_at(&boom_home_dir(), &job.id, stuck) {
+            Ok(Some(_)) => {
+                let mut reset = store.web_watch(&job.id).unwrap_or_else(|| {
+                    WebWatchState::fresh(now)
+                });
+                reset.consecutive_errors = 0;
+                reset.first_error_at = None;
+                store.set_web_watch(&job.id, reset);
+                state.api_log(format!(
+                    "routine trigger: job {} auto-paused — source stuck: {url} \
+                     unreadable for {} consecutive checks since {}; last error: {}",
+                    job.id,
+                    streak_errors,
+                    streak_first.unwrap_or(now),
+                    streak_error.as_deref().unwrap_or("unknown error"),
+                ));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                state.api_log(format!(
+                    "routine trigger: job {} source-stuck pause failed: {e}",
+                    job.id
+                ));
+            }
+        }
+    }
     match decision {
         WatchDecision::Baseline => {
             state.api_log(format!(

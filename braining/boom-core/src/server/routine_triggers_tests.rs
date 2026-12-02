@@ -1760,6 +1760,8 @@ fn web_watch_state_survives_store_reload() {
         last_status: "baseline".to_string(),
         last_error: None,
         last_changed_at: None,
+        consecutive_errors: 0,
+        first_error_at: None,
     };
     let store = TriggerStateStore::load(path.clone(), t0);
     store.set_web_watch("job_w", watch.clone());
@@ -1848,6 +1850,8 @@ fn trigger_state_forget_job_drops_watermark_and_watch() {
             last_status: "baseline".to_string(),
             last_error: None,
             last_changed_at: None,
+            consecutive_errors: 0,
+            first_error_at: None,
         },
     );
     store.set_email_watermark(
@@ -2530,5 +2534,75 @@ async fn rest_create_location_routine_via_owner_route() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(cron_tools::list_jobs_at(&home, None).len(), 1);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+// -- source-stuck guardrail (Q19) --------------------------------------------
+
+#[test]
+fn watch_failures_build_a_stuck_streak_and_success_resets_it() {
+    let url = "https://example.com/dead";
+    let t0 = 1_700_000_000;
+    let mut state: Option<WebWatchState> = None;
+    for i in 0..3 {
+        let (decision, next) = evaluate_watch_check(
+            state.as_ref(),
+            &WatchFetch::Failed("connection refused".to_string()),
+            url,
+            t0 + i * 600,
+        );
+        assert!(matches!(decision, WatchDecision::Failed(_)));
+        state = Some(next);
+    }
+    let state = state.unwrap();
+    assert_eq!(state.consecutive_errors, 3);
+    assert_eq!(state.first_error_at, Some(t0), "stuck since = first failure");
+    // A readable page — even unchanged content — ends the streak.
+    let (_, next) = evaluate_watch_check(
+        Some(&state),
+        &watch_content("# News\n\nbody", url),
+        url,
+        t0 + 2400,
+    );
+    assert_eq!(next.consecutive_errors, 0);
+    assert_eq!(next.first_error_at, None);
+}
+
+#[test]
+fn source_stuck_trip_needs_both_count_and_span() {
+    let t0 = 1_700_000_000;
+    // Enough time, not enough failures.
+    assert!(!source_stuck_trips(4, Some(t0), t0 + 7200));
+    // Enough failures, compressed into half an hour (one bad
+    // deploy window must not pause the routine).
+    assert!(!source_stuck_trips(5, Some(t0), t0 + 1800));
+    // Both conditions: trips exactly at the span boundary.
+    assert!(source_stuck_trips(5, Some(t0), t0 + 3600));
+    assert!(source_stuck_trips(9, Some(t0), t0 + 3601));
+    // No streak start recorded: never trips.
+    assert!(!source_stuck_trips(9, None, t0 + 7200));
+}
+
+#[test]
+fn email_source_health_survives_store_reload() {
+    let home = tmp_home("email-health");
+    let path = home.join("routine_trigger_state.json");
+    let t0 = 1_700_000_000;
+    let store = TriggerStateStore::load(path.clone(), t0);
+    assert!(store.email_source_health().is_none());
+    store.set_email_source_health(Some(EmailSourceHealth {
+        consecutive_errors: 3,
+        first_error_at: Some(t0 - 1800),
+        last_error: Some("token revoked".to_string()),
+    }));
+    drop(store);
+    let store2 = TriggerStateStore::load(path.clone(), t0);
+    let health = store2.email_source_health().unwrap();
+    assert_eq!(health.consecutive_errors, 3);
+    assert_eq!(health.first_error_at, Some(t0 - 1800));
+    store2.set_email_source_health(None);
+    drop(store2);
+    let store3 = TriggerStateStore::load(path, t0);
+    assert!(store3.email_source_health().is_none());
     std::fs::remove_dir_all(&home).ok();
 }

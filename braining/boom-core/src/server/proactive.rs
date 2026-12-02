@@ -7,7 +7,8 @@
 //! opted into on 2026-11-20: a background poll on the cron tick
 //! projects the same class of durable signals (a Goal Runner /
 //! long run finished, a run stopped on a park, a park that has
-//! waited too long, a failing routine, a price drop) and APPENDS
+//! waited too long, a failing routine, a routine auto-paused on
+//! a stuck source, a price drop) and APPENDS
 //! a short message to the bot's canonical DM session
 //! (`botmsg_<bot_id>`), so the owner finds it waiting.
 //!
@@ -139,6 +140,7 @@ pub enum ProactiveKind {
     ParkWaiting,
     RoutineFailing,
     RoutineReconnect,
+    RoutineSourceStuck,
     PriceAlert,
     BotNote,
 }
@@ -169,6 +171,7 @@ impl ProactiveKind {
                 | ProactiveKind::RunStoppedPark
                 | ProactiveKind::RoutineFailing
                 | ProactiveKind::RoutineReconnect
+                | ProactiveKind::RoutineSourceStuck
                 | ProactiveKind::PriceAlert
         )
     }
@@ -514,6 +517,45 @@ pub fn project_signals_at(home: &Path, bot_id: &str, now: i64) -> Vec<ProactiveS
             kind,
             dedupe_key: signal.dedupe_key,
             text: format!("{} — {}", signal.title, excerpt(&signal.detail, 300)),
+            source: "routine".to_string(),
+        });
+    }
+
+    // -- Routines auto-paused on a stuck source (Q19): the job's
+    //    own `source_stuck` record is the event. One signal per
+    //    pause (dedupe key carries `paused_at`); the record is
+    //    cleared by the owner's unpause, which also re-validates
+    //    any deferred copy of this signal away. Freshness uses
+    //    the same 7-day window as every other projection.
+    for job in &jobs {
+        let Some(stuck) = &job.source_stuck else {
+            continue;
+        };
+        if now - stuck.paused_at > initiative::SIGNAL_MAX_AGE_S || stuck.paused_at > now {
+            continue;
+        }
+        let name = job
+            .name
+            .clone()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| excerpt(&job.prompt, 60));
+        let since_local = chrono::Local
+            .timestamp_opt(stuck.since, 0)
+            .single()
+            .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| stuck.since.to_string());
+        out.push(ProactiveSignal {
+            kind: ProactiveKind::RoutineSourceStuck,
+            dedupe_key: format!("routine_stuck:{}:{}", job.id, stuck.paused_at),
+            text: format!(
+                "Routine paused — source stuck: \"{name}\" — its source ({}) has been \
+                 unreadable since {since_local} ({} failed checks in a row). \
+                 Last error: {} I paused the routine so it stops polling a dead \
+                 source; re-enable it from the Routines panel once the source is back.",
+                excerpt(&stuck.label, 160),
+                stuck.checks,
+                excerpt(&stuck.last_error, 200),
+            ),
             source: "routine".to_string(),
         });
     }

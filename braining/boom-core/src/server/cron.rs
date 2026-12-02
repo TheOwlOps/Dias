@@ -1134,6 +1134,7 @@ mod tests {
             deliver_to: None,
             consecutive_failures: 0,
             disabled_reason: None,
+            source_stuck: None,
             history: Vec::new(),
         };
         std::fs::write(
@@ -1226,6 +1227,7 @@ mod tests {
             deliver_to: None,
             consecutive_failures: 0,
             disabled_reason: None,
+            source_stuck: None,
             history: Vec::new(),
         };
         std::fs::write(
@@ -1289,6 +1291,7 @@ mod tests {
             deliver_to: None,
             consecutive_failures: 0,
             disabled_reason: None,
+            source_stuck: None,
             history: Vec::new(),
         }
     }
