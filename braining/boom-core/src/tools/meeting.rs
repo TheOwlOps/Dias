@@ -519,6 +519,173 @@ pub fn questions_from_lines(lines: &[String]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Participant extraction (pure, fixture-tested from a live probe)
+// ---------------------------------------------------------------------------
+//
+// Grounded in a live probe of meet.ffmuc.net (Jitsi) with two named
+// guests — dumps + analysis in boom-ts-bridges/restock-meeting-2026-12/
+// evidence/probe/NOTES.md. What the page actually exposes:
+//
+// * Panel OPEN: the roster is a text region in `innerText` anchored
+//   by a "Meeting participants (N)" header line and ending at
+//   "Add breakout room" / "Mute all". Each row interleaves an
+//   avatar-initials line ("PS"), the name line, then row chrome:
+//   "Mute" (remote rows), "(you)" on its own line (the local row),
+//   "Moderator" (role line). Panel elements add aria-labels
+//   "Mute {name}" on each remote row's mute button.
+// * Panel CLOSED: no roster region, but tile controls still carry
+//   names — "{name} - Pin" pin-button labels and the local tile's
+//   aria-label "Edit display name, {name}".
+//
+// Only these Jitsi-shaped signals are read. Other platforms produce
+// none of them, so extraction returns empty there rather than
+// guessing at a roster surface that was never probed.
+
+/// Hard cap on names kept per session — a roster bigger than this
+/// is not plausible for the meetings the bot note-takes, and the cap
+/// bounds damage if a non-roster region ever matches the anchor.
+const MAX_PARTICIPANTS: usize = 50;
+
+/// Lines inside the roster region that are panel chrome, not names
+/// (verbatim from the probe dump).
+const ROSTER_CHROME_LINES: &[&str] = &[
+    "invite someone",
+    "start typing to filter participants",
+    "search participants",
+    // A remote row's mute button label, rendered as its own line.
+    "mute",
+    // Role line under the local participant's name.
+    "moderator",
+    // The local-participant marker, rendered as its own line.
+    "(you)",
+    "(me)",
+];
+
+/// One candidate name, cleaned: a trailing "(you)"/"(me)" marker is
+/// stripped (the name itself is kept), roster chrome / generic UI
+/// chrome / avatar-initials lines / implausible lengths are dropped.
+fn clean_roster_name(raw: &str) -> Option<String> {
+    let mut name = normalize_line(raw);
+    loop {
+        let lower = name.to_ascii_lowercase();
+        let stripped = ["(you)", "(me)"]
+            .iter()
+            .find_map(|suffix| lower.strip_suffix(suffix));
+        match stripped {
+            Some(rest) => name = name[..rest.len()].trim_end().to_string(),
+            None => break,
+        }
+    }
+    if name.is_empty() || name.chars().count() > 80 {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    if ROSTER_CHROME_LINES.contains(&lower.as_str()) || is_chrome_line(&name) {
+        return None;
+    }
+    // Avatar initials ("PS", "DS"): a short all-uppercase line is
+    // the tile/panel avatar, never a display name worth recording.
+    if name.chars().count() <= 3
+        && name.chars().all(|c| c.is_alphabetic() && c.is_uppercase())
+    {
+        return None;
+    }
+    Some(name)
+}
+
+fn push_participant(out: &mut Vec<String>, name: String) {
+    if out.len() < MAX_PARTICIPANTS && !out.contains(&name) {
+        out.push(name);
+    }
+}
+
+/// Whether the snapshot's text contains the roster region anchor —
+/// i.e. the participants panel was open (or at least rendered) when
+/// the snapshot was taken, regardless of whether any row survived
+/// filtering.
+pub fn snapshot_has_roster(snapshot: &Value) -> bool {
+    snapshot_text(snapshot)
+        .lines()
+        .map(normalize_line)
+        .any(|l| l.to_ascii_lowercase().starts_with("meeting participants"))
+}
+
+/// Participant display names visible in one snapshot, in
+/// first-appearance order (roster region first — it is the panel's
+/// own ordering — then tile/element signals). Empty when the page
+/// exposes none of the probed signals; never invents names.
+pub fn extract_participants(platform: MeetingPlatform, snapshot: &Value) -> Vec<String> {
+    // The signals are platform-shaped (Jitsi's, per the probe);
+    // `platform` is accepted so call sites stay uniform and a
+    // future probed platform can branch here. Non-Jitsi pages
+    // simply match nothing below.
+    let _ = platform;
+    let mut out: Vec<String> = Vec::new();
+
+    let text = snapshot_text(snapshot);
+    let lines: Vec<String> = text.lines().map(normalize_line).collect();
+    if let Some(start) = lines
+        .iter()
+        .position(|l| l.to_ascii_lowercase().starts_with("meeting participants"))
+    {
+        for line in &lines[start + 1..] {
+            let lower = line.to_ascii_lowercase();
+            if lower == "add breakout room" || lower == "mute all" {
+                break;
+            }
+            if let Some(name) = clean_roster_name(line) {
+                push_participant(&mut out, name);
+            }
+        }
+    }
+
+    if let Some(elements) = snapshot.get("elements").and_then(Value::as_array) {
+        for el in elements {
+            let label = element_label(el);
+            // Filmstrip tile pin buttons: "{name} - Pin".
+            if let Some(name) = label.strip_suffix(" - Pin") {
+                if let Some(name) = clean_roster_name(name) {
+                    push_participant(&mut out, name);
+                }
+                continue;
+            }
+            let aria = el
+                .get("aria_label")
+                .or_else(|| el.get("ariaLabel"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            // The local tile's name button: "Edit display name, {name}".
+            if let Some(name) = aria.strip_prefix("Edit display name, ") {
+                if let Some(name) = clean_roster_name(name) {
+                    push_participant(&mut out, name);
+                }
+                continue;
+            }
+            // A roster row's mute button: visible label exactly
+            // "Mute", aria-label "Mute {name}". The label guard is
+            // what keeps the toolbar's "Mute microphone" toggle
+            // from yielding a participant named "microphone".
+            if label == "Mute" {
+                if let Some(name) = aria.strip_prefix("Mute ") {
+                    if let Some(name) = clean_roster_name(name) {
+                        push_participant(&mut out, name);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Union `names` into the session's participant list, preserving
+/// first-seen order and the cap.
+pub fn merge_participants(into: &mut Vec<String>, names: Vec<String>) {
+    for name in names {
+        push_participant(into, name);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Session store (persisted index + in-memory watch handles)
 // ---------------------------------------------------------------------------
 
@@ -692,6 +859,22 @@ pub struct MeetingSession {
     pub captions_on: Option<bool>,
     pub lines: Vec<NoteLine>,
     pub questions: Vec<String>,
+    /// Display names read from the meeting page's participant
+    /// roster / video tiles, in first-seen order. `#[serde(default)]`
+    /// so indexes written before participants existed still load.
+    #[serde(default)]
+    pub participants: Vec<String>,
+    /// Whether at least one snapshot exposed a readable roster
+    /// region (even one whose rows all filtered out) — distinct
+    /// from "names were found": an unreadable page and an empty
+    /// roster must not read the same in the notes.
+    #[serde(default)]
+    pub participants_roster_seen: bool,
+    /// Whether the one-shot attempt to open the participants panel
+    /// has run for this session (memory only; a restart may retry
+    /// it once, which is harmless — the panel is closed again).
+    #[serde(skip)]
+    pub participants_probe_done: bool,
     pub notes_path: String,
     pub fail_reason: Option<String>,
     /// Post-meeting follow-up (Phần 2). `#[serde(default)]` so
@@ -755,6 +938,8 @@ impl MeetingSession {
             "captions_on": self.captions_on,
             "note_lines": self.lines.len(),
             "questions": self.questions,
+            "participants": self.participants,
+            "participants_roster_seen": self.participants_roster_seen,
             "notes_path": self.notes_path,
             "fail_reason": self.fail_reason,
             "followup": serde_json::to_value(&self.followup).unwrap_or(Value::Null),
@@ -997,6 +1182,19 @@ pub fn compile_notes(session: &MeetingSession) -> String {
             None => "unknown",
         }
     ));
+    // Who was in the room, as read from the meeting page itself.
+    // An empty list is stated plainly as unreadable — never dressed
+    // up as "nobody attended".
+    out.push_str("\n## Participants\n\n");
+    if session.participants.is_empty() {
+        out.push_str(
+            "(participant list unavailable — the meeting page did not expose a readable roster)\n",
+        );
+    } else {
+        for name in &session.participants {
+            out.push_str(&format!("- {name}\n"));
+        }
+    }
     // The Method paragraph is compiled from the session's facts:
     // which sources actually contributed lines, whether audio was
     // attempted and failed, and how many chunks were lost.
@@ -1496,6 +1694,31 @@ fn fail_session(id: &str, reason: String) {
     persist();
 }
 
+/// Merge whatever participant names one snapshot exposes into the
+/// session record, and mark the roster as seen when the snapshot
+/// carried a roster region. Bookkeeping only — persists solely when
+/// something actually changed.
+fn collect_participants(session_id: &str, platform: MeetingPlatform, snapshot: &Value) {
+    let names = extract_participants(platform, snapshot);
+    let roster = snapshot_has_roster(snapshot);
+    if names.is_empty() && !roster {
+        return;
+    }
+    let changed = with_session(session_id, |s| {
+        let before_len = s.participants.len();
+        let before_seen = s.participants_roster_seen;
+        if roster {
+            s.participants_roster_seen = true;
+        }
+        merge_participants(&mut s.participants, names);
+        s.participants.len() != before_len || s.participants_roster_seen != before_seen
+    })
+    .unwrap_or(false);
+    if changed {
+        persist();
+    }
+}
+
 /// Captions on (best effort) + the consent disclosure into the
 /// meeting chat (exactly once per session). Runs when the bot first
 /// finds itself inside the meeting — from the join flow, or from the
@@ -1621,6 +1844,39 @@ async fn in_meeting_setup(bot_id: &str, session_id: &str, snapshot: &Value) -> V
                     current = next;
                     with_session(session_id, |s| s.consent_posted = true);
                     persist();
+                }
+            }
+        }
+    }
+
+    // Participants: one best-effort pass at the roster, AFTER the
+    // disclosure so it can never disturb captions/audio/consent.
+    // The current snapshot may already expose names (tiles, or a
+    // panel the user left open); otherwise open the participants
+    // panel once, read it, and close it again. Every failure is
+    // swallowed as "no roster read" — a missing or unclickable
+    // panel must never break the in-meeting flow.
+    let probe_done = get_session(session_id)
+        .map(|s| s.participants_probe_done)
+        .unwrap_or(true);
+    if !probe_done {
+        with_session(session_id, |s| s.participants_probe_done = true);
+        let platform = get_session(session_id)
+            .map(|s| s.platform)
+            .unwrap_or(MeetingPlatform::Meet);
+        collect_participants(session_id, platform, &current);
+        let panel_already_open =
+            find_ref(&current, &["close participants pane"]).is_some();
+        if !panel_already_open {
+            if let Some(r) = find_ref(&current, &["participants panel"]) {
+                if let Ok(opened) = click(bot_id, &r).await {
+                    collect_participants(session_id, platform, &opened);
+                    current = match find_ref(&opened, &["close participants pane"]) {
+                        Some(close_ref) => click(bot_id, &close_ref)
+                            .await
+                            .unwrap_or(opened),
+                        None => opened,
+                    };
                 }
             }
         }
@@ -1882,6 +2138,7 @@ async fn watch_loop(session_id: &str) {
                         if !session.consent_posted {
                             in_meeting_setup(&bot_id, session_id, &current).await;
                         }
+                        collect_participants(session_id, platform, &current);
                         let text = snapshot_text(&current);
                         let prev = get_session(session_id)
                             .map(|s| s.last_text)
@@ -2031,6 +2288,9 @@ impl Tool for MeetingJoin {
             captions_on: None,
             lines: Vec::new(),
             questions: Vec::new(),
+            participants: Vec::new(),
+            participants_roster_seen: false,
+            participants_probe_done: false,
             notes_path: notes_path.to_string_lossy().into_owned(),
             fail_reason: None,
             followup: FollowupState::NotNeeded,
@@ -2435,6 +2695,9 @@ mod tests {
                 NoteLine { at_secs: 120, text: "Can we move the deadline?".to_string(), source: NoteSource::Screen },
             ],
             questions: vec!["Can we move the deadline?".to_string()],
+            participants: Vec::new(),
+            participants_roster_seen: false,
+            participants_probe_done: false,
             notes_path: "/tmp/meet_test.md".to_string(),
             fail_reason: None,
             followup: FollowupState::NotNeeded,
@@ -2737,6 +3000,172 @@ mod tests {
             .map(|i| poll_delay(&format!("meet_{i}"), 0))
             .collect();
         assert!(distinct.len() > 1, "jitter collapsed to one delay: {distinct:?}");
+    }
+
+    // Fixture reduced from the live probe dump
+    // (boom-ts-bridges/restock-meeting-2026-12/evidence/probe/
+    // c-panel-open-*): panel OPEN on meet.ffmuc.net, viewer is
+    // "Drill Speaker", remote guest is "Probe Second". Line
+    // structure is verbatim; only the banner/timer lines moved.
+    fn jitsi_panel_open_snapshot() -> Value {
+        snap_json(
+            "https://meet.ffmuc.net/boomparticipantsprobe354121",
+            "Boomparticipantsprobe 354121\n00:55\nPerformance settings\n\
+             Probe Second\nVideo thumbnails\nDrill Speaker\nProbe Second\n\
+             Toolbar\n2\n\nParticipants\nMeeting participants (2)\n\
+             Invite someone\nStart typing to filter participants\nPS\n\
+             Probe Second\nMute\nDS\nDrill Speaker\n\u{a0}(you)\nModerator\n\
+             Add breakout room\nMute all\nLeave the meeting",
+            vec![
+                el("e4", "Drill Speaker - Pin"),
+                json!({ "ref": "e5", "label": "Drill Speaker", "aria_label": "Edit display name, Drill Speaker" }),
+                el("e6", "Probe Second - Pin"),
+                el("e7", "Mute microphone"),
+                el("e16", "Close participants pane"),
+                json!({ "ref": "e23", "label": "Mute", "aria_label": "Mute Probe Second" }),
+            ],
+        )
+    }
+
+    // Same room, panel CLOSED (probe a-panel-closed-*): no roster
+    // region in the text; names only on tile controls.
+    fn jitsi_panel_closed_snapshot() -> Value {
+        snap_json(
+            "https://meet.ffmuc.net/boomparticipantsprobe354121",
+            "Boomparticipantsprobe 354121\n00:36\nPerformance settings\n\
+             Probe Second\nVideo thumbnails\nDrill Speaker\nProbe Second\n\
+             PS\nToolbar\n2",
+            vec![
+                el("e4", "Drill Speaker - Pin"),
+                json!({ "ref": "e5", "label": "Drill Speaker", "aria_label": "Edit display name, Drill Speaker" }),
+                el("e6", "Probe Second - Pin"),
+                el("e7", "Mute microphone"),
+                el("e16", "Open participants panel. 2 participants"),
+            ],
+        )
+    }
+
+    #[test]
+    fn extract_participants_from_open_panel_roster() {
+        let snap = jitsi_panel_open_snapshot();
+        assert!(snapshot_has_roster(&snap));
+        // Roster order (panel order: remote row first, local row
+        // second), initials / "(you)" / "Moderator" / "Mute" rows
+        // filtered, nobody invented.
+        assert_eq!(
+            extract_participants(MeetingPlatform::Jitsi, &snap),
+            vec!["Probe Second".to_string(), "Drill Speaker".to_string()]
+        );
+    }
+
+    #[test]
+    fn extract_participants_from_closed_panel_tiles() {
+        let snap = jitsi_panel_closed_snapshot();
+        assert!(!snapshot_has_roster(&snap));
+        // Tile signals only, in element order; the "Mute microphone"
+        // toolbar toggle must NOT yield a participant "microphone".
+        assert_eq!(
+            extract_participants(MeetingPlatform::Jitsi, &snap),
+            vec!["Drill Speaker".to_string(), "Probe Second".to_string()]
+        );
+    }
+
+    #[test]
+    fn extract_participants_roster_region_with_no_surviving_rows() {
+        // The panel was read (roster_seen) but every row filtered
+        // out — extraction is empty WITHOUT claiming nobody was
+        // there; the flag is what carries the distinction.
+        let snap = snap_json(
+            "https://meet.ffmuc.net/room",
+            "Meeting participants (1)\nInvite someone\n\
+             Start typing to filter participants\nDS\n\u{a0}(you)\n\
+             Add breakout room\nMute all",
+            vec![],
+        );
+        assert!(snapshot_has_roster(&snap));
+        assert!(extract_participants(MeetingPlatform::Jitsi, &snap).is_empty());
+    }
+
+    #[test]
+    fn extract_participants_invents_nothing_on_unprobed_platforms() {
+        // A Meet-shaped page carries none of the probed signals:
+        // bare name-like text lines are NOT a roster.
+        let snap = snap_json(
+            "https://meet.google.com/abc-defg-hij",
+            "Team standup\nLan Nguyen\nMinh Tran\nPeople",
+            vec![el("e1", "Leave call"), el("e2", "People")],
+        );
+        assert!(!snapshot_has_roster(&snap));
+        assert!(extract_participants(MeetingPlatform::Meet, &snap).is_empty());
+        assert!(extract_participants(MeetingPlatform::Zoom, &snap).is_empty());
+        assert!(extract_participants(MeetingPlatform::Teams, &snap).is_empty());
+    }
+
+    #[test]
+    fn extract_participants_strips_you_suffix_and_caps() {
+        let mut text = String::from("Meeting participants (60)\n");
+        text.push_str("Lan Nguyen (you)\n");
+        for i in 0..60 {
+            text.push_str(&format!("Guest Number {i}\n"));
+        }
+        text.push_str("Add breakout room\n");
+        let snap = snap_json("https://meet.ffmuc.net/room", &text, vec![]);
+        let names = extract_participants(MeetingPlatform::Jitsi, &snap);
+        assert_eq!(names[0], "Lan Nguyen");
+        assert_eq!(names.len(), MAX_PARTICIPANTS);
+    }
+
+    #[test]
+    fn merge_participants_unions_in_first_seen_order() {
+        let mut into = vec!["Probe Second".to_string()];
+        merge_participants(
+            &mut into,
+            vec![
+                "Drill Speaker".to_string(),
+                "Probe Second".to_string(),
+                "Drill Speaker".to_string(),
+                "Third Guest".to_string(),
+            ],
+        );
+        assert_eq!(into, vec!["Probe Second", "Drill Speaker", "Third Guest"]);
+    }
+
+    #[test]
+    fn compile_notes_lists_participants_or_states_unavailable() {
+        let mut s = demo_session();
+        s.participants = vec!["Probe Second".to_string(), "Drill Speaker".to_string()];
+        s.participants_roster_seen = true;
+        let notes = compile_notes(&s);
+        assert!(notes.contains("## Participants\n\n- Probe Second\n- Drill Speaker\n"));
+        // The section sits in the facts block, before the Method note.
+        assert!(notes.find("## Participants").unwrap() < notes.find("> Method:").unwrap());
+
+        let notes = compile_notes(&demo_session());
+        assert!(notes.contains("## Participants"));
+        assert!(notes.contains(
+            "(participant list unavailable — the meeting page did not expose a readable roster)"
+        ));
+        assert!(!notes.contains("- Probe Second"));
+    }
+
+    #[test]
+    fn participants_payload_and_old_index_compat() {
+        let mut s = demo_session();
+        s.participants = vec!["Drill Speaker".to_string()];
+        s.participants_roster_seen = true;
+        let p = s.payload();
+        assert_eq!(p["participants"], json!(["Drill Speaker"]));
+        assert_eq!(p["participants_roster_seen"], true);
+
+        // An index entry written before participants existed loads
+        // with an empty list and roster unseen.
+        let mut v = serde_json::to_value(demo_session()).unwrap();
+        let obj = v.as_object_mut().unwrap();
+        obj.remove("participants");
+        obj.remove("participants_roster_seen");
+        let loaded: MeetingSession = serde_json::from_value(v).unwrap();
+        assert!(loaded.participants.is_empty());
+        assert!(!loaded.participants_roster_seen);
     }
 
     #[test]

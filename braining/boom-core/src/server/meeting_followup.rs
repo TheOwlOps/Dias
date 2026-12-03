@@ -82,6 +82,16 @@ pub fn followup_prompt(session: &MeetingSession) -> String {
         "- Harvested note lines: {}\n",
         session.lines.len()
     ));
+    if session.participants.is_empty() {
+        out.push_str(
+            "- Participants: the roster could not be read from the meeting page — do not name attendees.\n",
+        );
+    } else {
+        out.push_str(&format!(
+            "- Participants seen in the room: {}\n",
+            session.participants.join(", ")
+        ));
+    }
     out.push_str(&format!("- Notes file: {}\n", session.notes_path));
     if session.questions.is_empty() {
         out.push_str("- Questions seen in the meeting: (none)\n");
@@ -304,6 +314,9 @@ mod tests {
                 source: crate::tools::meeting::NoteSource::Screen,
             }],
             questions: vec!["Can we move the deadline?".to_string()],
+            participants: Vec::new(),
+            participants_roster_seen: false,
+            participants_probe_done: false,
             notes_path: "/tmp/bot_a/meetings/meet_test.md".to_string(),
             fail_reason: None,
             followup: FS::Pending,
@@ -333,6 +346,22 @@ mod tests {
             tokens_used,
             0,
         )
+    }
+
+    #[test]
+    fn prompt_names_participants_only_when_the_roster_was_read() {
+        let mut s = demo_session();
+        s.participants = vec!["Probe Second".to_string(), "Drill Speaker".to_string()];
+        let prompt = followup_prompt(&s);
+        assert!(prompt.contains("- Participants seen in the room: Probe Second, Drill Speaker"));
+
+        // No roster read → the prompt must forbid naming attendees
+        // rather than leave the summary turn to guess from lines.
+        let prompt = followup_prompt(&demo_session());
+        assert!(prompt.contains(
+            "- Participants: the roster could not be read from the meeting page — do not name attendees."
+        ));
+        assert!(!prompt.contains("Participants seen in the room"));
     }
 
     #[test]
