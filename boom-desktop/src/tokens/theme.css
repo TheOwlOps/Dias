@@ -62,6 +62,51 @@
   --warning: #ff9f0a;
   --danger: #ff453a;
 
+  /* Frosted-material token family (--mac-*): the material showcase
+     surfaces — sidebar, chat header, composer, and the payment
+     approval cards — read from this one family so the two themes
+     stay in lockstep. Materials are translucent tints blurred over
+     the window's ambient wash (styles/macos.css); cards sit one
+     warm-gray step above the content ground, never pure black.
+     Status ink hues are the bright system variants on dark. */
+  --mac-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Work Sans", system-ui, "Segoe UI", sans-serif;
+  --mac-accent: #0a84ff;
+  --mac-accent-hover: #3395ff;
+  --mac-green: #30d158;
+  --mac-orange: #ff9f0a;
+  --mac-red: #ff453a;
+  --mac-ink: #f5f5f7;
+  --mac-ink-2: rgba(235, 235, 245, 0.62);
+  --mac-ink-3: rgba(235, 235, 245, 0.42);
+  --mac-ambient:
+    radial-gradient(1100px 700px at 12% -10%, rgba(64, 84, 178, 0.20), rgba(64, 84, 178, 0) 60%),
+    radial-gradient(900px 650px at 105% 110%, rgba(28, 92, 104, 0.16), rgba(28, 92, 104, 0) 60%),
+    #101012;
+  --mac-sidebar-bg: rgba(32, 32, 36, 0.72);
+  --mac-sidebar-solid: #202024;
+  --mac-header-bg: rgba(28, 28, 31, 0.68);
+  --mac-content-bg: #161617;
+  --mac-selection: rgba(255, 255, 255, 0.10);
+  --mac-card-bg: linear-gradient(180deg, #2b2b2f 0%, #242428 100%);
+  --mac-card-bg-settled: #1f1f22;
+  --mac-card-border: rgba(255, 255, 255, 0.10);
+  --mac-card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 2px 6px rgba(0, 0, 0, 0.35),
+    0 18px 44px rgba(0, 0, 0, 0.45);
+  --mac-card-shadow-settled:
+    inset 0 1px 0 rgba(255, 255, 255, 0.04),
+    0 8px 24px rgba(0, 0, 0, 0.32);
+  --mac-composer-bg: rgba(38, 38, 42, 0.72);
+  --mac-composer-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.30),
+    0 12px 32px rgba(0, 0, 0, 0.38);
+  --mac-btn-secondary: rgba(255, 255, 255, 0.10);
+  --mac-btn-secondary-hover: rgba(255, 255, 255, 0.16);
+  --mac-hairline: rgba(255, 255, 255, 0.10);
+  --mac-material-blur: blur(24px) saturate(170%);
+  --mac-radius-card: 20px;
+
   /* Strong muted: small labels that sit on --surface-2, where plain
      --muted does not reach readable contrast (wave-2 light design §4). */
   --muted-strong: #d4d4d8;
@@ -243,6 +288,46 @@
   --success: #52525b;
   --warning: #a1a1aa;
   --danger: #0d0d0d;
+
+  /* Frosted-material family, light calibration: the accent is the
+     deeper system blue, status inks are the darkened variants that
+     hold contrast on white, materials are near-white tints over the
+     pale ambient wash, and the card is solid white lifted by three
+     soft shadow layers instead of a border. */
+  --mac-accent: #0071e3;
+  --mac-accent-hover: #0077ed;
+  --mac-green: #1d8a3e;
+  --mac-orange: #b25e00;
+  --mac-red: #d70015;
+  --mac-ink: #1d1d1f;
+  --mac-ink-2: rgba(60, 60, 67, 0.66);
+  --mac-ink-3: rgba(60, 60, 67, 0.45);
+  --mac-ambient:
+    radial-gradient(1100px 700px at 12% -10%, rgba(120, 160, 255, 0.16), rgba(120, 160, 255, 0) 60%),
+    radial-gradient(900px 650px at 105% 110%, rgba(255, 180, 220, 0.10), rgba(255, 180, 220, 0) 60%),
+    #eef0f3;
+  --mac-sidebar-bg: rgba(240, 240, 243, 0.72);
+  --mac-sidebar-solid: #f0f0f3;
+  --mac-header-bg: rgba(246, 246, 248, 0.72);
+  --mac-content-bg: #f5f5f7;
+  --mac-selection: rgba(0, 0, 0, 0.06);
+  --mac-card-bg: #ffffff;
+  --mac-card-bg-settled: #ffffff;
+  --mac-card-border: rgba(0, 0, 0, 0.07);
+  --mac-card-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.05),
+    0 10px 30px rgba(0, 0, 0, 0.07),
+    0 28px 70px rgba(0, 0, 0, 0.09);
+  --mac-card-shadow-settled:
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 6px 20px rgba(0, 0, 0, 0.06);
+  --mac-composer-bg: rgba(255, 255, 255, 0.72);
+  --mac-composer-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.05),
+    0 12px 32px rgba(0, 0, 0, 0.10);
+  --mac-btn-secondary: rgba(120, 120, 128, 0.14);
+  --mac-btn-secondary-hover: rgba(120, 120, 128, 0.22);
+  --mac-hairline: rgba(0, 0, 0, 0.08);
 
   /* --muted (#6f6f6f) on --surface-2 (#ededed) only reaches 4.29:1;
      --muted-strong reaches 6.60:1 on it (wave-2 light design §1.4/§4). */

@@ -32,9 +32,13 @@ import "./styles/loading.css";
 import "./styles/polish.css";
 // Accessibility: focus rings, skip link, reduced-motion guard.
 import "./styles/accessibility.css";
-// Responsive polish LAST: additive media queries that override the
+// Responsive polish: additive media queries that override the
 // above (plus Tailwind utilities) only below their breakpoints.
 import "./styles/responsive.css";
+// Frosted-material showcase layer (sidebar / chat header /
+// composer materials over the ambient window wash): imported last
+// so its materials win their ties against the base sheets.
+import "./styles/macos.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

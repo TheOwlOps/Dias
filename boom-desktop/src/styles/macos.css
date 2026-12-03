@@ -1,0 +1,113 @@
+/* ------------------------------------------------------------------
+ * Frosted-material showcase layer.
+ *
+ * The window ground is a quiet ambient wash (--mac-ambient); the
+ * navigation surfaces — sidebar and chat header — are translucent
+ * materials that blur whatever sits behind them, and the composer
+ * is a floating glass capsule over the content ground. Cards (the
+ * payment approval family, in grokchat.css) sit solid on top of the
+ * content ground. Everything here reads the --mac-* token family
+ * from tokens/theme.css, so both themes move together. Imported
+ * LAST in main.tsx so these materials win their ties against the
+ * base component sheets; the light-theme mirrors below carry the
+ * extra attribute selector because tokens/theme.css scopes its
+ * light component polish the same way.
+ * ------------------------------------------------------------------ */
+
+/* Window ground + columns: the sidebar column goes transparent so
+   the aside's material samples the ambient wash; the main column
+   takes the content ground (a warm step off the canvas, never the
+   canvas itself). */
+.app-root {
+  background: var(--mac-ambient);
+}
+
+.app-sidebar-col {
+  background: transparent;
+  border-right: 1px solid var(--mac-hairline);
+}
+
+.app-main-col {
+  background: var(--mac-content-bg);
+}
+
+/* Sidebar material: translucent tint + backdrop blur, SF-flavoured
+   type, and a selection fill that is a quiet neutral wash (the
+   active row's weight shift still comes from Sidebar.css). The
+   presence dot's punch-out ring takes the material's solid
+   approximation — a translucent ring cannot be pre-blurred. */
+aside.sidebar {
+  background: var(--mac-sidebar-bg);
+  -webkit-backdrop-filter: var(--mac-material-blur);
+  backdrop-filter: var(--mac-material-blur);
+  border-right: none;
+  font-family: var(--mac-font);
+}
+
+[data-theme="light"] aside.sidebar {
+  background: var(--mac-sidebar-bg);
+}
+
+.teammate-item.active {
+  background: var(--mac-selection);
+}
+
+.teammate-presence {
+  border-color: var(--mac-sidebar-solid);
+}
+
+/* Chat header: the same material family as the sidebar, one tint
+   lighter, closed by a hairline so the strip reads as a toolbar
+   floating over the conversation instead of a flat band. */
+.tc-header {
+  background: var(--mac-header-bg);
+  -webkit-backdrop-filter: var(--mac-material-blur);
+  backdrop-filter: var(--mac-material-blur);
+  border-bottom: 1px solid var(--mac-hairline);
+  font-family: var(--mac-font);
+}
+
+.tc-header-name {
+  letter-spacing: -0.01em;
+}
+
+/* Composer: the wrap sheds its solid band and top rule; the pill
+   becomes a glass capsule — material fill, hairline edge, layered
+   soft shadow — and the send circle takes the system accent. */
+.gc-composer-wrap {
+  background: transparent;
+  border-top: none;
+}
+
+.gc-composer {
+  background: var(--mac-composer-bg);
+  -webkit-backdrop-filter: var(--mac-material-blur);
+  backdrop-filter: var(--mac-material-blur);
+  border: 1px solid var(--mac-hairline);
+  border-radius: 24px;
+  box-shadow: var(--mac-composer-shadow);
+  font-family: var(--mac-font);
+}
+
+.gc-composer.is-multi {
+  border-radius: 20px;
+}
+
+.gc-composer:focus-within {
+  border-color: color-mix(in srgb, var(--mac-accent) 50%, transparent);
+}
+
+[data-theme="light"] .gc-composer {
+  background: var(--mac-composer-bg);
+  border: 1px solid var(--mac-hairline);
+  box-shadow: var(--mac-composer-shadow);
+}
+
+.gc-send {
+  background: var(--mac-accent);
+  color: #ffffff;
+}
+
+.gc-send:hover:not(:disabled) {
+  background: var(--mac-accent-hover);
+}

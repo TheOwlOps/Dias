@@ -768,7 +768,7 @@ function AppContent() {
       Skip to content
     </a>
     <div
-      className="flex h-dvh w-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]"
+      className="app-root flex h-dvh w-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]"
       data-sidebar-collapsed={sidebarCollapsed}
       data-botpanel-open={botPanelVisible}
     >
@@ -782,7 +782,7 @@ function AppContent() {
       {/* Left column — desktop sidebar (320px, 68px when collapsed;
           UI Slim S3: the bot-list width) */}
       <div
-        className={`hidden shrink-0 overflow-hidden border-r border-[var(--border)] bg-[var(--surface)] md:block ${
+        className={`app-sidebar-col hidden shrink-0 overflow-hidden border-r border-[var(--border)] bg-[var(--surface)] md:block ${
           sidebarCollapsed ? "w-[68px]" : "w-[320px]"
         }`}
       >
@@ -790,7 +790,7 @@ function AppContent() {
       </div>
 
       {/* Center column — slim header, chat view */}
-      <main id="boom-main" className="flex min-w-0 flex-1 flex-col bg-[var(--bg)]">
+      <main id="boom-main" className="app-main-col flex min-w-0 flex-1 flex-col bg-[var(--bg)]">
         {/* Chat is the main view; group chat takes over when a group is selected. */}
         <div className="min-h-0 flex-1 overflow-y-auto" role="tabpanel" aria-label={t("app.chatView")}>
           {/* Full backend health panel — only visible while disconnected. */}
