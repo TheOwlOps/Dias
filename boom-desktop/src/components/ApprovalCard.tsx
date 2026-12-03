@@ -451,15 +451,19 @@ export function formatPaymentAmount(amount: string): string {
 }
 
 /**
- * The payment card layout (pending polish, 2026-12): ONE horizontal
- * identity row — wallet chip, the "Payment" title + bot label over
- * the plain description (the core-extracted description, else the
- * humanized summary — never a raw tool identifier; full text on the
- * title tooltip), and the amount with its currency anchored at the
- * right edge — over ONE action row: the waiting hint + expiry pill
- * on the left, Allow once / Deny capsules on the right. When the
- * core extracted nothing, the card degrades to the humanized
- * one-liner with no amount block.
+ * The payment card layout (Apple pass, 2026-12): ONE row on the
+ * grouped-list axis — wallet chip, the "Payment" title + bot label
+ * and the plain description (the core-extracted description, else
+ * the humanized summary — never a raw tool identifier; full text on
+ * the title tooltip) sharing one baseline-clipped line, the amount
+ * with its currency trailing, then the expiry pill and the Allow
+ * once / Deny capsules. The waiting hint stays in the DOM for
+ * assistive tech but is visually hidden (HIG: don't explain the
+ * buttons); a review note or hidden-chars warning wraps to its own
+ * line below. Inside a pending stack the card renders as a
+ * hairline-separated row of the stack's single grouped surface.
+ * When the core extracted nothing, the card degrades to the
+ * humanized one-liner with no amount block.
  */
 function PaymentPendingCard({
   pending: p,
@@ -467,19 +471,26 @@ function PaymentPendingCard({
   busy,
   onDecide,
   nowSecs,
+  inStack = false,
 }: {
   pending: ApprovalPending;
   botLabel: string | null;
   busy: boolean;
   onDecide: (p: ApprovalPending, decision: ApprovalDecision) => void;
   nowSecs: number;
+  /** Rendered inside an expanded pending stack: the stack container
+   * carries the grouped-list chrome, so the card drops its own
+   * surface and becomes a hairline-separated row. */
+  inStack?: boolean;
 }) {
   const { t } = useLanguage();
   const pay = p.payment;
   const description = pay?.description ?? p.summary;
   return (
     <div
-      className="approval-prompt-card approval-prompt-card--payment"
+      className={`approval-prompt-card approval-prompt-card--payment${
+        inStack ? " approval-prompt-card--row" : ""
+      }`}
       role="alert"
       data-kind="broker"
     >
@@ -1032,6 +1043,7 @@ export function ApprovalPendingCardView({
   busy,
   onDecide,
   onDecidePlan,
+  inStack = false,
 }: {
   pending: ApprovalPending;
   botNames?: ReadonlyMap<string, string>;
@@ -1042,6 +1054,9 @@ export function ApprovalPendingCardView({
     decision: PlanApprovalDecision,
     steps?: string[],
   ) => void;
+  /** Forwarded to the payment card: render as a grouped-list row
+   * of the enclosing pending stack instead of a standalone card. */
+  inStack?: boolean;
 }) {
   const { t } = useLanguage();
   const botLabel = useBotLabel(botNames);
@@ -1065,6 +1080,7 @@ export function ApprovalPendingCardView({
         busy={busy}
         onDecide={onDecide}
         nowSecs={nowSecs}
+        inStack={inStack}
       />
     );
   }
@@ -1304,7 +1320,10 @@ export function sumPaymentAmounts(amounts: readonly string[]): string | null {
  * A collapsed stack of ≥2 pendings sharing one transcript bucket
  * (Q18): one header row — icon, count title, the summed total when
  * EVERY pending carries an amount in ONE shared currency, and a
- * chevron toggle — expanding to the ordinary per-pending cards.
+ * chevron toggle — expanding to the per-pending cards. When every
+ * pending is a payment, the stack is ONE grouped surface (Apple's
+ * inset grouped list): the container carries the material and the
+ * cards become hairline-separated rows inside it.
  * Decisions stay per-card and server-side by id; the expanded
  * state lives in this component, and hosts key it by bucket (not
  * by the id list) so deciding one card never collapses the rest.
@@ -1339,7 +1358,11 @@ export function ApprovalPendingStack({
     (p) => p.class === "payment" || p.payment !== null,
   );
   return (
-    <div className="approval-prompt-stack">
+    <div
+      className={`approval-prompt-stack${
+        allPayment ? " approval-prompt-stack--grouped" : ""
+      }`}
+    >
       <button
         type="button"
         className="approval-prompt-stack-head"
@@ -1374,6 +1397,7 @@ export function ApprovalPendingStack({
             busy={busyId === p.id}
             onDecide={onDecide}
             onDecidePlan={onDecidePlan}
+            inStack={allPayment}
           />
         ))}
     </div>

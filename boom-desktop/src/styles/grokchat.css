@@ -1467,47 +1467,56 @@
   --ap-danger: var(--mac-red);
 }
 
-/* Pending: the full material card in the compact horizontal
-   layout — the amount anchors the identity row's right edge; the
-   decision capsules share the single action row under it. */
+/* Pending (Apple pass): ONE row on the grouped-list axis — chip,
+   title + description on one baseline-clipped line, the amount
+   trailing, then the expiry pill and the two decision capsules.
+   The footer is display:contents so its children join this row;
+   the waiting hint stays in the DOM for assistive tech but is
+   visually hidden (HIG: essential information only, don't explain
+   the buttons). The surface is TINTED amber (the waiting state
+   reads by color, not just by label) over the settled shadow —
+   depth in a list comes from tint + hairlines, not heavy shadow.
+   A review note or hidden-chars warning wraps to its own line. */
 .approval-prompt-card--payment {
-  background: var(--mac-card-bg);
+  background: var(--mac-card-bg-pending);
   border: 1px solid var(--mac-card-border);
   border-radius: var(--mac-radius-card);
-  box-shadow: var(--mac-card-shadow);
-  padding: 10px 12px;
+  box-shadow: var(--mac-card-shadow-settled);
+  padding: 8px 12px;
   color: var(--mac-ink);
   font-family: var(--mac-font);
   animation: approval-card-in var(--motion-enter) both;
-  /* Pending polish: the card is a compact vertical stack — one
-     horizontal identity row (chip + titles + amount) over one
-     action row — instead of the old side-column layout whose main
-     column stacked head/amount/desc/footer into ~160px. */
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
 }
 .approval-prompt-toprow {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 .approval-prompt-titles {
   flex: 1;
   min-width: 0;
   display: flex;
-  flex-direction: column;
-  gap: 1px;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
 }
+.approval-prompt-card--payment .approval-prompt-head { flex: none; flex-wrap: nowrap; }
+.approval-prompt-card--payment .approval-prompt-hiddenwarn,
+.approval-prompt-card--payment .approval-prompt-review { flex-basis: 100%; }
 @keyframes approval-card-in {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
 }
 .approval-prompt-card--payment .approval-prompt-main { gap: 4px; }
 .approval-prompt-card--payment .approval-prompt-paychip {
-  width: 24px; height: 24px; border-radius: 7px;
-  background: color-mix(in srgb, var(--mac-accent) 15%, transparent);
+  width: 22px; height: 22px; border-radius: 6px;
+  background: color-mix(in srgb, var(--mac-accent) 22%, transparent);
   color: var(--mac-accent);
 }
 .approval-prompt-card--payment .approval-prompt-title {
@@ -1517,8 +1526,8 @@
 }
 .approval-prompt-card--payment .approval-prompt-bot { color: var(--mac-ink-3); }
 .approval-prompt-card--payment .approval-prompt-amount {
-  font-size: 19px;
-  line-height: 24px;
+  font-size: 17px;
+  line-height: 22px;
   letter-spacing: -0.02em;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -1528,44 +1537,47 @@
 }
 .approval-prompt-card--payment .approval-prompt-currency { color: var(--mac-ink-2); }
 .approval-prompt-card--payment .approval-prompt-desc {
-  color: var(--mac-ink-2); font-size: 13px; line-height: 1.3;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-  overflow: hidden; overflow-wrap: anywhere;
+  /* Apple Pay rule: a line item fits on ONE line — the full text
+     stays on the tooltip, the row clips with an ellipsis. */
+  color: var(--mac-ink-2); font-size: 12.5px; line-height: 1.35;
+  flex: 1; min-width: 0;
+  display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .approval-prompt-card--payment .approval-prompt-hint { color: var(--mac-ink-2); }
 .approval-prompt-card--payment .approval-prompt-review { font-size: var(--text-caption-size); color: var(--mac-ink-2); }
 .approval-prompt-card--payment .approval-prompt-hiddenwarn { color: var(--mac-orange); }
 .approval-prompt-card--payment .approval-prompt-foot {
-  /* No hairline zone split anymore: the action row sits directly
-     under the identity row, hint + expiry left, capsules right. */
-  border-top: none;
-  padding-top: 0;
-  margin-top: 0;
-  flex-wrap: nowrap;
+  /* display:contents — the expiry pill and the decision capsules
+     join the card's single row instead of forming a second row. */
+  display: contents;
 }
 .approval-prompt-card--payment .approval-prompt-hint-inline {
-  color: var(--mac-ink-3);
-  min-width: 0;
-  white-space: nowrap;
+  /* Visually hidden, still in the accessibility tree: the pill +
+     capsules already say everything the boilerplate hint said. */
+  position: absolute;
+  width: 1px; height: 1px;
+  margin: -1px; padding: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 .approval-prompt-card--payment .approval-prompt-expchip { flex: none; }
 .approval-prompt-card--payment .approval-prompt-foot .approval-prompt-actions {
-  margin-left: auto;
   flex: none;
   flex-wrap: nowrap;
 }
 .approval-prompt-card--payment .approval-prompt-expchip {
   display: inline-flex; align-items: center; gap: 5px;
-  color: var(--mac-ink-2);
+  color: var(--mac-orange);
   border: none;
-  background: var(--mac-btn-secondary);
+  background: color-mix(in srgb, var(--mac-orange) 16%, transparent);
   padding: 2px 8px;
+  font-weight: 600;
 }
 .approval-prompt-card--payment .approval-prompt-expchip--urgent {
   color: var(--mac-orange);
-  background: color-mix(in srgb, var(--mac-orange) 14%, transparent);
+  background: color-mix(in srgb, var(--mac-orange) 30%, transparent);
 }
 /* The decision capsules: Allow is the one solid accent fill on the
    card; Deny is the quiet translucent gray capsule beside it. */
@@ -1575,10 +1587,13 @@
 }
 .approval-prompt-card--payment .approval-prompt-allow:hover:not(:disabled) { background: var(--mac-accent-hover); }
 .approval-prompt-card--payment .approval-prompt-deny {
-  color: var(--mac-ink); background: var(--mac-btn-secondary); border: 1px solid transparent;
-  border-radius: 999px; padding: 5px 11px;
+  /* HIG destructive treatment, tinted: declining money reads red,
+     not neutral gray — a soft red ground with the per-theme red
+     label color tuned for contrast on the tint. */
+  color: var(--mac-red-text); background: color-mix(in srgb, var(--mac-red) 13%, transparent); border: 1px solid transparent;
+  border-radius: 999px; padding: 5px 11px; font-weight: 600;
 }
-.approval-prompt-card--payment .approval-prompt-deny:hover:not(:disabled) { background: var(--mac-btn-secondary-hover); color: var(--mac-ink); }
+.approval-prompt-card--payment .approval-prompt-deny:hover:not(:disabled) { background: color-mix(in srgb, var(--mac-red) 21%, transparent); color: var(--mac-red-text); }
 
 /* Settled: the same card, gone quiet — flatter ground, a softer
    shadow, a smaller amount. The badge is what speaks. */
@@ -1590,10 +1605,15 @@
 }
 .approval-prompt-card--settled .approval-prompt-paychip { background: var(--ap-chip); color: var(--mac-ink-2); }
 .approval-prompt-card--settled .approval-prompt-amount { font-size: 17px; line-height: 22px; }
-/* Settled foot carries a badge + an optional continuation line,
-   which may wrap on narrow panes (the pending foot never wraps:
-   its hint truncates instead). */
-.approval-prompt-card--settled .approval-prompt-foot { flex-wrap: wrap; }
+/* Settled receipts ride the same single-row axis as pending: the
+   main wrapper and the foot are display:contents, so the status
+   badge sits inline after the amount; the continuation line and
+   the late-decision hint wrap to their own lines when present,
+   and late Allow/Deny capsules pin to the right edge. */
+.approval-prompt-card--settled .approval-prompt-main { display: contents; }
+.approval-prompt-card--settled .approval-prompt-foot { display: contents; }
+.approval-prompt-card--settled .approval-prompt-hint { flex-basis: 100%; }
+.approval-prompt-card--settled .approval-prompt-actions { margin-left: auto; }
 .approval-prompt-card--settled .approval-prompt-continuation { color: var(--mac-ink-2); }
 .approval-prompt-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; }
 .approval-prompt-card--settled .approval-prompt-badge--approved,
@@ -1617,18 +1637,18 @@
 /* Stack header: the pending card's material condensed to one row —
    the total set like an amount, the chevron in its own capsule. */
 .approval-prompt-stack-head {
-  background: var(--mac-card-bg);
+  background: var(--mac-card-bg-pending);
   border: 1px solid var(--mac-card-border);
   border-radius: var(--mac-radius-card);
-  box-shadow: var(--mac-card-shadow);
-  padding: 6px 10px;
+  box-shadow: var(--mac-card-shadow-settled);
+  padding: 6px 12px;
   color: var(--mac-ink);
   font-family: var(--mac-font);
 }
-.approval-prompt-stack-head:hover { background: var(--mac-card-bg); filter: brightness(1.05); }
+.approval-prompt-stack-head:hover { background: var(--mac-card-bg-pending); filter: brightness(1.05); }
 .approval-prompt-stack-head .approval-prompt-paychip {
-  width: 24px; height: 24px; border-radius: 7px;
-  background: color-mix(in srgb, var(--mac-accent) 15%, transparent);
+  width: 22px; height: 22px; border-radius: 6px;
+  background: color-mix(in srgb, var(--mac-accent) 22%, transparent);
   color: var(--mac-accent);
 }
 .approval-prompt-stack-title { font-size: 13px; }
@@ -1636,24 +1656,59 @@
 .approval-prompt-stack-head .approval-prompt-currency { color: var(--mac-ink-2); }
 .approval-prompt-stack-chevron {
   width: 18px; height: 18px; border-radius: 999px;
-  background: var(--mac-btn-secondary); color: var(--mac-ink-2);
+  background: color-mix(in srgb, var(--mac-accent) 14%, transparent); color: var(--mac-accent);
   align-items: center; justify-content: center;
+}
+
+/* Grouped stack (all-payment): Apple's inset grouped list — ONE
+   material surface for the whole bucket. The container carries the
+   tint, border, radius and shadow; the header is its first row and
+   each pending card becomes a plain row separated by a hairline
+   inset to the text edge, with no chrome of its own. */
+.approval-prompt-stack--grouped {
+  background: var(--mac-card-bg-pending);
+  border: 1px solid var(--mac-card-border);
+  border-radius: var(--mac-radius-card);
+  box-shadow: var(--mac-card-shadow-settled);
+  overflow: hidden;
+  gap: 0;
+}
+.approval-prompt-stack--grouped .approval-prompt-stack-head {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+.approval-prompt-stack--grouped .approval-prompt-stack-head:hover { background: var(--mac-selection); filter: none; }
+.approval-prompt-card--payment.approval-prompt-card--row {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  animation: none;
+  position: relative;
+  padding: 7px 12px;
+}
+.approval-prompt-card--payment.approval-prompt-card--row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 44px;
+  right: 0;
+  height: 1px;
+  background: var(--ap-line-soft);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .approval-prompt-card--payment { animation: none; }
 }
 
-/* Narrow panes: the pending action row wraps instead of squeezing
-   the capsules — the hint gives up its line, the expiry pill and
-   the Allow/Deny capsules keep their full size and stay tappable. */
+/* Narrow panes: the identity block takes its own line and the
+   expiry pill + decision capsules wrap under it, right-aligned —
+   nothing squeezes, nothing clips, the amount never truncates. */
 @media (max-width: 560px) {
-  .approval-prompt-card--payment .approval-prompt-foot { flex-wrap: wrap; }
-  .approval-prompt-card--payment .approval-prompt-hint-inline {
-    flex-basis: 100%;
-    white-space: normal;
-    overflow: visible;
-  }
+  .approval-prompt-card--payment .approval-prompt-toprow { flex-basis: 100%; }
+  .approval-prompt-card--payment .approval-prompt-foot .approval-prompt-actions { margin-left: auto; }
 }
 
 /* Needs-human ticket cards (IDEA 1): same card family, told apart

@@ -89,6 +89,15 @@
   --mac-selection: rgba(255, 255, 255, 0.10);
   --mac-card-bg: linear-gradient(180deg, #2b2b2f 0%, #242428 100%);
   --mac-card-bg-settled: #1f1f22;
+  /* Pending approvals: the waiting surface is TINTED, not neutral —
+     a warm amber wash over the card ground (Apple's tinted-material
+     treatment for a semantic state), so a waiting card reads as
+     "waiting" from across the room while settled receipts stay
+     neutral. --mac-red-text is the destructive label color tuned
+     per theme (dark needs the lightened system red for contrast on
+     tinted grounds). */
+  --mac-card-bg-pending: linear-gradient(180deg, #38312a 0%, #2c2823 100%);
+  --mac-red-text: #ff6961;
   --mac-card-border: rgba(255, 255, 255, 0.10);
   --mac-card-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.07),
@@ -313,6 +322,8 @@
   --mac-selection: rgba(0, 0, 0, 0.06);
   --mac-card-bg: #ffffff;
   --mac-card-bg-settled: #ffffff;
+  --mac-card-bg-pending: #fff8ed;
+  --mac-red-text: #d70015;
   --mac-card-border: rgba(0, 0, 0, 0.07);
   --mac-card-shadow:
     0 1px 2px rgba(0, 0, 0, 0.05),
