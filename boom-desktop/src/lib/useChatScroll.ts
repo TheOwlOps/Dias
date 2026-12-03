@@ -10,10 +10,20 @@
  *   the state — it moves the viewport and the state follows.
  * - While PINNED, a ResizeObserver on the content wrapper follows
  *   every growth — appends AND block-reveal resizes of the last
- *   bubble — to the bottom with `behavior: 'auto'` in the same frame.
- *   Smooth scrolling during a stream is banned (it queues and lags).
- *   Views without a single content wrapper (group list) instead call
- *   `followIfPinned()` from their own change effects.
+ *   bubble — to the bottom. The follow is INTERPOLATED: a spring on
+ *   the motion engine (lib/motion) eases scrollTop toward the
+ *   bottom every frame instead of jumping per chunk, so a streaming
+ *   bubble grows under a viewport that glides after it. (Native
+ *   smooth scrolling during a stream stays banned — it queues and
+ *   lags.) Under reduced motion or the motion kill-switch the
+ *   follow is the old instant jump. Views without a single content
+ *   wrapper (group list) instead call `followIfPinned()` from their
+ *   own change effects.
+ * - The follow yields to the reader instantly: a wheel / touch /
+ *   scroll-key gesture cancels the spring and detaches the machine,
+ *   and the follow never moves the viewport while a text selection
+ *   is active inside the list (selecting/copying must not fight
+ *   the stream).
  * - While DETACHED the viewport is never moved by the app; arrivals
  *   are counted by message id (see `notifyAppended`) for the
  *   jump-to-latest badge, and `firstUnreadId` marks where the unread
@@ -35,6 +45,9 @@ import {
   isPinnedDistance,
   PIN_THRESHOLD_PX,
 } from "./scrollMachine";
+import { motionEngine, type SpringHandle } from "./motion/engine";
+import { MOTION } from "./motion/tokens";
+import { motionDisabled } from "./motion/settings";
 
 export interface UseChatScroll {
   pinned: boolean;
@@ -81,6 +94,62 @@ export function useChatScroll(opts: {
   /** While a sanctioned animated scroll (jump/send) is in flight,
    * intermediate positions must not flip the machine to detached. */
   const suppressDetachUntilRef = useRef(0);
+  /** The interpolated follow spring (motion engine P2) and whether
+   * it is mid-flight — while it runs, scroll events are OURS, not a
+   * user detach; a user gesture cancels it (see the intent effect). */
+  const followSpringRef = useRef<SpringHandle | null>(null);
+  const followingRef = useRef(false);
+
+  const cancelFollow = useCallback(() => {
+    followSpringRef.current?.cancel();
+    followingRef.current = false;
+  }, []);
+
+  /** Glide (or, reduced/killed, jump) the viewport to the bottom.
+   * Only ever called while pinned. */
+  const followToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || !pinnedRef.current) return;
+    if (reducedRef.current || motionDisabled()) {
+      cancelFollow();
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    // Never move the viewport under an active selection inside the
+    // list — the reader is copying text out of the stream.
+    const sel = typeof window !== "undefined" ? window.getSelection() : null;
+    if (
+      sel &&
+      !sel.isCollapsed &&
+      sel.anchorNode !== null &&
+      el.contains(sel.anchorNode)
+    ) {
+      return;
+    }
+    let spring = followSpringRef.current;
+    if (!spring) {
+      spring = motionEngine.spring({
+        initial: el.scrollTop,
+        tauMs: MOTION.scrollFollowTauMs,
+        epsilon: 0.5,
+        onUpdate: (v) => {
+          const elNow = scrollRef.current;
+          if (elNow && pinnedRef.current) elNow.scrollTop = v;
+        },
+        onSettle: () => {
+          followingRef.current = false;
+        },
+      });
+      followSpringRef.current = spring;
+    }
+    // The viewport may have been moved while the spring was settled
+    // (restore, jump): re-sync before easing from a stale value.
+    if (spring.settled && Math.abs(spring.value - el.scrollTop) > 1) {
+      spring.jump(el.scrollTop);
+    }
+    followingRef.current = true;
+    spring.setTarget(el.scrollHeight);
+  }, [scrollRef, cancelFollow]);
 
   const setPinned = useCallback((v: boolean) => {
     pinnedRef.current = v;
@@ -99,7 +168,9 @@ export function useChatScroll(opts: {
     setPinnedState(true);
     setUnreadCount(0);
     setFirstUnreadId(null);
-  }, [conversationKey]);
+    cancelFollow();
+    followSpringRef.current = null;
+  }, [conversationKey, cancelFollow]);
 
   // Sentinel intersection = the primary pinned signal.
   useEffect(() => {
@@ -114,6 +185,7 @@ export function useChatScroll(opts: {
           if (e.isIntersecting) {
             setPinned(true);
           } else if (
+            !followingRef.current &&
             distanceFromBottom(root) > PIN_THRESHOLD_PX &&
             Date.now() > suppressDetachUntilRef.current
           ) {
@@ -130,18 +202,19 @@ export function useChatScroll(opts: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationKey, setPinned]);
 
-  // Follow content growth while pinned — same frame, never smooth.
+  // Follow content growth while pinned — interpolated by the
+  // engine spring (instant under reduced motion / kill-switch).
   useEffect(() => {
     const content = contentRef?.current;
     const el = scrollRef.current;
     if (!content || !el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
-      if (pinnedRef.current) el.scrollTop = el.scrollHeight;
+      followToBottom();
     });
     ro.observe(content);
     return () => ro.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversationKey]);
+  }, [conversationKey, followToBottom]);
 
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -149,10 +222,48 @@ export function useChatScroll(opts: {
     const d = distanceFromBottom(el);
     if (isPinnedDistance(d)) {
       setPinned(true);
+    } else if (followingRef.current) {
+      // Our own follow spring is moving the viewport toward the
+      // bottom — mid-glide positions are not a user detach. (A real
+      // user gesture cancels the spring first, see below.)
     } else if (Date.now() > suppressDetachUntilRef.current) {
       setPinned(false);
     }
   }, [scrollRef, setPinned]);
+
+  // User scroll intent: a wheel, touch-drag, or scroll key on the
+  // list cancels the follow spring immediately and hands the
+  // viewport back to the reader — the machine then detaches via
+  // the ordinary distance rule on the scroll events that follow.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const intent = () => {
+      if (followingRef.current) cancelFollow();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (
+        e.key === "PageUp" ||
+        e.key === "PageDown" ||
+        e.key === "ArrowUp" ||
+        e.key === "ArrowDown" ||
+        e.key === "Home" ||
+        e.key === "End" ||
+        e.key === " "
+      ) {
+        intent();
+      }
+    };
+    el.addEventListener("wheel", intent, { passive: true });
+    el.addEventListener("touchmove", intent, { passive: true });
+    el.addEventListener("keydown", onKey);
+    return () => {
+      el.removeEventListener("wheel", intent);
+      el.removeEventListener("touchmove", intent);
+      el.removeEventListener("keydown", onKey);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationKey, cancelFollow]);
 
   const notifyAppended = useCallback((ids: readonly string[]) => {
     const prev = lastIdsRef.current;
@@ -167,20 +278,20 @@ export function useChatScroll(opts: {
   }, []);
 
   const followIfPinned = useCallback(() => {
-    const el = scrollRef.current;
-    if (el && pinnedRef.current) el.scrollTop = el.scrollHeight;
-  }, [scrollRef]);
+    followToBottom();
+  }, [followToBottom]);
 
   const scrollToBottomPinned = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
+    cancelFollow();
     suppressDetachUntilRef.current = Date.now() + 600;
     el.scrollTo({
       top: el.scrollHeight,
       behavior: reducedRef.current ? "auto" : "smooth",
     });
     setPinned(true);
-  }, [scrollRef, setPinned]);
+  }, [scrollRef, setPinned, cancelFollow]);
 
   return {
     pinned,

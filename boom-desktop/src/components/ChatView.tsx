@@ -16,6 +16,8 @@ import {
   type PlanSessionState,
 } from "../lib/planState";
 import { useChatScroll } from "../lib/useChatScroll";
+import { TextDrain } from "../lib/textDrain";
+import { useViewSwitchIn } from "../lib/motion/react";
 import { usePrefersReducedMotion } from "../lib/usePrefersReducedMotion";
 import {
   anchorDelta,
@@ -205,7 +207,10 @@ interface TurnRuntime {
   seenPhases: Set<string>;
   tokenBuf: string;
   thoughtBuf: string;
-  tokenRaf: number | null;
+  /** Steady-cadence reveal of tokenBuf into the live bubble
+   * (motion engine P2): the buffer stays the source of truth for
+   * settle/error paths; the drain only paces what is painted. */
+  drain: TextDrain | null;
   thoughtRaf: number | null;
   streamedAny: boolean;
   turnStart: number;
@@ -478,6 +483,11 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   //   narration ladder: plan-card elapsed (>10s) and the stall rules
   //   (Thoughts stall line at 15s without activity, plan flag at 60s).
   const reducedMotion = usePrefersReducedMotion();
+  // Live mirror for the streaming drain (created inside turn
+  // closures that must read the CURRENT preference, not the value
+  // from the render that started the turn).
+  const reducedMotionRef = useRef(reducedMotion);
+  reducedMotionRef.current = reducedMotion;
   const turnStartRef = useRef(0);
   const lastActivityRef = useRef(0);
   // Turn generation guard (A4-H5): the history effect bumps this on
@@ -947,6 +957,21 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const columnRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
+  // View-switch entrances via the motion engine (P4): the section
+  // root animates when the chat view mounts/swaps in, and the
+  // message column — keyed by session, so it remounts on every
+  // conversation switch — crossfades + rises through the engine
+  // instead of the one-way CSS .view-switch-in keyframe.
+  const viewRootRef = useViewSwitchIn<HTMLElement>();
+  const columnSwitchRef = useViewSwitchIn<HTMLDivElement>();
+  const setColumnRefs = useCallback(
+    (el: HTMLDivElement | null) => {
+      columnRef.current = el;
+      columnSwitchRef(el);
+    },
+    [columnSwitchRef],
+  );
+
   // Pinned/detached scroll machine (P2.1, lib/useChatScroll): while
   // pinned, a ResizeObserver on the column follows every append and
   // block-reveal resize to the bottom instantly; while detached the
@@ -1363,7 +1388,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         seenPhases: new Set<string>(),
         tokenBuf: "",
         thoughtBuf: "",
-        tokenRaf: null,
+        drain: null,
         thoughtRaf: null,
         // A4-M4: "the reply streamed" must mean tokens actually
         // arrived — not "a bubble was pre-created" (that made the
@@ -1479,10 +1504,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           // replaces the streamed content.
           if (rt.tokenBuf) rt.streamedAny = true; // A4-M4
           const narration = rt.tokenBuf.trim();
-          if (rt.tokenRaf !== null) {
-            window.cancelAnimationFrame(rt.tokenRaf);
-            rt.tokenRaf = null;
-          }
+          // The seal reads the FULL buffer (narration keeps text the
+          // drain had not revealed yet); the drain restarts empty
+          // for the next segment.
+          rt.drain?.reset();
           rt.tokenBuf = "";
           const sid = rt.streamId;
           setMessages((prev) =>
@@ -1500,23 +1525,35 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           return;
         }
         if (st.phase === "token" && st.detail) {
-          // Buffer the token; a rAF flush writes the accumulated text
-          // to state at most once per frame, so bursts of tokens grow
-          // the bubble continuously instead of in visible jumps.
+          // Buffer the token; the drain reveals the accumulated text
+          // into the bubble at a steady cadence on the motion
+          // engine's rAF loop, so network bursts stop dictating the
+          // reading pace (motion engine P2). tokenBuf remains the
+          // full source of truth — the drain only paces the paint,
+          // and every settle/error path below still reads tokenBuf
+          // or the server reply, never the revealed prefix.
           const sid = rt.streamId;
           rt.streamedAny = true; // A4-M4: a token actually arrived
           rt.tokenBuf += st.detail;
-          if (rt.tokenRaf === null) {
-            rt.tokenRaf = window.requestAnimationFrame(() => {
-              rt.tokenRaf = null;
-              const text = rt.tokenBuf;
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === sid && m.role === "assistant" ? { ...m, text } : m
-                )
-              );
+          if (!rt.drain) {
+            rt.drain = new TextDrain({
+              reduced: () => reducedMotionRef.current,
+              onReveal: (text) => {
+                // A stale turn (bot switched mid-flight) must not
+                // paint into the new conversation — retire the drain.
+                if (gen !== turnGenRef.current) {
+                  rt.drain?.dispose();
+                  return;
+                }
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === sid && m.role === "assistant" ? { ...m, text } : m
+                  )
+                );
+              },
             });
           }
+          rt.drain.push(rt.tokenBuf);
           return;
         }
         rt.phase = st.phase;
@@ -1596,10 +1633,11 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         // whole replies (non-streaming provider paths) take the
         // block-reveal branch below instead of popping in whole.
         const wasStreaming = rt.streamedAny;
-        if (rt.tokenRaf !== null) {
-          window.cancelAnimationFrame(rt.tokenRaf);
-          rt.tokenRaf = null;
-        }
+        // The settle mapping below overwrites the bubble text in
+        // every branch (server reply / full buffer), so the drain's
+        // pacing job is done — retire it.
+        rt.drain?.dispose();
+        rt.drain = null;
         // P2.3: a stopped turn is a first-class state. Whatever text
         // exists is kept and stamped incomplete — never rendered as a
         // finished reply, never silently deleted. (The backend marks
@@ -1708,10 +1746,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         // empty buffer deletes the pre-created bubble, as before.
         const sid = rt.streamId;
         if (!stale) {
-          if (rt.tokenRaf !== null) {
-            window.cancelAnimationFrame(rt.tokenRaf);
-            rt.tokenRaf = null;
-          }
+          rt.drain?.dispose();
+          rt.drain = null;
           const buffered = rt.tokenBuf;
           if (buffered.trim()) {
             // P2.3: the partial is kept AND stamped as interrupted —
@@ -1794,10 +1830,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         // sibling turns of either conversation are untouched (the
         // pre-TurnPool cleanup cleared shared flags, which a stale
         // turn could use to kill a fresh turn's state).
-        if (rt.tokenRaf !== null) {
-          window.cancelAnimationFrame(rt.tokenRaf);
-          rt.tokenRaf = null;
-        }
+        rt.drain?.dispose();
+        rt.drain = null;
         if (rt.thoughtRaf !== null) {
           window.cancelAnimationFrame(rt.thoughtRaf);
           rt.thoughtRaf = null;
@@ -2153,7 +2187,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
 
   return (
     <section
-      className="chat-view view-switch-in relative"
+      ref={viewRootRef}
+      className="chat-view relative"
       aria-label={t("chat.chatLabel")}
       style={activeBot ? activeIdentityStyle : undefined}
     >
@@ -2239,7 +2274,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       <div className="flex min-w-0 flex-1 flex-col">
       <div className="chat-scroll-anchor">
       <div className="gc-scroll" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("chat.messagesLabel")}>
-      <div key={sessionId} className="gc-column view-switch-in" ref={columnRef} style={restoringScroll ? { visibility: "hidden" } : undefined}>
+      <div key={sessionId} className="gc-column" ref={setColumnRefs} style={restoringScroll ? { visibility: "hidden" } : undefined}>
         {/* History loading: bubble-shaped skeletons. */}
         { loadingHistory && messages.length === 0 && (
           <div role="status" aria-busy="true" aria-label={t("chat.loadingHistory")}>
@@ -2391,6 +2426,15 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                       disabled={!liveView.turnId}
                       onClick={() => {
                         if (liveView.turnId) {
+                          // Freeze this turn's text reveal NOW, in
+                          // the same click — the server cancel
+                          // settles the turn a moment later and
+                          // stamps the partial as stopped.
+                          for (const rt of turnsRef.current.values()) {
+                            if (rt.turnId === liveView.turnId) {
+                              rt.drain?.stop();
+                            }
+                          }
                           void cancelTurn({ turn_id: liveView.turnId });
                         }
                       }}
@@ -2882,14 +2926,21 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               <button
                 type="button"
                 className="gc-send gc-stop"
-                onClick={() =>
+                onClick={() => {
+                  // Freeze every in-flight reveal of this session in
+                  // the same click (see the per-turn Stop above).
+                  for (const rt of turnsRef.current.values()) {
+                    if (rt.sessionId === (sessionIdForBot || sessionId)) {
+                      rt.drain?.stop();
+                    }
+                  }
                   // Bug A1: cancel the SESSION's turns only — adding
                   // bot_id also signalled the bot:{id} lock, stopping
                   // bot-message/cron turns on other sessions.
-                  void cancelTurn({
+                  return void cancelTurn({
                     session_id: (sessionIdForBot || sessionId) ?? undefined,
-                  })
-                }
+                  });
+                }}
                 aria-label={t("chat.stop")}
                 title={t("chat.stop")}
               >
