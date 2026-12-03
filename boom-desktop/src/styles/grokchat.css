@@ -1467,7 +1467,13 @@
    NEUTRAL — the same ground as a settled receipt — so a frame of
    mixed cards reads as one calm list; color is spent only on the
    status icon, an urgent expiry label and the decision labels.
-   A review note or hidden-chars warning wraps to its own line. */
+   A review note or hidden-chars warning wraps to its own line.
+   Depth pass (this wave): the layout above does not move — what
+   changes is the MATERIAL. The ground is a lit gradient with a
+   specular top edge and layered ambient shadow (the settled
+   tokens), the stack plate's head shades its recessed rows, and
+   Allow is a raised physical button. Paint only: no padding,
+   border or size changes anywhere in the family. */
 .approval-prompt-card--payment {
   background: var(--mac-card-bg-settled);
   border: 1px solid var(--mac-card-border);
@@ -1506,11 +1512,20 @@
 }
 .approval-prompt-card--payment .approval-prompt-main { gap: 4px; }
 .approval-prompt-card--payment .approval-prompt-paychip {
-  /* No filled box: the wallet glyph alone, in the waiting state's
-     amber, is the row's one status signal at the left edge. The
-     22px slot stays so stack hairlines keep their text-edge inset. */
+  /* Depth pass: the wallet glyph sits on a small BADGE — an amber
+     gradient tint with an inset ring, a specular top edge and a
+     micro contact shadow — the row's one status signal at the
+     left edge, in the same lit material as the plate. The ring
+     is an inset shadow, not a border, so the 22px slot (and the
+     stack hairlines' text-edge inset) stays exact. */
   width: 22px; height: 22px; border-radius: 6px;
-  background: transparent;
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--mac-orange) 22%, transparent),
+    color-mix(in srgb, var(--mac-orange) 10%, transparent));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--mac-orange) 28%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 1px 2px rgba(0, 0, 0, 0.16);
   color: var(--mac-orange);
 }
 .approval-prompt-card--payment .approval-prompt-title {
@@ -1583,27 +1598,51 @@
    card — the single emphasis. Deny steps down to a plain text
    button (the HIG alert treatment for the destructive action):
    red label, no capsule ground, so no second colored block
-   competes with Allow. */
+   competes with Allow. Depth pass: Allow is also the row's one
+   RAISED element — a lit accent gradient with a specular top
+   edge, a darkened underside and a colored ambient shadow; it
+   lifts a hair on hover and presses in on active, on the motion
+   engine's feedback/press curves. */
 .approval-prompt-card--payment .approval-prompt-allow {
-  background: var(--mac-accent); color: #ffffff; border: 1px solid transparent;
+  background: var(--mac-accent-gradient); color: #ffffff; border: 1px solid transparent;
   border-radius: 999px; padding: 5px 14px; font-weight: 600;
+  box-shadow: var(--mac-accent-shadow);
+  transition: box-shadow var(--motion-feedback), transform var(--motion-press);
 }
-.approval-prompt-card--payment .approval-prompt-allow:hover:not(:disabled) { background: var(--mac-accent-hover); }
+.approval-prompt-card--payment .approval-prompt-allow:hover:not(:disabled) {
+  background: var(--mac-accent-gradient-hover);
+  box-shadow: var(--mac-accent-shadow-hover);
+  transform: translateY(-0.5px);
+}
+.approval-prompt-card--payment .approval-prompt-allow:active:not(:disabled) {
+  box-shadow: var(--mac-accent-shadow-active);
+  transform: translateY(0.5px);
+}
 .approval-prompt-card--payment .approval-prompt-deny {
   color: var(--mac-red-text); background: transparent; border: 1px solid transparent;
   border-radius: 8px; padding: 5px 8px; font-weight: 600;
 }
 .approval-prompt-card--payment .approval-prompt-deny:hover:not(:disabled) { background: color-mix(in srgb, var(--mac-red) 10%, transparent); color: var(--mac-red-text); }
 
-/* Settled: the same card, gone quiet — flatter ground, a softer
-   shadow, a smaller amount. The badge is what speaks. */
+/* Settled: the same card and the same depth system, gone quiet —
+   the badge is what speaks. */
 .approval-prompt-card--settled {
   background: var(--mac-card-bg-settled);
   border-color: var(--mac-card-border);
   box-shadow: var(--mac-card-shadow-settled);
   animation: none;
 }
-.approval-prompt-card--settled .approval-prompt-paychip { background: var(--ap-chip); color: var(--mac-ink-2); }
+.approval-prompt-card--settled .approval-prompt-paychip {
+  /* Depth pass: the settled chip is the same badge in neutral —
+     a two-stop ink gradient with a specular top edge. */
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--mac-ink) 15%, transparent),
+    color-mix(in srgb, var(--mac-ink) 8%, transparent));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 1px 2px rgba(0, 0, 0, 0.14);
+  color: var(--mac-ink-2);
+}
 .approval-prompt-card--settled .approval-prompt-amount { font-size: 16px; line-height: 20px; }
 /* Settled receipts ride the same single-row axis as pending: the
    main wrapper and the foot are display:contents, so the status
@@ -1615,17 +1654,28 @@
 .approval-prompt-card--settled .approval-prompt-hint { flex-basis: 100%; }
 .approval-prompt-card--settled .approval-prompt-actions { margin-left: auto; }
 .approval-prompt-card--settled .approval-prompt-continuation { color: var(--mac-ink-2); }
-.approval-prompt-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; }
+.approval-prompt-badge {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px;
+  /* Depth pass: the badge is a small lit pill — specular top
+     edge over a micro contact shadow. */
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 1px 2px rgba(0, 0, 0, 0.10);
+}
 .approval-prompt-card--settled .approval-prompt-badge--approved,
 .approval-prompt-card--settled .approval-prompt-badge--late-allow {
   color: var(--ap-success);
-  background: color-mix(in srgb, var(--ap-success) 13%, transparent);
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--ap-success) 18%, transparent),
+    color-mix(in srgb, var(--ap-success) 10%, transparent));
   border-color: color-mix(in srgb, var(--ap-success) 34%, transparent);
 }
 .approval-prompt-card--settled .approval-prompt-badge--denied,
 .approval-prompt-card--settled .approval-prompt-badge--late-deny {
   color: var(--ap-danger);
-  background: color-mix(in srgb, var(--ap-danger) 13%, transparent);
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--ap-danger) 18%, transparent),
+    color-mix(in srgb, var(--ap-danger) 10%, transparent));
   border-color: color-mix(in srgb, var(--ap-danger) 34%, transparent);
 }
 .approval-prompt-card--settled .approval-prompt-badge--expired {
@@ -1649,8 +1699,15 @@
 }
 .approval-prompt-stack-head:hover { background: var(--mac-selection); }
 .approval-prompt-stack-head .approval-prompt-paychip {
+  /* Same badge as the pending rows below it (see paychip above). */
   width: 22px; height: 22px; border-radius: 6px;
-  background: transparent;
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--mac-orange) 22%, transparent),
+    color-mix(in srgb, var(--mac-orange) 10%, transparent));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--mac-orange) 28%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 1px 2px rgba(0, 0, 0, 0.16);
   color: var(--mac-orange);
 }
 .approval-prompt-stack-title { font-size: 13px; }
@@ -1679,7 +1736,11 @@
   background: transparent;
   border: none;
   border-radius: 0;
-  box-shadow: none;
+  /* Depth pass: the head is the plate's lid — it casts a soft
+     shade over the rows tucked beneath it. */
+  box-shadow: var(--mac-grouped-head-shadow);
+  position: relative;
+  z-index: 1;
 }
 .approval-prompt-stack--grouped .approval-prompt-stack-head:hover { background: var(--mac-selection); filter: none; }
 .approval-prompt-card--payment.approval-prompt-card--row {
@@ -1699,10 +1760,18 @@
   right: 0;
   height: 1px;
   background: var(--ap-line-soft);
+  /* Depth pass: a faint light line under the hairline — the
+     embossed top edge of the recessed row. */
+  box-shadow: 0 1px 0 var(--mac-hairline-highlight);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .approval-prompt-card--payment { animation: none; }
+  /* Depth pass: no lift/press travel under reduced motion — the
+     shadow states still change, the button does not move. */
+  .approval-prompt-card--payment .approval-prompt-allow { transition: none; }
+  .approval-prompt-card--payment .approval-prompt-allow:hover:not(:disabled),
+  .approval-prompt-card--payment .approval-prompt-allow:active:not(:disabled) { transform: none; }
 }
 
 /* Narrow panes: the identity block takes its own line and the
