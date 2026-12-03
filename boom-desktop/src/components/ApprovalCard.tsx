@@ -451,19 +451,24 @@ export function formatPaymentAmount(amount: string): string {
 }
 
 /**
- * The payment card layout (Apple pass, 2026-12): ONE row on the
- * grouped-list axis — wallet chip, the "Payment" title + bot label
- * and the plain description (the core-extracted description, else
- * the humanized summary — never a raw tool identifier; full text on
- * the title tooltip) sharing one baseline-clipped line, the amount
- * with its currency trailing, then the expiry pill and the Allow
- * once / Deny capsules. The waiting hint stays in the DOM for
- * assistive tech but is visually hidden (HIG: don't explain the
- * buttons); a review note or hidden-chars warning wraps to its own
- * line below. Inside a pending stack the card renders as a
- * hairline-separated row of the stack's single grouped surface.
- * When the core extracted nothing, the card degrades to the
- * humanized one-liner with no amount block.
+ * The payment card layout (Apple pass, 2026-12; simplify pass,
+ * 2026-12): ONE quiet row on the grouped-list axis — a small
+ * status icon, the "Payment" title + bot label and the plain
+ * description (the core-extracted description, else the humanized
+ * summary — never a raw tool identifier; full text on the title
+ * tooltip) sharing one baseline-clipped line, the amount with its
+ * currency trailing, the expiry as muted meta text (amber only
+ * when urgent), then Allow once as the row's single solid accent
+ * and Deny as a plain red text button. The surface itself stays
+ * neutral like a settled receipt — color lives only in the status
+ * icon, the urgent expiry text and the two decision labels. The
+ * waiting hint stays in the DOM for assistive tech but is visually
+ * hidden (HIG: don't explain the buttons); a review note or
+ * hidden-chars warning wraps to its own line below. Inside a
+ * pending stack the card renders as a hairline-separated row of
+ * the stack's single grouped surface. When the core extracted
+ * nothing, the card degrades to the humanized one-liner with no
+ * amount block.
  */
 function PaymentPendingCard({
   pending: p,
@@ -533,7 +538,6 @@ function PaymentPendingCard({
               : ""
           }`}
         >
-          <Clock size={11} aria-hidden="true" />
           <ExpiryLabel expiresAt={p.expires_at} nowSecs={nowSecs} />
         </span>
         <div className="approval-prompt-actions">
