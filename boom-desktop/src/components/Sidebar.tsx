@@ -15,6 +15,7 @@ import { BoomiEmptyState } from "./BoomiEmptyState";
 import "./Sidebar.css";
 import { useLanguage } from "../lib/language";
 import { useBotIdentity } from "../lib/botIdentity";
+import { useArrive } from "../lib/motion/react";
 
 /**
  * Hoisted render constants (perf-sidebar): these style objects and skeleton
@@ -344,11 +345,15 @@ const TeammateRow = memo(function TeammateRow({
   attention = false,
   pinned = false,
   onTogglePin,
+  arriveIndex = 0,
 }: {
   bot: Bot;
   active: boolean;
   onSelect(id: string): void;
   onBotsChanged(): void;
+  /** Position in the roster list — drives the arrive cascade
+   * stagger (motion engine P3); the entrance plays once per row. */
+  arriveIndex?: number;
   /** True while this bot is mid-turn (from the parent's working set). */
   working?: boolean;
   /** True for one short beat right after the bot is created. */
@@ -387,6 +392,9 @@ const TeammateRow = memo(function TeammateRow({
   // the "working" line read --bot-graphic / --bot-text (Sidebar.css),
   // falling back to --status-working when no bot is the subject.
   const { style: identityStyle } = useBotIdentity(bot.id, bot.avatar_color);
+  // Arrive cascade entrance (motion engine P3) — replaces the old
+  // CSS .stagger-item keyframe on this row.
+  const arriveRef = useArrive<HTMLDivElement>(arriveIndex);
   const online = bot.is_active;
   const preview = (bot.description ?? "").trim() || t("sidebar.noDescription");
   // Working presence: the row shows a "working" subtitle in
@@ -468,7 +476,8 @@ const TeammateRow = memo(function TeammateRow({
 
   return (
     <div
-      className={`teammate-item stagger-item${active ? " active" : ""}`}
+      ref={arriveRef}
+      className={`teammate-item${active ? " active" : ""}`}
       style={identityStyle}
       onClick={() => onSelect(bot.id)}
       onDoubleClick={(e) => {
@@ -650,6 +659,7 @@ const GroupRow = memo(function GroupRow({
   unread = false,
   attention = false,
   onSelect,
+  arriveIndex = 0,
 }: {
   group: BotGroup;
   members: BotRef[];
@@ -660,8 +670,13 @@ const GroupRow = memo(function GroupRow({
   /** True when any member bot is parked waiting on the user. */
   attention?: boolean;
   onSelect(id: string): void;
+  /** Position in the roster list — arrive cascade stagger (P3). */
+  arriveIndex?: number;
 }) {
   const { t } = useLanguage();
+  // Arrive cascade entrance (motion engine P3) — replaces the old
+  // CSS .stagger-item keyframe on this row.
+  const arriveRef = useArrive<HTMLButtonElement>(arriveIndex);
   const previewText =
     preview?.kind === "photo"
       ? t("sidebar.photoPreview")
@@ -675,8 +690,9 @@ const GroupRow = memo(function GroupRow({
     : `${group.name} — ${previewText}`;
   return (
     <button
+      ref={arriveRef}
       type="button"
-      className={`teammate-item stagger-item${active ? " active" : ""}${unread ? " has-unread" : ""}`}
+      className={`teammate-item${active ? " active" : ""}${unread ? " has-unread" : ""}`}
       onClick={() => onSelect(group.id)}
       title={group.name}
       role="option"
@@ -1304,7 +1320,7 @@ export default function Sidebar({
         {/* Always render whatever entries we already have: gating this on
             both loadings hid existing groups whenever bots were still
             loading (and vice versa). Skeletons below cover the gaps. */}
-        {orderedEntries.map((e) => (
+        {orderedEntries.map((e, i) => (
             <div
               key={e.key}
               data-sidebar-key={e.key}
@@ -1322,6 +1338,7 @@ export default function Sidebar({
                   unread={isGroupUnread(e.group.id)}
                   attention={e.group.bot_ids.some((id) => attentionBotIds.has(id))}
                   onSelect={onSelectGroup}
+                  arriveIndex={i}
                 />
               ) : (
                 <TeammateRow
@@ -1334,6 +1351,7 @@ export default function Sidebar({
                   attention={attentionBotIds.has(e.bot.id)}
                   pinned={botKeyIsPinned(pins, e.key)}
                   onTogglePin={handleTogglePin}
+                  arriveIndex={i}
                 />
               )}
             </div>

@@ -60,6 +60,8 @@ import { marketplaceShareLink } from "../lib/marketplaceDeeplink";
 import { domainsSuggest, hostFromLinkLikeQuery } from "../lib/catalogMatch";
 import type { Bot, BotPackageDetail, BotTemplate } from "../lib/types";
 import { BotAvatar } from "./BotAvatar";
+import { useArrive } from "../lib/motion/react";
+import type { ReactNode } from "react";
 import { CommunityInstallDialog } from "./CommunityInstallDialog";
 import { SkeletonCard } from "./Skeleton";
 import { SkillsSection } from "./SkillsSection";
@@ -97,6 +99,92 @@ interface Props {
    * opens its detail view; an unknown key leaves the home view.
    */
   focusKey?: string | null;
+}
+
+/**
+ * One template card in the Marketplace grid. Its own component so
+ * the arrive cascade (motion engine P3) can hook the card's mount:
+ * cards rise + fade in staggered by grid position, cap 14 — and a
+ * card is clickable from its first painted frame (the cascade only
+ * writes transform/opacity, never pointer-events).
+ */
+function TemplateCard({
+  tpl,
+  index,
+  onOpen,
+  shareButton,
+  addButton,
+  communityAddButton,
+}: {
+  tpl: BotTemplate;
+  index: number;
+  onOpen(key: string): void;
+  shareButton(tpl: BotTemplate): ReactNode;
+  addButton(tpl: BotTemplate): ReactNode;
+  communityAddButton(tpl: BotTemplate): ReactNode;
+}) {
+  const { t } = useLanguage();
+  const arriveRef = useArrive<HTMLDivElement>(index);
+  // Includes line: real record data only (skill/tool counts from
+  // the template itself). Each part drops out at zero; the whole
+  // line drops out when both are zero. Install counts deliberately
+  // stay off the cards (see the header comment).
+  const includes = [
+    ...(tpl.skill_names.length > 0
+      ? [`${tpl.skill_names.length} ${t("templates.skills")}`]
+      : []),
+    ...(tpl.allowed_tools.length > 0
+      ? [`${tpl.allowed_tools.length} ${t("templates.tools")}`]
+      : []),
+  ].join(" · ");
+  return (
+    <div
+      ref={arriveRef}
+      role="button"
+      tabIndex={0}
+      onClick={() => onOpen(tpl.key)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") onOpen(tpl.key);
+      }}
+      className="flex cursor-pointer flex-col gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left transition hover:bg-[var(--surface-2)]"
+    >
+      <span className="flex items-center gap-3">
+        <BotAvatar
+          botId={`template-${tpl.key}`}
+          avatarVariant={tpl.avatar_variant}
+          color={tpl.avatar_color}
+          name={tpl.name}
+          size={44}
+          status="idle"
+          animated={false}
+        />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-semibold text-[var(--text)]">
+            {tpl.name}
+          </span>
+          <span className="block truncate text-xs text-[var(--muted)]">
+            {t("marketplace.by")} {tpl.author}
+          </span>
+        </span>
+      </span>
+      <span className="line-clamp-2 block text-[13px] leading-snug text-[var(--muted)]">
+        {tpl.description}
+      </span>
+      {includes && (
+        <span className="block text-xs text-[var(--muted)]">{includes}</span>
+      )}
+      <span className="mt-auto flex items-center justify-between gap-2 pt-1">
+        <span className="min-w-0 truncate text-xs text-[var(--muted)]">
+          {tpl.category}
+          {tpl.source === "community" ? ` · ${t("marketplace.detail.sourceCommunity")}` : ""}
+        </span>
+        <span className="flex flex-none items-center gap-1.5">
+          {shareButton(tpl)}
+          {tpl.source === "community" ? communityAddButton(tpl) : addButton(tpl)}
+        </span>
+      </span>
+    </div>
+  );
 }
 
 export function Marketplace({ onClose, onBotAdded, onOpenConnections, focusKey }: Props) {
@@ -396,68 +484,17 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections, focusKey }
     );
   };
 
-  const card = (tpl: BotTemplate) => {
-    // Includes line: real record data only (skill/tool counts from
-    // the template itself). Each part drops out at zero; the whole
-    // line drops out when both are zero. Install counts deliberately
-    // stay off the cards (see the header comment).
-    const includes = [
-      ...(tpl.skill_names.length > 0
-        ? [`${tpl.skill_names.length} ${t("templates.skills")}`]
-        : []),
-      ...(tpl.allowed_tools.length > 0
-        ? [`${tpl.allowed_tools.length} ${t("templates.tools")}`]
-        : []),
-    ].join(" · ");
-    return (
-    <div
+  const card = (tpl: BotTemplate, index: number) => (
+    <TemplateCard
       key={tpl.key}
-      role="button"
-      tabIndex={0}
-      onClick={() => setView({ kind: "detail", key: tpl.key })}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") setView({ kind: "detail", key: tpl.key });
-      }}
-      className="flex cursor-pointer flex-col gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left transition hover:bg-[var(--surface-2)]"
-    >
-      <span className="flex items-center gap-3">
-        <BotAvatar
-          botId={`template-${tpl.key}`}
-          avatarVariant={tpl.avatar_variant}
-          color={tpl.avatar_color}
-          name={tpl.name}
-          size={44}
-          status="idle"
-          animated={false}
-        />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-semibold text-[var(--text)]">
-            {tpl.name}
-          </span>
-          <span className="block truncate text-xs text-[var(--muted)]">
-            {t("marketplace.by")} {tpl.author}
-          </span>
-        </span>
-      </span>
-      <span className="line-clamp-2 block text-[13px] leading-snug text-[var(--muted)]">
-        {tpl.description}
-      </span>
-      {includes && (
-        <span className="block text-xs text-[var(--muted)]">{includes}</span>
-      )}
-      <span className="mt-auto flex items-center justify-between gap-2 pt-1">
-        <span className="min-w-0 truncate text-xs text-[var(--muted)]">
-          {tpl.category}
-          {tpl.source === "community" ? ` · ${t("marketplace.detail.sourceCommunity")}` : ""}
-        </span>
-        <span className="flex flex-none items-center gap-1.5">
-          {shareButton(tpl)}
-          {tpl.source === "community" ? communityAddButton(tpl) : addButton(tpl)}
-        </span>
-      </span>
-    </div>
-    );
-  };
+      tpl={tpl}
+      index={index}
+      onOpen={(key) => setView({ kind: "detail", key })}
+      shareButton={shareButton}
+      addButton={addButton}
+      communityAddButton={communityAddButton}
+    />
+  );
 
   return (
     <div
@@ -627,13 +664,13 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections, focusKey }
                         {t("marketplace.suggestedForLink")}
                       </p>
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                        {suggested.map((tpl) => card(tpl))}
+                        {suggested.map((tpl, i) => card(tpl, i))}
                       </div>
                     </div>
                   )}
                   {visible.length > 0 && (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                      {visible.map((tpl) => card(tpl))}
+                      {visible.map((tpl, i) => card(tpl, suggested.length + i))}
                     </div>
                   )}
                 </>
