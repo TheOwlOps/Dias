@@ -72,13 +72,17 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Check,
   ChevronDown,
   ChevronUp,
+  Clock,
   HelpCircle,
+  History,
   ListChecks,
   ShieldAlert,
   TriangleAlert,
   Wallet,
+  X,
 } from "lucide-react";
 import { useLanguage } from "../lib/language";
 import {
@@ -505,7 +509,14 @@ function PaymentPendingCard({
           <span className="approval-prompt-hint-inline">
             {t("approvals.promptHint")}
           </span>
-          <span className="approval-prompt-expchip">
+          <span
+            className={`approval-prompt-expchip${
+              p.expires_at - nowSecs <= 120
+                ? " approval-prompt-expchip--urgent"
+                : ""
+            }`}
+          >
+            <Clock size={11} aria-hidden="true" />
             <ExpiryLabel expiresAt={p.expires_at} nowSecs={nowSecs} />
           </span>
         </div>
@@ -1178,16 +1189,25 @@ export function ApprovalSettledCardView({
         <div className="approval-prompt-foot">
           {s.state === "approved" && (
             <span className="approval-prompt-badge approval-prompt-badge--approved">
+              <Check size={12} aria-hidden="true" />
               {t("approvals.settledApproved")}
             </span>
           )}
           {s.state === "denied" && (
             <span className="approval-prompt-badge approval-prompt-badge--denied">
+              <X size={12} aria-hidden="true" />
               {t("approvals.settledDenied")}
             </span>
           )}
           {s.state === "expired" && s.late_decision !== null && (
-            <span className="approval-prompt-badge approval-prompt-badge--late">
+            <span
+              className={`approval-prompt-badge approval-prompt-badge--late ${
+                s.late_decision === "allow"
+                  ? "approval-prompt-badge--late-allow"
+                  : "approval-prompt-badge--late-deny"
+              }`}
+            >
+              <History size={12} aria-hidden="true" />
               {t(
                 s.late_decision === "allow"
                   ? "approvals.lateApproved"
@@ -1197,6 +1217,7 @@ export function ApprovalSettledCardView({
           )}
           {s.state === "expired" && s.late_decision === null && (
             <span className="approval-prompt-badge approval-prompt-badge--expired">
+              <Clock size={12} aria-hidden="true" />
               {t("approvals.settledExpired")}
             </span>
           )}
