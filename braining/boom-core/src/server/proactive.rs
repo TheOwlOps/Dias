@@ -8,7 +8,7 @@
 //! projects the same class of durable signals (a Goal Runner /
 //! long run finished, a run stopped on a park, a park that has
 //! waited too long, a failing routine, a routine auto-paused on
-//! a stuck source, a price drop) and APPENDS
+//! a stuck source, a price drop, a restock) and APPENDS
 //! a short message to the bot's canonical DM session
 //! (`botmsg_<bot_id>`), so the owner finds it waiting.
 //!
@@ -142,6 +142,7 @@ pub enum ProactiveKind {
     RoutineReconnect,
     RoutineSourceStuck,
     PriceAlert,
+    RestockAlert,
     BotNote,
 }
 
@@ -173,6 +174,7 @@ impl ProactiveKind {
                 | ProactiveKind::RoutineReconnect
                 | ProactiveKind::RoutineSourceStuck
                 | ProactiveKind::PriceAlert
+                | ProactiveKind::RestockAlert
         )
     }
 }
@@ -419,8 +421,9 @@ fn format_price(value: f64) -> String {
 /// Project every live proactive signal for one bot at `home`:
 /// shift reports (goal completed / run stopped on a park), parks
 /// that have waited ≥600s, failing routines (via the Initiative
-/// projection, minus events Initiative already owns), and unseen
-/// price alerts. Freshness window: 7 days, like Initiative.
+/// projection, minus events Initiative already owns), unseen
+/// price alerts, and unseen restock events. Freshness window:
+/// 7 days, like Initiative.
 pub fn project_signals_at(home: &Path, bot_id: &str, now: i64) -> Vec<ProactiveSignal> {
     let mut out: Vec<ProactiveSignal> = Vec::new();
 
@@ -603,6 +606,40 @@ pub fn project_signals_at(home: &Path, bot_id: &str, now: i64) -> Vec<ProactiveS
             kind: ProactiveKind::PriceAlert,
             dedupe_key: format!("price:{}", alert.id),
             text: text.trim_end().to_string(),
+            source: "price_watch".to_string(),
+        });
+    }
+
+    // -- Restocks: an unseen out-of-stock → in-stock transition
+    //    on a watch the owner asked for (same store, same 7-day
+    //    freshness window as the price alerts above).
+    for event in &store.restocks {
+        if event.bot_id != bot_id || event.seen {
+            continue;
+        }
+        if now - event.created_at > initiative::SIGNAL_MAX_AGE_S || event.created_at > now {
+            continue;
+        }
+        let label = if event.note.trim().is_empty() {
+            event.url.clone()
+        } else {
+            event.note.clone()
+        };
+        let text = match event.price {
+            Some(price) => format!(
+                "Back in stock: {} — now {} {}",
+                excerpt(&label, 120),
+                format_price(price),
+                event.currency.as_deref().unwrap_or("")
+            )
+            .trim_end()
+            .to_string(),
+            None => format!("Back in stock: {}", excerpt(&label, 120)),
+        };
+        out.push(ProactiveSignal {
+            kind: ProactiveKind::RestockAlert,
+            dedupe_key: format!("restock:{}", event.id),
+            text,
             source: "price_watch".to_string(),
         });
     }

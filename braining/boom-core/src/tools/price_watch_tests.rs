@@ -73,6 +73,61 @@ fn extract_price_falls_back_to_visible_text() {
 }
 
 // ---------------------------------------------------------------------------
+// Stock extraction
+// ---------------------------------------------------------------------------
+
+#[test]
+fn extract_stock_reads_json_ld_availability() {
+    let in_html = r#"<script type="application/ld+json">{"@type":"Product","offers":{"availability":"https://schema.org/InStock","price":10}}</script>"#;
+    assert_eq!(extract_stock(in_html, ""), Some(StockStatus::InStock));
+    let out_html = r#"<script type="application/ld+json">{"@type":"Product","offers":{"availability":"https://schema.org/OutOfStock"}}</script>"#;
+    assert_eq!(extract_stock(out_html, ""), Some(StockStatus::OutOfStock));
+    let sold_html = r#"<script type="application/ld+json">{"offers":{"availability":"http://schema.org/SoldOut"}}</script>"#;
+    assert_eq!(extract_stock(sold_html, ""), Some(StockStatus::OutOfStock));
+    let disc_html = r#"<script type="application/ld+json">{"offers":{"availability":"https://schema.org/Discontinued"}}</script>"#;
+    assert_eq!(extract_stock(disc_html, ""), Some(StockStatus::OutOfStock));
+}
+
+#[test]
+fn extract_stock_reads_meta_and_itemprop_availability() {
+    let meta_in = r#"<meta property="product:availability" content="in stock">"#;
+    assert_eq!(extract_stock(meta_in, ""), Some(StockStatus::InStock));
+    let meta_out = r#"<meta content="out of stock" property="product:availability">"#;
+    assert_eq!(extract_stock(meta_out, ""), Some(StockStatus::OutOfStock));
+    let micro = r#"<link itemprop="availability" href="https://schema.org/InStock"/>"#;
+    assert_eq!(extract_stock(micro, ""), Some(StockStatus::InStock));
+}
+
+#[test]
+fn extract_stock_reads_visible_text_en_and_vi() {
+    assert_eq!(extract_stock("", "Only a few left — In Stock"), Some(StockStatus::InStock));
+    assert_eq!(extract_stock("", "Add to Cart"), Some(StockStatus::InStock));
+    assert_eq!(extract_stock("", "Buy Now"), Some(StockStatus::InStock));
+    assert_eq!(extract_stock("", "This item is Out of Stock"), Some(StockStatus::OutOfStock));
+    assert_eq!(extract_stock("", "Sold Out"), Some(StockStatus::OutOfStock));
+    assert_eq!(extract_stock("", "Currently unavailable"), Some(StockStatus::OutOfStock));
+    assert_eq!(extract_stock("", "Còn hàng — mua ngay"), Some(StockStatus::InStock));
+    assert_eq!(extract_stock("", "Hết hàng"), Some(StockStatus::OutOfStock));
+    assert_eq!(extract_stock("", "Tạm hết hàng"), Some(StockStatus::OutOfStock));
+}
+
+#[test]
+fn extract_stock_never_guesses() {
+    // Both sides in the visible text: contradictory → no evidence.
+    assert_eq!(extract_stock("", "Out of stock here, but in stock at our other store — add to cart"), None);
+    // No stock evidence at all.
+    assert_eq!(extract_stock("<body>hello</body>", "A fine product, $42"), None);
+    // PreOrder / BackOrder are ambiguous structured values.
+    let pre = r#"<script type="application/ld+json">{"offers":{"availability":"https://schema.org/PreOrder"}}</script>"#;
+    assert_eq!(extract_stock(pre, ""), None);
+    let back = r#"<meta property="product:availability" content="backorder">"#;
+    assert_eq!(extract_stock(back, ""), None);
+    // Structured evidence beats visible text.
+    let out_html = r#"<script type="application/ld+json">{"offers":{"availability":"https://schema.org/OutOfStock"}}</script>"#;
+    assert_eq!(extract_stock(out_html, "Add to cart"), Some(StockStatus::OutOfStock));
+}
+
+// ---------------------------------------------------------------------------
 // Alert rule
 // ---------------------------------------------------------------------------
 
@@ -180,6 +235,88 @@ fn record_check_baseline_then_drop_alerts_once() {
     let w2 = &list_watches_at(&home, "bot_a")[0];
     assert_eq!(w2.last_status, "error");
     assert_eq!(w2.last_price, Some(80.0));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+// ---------------------------------------------------------------------------
+// Restock transitions
+// ---------------------------------------------------------------------------
+
+#[test]
+fn restock_fires_only_on_out_to_in_transition() {
+    let home = tmp_home("restock");
+    let w = create_watch_at(&home, "bot_a", "https://example.com/p", None, "Gadget", T0).unwrap();
+    let stock_check = |price: f64, stock: Option<StockStatus>, at: i64, baseline: bool| {
+        record_check_stock_at(&home, &w.id, price, Some("USD".into()), stock, at, baseline).unwrap()
+    };
+    // Baseline out of stock: sets state, fires nothing.
+    let out = stock_check(50.0, Some(StockStatus::OutOfStock), T0 + 10, true);
+    assert!(out.restock.is_none());
+    assert_eq!(list_watches_at(&home, "bot_a")[0].last_stock, Some(StockStatus::OutOfStock));
+    // out → out: nothing.
+    assert!(stock_check(50.0, Some(StockStatus::OutOfStock), T0 + 20, false).restock.is_none());
+    // out → in: exactly one restock, priced from this check.
+    let out = stock_check(45.0, Some(StockStatus::InStock), T0 + 30, false);
+    let restock = out.restock.expect("out→in must record a restock");
+    assert_eq!(restock.bot_id, "bot_a");
+    assert_eq!(restock.watch_id, w.id);
+    assert_eq!(restock.price, Some(45.0));
+    assert_eq!(restock.currency.as_deref(), Some("USD"));
+    assert!(!restock.seen);
+    // in → in: nothing more.
+    assert!(stock_check(45.0, Some(StockStatus::InStock), T0 + 40, false).restock.is_none());
+    // in → out: no restock (that is the opposite news).
+    assert!(stock_check(45.0, Some(StockStatus::OutOfStock), T0 + 50, false).restock.is_none());
+    assert_eq!(list_restocks_at(&home, "bot_a").len(), 1);
+    assert!(list_restocks_at(&home, "bot_b").is_empty());
+    // Restocks share the alert seen route's store op.
+    assert!(mark_alert_seen_at(&home, "bot_a", &restock.id).unwrap());
+    assert!(list_restocks_at(&home, "bot_a")[0].seen);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn restock_survives_a_no_evidence_check_in_between() {
+    let home = tmp_home("restock-none-gap");
+    let w = create_watch_at(&home, "bot_a", "https://example.com/p", None, "", T0).unwrap();
+    // First (non-baseline) sighting is out of stock: no restock,
+    // but the state is now known.
+    let out = record_check_stock_at(&home, &w.id, 50.0, None, Some(StockStatus::OutOfStock), T0 + 10, false).unwrap();
+    assert!(out.restock.is_none());
+    // A check with NO stock evidence must not reset the state.
+    let out = record_check_stock_at(&home, &w.id, 50.0, None, None, T0 + 20, false).unwrap();
+    assert!(out.restock.is_none());
+    assert_eq!(list_watches_at(&home, "bot_a")[0].last_stock, Some(StockStatus::OutOfStock));
+    // Back in stock after the gap: the transition still fires.
+    let out = record_check_stock_at(&home, &w.id, 50.0, None, Some(StockStatus::InStock), T0 + 30, false).unwrap();
+    assert!(out.restock.is_some(), "None evidence must not swallow the out→in transition");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn legacy_store_without_stock_fields_still_loads() {
+    let home = tmp_home("legacy-store");
+    // A store written before restock existed: no `last_stock` on
+    // the watch, no `restocks` key at all.
+    let body = serde_json::json!({
+        "watches": [{
+            "id": "watch_old",
+            "bot_id": "bot_a",
+            "url": "https://example.com/old",
+            "note": "Old watch",
+            "created_at": T0,
+            "last_status": "ok",
+            "history": []
+        }],
+        "alerts": []
+    });
+    std::fs::write(store_path(&home), body.to_string()).unwrap();
+    let store = load_store_at(&home);
+    assert_eq!(store.watches.len(), 1);
+    assert_eq!(store.watches[0].last_stock, None);
+    assert!(store.restocks.is_empty());
+    // watch_json always carries the key (null when unknown).
+    assert!(watch_json(&store.watches[0])["last_stock"].is_null());
     let _ = std::fs::remove_dir_all(&home);
 }
 

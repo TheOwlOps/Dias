@@ -11,7 +11,11 @@
 //!
 //! When the price drops below the watch's target — or drops at
 //! all when no target was set — the checker records a durable
-//! [`PriceAlert`] in the same store. Alerts are the owner-visible
+//! [`PriceAlert`] in the same store. The same check also reads
+//! the page's stock status (structured availability data first,
+//! visible stock text second — again never a guess): a watch
+//! whose last known status was out of stock and is now in stock
+//! records a durable [`RestockEvent`] instead. Alerts are the owner-visible
 //! surface: they are served by `GET /api/bots/{id}/price-watches`
 //! (the Initiative/park-questions pattern of a durable record the
 //! owner reads on an existing authenticated surface) and listed by
@@ -36,7 +40,8 @@
 //! exactly like a watch that does not exist.
 //!
 //! Store: `$BOOM_HOME/price_watches.json`
-//! `{ "watches": [PriceWatch...], "alerts": [PriceAlert...] }` —
+//! `{ "watches": [PriceWatch...], "alerts": [PriceAlert...],
+//!    "restocks": [RestockEvent...] }` —
 //! one global file with a `bot_id` on every record (the cron
 //! store's shape), every read-modify-write serialized on a
 //! process-wide lock (the goals/cron store-race discipline).
@@ -108,6 +113,16 @@ pub struct PricePoint {
     pub currency: Option<String>,
 }
 
+/// A page's stock status as read from merchant evidence (see
+/// [`extract_stock`]). Absence of evidence is `None` on the
+/// watch, never a guessed status.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StockStatus {
+    InStock,
+    OutOfStock,
+}
+
 /// One durable price watch.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PriceWatch {
@@ -137,6 +152,12 @@ pub struct PriceWatch {
     /// alerts again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_alerted_price: Option<f64>,
+    /// The stock status read on the most recent check that
+    /// carried stock evidence. A check with no evidence leaves
+    /// this untouched, so an out→(no evidence)→in sequence still
+    /// counts as a restock transition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_stock: Option<StockStatus>,
     #[serde(default)]
     pub history: Vec<PricePoint>,
 }
@@ -172,12 +193,36 @@ pub struct PriceAlert {
     pub seen: bool,
 }
 
+/// One owner-visible restock record. Created ONLY by a recorded
+/// check that observed the out-of-stock → in-stock transition;
+/// never by the baseline observation (which only sets state).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RestockEvent {
+    pub id: String,
+    pub watch_id: String,
+    pub bot_id: String,
+    pub url: String,
+    #[serde(default)]
+    pub note: String,
+    /// The price observed on the check that saw the item back in
+    /// stock (`None` only for records written without one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    pub created_at: i64,
+    #[serde(default)]
+    pub seen: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PriceWatchStore {
     #[serde(default)]
     pub watches: Vec<PriceWatch>,
     #[serde(default)]
     pub alerts: Vec<PriceAlert>,
+    #[serde(default)]
+    pub restocks: Vec<RestockEvent>,
 }
 
 // ---------------------------------------------------------------------------
@@ -307,6 +352,7 @@ pub fn create_watch_at(
             last_status: "pending".to_string(),
             last_error: None,
             last_alerted_price: None,
+            last_stock: None,
             history: Vec::new(),
         };
         store.watches.push(watch.clone());
@@ -330,6 +376,14 @@ pub fn list_alerts_at(home: &Path, bot_id: &str) -> Vec<PriceAlert> {
         .collect()
 }
 
+pub fn list_restocks_at(home: &Path, bot_id: &str) -> Vec<RestockEvent> {
+    load_store_at(home)
+        .restocks
+        .into_iter()
+        .filter(|r| r.bot_id == bot_id)
+        .collect()
+}
+
 /// Remove one of the bot's own watches. A watch id owned by
 /// another bot answers `false`, exactly like an unknown id — the
 /// existence of another bot's watch is not disclosed.
@@ -350,19 +404,28 @@ pub fn remove_watches_for_bot_at(home: &Path, bot_id: &str) -> Result<usize, Too
         let before = store.watches.len();
         store.watches.retain(|w| w.bot_id != bot_id);
         store.alerts.retain(|a| a.bot_id != bot_id);
+        store.restocks.retain(|r| r.bot_id != bot_id);
         let removed = before - store.watches.len();
         Ok((removed > 0, removed))
     })
 }
 
-/// Mark one of the bot's alerts seen (owner surface). Returns
-/// whether a matching unseen alert existed.
+/// Mark one of the bot's owner-visible records seen (owner
+/// surface): a price alert OR a restock event — record ids are
+/// unique across the whole store, so one id names at most one
+/// record. Returns whether a matching unseen record existed.
 pub fn mark_alert_seen_at(home: &Path, bot_id: &str, alert_id: &str) -> Result<bool, ToolError> {
     mutate_store_at(home, |store| {
         let mut changed = false;
         for a in store.alerts.iter_mut() {
             if a.id == alert_id && a.bot_id == bot_id && !a.seen {
                 a.seen = true;
+                changed = true;
+            }
+        }
+        for r in store.restocks.iter_mut() {
+            if r.id == alert_id && r.bot_id == bot_id && !r.seen {
+                r.seen = true;
                 changed = true;
             }
         }
@@ -439,6 +502,14 @@ pub fn drop_pct(old_price: f64, new_price: f64) -> Option<i64> {
     }
 }
 
+/// What one recorded check produced: a price-drop alert, a
+/// restock event, both, or neither.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CheckOutcome {
+    pub price_alert: Option<PriceAlert>,
+    pub restock: Option<RestockEvent>,
+}
+
 /// Record one successful check: append the price point, move the
 /// watch's last-price state, and create an alert when the rule
 /// fires. `baseline = true` is the create-time first observation:
@@ -452,11 +523,36 @@ pub fn record_check_at(
     now: i64,
     baseline: bool,
 ) -> Result<Option<PriceAlert>, ToolError> {
+    Ok(record_check_stock_at(home, watch_id, price, currency, None, now, baseline)?.price_alert)
+}
+
+/// Record one successful check that also carried a stock
+/// reading. Everything [`record_check_at`] does, plus the stock
+/// transition rule:
+///
+/// - `stock = Some(..)` moves `last_stock`; `stock = None` (the
+///   page carried no stock evidence) leaves it untouched, so an
+///   out → no-evidence → in sequence still transitions.
+/// - A [`RestockEvent`] fires only on a real transition —
+///   previous known status `OutOfStock`, this reading `InStock`,
+///   and not the baseline observation (the baseline only sets
+///   state, exactly like it never price-alerts).
+#[allow(clippy::too_many_arguments)]
+pub fn record_check_stock_at(
+    home: &Path,
+    watch_id: &str,
+    price: f64,
+    currency: Option<String>,
+    stock: Option<StockStatus>,
+    now: i64,
+    baseline: bool,
+) -> Result<CheckOutcome, ToolError> {
     mutate_store_at(home, |store| {
         let Some(idx) = store.watches.iter().position(|w| w.id == watch_id) else {
-            return Ok((false, None));
+            return Ok((false, CheckOutcome::default()));
         };
         let prev = store.watches[idx].last_price;
+        let prev_stock = store.watches[idx].last_stock;
         let alert = {
             let w = &store.watches[idx];
             if !baseline && should_alert(w.target_price, prev, w.last_alerted_price, price) {
@@ -469,6 +565,27 @@ pub fn record_check_at(
                     old_price: prev,
                     new_price: price,
                     target_price: w.target_price,
+                    currency: currency.clone().or_else(|| w.last_currency.clone()),
+                    created_at: now,
+                    seen: false,
+                })
+            } else {
+                None
+            }
+        };
+        let restock = {
+            let w = &store.watches[idx];
+            if !baseline
+                && prev_stock == Some(StockStatus::OutOfStock)
+                && stock == Some(StockStatus::InStock)
+            {
+                Some(RestockEvent {
+                    id: new_id("restock", now),
+                    watch_id: w.id.clone(),
+                    bot_id: w.bot_id.clone(),
+                    url: w.url.clone(),
+                    note: w.note.clone(),
+                    price: Some(price),
                     currency: currency.clone().or_else(|| w.last_currency.clone()),
                     created_at: now,
                     seen: false,
@@ -490,6 +607,9 @@ pub fn record_check_at(
         w.last_price = Some(price);
         if currency.is_some() {
             w.last_currency = currency;
+        }
+        if stock.is_some() {
+            w.last_stock = stock;
         }
         w.last_checked_at = Some(now);
         w.last_status = "ok".to_string();
@@ -514,7 +634,27 @@ pub fn record_check_at(
                 });
             }
         }
-        Ok((true, alert))
+        if let Some(r) = &restock {
+            let bot_id = r.bot_id.clone();
+            store.restocks.push(r.clone());
+            // Restocks are capped per bot at the same bound as
+            // alerts but counted separately: a burst of price
+            // alerts must not evict restock records (and vice
+            // versa) — they are different owner signals.
+            let count = store.restocks.iter().filter(|x| x.bot_id == bot_id).count();
+            if count > MAX_ALERTS_PER_BOT {
+                let mut to_drop = count - MAX_ALERTS_PER_BOT;
+                store.restocks.retain(|x| {
+                    if x.bot_id == bot_id && to_drop > 0 {
+                        to_drop -= 1;
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+        }
+        Ok((true, CheckOutcome { price_alert: alert, restock }))
     })
 }
 
@@ -683,6 +823,86 @@ pub fn extract_price(html: &str, text: &str) -> Option<(f64, Option<String>)> {
     None
 }
 
+/// Classify one structured availability value: a schema.org URL
+/// (`https://schema.org/OutOfStock`), a bare token (`InStock`),
+/// or a plain phrase (`in stock`). `PreOrder` / `BackOrder` are
+/// deliberately NOT classified — neither in nor out of stock —
+/// so an ambiguous value yields no evidence instead of a guess.
+fn classify_availability(raw: &str) -> Option<StockStatus> {
+    let norm: String = raw
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect();
+    if norm.contains("preorder") || norm.contains("backorder") {
+        return None;
+    }
+    if norm.contains("outofstock") || norm.contains("soldout") || norm.contains("discontinued") {
+        return Some(StockStatus::OutOfStock);
+    }
+    if norm.contains("instock") {
+        return Some(StockStatus::InStock);
+    }
+    None
+}
+
+/// Extract a page's stock status from its raw HTML and its
+/// converted text, in evidence order: structured availability
+/// (JSON-LD `availability`, `itemprop="availability"`, the
+/// `product:availability` meta) first — the merchant's own
+/// machine-readable claim — then visible stock text. Returns
+/// `None` when the evidence is absent, ambiguous (PreOrder /
+/// BackOrder), or contradictory (visible text claims both in
+/// and out of stock): no evidence is never read as a status.
+pub fn extract_stock(html: &str, text: &str) -> Option<StockStatus> {
+    let structured_patterns: &[&str] = &[
+        // JSON-LD: "availability": "https://schema.org/InStock"
+        r#"(?i)"availability"\s*:\s*"([^"]+)""#,
+        // Schema.org microdata link/meta.
+        r#"(?is)itemprop="availability"[^>]*(?:href|content)="([^"]+)""#,
+        // OpenGraph product meta, either attribute order.
+        r#"(?is)(?:property|name)="product:availability"[^>]*content="([^"]*)""#,
+        r#"(?is)content="([^"]*)"[^>]*(?:property|name)="product:availability""#,
+    ];
+    for pat in structured_patterns {
+        let re = Regex::new(pat).expect("hardcoded regex");
+        for cap in re.captures_iter(html) {
+            if let Some(status) = classify_availability(&cap[1]) {
+                return Some(status);
+            }
+        }
+    }
+
+    // Visible-text fallback: stock phrases in the page's own
+    // words (English + Vietnamese storefronts). Both sides
+    // matching is a contradiction (e.g. a related-products rail
+    // saying "in stock" beside a sold-out main item) — that is
+    // no evidence, not a coin flip.
+    let lower = text.to_lowercase();
+    const OUT_PHRASES: &[&str] = &[
+        "out of stock",
+        "sold out",
+        "hết hàng",
+        "tạm hết hàng",
+        "currently unavailable",
+    ];
+    const IN_PHRASES: &[&str] = &[
+        "in stock",
+        "còn hàng",
+        "add to cart",
+        "add to basket",
+        "buy now",
+        "mua ngay",
+    ];
+    let has_out = OUT_PHRASES.iter().any(|p| lower.contains(p));
+    let has_in = IN_PHRASES.iter().any(|p| lower.contains(p));
+    match (has_in, has_out) {
+        (true, false) => Some(StockStatus::InStock),
+        (false, true) => Some(StockStatus::OutOfStock),
+        _ => None,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Fetching one price (the scrape pipeline's static path)
 // ---------------------------------------------------------------------------
@@ -692,7 +912,20 @@ pub fn extract_price(html: &str, text: &str) -> Option<(f64, Option<String>)> {
 /// `web_scrape` / the web-change watcher — no new scraper, no
 /// browser escalation (a background check has no calling bot whose
 /// browser it could borrow; a wall is an honest failed check).
+/// Thin wrapper over [`fetch_reading`] for callers that only
+/// need the price.
 pub async fn fetch_price(url: &str) -> Result<(f64, Option<String>), String> {
+    fetch_reading(url).await.map(|(price, currency, _)| (price, currency))
+}
+
+/// Fetch one product page ONCE and extract both its price and
+/// its stock status from the same body — a check never fetches
+/// twice. The stock status is `None` when the page carries no
+/// readable stock evidence; the price stays mandatory (a page
+/// with no readable price is a failed check, as before).
+pub async fn fetch_reading(
+    url: &str,
+) -> Result<(f64, Option<String>, Option<StockStatus>), String> {
     // robots.txt discipline, mirroring fetch_watch_content: a
     // Disallow covering this path means do not fetch at all.
     if let Some(origin) = super::crawl::origin_of(url) {
@@ -724,8 +957,10 @@ pub async fn fetch_price(url: &str) -> Result<(f64, Option<String>), String> {
                 .to_string(),
         );
     }
-    extract_price(&fetched.body, &markdown)
-        .ok_or_else(|| "no readable price found on the page".to_string())
+    let (price, currency) = extract_price(&fetched.body, &markdown)
+        .ok_or_else(|| "no readable price found on the page".to_string())?;
+    let stock = extract_stock(&fetched.body, &markdown);
+    Ok((price, currency, stock))
 }
 
 /// Run one check of one watch against an already-fetched price
@@ -746,6 +981,26 @@ pub fn apply_check_result_at(
     }
 }
 
+/// Run one check of one watch against an already-fetched reading
+/// (price + stock from the same fetch) and record the outcome —
+/// the stock-aware sibling of [`apply_check_result_at`].
+pub fn apply_reading_result_at(
+    home: &Path,
+    watch_id: &str,
+    result: Result<(f64, Option<String>, Option<StockStatus>), String>,
+    now: i64,
+) -> Result<CheckOutcome, ToolError> {
+    match result {
+        Ok((price, currency, stock)) => {
+            record_check_stock_at(home, watch_id, price, currency, stock, now, false)
+        }
+        Err(e) => {
+            record_error_at(home, watch_id, &e, now)?;
+            Ok(CheckOutcome::default())
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Views
 // ---------------------------------------------------------------------------
@@ -760,6 +1015,9 @@ pub fn watch_json(w: &PriceWatch) -> Value {
         "last_checked_at": w.last_checked_at,
         "last_price": w.last_price,
         "last_currency": w.last_currency,
+        // "in_stock" | "out_of_stock" | null (no stock evidence
+        // read yet) — the StockStatus serde names.
+        "last_stock": w.last_stock,
         "last_status": w.last_status,
         "last_error": w.last_error,
         "history": w.history.iter().map(|p| serde_json::json!({
@@ -791,6 +1049,20 @@ pub fn alert_json(a: &PriceAlert) -> Value {
     })
 }
 
+pub fn restock_json(r: &RestockEvent) -> Value {
+    serde_json::json!({
+        "id": r.id,
+        "watch_id": r.watch_id,
+        "bot_id": r.bot_id,
+        "url": r.url,
+        "note": r.note,
+        "price": r.price,
+        "currency": r.currency,
+        "created_at": r.created_at,
+        "seen": r.seen,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // The tool
 // ---------------------------------------------------------------------------
@@ -812,12 +1084,14 @@ impl Tool for PriceWatchTool {
         "price_watch"
     }
     fn description(&self) -> &str {
-        "Deal Watcher: watch a product page's price for YOUR bot and get told when it drops. \
+        "Deal Watcher: watch a product page's price and stock for YOUR bot and get told when \
+         the price drops or the item comes back in stock. \
          Actions: \"create\" (url, optional target_price, optional note) starts watching a page — \
          Boom re-checks it in the background about hourly, keeps the price history, and records \
          an owner-visible alert when the price drops below target_price (or drops at all when no \
-         target is set). \"list\" shows your watches with their last price + history and your \
-         price-drop alerts. \"check_now\" (watch_id) re-reads one of your watches immediately. \
+         target is set), plus a restock record when an out-of-stock item is available again. \
+         \"list\" shows your watches with their last price + stock status + history, your \
+         price-drop alerts and your restock records. \"check_now\" (watch_id) re-reads one of your watches immediately. \
          \"remove\" (watch_id) stops watching. Watches are yours alone: they belong to the bot \
          calling this tool (identity comes from the conversation, never from an argument), and \
          you can only see and remove your own. Deal Watcher only observes and reports — it \
@@ -875,9 +1149,17 @@ impl Tool for PriceWatchTool {
                 // read never fails the create — the background
                 // checker will retry on its interval; the failure
                 // is stamped on the watch instead.
-                match fetch_price(&watch.url).await {
-                    Ok((price, currency)) => {
-                        record_check_at(&home, &watch.id, price, currency, now_secs(), true)?;
+                match fetch_reading(&watch.url).await {
+                    Ok((price, currency, stock)) => {
+                        record_check_stock_at(
+                            &home,
+                            &watch.id,
+                            price,
+                            currency,
+                            stock,
+                            now_secs(),
+                            true,
+                        )?;
                     }
                     Err(e) => {
                         record_error_at(&home, &watch.id, &e, now_secs())?;
@@ -892,15 +1174,17 @@ impl Tool for PriceWatchTool {
                 Ok(serde_json::json!({
                     "created": true,
                     "watch": watch_json(&watch),
-                    "note_for_bot": "The watch is active. Boom re-checks it in the background and records an alert for the owner when the price drops. You do not need to poll it.",
+                    "note_for_bot": "The watch is active. Boom re-checks it in the background and records an alert for the owner when the price drops, and a restock record when an out-of-stock item comes back. You do not need to poll it.",
                 }))
             }
             "list" => {
                 let watches = list_watches_at(&home, &bot_id);
                 let alerts = list_alerts_at(&home, &bot_id);
+                let restocks = list_restocks_at(&home, &bot_id);
                 Ok(serde_json::json!({
                     "watches": watches.iter().map(watch_json).collect::<Vec<_>>(),
                     "alerts": alerts.iter().map(alert_json).collect::<Vec<_>>(),
+                    "restocks": restocks.iter().map(restock_json).collect::<Vec<_>>(),
                 }))
             }
             "check_now" => {
@@ -915,8 +1199,8 @@ impl Tool for PriceWatchTool {
                         "no price watch '{watch_id}' for this bot"
                     )));
                 };
-                let result = fetch_price(&watch.url).await;
-                let alert = apply_check_result_at(&home, &watch.id, result, now_secs())?;
+                let result = fetch_reading(&watch.url).await;
+                let outcome = apply_reading_result_at(&home, &watch.id, result, now_secs())?;
                 let fresh = list_watches_at(&home, &bot_id)
                     .into_iter()
                     .find(|w| w.id == watch.id)
@@ -925,8 +1209,11 @@ impl Tool for PriceWatchTool {
                     "checked": true,
                     "watch": watch_json(&fresh),
                 });
-                if let Some(a) = alert {
+                if let Some(a) = outcome.price_alert {
                     out["alert"] = alert_json(&a);
+                }
+                if let Some(r) = outcome.restock {
+                    out["restock"] = restock_json(&r);
                 }
                 Ok(out)
             }

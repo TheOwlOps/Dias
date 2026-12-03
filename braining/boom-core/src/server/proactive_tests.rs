@@ -13,7 +13,7 @@ use crate::server::park_questions::ParkQuestion;
 use crate::server::shift_reports::{ShiftPark, ShiftReport};
 use crate::server::state::{NewBot, Storage};
 use crate::tools::cron::{AcceptMode, CronJob, CronOutcome, CronOutcomeStatus};
-use crate::tools::price_watch::PriceAlert;
+use crate::tools::price_watch::{PriceAlert, RestockEvent};
 use serde_json::{json, Value};
 
 fn temp_home(tag: &str) -> PathBuf {
@@ -214,6 +214,22 @@ fn seed_one_price_alert(home: &Path, bot_id: &str, old_price: Option<f64>, new_p
     std::fs::write(home.join("price_watches.json"), body.to_string()).unwrap();
 }
 
+fn seed_one_restock(home: &Path, bot_id: &str, seen: bool, at: i64) {
+    let event = RestockEvent {
+        id: "restock_solo".to_string(),
+        watch_id: "watch_solo".to_string(),
+        bot_id: bot_id.to_string(),
+        url: "https://example.com/solo".to_string(),
+        note: "Solo gadget".to_string(),
+        price: Some(45.0),
+        currency: Some("USD".to_string()),
+        created_at: at,
+        seen,
+    };
+    let body = json!({ "watches": [], "alerts": [], "restocks": [event] });
+    std::fs::write(home.join("price_watches.json"), body.to_string()).unwrap();
+}
+
 fn set_quiet_around(home: &Path, bot_id: &str, at: i64) {
     // A two-hour window centred on `at` (local time).
     let local = chrono::Local.timestamp_opt(at, 0).single().unwrap();
@@ -391,6 +407,50 @@ fn price_alert_text_without_old_price_has_no_percent() {
     assert_eq!(msgs.len(), 1);
     // The no-old branch is unchanged: no arrow, no percent.
     assert_eq!(msgs[0], "Price alert: Solo item — now 80 USD", "text: {}", msgs[0]);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn restock_projects_to_one_message_and_never_resends() {
+    let home = temp_home("restock-project");
+    let storage = MemoryStorage::new();
+    let bot = plain_bot(&storage);
+    enable_global(&storage, 5);
+    let at = now();
+    seed_one_restock(&home, &bot.id, false, at - 60);
+
+    let out = tick_at(&home, &storage, at);
+    assert_eq!(out.sent, 1, "outcome: {out:?}");
+    let msgs = dm_messages(&storage, &bot.id);
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0], "Back in stock: Solo gadget — now 45 USD", "text: {}", msgs[0]);
+    let ledger = load_messages_at(&home);
+    let entry = ledger
+        .iter()
+        .find(|m| m.kind == ProactiveKind::RestockAlert)
+        .expect("restock entry ledgered");
+    assert_eq!(entry.dedupe_key, "restock:restock_solo");
+    assert_eq!(entry.source, "price_watch");
+    assert!(entry.kind.counts_toward_cap());
+
+    // Tick 2: the ledger's dedupe key owns the event — no resend.
+    let out = tick_at(&home, &storage, at + 60);
+    assert_eq!(out.sent, 0, "outcome: {out:?}");
+    assert_eq!(dm_messages(&storage, &bot.id).len(), 1);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn seen_restock_is_not_projected() {
+    let home = temp_home("restock-seen");
+    let storage = MemoryStorage::new();
+    let bot = plain_bot(&storage);
+    enable_global(&storage, 5);
+    let at = now();
+    seed_one_restock(&home, &bot.id, true, at - 60);
+    let out = tick_at(&home, &storage, at);
+    assert_eq!(out.sent, 0, "outcome: {out:?}");
+    assert!(dm_messages(&storage, &bot.id).is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
 
