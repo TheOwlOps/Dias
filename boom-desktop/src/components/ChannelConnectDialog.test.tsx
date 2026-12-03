@@ -76,6 +76,12 @@ describe("ChannelConnectDialog Escape", () => {
     await mount("telegram");
     expect(container.querySelector('[role="dialog"]')).not.toBeNull();
     pressEscape();
+    // The fade-out path defers onClose by ~200ms (house closing
+    // pattern, same as ConnectionsDialog).
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 280));
+    });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -93,11 +99,16 @@ describe("ChannelConnectDialog Escape", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("backdrop click still closes the dialog (existing path unchanged)", async () => {
+  it("backdrop click still closes the dialog (via the fade-out path)", async () => {
     await mount("telegram");
     const backdrop = container.querySelector('[role="dialog"]') as HTMLElement;
     act(() => {
       backdrop.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    // Deferred by the fade-out timer, then onClose fires exactly once.
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 280));
     });
     expect(onClose).toHaveBeenCalledTimes(1);
   });

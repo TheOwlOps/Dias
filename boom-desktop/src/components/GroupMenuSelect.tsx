@@ -119,7 +119,7 @@ export function GroupMenuSelect({
       {open && (
         <div
           ref={popoverRef}
-          className={`group-menu-popover${placement === "up" ? " is-up" : ""}`}
+          className={`group-menu-popover ${placement === "up" ? "is-up menu-pop-in-up" : "menu-pop-in"}`}
           role="listbox"
           aria-label={ariaLabel}
           onKeyDown={onPopoverKeyDown}

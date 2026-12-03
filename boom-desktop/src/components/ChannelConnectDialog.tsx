@@ -37,6 +37,16 @@ export default function ChannelConnectDialog({
   const [showToken, setShowToken] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Exit motion (house pattern, cf. CreateBotDialog): closing plays
+  // the fade/pop-out pair, then the parent unmounts us.
+  const [closing, setClosing] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    },
+    [],
+  );
 
   // Reset the form every time the dialog opens for a (possibly) new channel.
   useEffect(() => {
@@ -45,6 +55,7 @@ export default function ChannelConnectDialog({
       setShowToken(false);
       setBusy(false);
       setError(null);
+      setClosing(false);
     }
   }, [channelId]);
 
@@ -58,16 +69,27 @@ export default function ChannelConnectDialog({
   // while open, so outer layers must not also react to the key.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  // The wipe-and-close path every UI close route (backdrop, X,
+  // Cancel, Escape) shares: wipe the credential, play the exit
+  // motion, then report the close upward. Kept in a ref so the
+  // capture-phase Escape listener below always calls the latest
+  // closure (same reason onCloseRef exists).
+  const requestCloseRef = useRef<() => void>(() => {});
+  requestCloseRef.current = () => {
+    if (closing) return;
+    setToken(""); // wipe the credential from state
+    setShowToken(false);
+    setError(null);
+    setClosing(true);
+    closeTimer.current = window.setTimeout(() => onCloseRef.current(), 140);
+  };
   useEffect(() => {
     if (channelId === null) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
-      setToken(""); // wipe the credential from state, as handleClose does
-      setShowToken(false);
-      setError(null);
-      onCloseRef.current();
+      requestCloseRef.current();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -76,10 +98,7 @@ export default function ChannelConnectDialog({
   if (channelId === null) return null;
 
   function handleClose(): void {
-    setToken(""); // wipe the credential from state
-    setShowToken(false);
-    setError(null);
-    onClose();
+    requestCloseRef.current();
   }
 
   async function handleSave(): Promise<void> {
@@ -103,18 +122,18 @@ export default function ChannelConnectDialog({
   }
 
   const inputCls =
-    "w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--muted)] focus:outline-none disabled:opacity-50 font-mono";
+    "w-full rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--muted)] focus:outline-none disabled:opacity-50 font-mono";
 
   return (
     <div
-      className="fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className={`${closing ? "fade-out" : "fade-in"} fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4`}
       onClick={handleClose}
       role="dialog"
       aria-modal="true"
       aria-label={`${t("channels.dialog.title")} ${channelName}`}
     >
       <div
-        className="dialog-pop-in w-full max-w-md rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] p-5"
+        className={`${closing ? "dialog-pop-out" : "dialog-pop-in"} w-full max-w-md rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] p-5`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -128,7 +147,7 @@ export default function ChannelConnectDialog({
           <button
             type="button"
             onClick={handleClose}
-            className="rounded p-1 text-[var(--muted)] hover:text-[var(--text)]"
+            className="rounded-lg p-1 text-[var(--muted)] hover:text-[var(--text)]"
             aria-label={t("common.close")}
           >
             <X className="h-4 w-4" />
@@ -138,7 +157,7 @@ export default function ChannelConnectDialog({
         {error && (
           <div
             role="alert"
-            className="mb-3 rounded-lg border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_60%,transparent)] px-3 py-2 text-sm text-[var(--text)]"
+            className="mb-3 rounded-[var(--radius-control)] border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_60%,transparent)] px-3 py-2 text-sm text-[var(--text)]"
           >
             {error}
           </div>
@@ -189,14 +208,14 @@ export default function ChannelConnectDialog({
               type="button"
               onClick={handleClose}
               disabled={busy}
-              className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-4 py-2 text-sm font-medium text-[var(--text)] hover:bg-[color-mix(in_srgb,var(--surface-2)_70%,var(--text))] disabled:opacity-50"
+              className="rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-2)] px-4 py-2 text-sm font-medium text-[var(--text)] hover:bg-[color-mix(in_srgb,var(--surface-2)_70%,var(--text))] disabled:opacity-50"
             >
               {t("common.cancel")}
             </button>
             <button
               type="submit"
               disabled={busy}
-              className="flex items-center justify-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+              className="flex items-center justify-center gap-2 rounded-[var(--radius-control)] bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
             >
               {busy && <Loader2 className="h-4 w-4 animate-spin" />}
               {busy ? t("channels.dialog.connecting") : t("channels.dialog.saveAndConnect")}

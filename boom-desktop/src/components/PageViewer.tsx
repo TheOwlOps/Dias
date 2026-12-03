@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ExternalLink, X } from "lucide-react";
 import { getApiToken, pageUrl } from "../lib/api";
 import { useLanguage } from "../lib/language";
@@ -38,13 +38,32 @@ export function PageViewer({
     };
   }, [slug]);
 
+  // Exit motion (house pattern, cf. CreateBotDialog): closing plays
+  // the fade/pop-out pair, then the parent unmounts us. Enter/exit
+  // classes ride alongside the inline styles below, which stay as-is.
+  const [closing, setClosing] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    },
+    [],
+  );
+  const requestClose = () => {
+    if (closing) return;
+    setClosing(true);
+    closeTimer.current = window.setTimeout(onClose, 140);
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") requestClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    // requestClose re-created per render; re-subscribing is harmless.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onClose, closing]);
 
   return (
     <div
@@ -52,7 +71,8 @@ export function PageViewer({
       aria-modal="true"
       aria-label={title}
       data-testid="page-viewer"
-      onClick={onClose}
+      className={closing ? "fade-out" : "fade-in"}
+      onClick={requestClose}
       style={{
         position: "fixed", inset: 0, zIndex: 100,
         background: "rgba(0,0,0,0.6)",
@@ -62,6 +82,7 @@ export function PageViewer({
     >
       <div
         onClick={(e) => e.stopPropagation()}
+        className={closing ? "dialog-pop-out" : "dialog-pop-in"}
         style={{
           width: "min(1000px, 100%)", height: "min(90vh, 860px)",
           background: "var(--surface)", border: "1px solid var(--border)",
@@ -102,7 +123,7 @@ export function PageViewer({
           </a>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label={t("common.close")}
             style={{
               display: "inline-flex", alignItems: "center", justifyContent: "center",

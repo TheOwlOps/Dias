@@ -179,7 +179,7 @@ function SectionCard({
   children: React.ReactNode;
 }) {
   return (
-    <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+    <section className="rounded-card border border-[var(--border)] bg-[var(--surface)] p-5">
       <h3 className="text-sm font-semibold text-[var(--text)]">{title}</h3>
       <p className="mt-1 text-xs text-[var(--muted)]">{description}</p>
       <div className="mt-4 space-y-4">{children}</div>
@@ -201,7 +201,7 @@ function SettingRow({
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
       <div className="flex min-w-[190px] flex-1 items-start gap-3">
-        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-2)] text-[var(--muted)]">
+        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-[var(--surface-2)] text-[var(--muted)]">
           {icon}
         </span>
         <span className="min-w-0">
@@ -344,7 +344,7 @@ function UpdateCheckRow() {
       <button
         type="button"
         onClick={() => void handleInstall()}
-        className="btn-hover flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--bg)] shadow-md shadow-black/50"
+        className="btn-hover flex items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--bg)] shadow-md shadow-black/50"
       >
         <Download size={13} aria-hidden="true" />
         {t("about.updateToBtn").replace("{version}", state.version)}
@@ -358,7 +358,7 @@ function UpdateCheckRow() {
       <button
         type="button"
         onClick={() => void handleRelaunch()}
-        className="btn-hover flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--bg)] shadow-md shadow-black/50"
+        className="btn-hover flex items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--bg)] shadow-md shadow-black/50"
       >
         <RotateCw size={13} aria-hidden="true" />
         {t("about.restartNow")}
@@ -368,7 +368,7 @@ function UpdateCheckRow() {
         type="button"
         onClick={() => void handleCheck()}
         disabled={checking}
-        className="btn-hover flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-50"
+        className="btn-hover flex items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-50"
       >
         {checking ? (
           <Loader2 size={13} className="animate-spin" aria-hidden="true" />
@@ -415,7 +415,7 @@ function SegmentedControl<T extends string>({
     <div
       role="radiogroup"
       aria-label={ariaLabel}
-      className="inline-flex max-w-full flex-wrap rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-1"
+      className="inline-flex max-w-full flex-wrap rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-2)] p-1"
     >
       {options.map(({ value: optionValue, label, Icon }) => (
         <button
@@ -424,7 +424,7 @@ function SegmentedControl<T extends string>({
           role="radio"
           aria-checked={value === optionValue}
           onClick={() => onChange(optionValue)}
-          className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
             value === optionValue
               ? "bg-[var(--accent)] text-[var(--bg)]"
               : "text-[var(--muted)] hover:text-[var(--text)]"
@@ -758,7 +758,7 @@ export default function SettingsPage({ section: controlledSection }: { section?:
                       }
                       window.location.reload();
                     }}
-                    className="btn-hover flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-3)]"
+                    className="btn-hover flex items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-3)]"
                   >
                     <Wand2 size={13} aria-hidden="true" />
                     {t("about.runSetupAgain")}

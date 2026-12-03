@@ -357,13 +357,17 @@ describe("ConnectionsDialog — nested overlay discipline", () => {
     await act(async () => {});
     expect(container.querySelector("#channel-token")).toBeTruthy();
 
-    // Escape must dismiss ONLY the nested dialog.
+    // Escape must dismiss ONLY the nested dialog. The nested dialog
+    // closes through the fade-out path, which defers its unmount by
+    // ~200ms (house closing pattern).
     await act(async () => {
       window.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
       );
     });
-    await act(async () => {});
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 280));
+    });
     expect(container.querySelector("#channel-token")).toBeNull();
     expect(container.querySelector('[role="dialog"]')).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();

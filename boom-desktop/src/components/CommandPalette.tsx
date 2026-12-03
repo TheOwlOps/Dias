@@ -8,7 +8,8 @@
  * also opens on the `boom:open-command-palette` window CustomEvent
  * for explicit dispatchers (e.g. a header ⌘K hint chip). Closing
  * restores focus to the element that had it before the palette
- * opened. No open/close animation.
+ * opened. Enter motion only (fade-in backdrop + dialog-pop-in
+ * panel); closing stays instant to keep the palette snappy.
  *
  * Nested pages (root state machine): 'root' | 'models' | 'effort' |
  * 'panel'. Ctrl+K on a selected root item with a `panel` opens its
@@ -322,13 +323,13 @@ export default function CommandPalette({
 
   return (
     <div
-      className="cmdk-backdrop"
+      className="cmdk-backdrop fade-in"
       onClick={close}
       role="dialog"
       aria-modal="true"
       aria-label={t("command.title")}
     >
-      <div className="cmdk-panel" onClick={(e) => e.stopPropagation()}>
+      <div className="cmdk-panel dialog-pop-in" onClick={(e) => e.stopPropagation()}>
         <Command
           label={t("command.availableActions")}
           filter={filter}

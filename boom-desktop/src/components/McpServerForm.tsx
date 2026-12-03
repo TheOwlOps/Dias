@@ -18,7 +18,7 @@
  * lands in the existing hash-approval review on the server row.
  * Transport and name are identity, not settings: shown, not edited.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { saveMcpServer, validateMcpServer } from "../lib/api";
 import type { McpValidation } from "../lib/api";
@@ -54,6 +54,22 @@ export function McpServerForm({ server, onCancel, onReview, onSaved }: McpServer
   const [testing, setTesting] = useState(false);
   const [validation, setValidation] = useState<McpValidation | null>(null);
   const [saving, setSaving] = useState(false);
+  // Exit motion (house pattern, cf. CreateBotDialog): closing plays
+  // the fade/pop-out pair, then the parent's onCancel unmounts us.
+  // Submit paths (onReview / onSaved) still close immediately.
+  const [closing, setClosing] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    },
+    [],
+  );
+  const requestClose = () => {
+    if (closing) return;
+    setClosing(true);
+    closeTimer.current = window.setTimeout(onCancel, 140);
+  };
 
   const set = (patch: Partial<McpFormState>) =>
     setState((prev) => ({ ...prev, ...patch }));
@@ -136,14 +152,14 @@ export function McpServerForm({ server, onCancel, onReview, onSaved }: McpServer
 
   return (
     <div
-      className="fade-in fixed inset-0 z-[60] flex items-stretch justify-center bg-black/70 p-4 sm:items-center"
+      className={`${closing ? "fade-out" : "fade-in"} fixed inset-0 z-[60] flex items-stretch justify-center bg-black/70 p-4 sm:items-center`}
       role="dialog"
       aria-modal="true"
       aria-label={editing ? t("mcp.editTitle") : t("mcp.addTitle")}
-      onClick={onCancel}
+      onClick={requestClose}
     >
       <div
-        className="dialog-pop-in flex max-h-full w-full max-w-[640px] flex-col overflow-hidden rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] shadow-2xl"
+        className={`${closing ? "dialog-pop-out" : "dialog-pop-in"} flex max-h-full w-full max-w-[640px] flex-col overflow-hidden rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] shadow-2xl`}
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex items-center gap-2.5 px-6 pt-5 pb-3">
@@ -153,7 +169,7 @@ export function McpServerForm({ server, onCancel, onReview, onSaved }: McpServer
           </h2>
           <button
             type="button"
-            onClick={onCancel}
+            onClick={requestClose}
             aria-label={t("common.close")}
             className="rounded-full p-1.5 text-[var(--muted)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
           >
@@ -325,7 +341,7 @@ export function McpServerForm({ server, onCancel, onReview, onSaved }: McpServer
           </button>
           <button
             type="button"
-            onClick={onCancel}
+            onClick={requestClose}
             className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium text-[var(--text)] transition hover:bg-[var(--surface-2)]"
           >
             {t("common.cancel")}

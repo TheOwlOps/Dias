@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { API_BASE, apiAuthHeaders, getApiToken } from "../lib/api";
 import { useLanguage } from "../lib/language";
@@ -107,6 +107,21 @@ function RunModal({
   const [args, setArgs] = useState("{}");
   const [result, setResult] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  // Exit motion (house pattern, cf. CreateBotDialog): closing plays
+  // the fade/pop-out pair, then the parent unmounts us.
+  const [closing, setClosing] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    },
+    [],
+  );
+  const requestClose = () => {
+    if (closing) return;
+    setClosing(true);
+    closeTimer.current = window.setTimeout(onClose, 140);
+  };
 
   const run = async () => {
     setRunning(true);
@@ -137,8 +152,8 @@ function RunModal({
   };
 
   return (
-    <div className="fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
-      <div className="dialog-pop-in w-full max-w-lg rounded-[var(--radius-modal)] bg-[var(--surface)] p-5" onClick={(e) => e.stopPropagation()}>
+    <div className={`${closing ? "fade-out" : "fade-in"} fixed inset-0 z-50 flex items-center justify-center bg-black/60`} onClick={requestClose}>
+      <div className={`${closing ? "dialog-pop-out" : "dialog-pop-in"} w-full max-w-lg rounded-[var(--radius-modal)] bg-[var(--surface)] p-5`} onClick={(e) => e.stopPropagation()}>
         <h3 className="mb-1 font-semibold text-[var(--text)]">{t("tools.run")}: {tool.name}</h3>
         <p className="mb-3 text-sm text-[var(--muted)]">{tool.description}</p>
         {connectorName !== null && !connectorConnected ? (
@@ -169,7 +184,7 @@ function RunModal({
           </pre>
         )}
         <div className="flex justify-end gap-2">
-          <button onClick={onClose} className="rounded border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--text)]">
+          <button onClick={requestClose} className="rounded border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--text)]">
             {t("common.close")}
           </button>
           {connectorConnected && (

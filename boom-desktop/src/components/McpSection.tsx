@@ -18,7 +18,7 @@
  * only the installed list (the Connections dialog's Connected view)
  * — the review machinery stays mounted in both.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, BadgeCheck, Plus, Search, X } from "lucide-react";
 import { useLanguage } from "../lib/language";
 import {
@@ -131,6 +131,27 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
   const [pluginBusy, setPluginBusy] = useState(false);
   const [pluginError, setPluginError] = useState<string | null>(null);
   const [pluginDone, setPluginDone] = useState(false);
+  // Exit motion for the plugin preview modal (house pattern, cf.
+  // CreateBotDialog): closing plays the fade/pop-out pair, then the
+  // preview state clears. The install-success path in
+  // runPluginInstall still clears the preview immediately.
+  const [pluginClosing, setPluginClosing] = useState(false);
+  const pluginCloseTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (pluginCloseTimer.current !== null)
+        window.clearTimeout(pluginCloseTimer.current);
+    },
+    [],
+  );
+  const requestClosePluginPreview = () => {
+    if (pluginClosing) return;
+    setPluginClosing(true);
+    pluginCloseTimer.current = window.setTimeout(() => {
+      setPluginPreview(null);
+      setPluginClosing(false);
+    }, 140);
+  };
   /** Name of the most recently installed server: handed to
    *  McpServers so its list polls until that server's row settles
    *  (the install call returns before the async connect/baseline
@@ -800,14 +821,14 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
           before anything installs. */}
       {pluginPreview !== null && (
         <div
-          className="fixed inset-0 z-[60] flex items-stretch justify-center bg-black/70 p-4 sm:items-center fade-in"
+          className={`fixed inset-0 z-[60] flex items-stretch justify-center bg-black/70 p-4 sm:items-center ${pluginClosing ? "fade-out" : "fade-in"}`}
           role="dialog"
           aria-modal="true"
           aria-label={t("mcp.plugin.previewTitle")}
-          onClick={() => setPluginPreview(null)}
+          onClick={requestClosePluginPreview}
         >
           <div
-            className="flex max-h-full w-full max-w-[560px] flex-col overflow-hidden rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] shadow-2xl dialog-pop-in"
+            className={`flex max-h-full w-full max-w-[560px] flex-col overflow-hidden rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] shadow-2xl ${pluginClosing ? "dialog-pop-out" : "dialog-pop-in"}`}
             onClick={(e) => e.stopPropagation()}
           >
             <header className="flex items-center gap-2.5 px-6 pt-5 pb-3">
@@ -818,7 +839,7 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
               </h2>
               <button
                 type="button"
-                onClick={() => setPluginPreview(null)}
+                onClick={requestClosePluginPreview}
                 aria-label={t("common.close")}
                 className="rounded-full p-1.5 text-[var(--muted)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
               >
@@ -894,7 +915,7 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
             <footer className="flex items-center justify-end gap-2 px-6 pb-5 pt-2">
               <button
                 type="button"
-                onClick={() => setPluginPreview(null)}
+                onClick={requestClosePluginPreview}
                 className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium text-[var(--text)] transition hover:bg-[var(--surface-2)]"
               >
                 {t("mcp.review.cancel")}

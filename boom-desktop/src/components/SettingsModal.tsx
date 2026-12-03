@@ -227,7 +227,7 @@ export function SettingsModal({ open, onClose, initialSection, usageRefreshNonce
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t("settings.search")}
                 aria-label={t("settings.search")}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] py-1.5 pl-8 pr-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
+                className="w-full rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--bg)] py-1.5 pl-8 pr-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
           </div>
@@ -240,7 +240,7 @@ export function SettingsModal({ open, onClose, initialSection, usageRefreshNonce
                 type="button"
                 onClick={() => setSection(id)}
                 aria-current={isActive ? "page" : undefined}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                className={`flex w-full items-center gap-2.5 rounded-[var(--radius-control)] px-3 py-2 text-sm font-medium transition-colors ${
                   isActive
                     ? "bg-[var(--surface-2)] text-[var(--text)]"
                     : "text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
@@ -281,7 +281,7 @@ export function SettingsModal({ open, onClose, initialSection, usageRefreshNonce
               type="button"
               onClick={requestClose}
               aria-label={t("settings.closeSettings")}
-              className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+              className="rounded-[var(--radius-control)] p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
             >
               <X className="h-5 w-5" aria-hidden="true" />
             </button>

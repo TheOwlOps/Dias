@@ -18,7 +18,7 @@
  * re-verifies everything; this dialog is presentation, not the
  * security boundary.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, X } from "lucide-react";
 import { useLanguage } from "../lib/language";
 import { getBotTemplatePackage, useCommunityBotTemplate } from "../lib/api";
@@ -37,6 +37,21 @@ export function CommunityInstallDialog({ template, onClose, onInstalled }: Props
   const [loadFailed, setLoadFailed] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [installFailed, setInstallFailed] = useState(false);
+  // Exit motion (house pattern, cf. CreateBotDialog): closing plays
+  // the fade/pop-out pair, then the parent unmounts us.
+  const [closing, setClosing] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    },
+    [],
+  );
+  const requestClose = () => {
+    if (closing) return;
+    setClosing(true);
+    closeTimer.current = window.setTimeout(onClose, 140);
+  };
 
   useEffect(() => {
     let live = true;
@@ -73,14 +88,14 @@ export function CommunityInstallDialog({ template, onClose, onInstalled }: Props
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 fade-in"
+      className={`fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 ${closing ? "fade-out" : "fade-in"}`}
       role="dialog"
       aria-modal="true"
       aria-label={t("marketplace.review.title")}
-      onClick={onClose}
+      onClick={requestClose}
     >
       <div
-        className="flex max-h-full w-full max-w-[560px] flex-col overflow-hidden rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] shadow-2xl dialog-pop-in"
+        className={`flex max-h-full w-full max-w-[560px] flex-col overflow-hidden rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] shadow-2xl ${closing ? "dialog-pop-out" : "dialog-pop-in"}`}
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex items-center gap-2.5 px-6 pt-5 pb-3">
@@ -89,7 +104,7 @@ export function CommunityInstallDialog({ template, onClose, onInstalled }: Props
           </h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label={t("marketplace.close")}
             className="rounded-full p-1.5 text-[var(--muted)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
           >
@@ -187,7 +202,7 @@ export function CommunityInstallDialog({ template, onClose, onInstalled }: Props
         <footer className="flex justify-end gap-2 px-6 pt-2 pb-5">
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium text-[var(--text)] transition hover:bg-[var(--surface-2)]"
           >
             {t("marketplace.share.cancel")}

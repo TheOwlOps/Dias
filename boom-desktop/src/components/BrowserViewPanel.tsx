@@ -230,7 +230,7 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
     img.style.transition = "none";
     img.style.transform = `scale(${ratio})`;
     const raf = requestAnimationFrame(() => {
-      img.style.transition = "transform 180ms cubic-bezier(0.2, 0, 0, 1)";
+      img.style.transition = "transform var(--motion-enter-sm)";
       img.style.transform = "scale(1)";
     });
     return () => cancelAnimationFrame(raf);
@@ -634,8 +634,8 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
       aria-label={t("browserView.title")}
       className={
         mode === "takeover"
-          ? "fixed inset-0 z-50 flex flex-col bg-[var(--surface)] outline-none"
-          : "relative flex h-full w-[400px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--surface)] outline-none"
+          ? "panel-slide-in-right fixed inset-0 z-50 flex flex-col bg-[var(--surface)] outline-none"
+          : "panel-slide-in-right relative flex h-full w-[400px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--surface)] outline-none"
       }
     >
       {/* Header: bot + URL/tier + size toggle + close */}
@@ -675,7 +675,7 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
             onClick={() => onModeChange("takeover")}
             aria-label={t("browserView.expand")}
             title={t("browserView.expand")}
-            className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+            className="rounded-[var(--radius-control)] p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
           >
             <Maximize2 className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -685,7 +685,7 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
             onClick={() => void collapseToSide()}
             aria-label={t("browserView.collapse")}
             title={t("browserView.collapse")}
-            className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+            className="rounded-[var(--radius-control)] p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
           >
             <Minimize2 className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -694,7 +694,7 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
           type="button"
           onClick={onClose}
           aria-label={t("common.close")}
-          className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+          className="rounded-[var(--radius-control)] p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
@@ -704,7 +704,7 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
           side preview the action jumps to the full-screen takeover;
           there the same banner takes control directly. */}
       {help && (
-        <div className="mx-4 mb-3 flex items-start gap-2.5 rounded-lg border border-[var(--accent)] bg-[var(--surface-2)] px-3 py-2.5">
+        <div className="mx-4 mb-3 flex items-start gap-2.5 rounded-[var(--radius-control)] border border-[var(--accent)] bg-[var(--surface-2)] px-3 py-2.5">
           <AlertTriangle size={16} className="mt-0.5 shrink-0 text-[var(--text)]" aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <div className="text-xs font-semibold text-[var(--text)]">
@@ -742,7 +742,7 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
       {frame && streamStale && (
         <div
           role="alert"
-          className="mx-4 mb-3 flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--muted)]"
+          className="mx-4 mb-3 flex items-center gap-2 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--muted)]"
         >
           <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
           <span>{t("browserView.connectError")}</span>
@@ -833,7 +833,7 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
             disabled={zoom <= ZOOM_MIN_PERCENT}
             aria-label={t("browserView.zoomOut")}
             title={t("browserView.zoomOut")}
-            className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="rounded-[var(--radius-control)] p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40"
           >
             <ZoomOut className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -843,7 +843,7 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
             disabled={zoom === ZOOM_FIT_PERCENT}
             aria-label={t("browserView.zoomReset")}
             title={t("browserView.zoomReset")}
-            className="min-w-14 rounded-lg px-2 py-1.5 text-center text-xs font-medium tabular-nums text-[var(--text)] transition-colors hover:bg-[var(--surface-2)] disabled:cursor-default disabled:opacity-60"
+            className="min-w-14 rounded-[var(--radius-control)] px-2 py-1.5 text-center text-xs font-medium tabular-nums text-[var(--text)] transition-colors hover:bg-[var(--surface-2)] disabled:cursor-default disabled:opacity-60"
           >
             {zoom}%
           </button>
@@ -853,7 +853,7 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
             disabled={zoom >= ZOOM_MAX_PERCENT}
             aria-label={t("browserView.zoomIn")}
             title={t("browserView.zoomIn")}
-            className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="rounded-[var(--radius-control)] p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40"
           >
             <ZoomIn className="h-4 w-4" aria-hidden="true" />
           </button>

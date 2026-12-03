@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   FlaskConical,
   Loader2,
@@ -347,16 +347,31 @@ function ChannelPanelDialog({
   const { t } = useLanguage();
   const name = displayName(channel);
   const connected = channel.state === "connected";
+  // Exit motion (house pattern, cf. CreateBotDialog): closing plays
+  // the fade/pop-out pair, then the parent unmounts us.
+  const [closing, setClosing] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    },
+    [],
+  );
+  const requestClose = () => {
+    if (closing) return;
+    setClosing(true);
+    closeTimer.current = window.setTimeout(onClose, 140);
+  };
   return (
     <div
-      className="fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-      onClick={onClose}
+      className={`${closing ? "fade-out" : "fade-in"} fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4`}
+      onClick={requestClose}
       role="dialog"
       aria-modal="true"
       aria-label={`${name} ${t("channels.rowSettingsLabel")}`}
     >
       <div
-        className="dialog-pop-in max-h-[85vh] w-full max-w-md overflow-y-auto rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] p-5"
+        className={`${closing ? "dialog-pop-out" : "dialog-pop-in"} max-h-[85vh] w-full max-w-md overflow-y-auto rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] p-5`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex items-center gap-2.5">
@@ -375,7 +390,7 @@ function ChannelPanelDialog({
           </span>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             className="rounded p-1 text-[var(--muted)] hover:text-[var(--text)]"
             aria-label={t("common.close")}
           >

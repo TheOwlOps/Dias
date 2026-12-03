@@ -50,6 +50,17 @@
   }
 }
 
+@keyframes anim-panel-slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
 @keyframes anim-shimmer {
   from {
     background-position: -200% 0;
@@ -78,6 +89,10 @@
 
 .panel-slide-in-left {
   animation: anim-panel-slide-in-left var(--motion-enter-sm) both;
+}
+
+.panel-slide-in-right {
+  animation: anim-panel-slide-in-right var(--motion-enter-sm) both;
 }
 
 /* slide + fade on the enter token (top banner drops from the top edge) */
@@ -319,6 +334,7 @@
   .fade-out,
   .stagger-item,
   .panel-slide-in-left,
+  .panel-slide-in-right,
   .fade-in,
   .btn-hover,
   .toolcall-pulse,

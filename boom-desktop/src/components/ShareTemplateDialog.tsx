@@ -80,6 +80,19 @@ export default function ShareTemplateDialog({
   const [prepareError, setPrepareError] = useState<string | null>(null);
   const [exportResult, setExportResult] = useState<BotPackageExport | null>(null);
   const [copied, setCopied] = useState<"package" | "entry" | null>(null);
+  // Exit motion (house pattern, cf. CreateBotDialog): closing plays
+  // the fade/pop-out pair, then the parent unmounts us. The Escape
+  // listener is registered before handleClose is defined, so it
+  // reaches the close path through this ref (latest closure wins).
+  const [closing, setClosing] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  const requestCloseRef = useRef<() => void>(() => {});
+  useEffect(
+    () => () => {
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    },
+    [],
+  );
   const nameInputRef = useRef<HTMLInputElement>(null);
   const datalistId = useId();
   const nameInputId = useId();
@@ -104,6 +117,7 @@ export default function ShareTemplateDialog({
     setPrepareError(null);
     setExportResult(null);
     setCopied(null);
+    setClosing(false);
   }, [open, bot.id, bot.name]);
 
   // Focus the name field when the dialog opens.
@@ -119,7 +133,7 @@ export default function ShareTemplateDialog({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) {
         e.preventDefault();
-        onClose();
+        requestCloseRef.current();
       }
     };
     document.addEventListener("keydown", onKeyDown, true);
@@ -131,9 +145,11 @@ export default function ShareTemplateDialog({
   if (!open) return null;
 
   const handleClose = () => {
-    if (busy) return;
-    onClose();
+    if (busy || closing) return;
+    setClosing(true);
+    closeTimer.current = window.setTimeout(onClose, 140);
   };
+  requestCloseRef.current = handleClose;
 
   /** Surface the server's message when present (same convention
    *  as the local publish submit). */
@@ -236,12 +252,12 @@ export default function ShareTemplateDialog({
 
   return (
     <div
-      className="fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className={`${closing ? "fade-out" : "fade-in"} fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4`}
       onClick={handleClose}
       role="presentation"
     >
       <div
-        className="dialog-pop-in max-h-full w-full max-w-md overflow-y-auto rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] p-6 shadow-2xl"
+        className={`${closing ? "dialog-pop-out" : "dialog-pop-in"} max-h-full w-full max-w-md overflow-y-auto rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] p-6 shadow-2xl`}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -540,7 +556,7 @@ export default function ShareTemplateDialog({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleClose}
                 className="rounded-xl bg-white px-5 py-2 text-sm font-semibold text-black"
               >
                 {t("common.close")}
