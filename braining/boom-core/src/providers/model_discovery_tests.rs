@@ -6,6 +6,20 @@ use super::model_discovery::*;
 use serde_json::json;
 
 #[test]
+fn cache_key_changes_with_base_and_credential() {
+    let a = cache_key("custom", "http://localhost:20128/v1", "k1");
+    let b = cache_key("custom", "http://localhost:9999/v1", "k1");
+    let c = cache_key("custom", "http://localhost:20128/v1", "k2");
+    let d = cache_key("openai", "http://localhost:20128/v1", "k1");
+    assert_ne!(a, b, "repointing the base must bust the cache");
+    assert_ne!(a, c, "rotating the key must bust the cache");
+    assert_ne!(a, d, "different providers never share an entry");
+    assert_eq!(a, cache_key("custom", "http://localhost:20128/v1", "k1"));
+    // The raw credential never appears in the key.
+    assert!(!a.contains("k1"));
+}
+
+#[test]
 fn openai_style_id_list() {
     let v = json!({ "data": [{ "id": "gpt-5.5" }, { "id": "gpt-4o" }, { "id": "gpt-5.5" }] });
     assert_eq!(parse_id_list(&v), vec!["gpt-5.5", "gpt-4o"]);

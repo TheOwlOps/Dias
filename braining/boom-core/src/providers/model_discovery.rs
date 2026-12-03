@@ -28,7 +28,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::oauth;
-use super::ProviderError;
+use super::openai::normalize_base_url;
+use super::{ProviderError, ProviderKind};
 
 const CACHE_TTL: Duration = Duration::from_secs(600);
 
@@ -37,20 +38,41 @@ fn cache() -> &'static Mutex<HashMap<String, (Instant, Vec<String>)>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// The cached live model list for a provider, when fresh.
-pub fn cached_models(provider_id: &str) -> Option<Vec<String>> {
-    let map = cache().lock().ok()?;
-    let (at, models) = map.get(provider_id)?;
-    if at.elapsed() < CACHE_TTL && !models.is_empty() {
-        Some(models.clone())
-    } else {
-        None
-    }
+/// Cache key for one discovery target. The base URL and credential are
+/// part of the identity (hashed — the key itself is never stored):
+/// repointing a provider at another gateway or rotating its key must
+/// not serve the previous endpoint's model list for the rest of the
+/// TTL.
+pub(crate) fn cache_key(provider_id: &str, base: &str, api_key: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    base.hash(&mut h);
+    api_key.hash(&mut h);
+    format!("{provider_id}#{:x}", h.finish())
 }
 
-fn store_cache(provider_id: &str, models: &[String]) {
+/// The cached live model list for a provider, when fresh. Entries are
+/// stored under a composite key (see [`cache_key`]); this lookup
+/// accepts the bare provider id and returns its freshest entry.
+pub fn cached_models(provider_id: &str) -> Option<Vec<String>> {
+    let map = cache().lock().ok()?;
+    let prefix = format!("{provider_id}#");
+    let mut best: Option<&(Instant, Vec<String>)> = None;
+    for (k, entry) in map.iter() {
+        if k == provider_id || k.starts_with(&prefix) {
+            if entry.0.elapsed() < CACHE_TTL && !entry.1.is_empty() {
+                if best.map(|b| entry.0 > b.0).unwrap_or(true) {
+                    best = Some(entry);
+                }
+            }
+        }
+    }
+    best.map(|(_, models)| models.clone())
+}
+
+fn store_cache(key: &str, models: &[String]) {
     if let Ok(mut map) = cache().lock() {
-        map.insert(provider_id.to_string(), (Instant::now(), models.to_vec()));
+        map.insert(key.to_string(), (Instant::now(), models.to_vec()));
     }
 }
 
@@ -242,28 +264,30 @@ pub fn parse_cloudcode_models(v: &Value) -> Vec<String> {
 /// Discover the live model list for a provider using its saved
 /// credential. On success the result is cached and returned.
 pub async fn discover_models(provider_id: &str) -> Result<Vec<String>, ProviderError> {
-    if let Some(cached) = cached_models(provider_id) {
+    let (api_key, saved_base) = saved_entry(provider_id);
+    let key = cache_key(provider_id, &saved_base, &api_key);
+    if let Some(cached) = cached_models(&key) {
         return Ok(cached);
     }
-    let (api_key, saved_base) = saved_entry(provider_id);
     let client = http()?;
     let models = match provider_id {
         "openai" | "deepseek" | "xai" | "custom" | "ollama" => {
-            let base = if !saved_base.is_empty() {
-                saved_base.trim_end_matches('/').to_string()
+            // Same defaults and same base-URL normalization as the
+            // chat path (`ProviderKind::default_base_url` +
+            // `normalize_base_url`) — discovery and chat must resolve
+            // the configured base identically.
+            let kind = ProviderKind::from_id(provider_id)?;
+            if saved_base.is_empty() && kind == ProviderKind::Custom {
+                return Err(ProviderError::MissingKey(
+                    "custom provider needs a base_url".to_string(),
+                ));
+            }
+            let raw_base = if saved_base.is_empty() {
+                kind.default_base_url()
             } else {
-                match provider_id {
-                    "openai" => "https://api.openai.com/v1".to_string(),
-                    "deepseek" => "https://api.deepseek.com/v1".to_string(),
-                    "xai" => "https://api.x.ai/v1".to_string(),
-                    "ollama" => "http://localhost:11434/v1".to_string(),
-                    _ => {
-                        return Err(ProviderError::MissingKey(
-                            "custom provider needs a base_url".to_string(),
-                        ))
-                    }
-                }
+                saved_base.as_str()
             };
+            let base = normalize_base_url(raw_base);
             let mut headers = Vec::new();
             if !api_key.is_empty() {
                 headers.push(("Authorization", format!("Bearer {api_key}")));
@@ -374,6 +398,6 @@ pub async fn discover_models(provider_id: &str) -> Result<Vec<String>, ProviderE
             "provider '{provider_id}' returned no usable models"
         )));
     }
-    store_cache(provider_id, &models);
+    store_cache(&key, &models);
     Ok(models)
 }
