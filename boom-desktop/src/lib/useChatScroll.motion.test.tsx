@@ -22,9 +22,8 @@ import {
   expect,
   it,
   vi,
-  type MutableRefObject,
 } from "vitest";
-import { useRef } from "react";
+import { useRef, type MutableRefObject } from "react";
 import { useChatScroll, type UseChatScroll } from "./useChatScroll";
 import { resetMotionOverride, setMotionDisabled } from "./motion/settings";
 

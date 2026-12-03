@@ -43,6 +43,7 @@ import { BrowserViewPanel } from "./BrowserViewPanel";
 import { getBrowserStatus, cancelTurn, getTurnStatus, isAgentBusyError } from "../lib/api";
 import { TurnRevalidator, reconcileGroupMessages } from "../lib/turnRevalidation";
 import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
+import { useViewSwitchIn } from "../lib/motion/react";
 import { parseSlashCommand, GROUP_SLASH_COMMANDS } from "../lib/slashCommands";
 import { deriveGroupAudience, audienceHasIgnoredMentions } from "../lib/groupAudience";
 import { humanizeRailText } from "../lib/groupRailText";
@@ -392,6 +393,10 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
   );
 
   const listRef = useRef<HTMLDivElement>(null);
+  // View-switch entrances via the motion engine (P4), mirroring
+  // ChatView: root on view swap, column on group switch.
+  const viewRootRef = useViewSwitchIn<HTMLElement>();
+  const columnSwitchRef = useViewSwitchIn<HTMLDivElement>();
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -1396,7 +1401,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
   );
 
   return (
-    <section className="chat-view group-view view-switch-in relative" aria-label={`${t("group.chat")} ${group?.name ?? ""}`}>
+    <section ref={viewRootRef} className="chat-view group-view relative" aria-label={`${t("group.chat")} ${group?.name ?? ""}`}>
       {/* Command header: identity, coordinator and live mission state. */}
       {/* P3.3: Tauri drag region (deep — avatar stack + name/status stay
           drag-enabled; interactive children opt out with "false"). */}
@@ -1546,7 +1551,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
       {/* Messages. */}
       <div className="chat-scroll-anchor">
       <div className="chat-messages group-doc-list" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("group.groupMessages")} style={restoringScroll ? { visibility: "hidden" } : undefined}>
-        <div key={groupId} className="gc-column group-doc-column view-switch-in">
+        <div key={groupId} ref={columnSwitchRef} className="gc-column group-doc-column">
         {threadRootId && (
           <div className="group-thread-bar">
             <button

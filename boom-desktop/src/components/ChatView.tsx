@@ -954,7 +954,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
 
   const listRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const columnRef = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   // View-switch entrances via the motion engine (P4): the section

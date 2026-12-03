@@ -40,6 +40,7 @@ import { ShortcutHint } from "./ShortcutHint";
 import ComboSettings from "./ComboSettings";
 import SettingsPage from "./SettingsPage";
 import { ProviderSettings } from "./ProviderSettings";
+import { useViewSwitchIn } from "../lib/motion/react";
 import { useLanguage } from "../lib/language";
 
 export type SettingsSection =
@@ -133,6 +134,9 @@ interface SettingsModalProps {
 
 export function SettingsModal({ open, onClose, initialSection, usageRefreshNonce, anyBotWorking }: SettingsModalProps) {
   const { t } = useLanguage();
+  // Section-body switch via the motion engine (P4): the keyed body
+  // remounts per section and crossfades + rises through the engine.
+  const sectionSwitchRef = useViewSwitchIn<HTMLDivElement>();
   const [section, setSectionState] = useState<SettingsSection>(() =>
     resolveSettingsLanding(initialSection, readStoredSection()),
   );
@@ -283,7 +287,7 @@ export function SettingsModal({ open, onClose, initialSection, usageRefreshNonce
             </button>
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto p-6">
-            <div key={section} className="view-switch-in">
+            <div key={section} ref={sectionSwitchRef}>
               {(section === "appearance" || section === "about") && (
                 <SettingsPage section={section} />
               )}
