@@ -54,7 +54,6 @@ pub mod combo_client;
 #[cfg(test)]
 mod combo_client_tests;
 pub mod fallback;
-pub mod executors;
 pub mod middleware;
 pub mod transform;
 
