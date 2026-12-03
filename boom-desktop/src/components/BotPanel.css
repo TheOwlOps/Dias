@@ -1286,6 +1286,22 @@
   font-weight: 600;
   color: var(--text);
 }
+/* Stock badge on a watch row: quiet pill, tinted only by state. */
+.botpanel-stock-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: var(--text-micro-size);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.botpanel-stock-badge.is-in {
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+}
+.botpanel-stock-badge.is-out {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
 .botpanel-park-text {
   margin: 4px 0 0;
   font-size: var(--text-caption-size);

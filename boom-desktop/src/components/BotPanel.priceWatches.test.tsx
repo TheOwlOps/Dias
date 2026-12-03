@@ -8,6 +8,12 @@
  * no old price shows no percent — the surface never invents one.
  * Rendered inside a LanguageProvider fed a stub locale dict so the
  * `{pct}` interpolation is exercised for real.
+ *
+ * The restock block covers the stock contract: a watch shows its
+ * `last_stock` badge only when the core recorded a state (null
+ * shows nothing), and unseen restocks render as back-in-stock rows
+ * alongside the price-drop alerts. A body with no `restocks` field
+ * at all (older core) must still render.
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -33,6 +39,9 @@ const LOCALE_DICT = {
       lastPrice: "Last price {price}",
       target: "Target {price}",
       lastChecked: "Checked {when}",
+      inStock: "In stock",
+      outOfStock: "Out of stock",
+      backInStock: "Back in stock",
     },
   },
 };
@@ -41,6 +50,8 @@ let container: HTMLDivElement;
 let root: Root;
 let alerts: unknown[] = [];
 let watches: unknown[] = [];
+/** Undefined = the body omits the field entirely (older core). */
+let restocks: unknown[] | undefined = undefined;
 
 function installFetch() {
   vi.stubGlobal(
@@ -51,7 +62,13 @@ function installFetch() {
         return { ok: true, json: async () => LOCALE_DICT };
       }
       if (u.includes("/price-watches")) {
-        return { ok: true, json: async () => ({ watches, alerts }) };
+        return {
+          ok: true,
+          json: async () =>
+            restocks === undefined
+              ? { watches, alerts }
+              : { watches, alerts, restocks },
+        };
       }
       return { ok: true, json: async () => ({}) };
     }),
@@ -84,6 +101,7 @@ beforeEach(async () => {
   root = createRoot(container);
   alerts = [];
   watches = [];
+  restocks = undefined;
   installFetch();
   await getApiToken();
 });
@@ -151,5 +169,97 @@ describe("BotPriceWatches drop percent", () => {
     await renderSection();
     expect(container.textContent).toContain("Price dropped:");
     expect(container.querySelector(".botpanel-price-drop-pct")).toBeNull();
+  });
+});
+
+function watchWithStock(lastStock: unknown) {
+  return {
+    id: "watch-1",
+    url: "https://example.com/widget",
+    note: "Widget",
+    created_at: NOW - 3600,
+    last_checked_at: NOW - 60,
+    last_price: 80,
+    last_currency: "USD",
+    last_status: "ok",
+    last_error: null,
+    target_price: null,
+    last_stock: lastStock,
+  };
+}
+
+describe("BotPriceWatches stock state + restocks", () => {
+  it("shows the out-of-stock badge when last_stock is out_of_stock", async () => {
+    watches = [watchWithStock("out_of_stock")];
+    await renderSection();
+    const badge = container.querySelector(".botpanel-stock-badge");
+    expect(badge?.textContent).toBe("Out of stock");
+    expect(badge?.classList.contains("is-out")).toBe(true);
+  });
+
+  it("shows the in-stock badge when last_stock is in_stock", async () => {
+    watches = [watchWithStock("in_stock")];
+    await renderSection();
+    const badge = container.querySelector(".botpanel-stock-badge");
+    expect(badge?.textContent).toBe("In stock");
+    expect(badge?.classList.contains("is-in")).toBe(true);
+  });
+
+  it("shows no badge when last_stock is null", async () => {
+    watches = [watchWithStock(null)];
+    await renderSection();
+    expect(container.textContent).toContain("Last price 80 USD");
+    expect(container.querySelector(".botpanel-stock-badge")).toBeNull();
+  });
+
+  it("renders an unseen restock as a back-in-stock row with its price", async () => {
+    restocks = [
+      {
+        id: "restock-1",
+        watch_id: "watch-1",
+        bot_id: "bot-1",
+        url: "https://example.com/widget",
+        note: "Widget",
+        price: 75,
+        currency: "USD",
+        created_at: NOW - 30,
+        seen: false,
+      },
+    ];
+    watches = [watchWithStock("in_stock")];
+    await renderSection();
+    const text = container.textContent ?? "";
+    expect(text).toContain("Back in stock");
+    expect(text).toContain("75 USD");
+    expect(text).toContain("Mark as seen");
+  });
+
+  it("does not render a restock the owner already saw", async () => {
+    restocks = [
+      {
+        id: "restock-2",
+        watch_id: "watch-1",
+        bot_id: "bot-1",
+        url: "https://example.com/widget",
+        note: "Widget",
+        price: 75,
+        currency: "USD",
+        created_at: NOW - 30,
+        seen: true,
+      },
+    ];
+    watches = [watchWithStock("in_stock")];
+    await renderSection();
+    expect(container.textContent).not.toContain("Back in stock");
+  });
+
+  it("renders without crashing when the body has no restocks field (older core)", async () => {
+    restocks = undefined;
+    watches = [watchWithStock(null)];
+    await renderSection();
+    const text = container.textContent ?? "";
+    expect(text).toContain("Price watches");
+    expect(text).toContain("Last price 80 USD");
+    expect(text).not.toContain("Back in stock");
   });
 });

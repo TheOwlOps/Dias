@@ -3663,6 +3663,20 @@ export interface PriceWatchView {
   last_status: string | null;
   last_error: string | null;
   target_price: number | null;
+  /** Latest observed stock state; null when the core has not recorded one. */
+  last_stock: "in_stock" | "out_of_stock" | null;
+}
+
+export interface PriceRestockView {
+  id: string;
+  watch_id: string;
+  bot_id: string;
+  url: string;
+  note: string;
+  price: number | null;
+  currency: string | null;
+  created_at: number;
+  seen: boolean;
 }
 
 export interface PriceAlertView {
@@ -3693,6 +3707,27 @@ function parsePriceWatch(v: unknown): PriceWatchView | null {
     last_status: str(v.last_status),
     last_error: str(v.last_error),
     target_price: num(v.target_price),
+    last_stock:
+      v.last_stock === "in_stock" || v.last_stock === "out_of_stock"
+        ? v.last_stock
+        : null,
+  };
+}
+
+function parsePriceRestock(v: unknown): PriceRestockView | null {
+  if (!isRecord(v) || typeof v.id !== "string") return null;
+  const num = (x: unknown): number | null => (typeof x === "number" ? x : null);
+  const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
+  return {
+    id: v.id,
+    watch_id: str(v.watch_id) ?? "",
+    bot_id: str(v.bot_id) ?? "",
+    url: str(v.url) ?? "",
+    note: str(v.note) ?? "",
+    price: num(v.price),
+    currency: str(v.currency),
+    created_at: num(v.created_at) ?? 0,
+    seen: v.seen === true,
   };
 }
 
@@ -3714,7 +3749,11 @@ function parsePriceAlert(v: unknown): PriceAlertView | null {
   };
 }
 
-function parsePriceWatchesBody(v: unknown): { watches: PriceWatchView[]; alerts: PriceAlertView[] } {
+function parsePriceWatchesBody(v: unknown): {
+  watches: PriceWatchView[];
+  alerts: PriceAlertView[];
+  restocks: PriceRestockView[];
+} {
   if (!isRecord(v)) throw new Error("malformed response: /api/bots/:id/price-watches");
   const watches = Array.isArray(v.watches)
     ? v.watches.map(parsePriceWatch).filter((w): w is PriceWatchView => w !== null)
@@ -3722,13 +3761,17 @@ function parsePriceWatchesBody(v: unknown): { watches: PriceWatchView[]; alerts:
   const alerts = Array.isArray(v.alerts)
     ? v.alerts.map(parsePriceAlert).filter((a): a is PriceAlertView => a !== null)
     : [];
-  return { watches, alerts };
+  // Older cores do not send `restocks` yet — default to none.
+  const restocks = Array.isArray(v.restocks)
+    ? v.restocks.map(parsePriceRestock).filter((r): r is PriceRestockView => r !== null)
+    : [];
+  return { watches, alerts, restocks };
 }
 
 /** GET /api/bots/{id}/price-watches — the bot's deal watches + alerts. */
 export function getBotPriceWatches(
   botId: string,
-): Promise<{ watches: PriceWatchView[]; alerts: PriceAlertView[] }> {
+): Promise<{ watches: PriceWatchView[]; alerts: PriceAlertView[]; restocks: PriceRestockView[] }> {
   return getJson(`/api/bots/${encodeURIComponent(botId)}/price-watches`, parsePriceWatchesBody);
 }
 

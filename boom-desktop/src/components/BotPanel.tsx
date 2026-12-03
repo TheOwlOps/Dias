@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft, RotateCw, ChevronRight, FileText, Users, Activity, KeyRound, ClipboardList, ListChecks, Newspaper } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
-import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, listPages, deletePage, getBotSubagentJobs, getSessionMessages, getBotDms, getApprovals, getBotTickets, getOsLocation, getBotPriceWatches, markPriceAlertSeen, type BrowserBotStatus, type BotSubagentJob, type SessionMessage, type BotDmView, type ParkQuestionView, type TicketSummary, type PriceAlertView, type PriceWatchView } from "../lib/api";
+import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, listPages, deletePage, getBotSubagentJobs, getSessionMessages, getBotDms, getApprovals, getBotTickets, getOsLocation, getBotPriceWatches, markPriceAlertSeen, type BrowserBotStatus, type BotSubagentJob, type SessionMessage, type BotDmView, type ParkQuestionView, type TicketSummary, type PriceAlertView, type PriceRestockView, type PriceWatchView } from "../lib/api";
 import {
   clampPanelWidth,
   groupResults,
@@ -2964,6 +2964,7 @@ export function BotPriceWatches({ botId }: { botId: string }) {
   const { t } = useLanguage();
   const [watches, setWatches] = useState<PriceWatchView[] | null>(null);
   const [alerts, setAlerts] = useState<PriceAlertView[]>([]);
+  const [restocks, setRestocks] = useState<PriceRestockView[]>([]);
 
   useEffect(() => {
     let live = true;
@@ -2972,6 +2973,7 @@ export function BotPriceWatches({ botId }: { botId: string }) {
         if (!live) return;
         setWatches(body.watches);
         setAlerts(body.alerts);
+        setRestocks(body.restocks);
       })
       .catch(() => {
         if (live) setWatches([]);
@@ -2983,12 +2985,13 @@ export function BotPriceWatches({ botId }: { botId: string }) {
 
   if (watches === null) return null;
   const unseen = alerts.filter((a) => !a.seen);
+  const unseenRestocks = restocks.filter((r) => !r.seen);
   const priceText = (price: number | null, currency: string | null) =>
     price === null ? "—" : currency ? `${price} ${currency}` : `${price}`;
   return (
     <div className="botpanel-section">
       <h3 className="botpanel-section-title">{t("botPanel.priceWatches.title")}</h3>
-      {watches.length === 0 && alerts.length === 0 ? (
+      {watches.length === 0 && alerts.length === 0 && restocks.length === 0 ? (
         <p className="botpanel-note">{t("botPanel.priceWatches.empty")}</p>
       ) : (
         <div className="botpanel-parks">
@@ -3028,6 +3031,36 @@ export function BotPriceWatches({ botId }: { botId: string }) {
             </div>
             );
           })}
+          {unseenRestocks.map((r) => (
+            <div key={r.id} className="botpanel-park-row">
+              <div className="botpanel-park-head">
+                <span className="botpanel-park-kind">
+                  {t("botPanel.priceWatches.backInStock")}
+                </span>
+                {r.price !== null && (
+                  <span className="botpanel-history-time">
+                    {priceText(r.price, r.currency)}
+                  </span>
+                )}
+                <span className="botpanel-history-time" title={formatFullTime(routineEpochMs(r.created_at))}>
+                  {formatSmartTime(routineEpochMs(r.created_at)) || formatFullTime(routineEpochMs(r.created_at))}
+                </span>
+              </div>
+              <p className="botpanel-park-text">{r.note || r.url}</p>
+              <button
+                type="button"
+                className="botpanel-link-btn"
+                onClick={() => {
+                  setRestocks((prev) => prev.map((x) => (x.id === r.id ? { ...x, seen: true } : x)));
+                  void markPriceAlertSeen(botId, r.id).catch(() => {
+                    setRestocks((prev) => prev.map((x) => (x.id === r.id ? { ...x, seen: false } : x)));
+                  });
+                }}
+              >
+                {t("botPanel.priceWatches.markSeen")}
+              </button>
+            </div>
+          ))}
           {watches.map((w) => (
             <div key={w.id} className="botpanel-park-row">
               <div className="botpanel-park-head">
@@ -3041,6 +3074,17 @@ export function BotPriceWatches({ botId }: { botId: string }) {
                     {t("botPanel.priceWatches.target", {
                       price: priceText(w.target_price, w.last_currency),
                     })}
+                  </span>
+                )}
+                {w.last_stock !== null && (
+                  <span
+                    className={`botpanel-stock-badge ${w.last_stock === "in_stock" ? "is-in" : "is-out"}`}
+                  >
+                    {t(
+                      w.last_stock === "in_stock"
+                        ? "botPanel.priceWatches.inStock"
+                        : "botPanel.priceWatches.outOfStock",
+                    )}
                   </span>
                 )}
               </div>
