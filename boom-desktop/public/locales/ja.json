@@ -2350,7 +2350,10 @@
       "markSeen": "既読にする",
       "lastPrice": "最新価格 {price}",
       "target": "目標 {price}",
-      "lastChecked": "{when} に確認"
+      "lastChecked": "{when} に確認",
+      "inStock": "在庫あり",
+      "outOfStock": "在庫切れ",
+      "backInStock": "再入荷"
     }
   },
   "onboarding": {

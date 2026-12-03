@@ -2350,7 +2350,10 @@
       "markSeen": "标记为已读",
       "lastPrice": "最新价格 {price}",
       "target": "目标 {price}",
-      "lastChecked": "检查于 {when}"
+      "lastChecked": "检查于 {when}",
+      "inStock": "有库存",
+      "outOfStock": "缺货",
+      "backInStock": "已补货"
     }
   },
   "onboarding": {

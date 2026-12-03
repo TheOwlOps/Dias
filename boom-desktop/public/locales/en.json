@@ -2350,7 +2350,10 @@
       "markSeen": "Mark as seen",
       "lastPrice": "Last price {price}",
       "target": "Target {price}",
-      "lastChecked": "Checked {when}"
+      "lastChecked": "Checked {when}",
+      "inStock": "In stock",
+      "outOfStock": "Out of stock",
+      "backInStock": "Back in stock"
     }
   },
   "onboarding": {

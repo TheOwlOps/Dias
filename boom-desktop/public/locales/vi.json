@@ -2350,7 +2350,10 @@
       "markSeen": "Đánh dấu đã xem",
       "lastPrice": "Giá gần nhất {price}",
       "target": "Mục tiêu {price}",
-      "lastChecked": "Đã kiểm tra {when}"
+      "lastChecked": "Đã kiểm tra {when}",
+      "inStock": "Còn hàng",
+      "outOfStock": "Hết hàng",
+      "backInStock": "Đã có hàng lại"
     }
   },
   "onboarding": {

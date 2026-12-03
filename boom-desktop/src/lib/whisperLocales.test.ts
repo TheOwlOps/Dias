@@ -222,7 +222,10 @@ describe("whisper locale guard", () => {
     // Skipped; pending stack x3: stackTitle, stackExpand,
     // stackCollapse).
     // Count re-anchored by measurement at 2095.
-    expect(sets[0].length).toBe(2095);
+    // +3 in the restock wave (botPanel.priceWatches x3: inStock,
+    // outOfStock, backInStock).
+    // Count re-anchored by measurement at 2098.
+    expect(sets[0].length).toBe(2098);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

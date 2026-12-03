@@ -2350,7 +2350,10 @@
       "markSeen": "읽음으로 표시",
       "lastPrice": "최근 가격 {price}",
       "target": "목표 {price}",
-      "lastChecked": "{when} 확인함"
+      "lastChecked": "{when} 확인함",
+      "inStock": "재고 있음",
+      "outOfStock": "품절",
+      "backInStock": "재입고"
     }
   },
   "onboarding": {

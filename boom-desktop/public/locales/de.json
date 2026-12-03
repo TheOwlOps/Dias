@@ -2350,7 +2350,10 @@
       "markSeen": "Als gesehen markieren",
       "lastPrice": "Letzter Preis {price}",
       "target": "Ziel {price}",
-      "lastChecked": "Geprüft {when}"
+      "lastChecked": "Geprüft {when}",
+      "inStock": "Auf Lager",
+      "outOfStock": "Ausverkauft",
+      "backInStock": "Wieder auf Lager"
     }
   },
   "onboarding": {
