@@ -513,7 +513,13 @@ async fn probe_resolved(
     Ok(match id {
         "anthropic" => probe_anthropic(&client, &base, &api_key, &model).await,
         "google" => probe_gemini(&client, &base, &api_key).await,
-        _ => probe_openai_models(&client, &base, &api_key).await,
+        _ => {
+            // The probe must resolve the base exactly like the chat
+            // client does, or Test can pass/fail against a different
+            // URL than real turns use.
+            let base = crate::providers::openai::normalize_base_url(&base);
+            probe_openai_models(&client, &base, &api_key).await
+        }
     })
 }
 
