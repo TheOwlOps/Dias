@@ -77,6 +77,7 @@ aside.sidebar {
 .gc-composer-wrap {
   background: transparent;
   border-top: none;
+  padding: 0 20px 10px;
 }
 
 .gc-composer {
@@ -84,13 +85,25 @@ aside.sidebar {
   -webkit-backdrop-filter: var(--mac-material-blur);
   backdrop-filter: var(--mac-material-blur);
   border: 1px solid var(--mac-hairline);
-  border-radius: 24px;
+  border-radius: 18px;
   box-shadow: var(--mac-composer-shadow);
   font-family: var(--mac-font);
+  padding: 5px 8px;
 }
 
 .gc-composer.is-multi {
-  border-radius: 20px;
+  border-radius: 15px;
+}
+
+/* Compact pass: the input line tightens with the pill — a 24px
+   line box at a 20px rhythm and a 14px face, so the single-line
+   dock sits at 44px instead of 50px. */
+.gc-composer .gc-input {
+  min-height: 24px;
+  line-height: 20px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  font-size: 14px;
 }
 
 .gc-composer:focus-within {
@@ -101,6 +114,17 @@ aside.sidebar {
   background: var(--mac-composer-bg);
   border: 1px solid var(--mac-hairline);
   box-shadow: var(--mac-composer-shadow);
+}
+
+/* Compact pass: roster rows sit tighter — a 48px box (the 40px
+   avatar plus 4px of breathing room each side) and an 8px gap.
+   The edit / delete-confirm rows keep their auto height; they
+   carry a second line that must never clip. */
+.teammate-item:not(.teammate-item-editing):not(.teammate-item-danger) {
+  height: 48px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  gap: 8px;
 }
 
 .gc-send {

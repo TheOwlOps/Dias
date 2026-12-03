@@ -105,7 +105,7 @@
   --mac-btn-secondary-hover: rgba(255, 255, 255, 0.16);
   --mac-hairline: rgba(255, 255, 255, 0.10);
   --mac-material-blur: blur(24px) saturate(170%);
-  --mac-radius-card: 20px;
+  --mac-radius-card: 14px;
 
   /* Strong muted: small labels that sit on --surface-2, where plain
      --muted does not reach readable contrast (wave-2 light design §4). */

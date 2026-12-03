@@ -1445,7 +1445,7 @@
 /* Frosted-material treatment for the payment family: the payment
    pending card, its settled receipts and the pending-stack header
    are raised material cards — a warm-gray surface one step above
-   the content ground, a 20px radius, depth carried by layered soft
+   the content ground, a 14px radius, depth carried by layered soft
    shadows and a lit top edge instead of a heavy border. The system
    accent is spent only where money moves (the wallet chip, the
    Allow capsule); status reads through icon + label + a system-hue
@@ -1475,7 +1475,7 @@
   border: 1px solid var(--mac-card-border);
   border-radius: var(--mac-radius-card);
   box-shadow: var(--mac-card-shadow);
-  padding: 18px 20px;
+  padding: 12px 14px;
   color: var(--mac-ink);
   font-family: var(--mac-font);
   animation: approval-card-in var(--motion-enter) both;
@@ -1484,34 +1484,35 @@
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
 }
+.approval-prompt-card--payment .approval-prompt-main { gap: 4px; }
 .approval-prompt-card--payment .approval-prompt-paychip {
-  width: 34px; height: 34px; border-radius: 11px;
+  width: 28px; height: 28px; border-radius: 8px;
   background: color-mix(in srgb, var(--mac-accent) 15%, transparent);
   color: var(--mac-accent);
 }
 .approval-prompt-card--payment .approval-prompt-title {
   color: var(--mac-ink);
-  font-size: var(--text-body-size);
+  font-size: var(--text-body-compact-size);
   letter-spacing: -0.01em;
 }
 .approval-prompt-card--payment .approval-prompt-bot { color: var(--mac-ink-3); }
 .approval-prompt-card--payment .approval-prompt-amount {
-  font-size: 28px;
-  line-height: 34px;
+  font-size: 22px;
+  line-height: 27px;
   letter-spacing: -0.02em;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  margin-top: 6px;
+  margin-top: 3px;
 }
 .approval-prompt-card--payment .approval-prompt-currency { color: var(--mac-ink-2); }
-.approval-prompt-card--payment .approval-prompt-desc { color: var(--mac-ink-2); }
+.approval-prompt-card--payment .approval-prompt-desc { color: var(--mac-ink-2); font-size: 13px; line-height: 1.35; }
 .approval-prompt-card--payment .approval-prompt-hint { color: var(--mac-ink-2); }
 .approval-prompt-card--payment .approval-prompt-review { font-size: var(--text-caption-size); color: var(--mac-ink-2); }
 .approval-prompt-card--payment .approval-prompt-hiddenwarn { color: var(--mac-orange); }
 .approval-prompt-card--payment .approval-prompt-foot {
   border-top: 1px solid var(--mac-hairline);
-  padding-top: 12px;
-  margin-top: 8px;
+  padding-top: 8px;
+  margin-top: 6px;
 }
 .approval-prompt-card--payment .approval-prompt-hint-inline { color: var(--mac-ink-3); }
 .approval-prompt-card--payment .approval-prompt-expchip {
@@ -1519,7 +1520,7 @@
   color: var(--mac-ink-2);
   border: none;
   background: var(--mac-btn-secondary);
-  padding: 3px 10px;
+  padding: 2px 8px;
 }
 .approval-prompt-card--payment .approval-prompt-expchip--urgent {
   color: var(--mac-orange);
@@ -1529,12 +1530,12 @@
    card; Deny is the quiet translucent gray capsule beside it. */
 .approval-prompt-card--payment .approval-prompt-allow {
   background: var(--mac-accent); color: #ffffff; border: 1px solid transparent;
-  border-radius: 999px; padding: 8px 20px; font-weight: 600;
+  border-radius: 999px; padding: 6px 16px; font-weight: 600;
 }
 .approval-prompt-card--payment .approval-prompt-allow:hover:not(:disabled) { background: var(--mac-accent-hover); }
 .approval-prompt-card--payment .approval-prompt-deny {
   color: var(--mac-ink); background: var(--mac-btn-secondary); border: 1px solid transparent;
-  border-radius: 999px; padding: 8px 16px;
+  border-radius: 999px; padding: 6px 12px;
 }
 .approval-prompt-card--payment .approval-prompt-deny:hover:not(:disabled) { background: var(--mac-btn-secondary-hover); color: var(--mac-ink); }
 
@@ -1547,9 +1548,9 @@
   animation: none;
 }
 .approval-prompt-card--settled .approval-prompt-paychip { background: var(--ap-chip); color: var(--mac-ink-2); }
-.approval-prompt-card--settled .approval-prompt-amount { font-size: 20px; line-height: 26px; }
+.approval-prompt-card--settled .approval-prompt-amount { font-size: 17px; line-height: 22px; }
 .approval-prompt-card--settled .approval-prompt-continuation { color: var(--mac-ink-2); }
-.approval-prompt-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; }
+.approval-prompt-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; }
 .approval-prompt-card--settled .approval-prompt-badge--approved,
 .approval-prompt-card--settled .approval-prompt-badge--late-allow {
   color: var(--ap-success);
@@ -1575,21 +1576,21 @@
   border: 1px solid var(--mac-card-border);
   border-radius: var(--mac-radius-card);
   box-shadow: var(--mac-card-shadow);
-  padding: 12px 16px;
+  padding: 8px 12px;
   color: var(--mac-ink);
   font-family: var(--mac-font);
 }
 .approval-prompt-stack-head:hover { background: var(--mac-card-bg); filter: brightness(1.05); }
 .approval-prompt-stack-head .approval-prompt-paychip {
-  width: 34px; height: 34px; border-radius: 11px;
+  width: 28px; height: 28px; border-radius: 8px;
   background: color-mix(in srgb, var(--mac-accent) 15%, transparent);
   color: var(--mac-accent);
 }
-.approval-prompt-stack-title { font-size: var(--text-body-compact-size); }
-.approval-prompt-stack-total { font-size: var(--text-subhead-size); font-variant-numeric: tabular-nums; }
+.approval-prompt-stack-title { font-size: 13px; }
+.approval-prompt-stack-total { font-size: 16px; font-variant-numeric: tabular-nums; }
 .approval-prompt-stack-head .approval-prompt-currency { color: var(--mac-ink-2); }
 .approval-prompt-stack-chevron {
-  width: 24px; height: 24px; border-radius: 999px;
+  width: 20px; height: 20px; border-radius: 999px;
   background: var(--mac-btn-secondary); color: var(--mac-ink-2);
   align-items: center; justify-content: center;
 }
