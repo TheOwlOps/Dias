@@ -11,7 +11,7 @@
   margin: 8px 0;
   padding: 10px 12px;
   border: 1px dashed var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   background: var(--surface);
   color: var(--text);
   max-width: 560px;

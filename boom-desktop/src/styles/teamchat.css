@@ -672,7 +672,7 @@
 .group-conversation .tc-composer {
   background: var(--surface);
   border: 1px solid var(--border-strong);
-  border-radius: 22px;
+  border-radius: 18px;
   padding: 8px;
   gap: 6px;
   width: 100%;
@@ -682,7 +682,7 @@
 }
 
 .group-conversation .tc-composer.is-multi {
-  border-radius: 18px;
+  border-radius: 15px;
 }
 
 .group-conversation .tc-input {

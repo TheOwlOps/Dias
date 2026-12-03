@@ -190,7 +190,7 @@
 
   /* Shape — radii: generous cards/modals/bubbles. */
   --radius-card: 16px;
-  --radius-modal: 24px;
+  --radius-modal: 20px;
   --radius-bubble: 18px;
   --radius-control: 10px;
   --radius-pill: 999px;
