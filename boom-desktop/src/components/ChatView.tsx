@@ -71,7 +71,7 @@ import { notifyTaskComplete } from "../lib/notifications";
 import { useLanguage } from "../lib/language";
 import { useBotIdentity } from "../lib/botIdentity";
 import { useDraft } from "../lib/drafts";
-import { ComposerMenuWithPill, ComposerVoiceButton, ComposerVoiceMemoButton, HeaderModelPill, MessageSpeakButton } from "./ComposerMenu";
+import { ComposerMenuWithPill, ComposerMicToggle, HeaderModelPill, MessageSpeakButton } from "./ComposerMenu";
 import type { SettingsSection } from "./SettingsModal";
 import { isAudioAttachment } from "./VoiceMemoPlayer";
 import { Skeleton } from "./Skeleton";
@@ -270,7 +270,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // Grok-style per-conversation draft: typing is preserved when switching
   // conversations and restored on return (localStorage `boom.draft.*`).
   const { draft: input, setDraft: setInput, clearDraft } = useDraft(sessionId);
-  // Mirror of the draft for the voice-transcript listener (registered
+  // Mirror of the draft for the voice-memo listener (registered
   // once; the draft setter itself only accepts a plain value).
   const inputRefText = useRef(input);
   inputRefText.current = input;
@@ -1104,26 +1104,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     return () => window.removeEventListener("boom:focus-composer", focus);
   }, []);
 
-  // The composer voice button dispatches dictated text here: append
-  // it to the draft (editable — never auto-sent) and focus the input.
-  useEffect(() => {
-    const onTranscript = (e: Event) => {
-      const text = (e as CustomEvent<{ text?: string }>).detail?.text?.trim();
-      if (!text) return;
-      const cur = inputRefText.current;
-      const sep = cur && !/\s$/.test(cur) ? " " : "";
-      setInput(cur + sep + text);
-      const el = inputRef.current;
-      if (el) {
-        el.focus();
-        requestAnimationFrame(() => autoresize(el));
-      }
-    };
-    window.addEventListener("boom:voice-transcript", onTranscript);
-    return () => window.removeEventListener("boom:voice-transcript", onTranscript);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   // Load this session's messages whenever the session changes.
   useEffect(() => {
     setMessages([]);
@@ -1861,16 +1841,20 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const tRef = useRef(t);
   tRef.current = t;
 
-  // The memo mic dispatches a recorded clip here: it goes through
-  // the SAME attachment pipeline as picked images (FileReader →
-  // data-URL attachment → send), its text is the transcript — or,
-  // when there is none, the honest localized no-transcript note —
-  // and it sends immediately (a memo is a message, not a draft).
+  // The composer mic toggle dispatches a recorded clip here: it
+  // goes through the SAME attachment pipeline as picked images
+  // (FileReader → data-URL attachment → send), its text is the
+  // transcript — or, when there is none, the honest localized
+  // no-transcript note. The toggle asks for the draft (`toDraft`):
+  // the clip stages as a composer attachment with the text in the
+  // draft, so the take is reviewed and leaves through the normal
+  // Send button. A dispatch without `toDraft` (the pre-merge memo
+  // contract) sends immediately when the pipeline can take it.
   // When the pipeline cannot take it (not audio / over the size
-  // cap), the clip instead stages as a composer attachment with the
-  // text in the draft, plus a hint, so the user can send it manually
-  // — the memo is never dropped. (Parallel-chat: a turn already
-  // running no longer forces staging — the memo opens its own turn.)
+  // cap) or the attachment cap is reached, the clip still stages
+  // with a hint so the user can send it manually — the memo is
+  // never dropped. (Parallel-chat: a turn already running no
+  // longer forces staging — a sent memo opens its own turn.)
   useEffect(() => {
     const onVoiceMemo = (e: Event) => {
       const detail = (
@@ -1878,6 +1862,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           file?: File;
           transcript?: string | null;
           transcriptError?: string | null;
+          toDraft?: boolean;
         }>
       ).detail;
       const file = detail?.file;
@@ -1902,7 +1887,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         };
         const acceptable =
           isAudioAttachment(att) && file.size <= MAX_VOICE_MEMO_BYTES;
-        if (acceptable) {
+        if (acceptable && !detail.toDraft) {
           void sendRef.current(memoText, [att]);
           return;
         }
@@ -1913,6 +1898,15 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         const sep = cur && !/\s$/.test(cur) ? " " : "";
         setInput(cur + sep + memoText);
         setError(tr("composer.voiceMemoStaged"));
+        if (detail.toDraft) {
+          // The take landed in the draft for review: put the
+          // caret there, as the dictation flow did.
+          const el = inputRef.current;
+          if (el) {
+            el.focus();
+            requestAnimationFrame(() => autoresize(el));
+          }
+        }
       };
       reader.readAsDataURL(file);
     };
@@ -2915,8 +2909,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               </div>
             )}
             </div>
-            <ComposerVoiceButton />
-            <ComposerVoiceMemoButton />
+            <ComposerMicToggle />
             {/* Parallel-chat: while turns fly, the composer carries
                 BOTH actions — Stop-all (cancels every turn of this
                 session by session_id; each bubble also has its own

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronRight, FileUp, FolderUp, Loader2, Mic, Plus, Square, Volume2, VolumeX, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, FileUp, FolderUp, Loader2, Mic, MicOff, Plus, Square, Volume2, VolumeX, X } from "lucide-react";
 import {
   getProvidersState,
   setProviderEffort,
@@ -13,7 +13,6 @@ import ProviderLogo from "./ProviderLogo";
 import {
   isTranscriptionUnavailable,
   speakText,
-  transcribeAudio,
   transcribeClip,
   useSpeechStatus,
 } from "../lib/speech";
@@ -585,123 +584,35 @@ function VoiceRecordingCluster({
 }
 
 /**
- * Voice button — click-to-toggle dictation wired to the core's
- * speech tools (`POST /api/speech/transcribe`). The transcript is
- * dispatched as a `boom:voice-transcript` window event (the same
- * channel the "+" menu's file picker uses for images); ChatView
- * appends it to the draft — editable, never auto-sent.
+ * Mic toggle — the composer's ONE voice button. It merges the
+ * former dictation + voice-memo pair, which rendered as two
+ * mic-ish controls side by side (a dictation mic that showed a
+ * speaker-x while STT was down, and a memo mic carrying a red dot
+ * badge) and read as two unrelated switches. The toggle's two
+ * faces are the mic itself:
  *
- * Honest gating: transcription availability comes from the status
- * payload's dedicated `stt` gate when the server reports one
- * (local STT can be up while the speak/provider gate is down);
- * older servers fall back to the top-level gate. When unavailable
- * the button renders dimmed and clicking only explains why instead
- * of recording.
- */
-export function ComposerVoiceButton() {
-  const { t } = useLanguage();
-  const status = useSpeechStatus();
-  const rec = useAudioRecorder(async (blob) => {
-    // No language hint: the engine auto-detects what was actually
-    // spoken. Passing the UI locale here would force recognition
-    // into the interface's language even when the user dictated
-    // in another one.
-    const text = (await transcribeAudio(blob)).trim();
-    if (!text) {
-      // The take transcribed to nothing (silence, noise): say so
-      // instead of leaving the user staring at an unchanged draft.
-      throw new Error(t("composer.voiceNoSpeech"));
-    }
-    window.dispatchEvent(
-      new CustomEvent("boom:voice-transcript", { detail: { text } }),
-    );
-  });
-
-  const unavailable = isTranscriptionUnavailable(status);
-
-  // A cold local engine pays the model load inside this wait;
-  // name it instead of presenting the whole wait as recognition.
-  const stt = status?.stt;
-  const transcribingLabel =
-    stt && stt.engine === "whisper" && stt.warm === false
-      ? t("composer.voiceTranscribingCold")
-      : t("composer.voiceTranscribing");
-
-  const onClick = () => {
-    if (rec.phase === "transcribing") return;
-    if (unavailable && rec.phase === "idle") {
-      rec.setHint((h) => (h ? null : t("composer.voiceUnavailable")));
-      return;
-    }
-    rec.toggle();
-  };
-
-  const label =
-    rec.phase === "recording"
-      ? t("composer.voiceStop")
-      : rec.phase === "starting"
-        ? t("composer.voiceMicStarting")
-        : rec.phase === "transcribing"
-          ? transcribingLabel
-          : unavailable
-            ? t("composer.voiceUnavailable")
-            : t("composer.voice");
-
-  return (
-    <div className="relative flex shrink-0 items-center">
-      {rec.phase === "recording" && (
-        <VoiceRecordingCluster
-          levels={rec.levels}
-          elapsedMs={rec.elapsedMs}
-          onCancel={rec.cancel}
-          cancelLabel={t("composer.voiceCancel")}
-        />
-      )}
-      <button
-        type="button"
-        className={`gc-voice-btn${rec.phase === "recording" ? " gc-voice-rec" : ""}${rec.phase === "starting" ? " gc-voice-starting" : ""}${unavailable ? " gc-voice-off" : ""}`}
-        onClick={onClick}
-        aria-label={label}
-        aria-pressed={rec.phase === "recording"}
-        aria-busy={rec.phase === "starting" || rec.phase === "transcribing"}
-        aria-disabled={unavailable}
-        title={label}
-      >
-        {rec.phase === "transcribing" ? (
-          <span className="gc-voice-shimmer skeleton-shimmer" aria-hidden="true" />
-        ) : rec.phase === "recording" ? (
-          <Square size={14} aria-hidden="true" />
-        ) : unavailable ? (
-          <VolumeX size={16} aria-hidden="true" />
-        ) : (
-          <Mic size={16} aria-hidden="true" />
-        )}
-      </button>
-      {rec.hint && (
-        <div className="gc-voice-hint" role="alert">
-          {rec.hint}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/**
- * Voice-memo button — the second mic, next to dictation: click to
- * record, click again to stop, and the clip is SENT as a voice memo
- * message (dictation-as-memo), not pasted into the
- * draft. On stop it transcribes when STT is available and dispatches
- * `boom:voice-memo` with `{ file, transcript, transcriptError }`;
- * ChatView owns the rest (attachment pipeline + send). When STT is
- * unavailable or transcription fails, `transcript` is null and
- * `transcriptError` carries the short reason — the memo still sends
- * as audio with an honest no-transcript note as its text.
+ * - mic OFF (idle): a slashed mic, muted — nothing is recording.
+ * - mic ON (recording): the plain mic in the recording treatment
+ *   (red pulse ring on the button itself), with the live cluster
+ *   (cancel, level meter, elapsed clock) beside it.
  *
- * The button is deliberately NOT gated on STT availability (a memo
- * is audio first; only its transcript needs STT). It renders with a
- * dot badge so it never reads as the dictation mic.
+ * One take serves both former flows. On stop the clip is
+ * transcribed when STT is available (auto-detect language, as
+ * both predecessors did) and dispatched as `boom:voice-memo` with
+ * `toDraft: true`: ChatView stages the clip as a composer
+ * attachment and puts the transcript — or the honest
+ * no-transcript note — into the draft, so the take is reviewed
+ * and leaves through the normal Send button as exactly the
+ * message a voice memo produced (audio attachment + transcript
+ * text). When staging is impossible (attachment cap reached),
+ * ChatView falls back to sending the memo immediately, so a take
+ * is never dropped.
+ *
+ * Recording is NOT gated on STT (a memo is audio first; only its
+ * transcript needs STT): with STT down the take still records and
+ * stages with the no-transcript note.
  */
-export function ComposerVoiceMemoButton() {
+export function ComposerMicToggle() {
   const { t } = useLanguage();
   const status = useSpeechStatus();
   const rec = useAudioRecorder(async (blob) => {
@@ -712,7 +623,8 @@ export function ComposerVoiceMemoButton() {
       transcriptError = t("composer.voiceMemoSttUnavailable");
     } else {
       try {
-        // No language hint — auto-detect, same as dictation.
+        // No language hint — the engine auto-detects what was
+        // actually spoken, as both predecessor buttons did.
         const result = await transcribeClip(blob);
         const text = result.text.trim();
         if (text) {
@@ -728,12 +640,15 @@ export function ComposerVoiceMemoButton() {
     }
     window.dispatchEvent(
       new CustomEvent("boom:voice-memo", {
-        detail: { file, transcript, transcriptError },
+        detail: { file, transcript, transcriptError, toDraft: true },
       }),
     );
   });
 
-  // Same cold-engine honesty as the dictation button.
+  // Same cold-engine honesty as the predecessor buttons: a cold
+  // local engine pays the model load inside the transcribing
+  // wait; name it instead of presenting the whole wait as
+  // recognition.
   const stt = status?.stt;
   const transcribingLabel =
     stt && stt.engine === "whisper" && stt.warm === false
@@ -747,7 +662,7 @@ export function ComposerVoiceMemoButton() {
         ? t("composer.voiceMicStarting")
         : rec.phase === "transcribing"
           ? transcribingLabel
-          : t("composer.voiceMemo");
+          : t("composer.voice");
 
   return (
     <div className="relative flex shrink-0 items-center">
@@ -761,8 +676,8 @@ export function ComposerVoiceMemoButton() {
       )}
       <button
         type="button"
-        data-voice-memo-btn
-        className={`gc-voice-btn gc-memo-btn${rec.phase === "recording" ? " gc-voice-rec" : ""}${rec.phase === "starting" ? " gc-voice-starting" : ""}`}
+        data-mic-toggle
+        className={`gc-voice-btn${rec.phase === "recording" ? " gc-voice-rec" : ""}${rec.phase === "starting" ? " gc-voice-starting" : ""}${rec.phase === "idle" ? " gc-voice-off" : ""}`}
         onClick={rec.toggle}
         aria-label={label}
         aria-pressed={rec.phase === "recording"}
@@ -771,13 +686,10 @@ export function ComposerVoiceMemoButton() {
       >
         {rec.phase === "transcribing" ? (
           <span className="gc-voice-shimmer skeleton-shimmer" aria-hidden="true" />
-        ) : rec.phase === "recording" ? (
-          <Square size={14} aria-hidden="true" />
+        ) : rec.phase === "recording" || rec.phase === "starting" ? (
+          <Mic size={16} aria-hidden="true" />
         ) : (
-          <>
-            <Mic size={16} aria-hidden="true" />
-            <span className="gc-memo-dot" aria-hidden="true" />
-          </>
+          <MicOff size={16} aria-hidden="true" />
         )}
       </button>
       {rec.hint && (

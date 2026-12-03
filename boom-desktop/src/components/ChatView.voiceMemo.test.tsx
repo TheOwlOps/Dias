@@ -1,12 +1,16 @@
 /** @vitest-environment jsdom */
 /**
  * Voice-memo → ChatView tests: a `boom:voice-memo` event (dispatched
- * by the memo mic in ComposerMenu) goes through ChatView's one
- * attachment pipeline and sends IMMEDIATELY through the normal send
- * path: the user message carries the audio attachment (rendered as
- * an inline player) and its text is the transcript — or, when the
- * transcript is null, the honest localized no-transcript note naming
- * the reason. The memo still sends in that case.
+ * by the composer mic toggle in ComposerMenu) goes through
+ * ChatView's one attachment pipeline. Without `toDraft` it sends
+ * IMMEDIATELY through the normal send path: the user message
+ * carries the audio attachment (rendered as an inline player) and
+ * its text is the transcript — or, when the transcript is null,
+ * the honest localized no-transcript note naming the reason; the
+ * memo still sends in that case. With `toDraft: true` (what the
+ * merged mic toggle dispatches) the same clip + text stage into
+ * the composer instead — attachment rail + draft — and nothing
+ * sends until the owner presses Send.
  *
  * Network functions are stubbed exactly like ChatView.dmSession.
  */
@@ -148,6 +152,7 @@ async function mount() {
 async function dispatchMemo(detail: {
   transcript: string | null;
   transcriptError: string | null;
+  toDraft?: boolean;
 }) {
   const file = new File([new Blob(["fake-audio"], { type: "audio/webm" })], "voice-memo-42.webm", {
     type: "audio/webm",
@@ -203,6 +208,24 @@ describe("ChatView voice memo", () => {
     expect(audio?.getAttribute("src")).toMatch(/^data:audio\/webm/);
     const userRow = host.querySelector(".gc-row-user");
     expect(userRow?.textContent).toContain("nội dung ghi âm");
+  });
+
+  it("stages instead of sending when the mic toggle asks for the draft (toDraft): clip on the attachment rail, transcript in the draft", async () => {
+    await mount();
+    await dispatchMemo({
+      transcript: "nội dung ghi âm",
+      transcriptError: null,
+      toDraft: true,
+    });
+
+    expect(mocks.postChat).not.toHaveBeenCalled();
+    const chip = host.querySelector(".gc-attachments .gc-attachment-name");
+    expect(chip, "staged clip renders on the attachment rail").not.toBeNull();
+    expect(chip!.textContent).toBe("voice-memo-42.webm");
+    const input = host.querySelector<HTMLTextAreaElement>(".gc-input");
+    expect(input?.value).toContain("nội dung ghi âm");
+    // Nothing was sent, so no memo bubble/player exists yet.
+    expect(host.querySelector("[data-voice-memo-player]")).toBeNull();
   });
 
   it("still sends when the transcript is null — text is the localized no-transcript note with the reason", async () => {

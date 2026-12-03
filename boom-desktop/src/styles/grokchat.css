@@ -850,7 +850,8 @@
   box-shadow: none !important;
 }
 
-/* Voice button (dictation + read-aloud via the core's speech tools). */
+/* Voice controls (the composer mic toggle + read-aloud via the
+   core's speech tools). */
 .gc-voice-btn {
   display: flex;
   align-items: center;
@@ -867,20 +868,7 @@
 
 .gc-voice-btn:hover { color: var(--text); background: var(--fill-hover); }
 
-/* Voice-memo mic: a dot badge tells it apart from the dictation mic. */
-.gc-voice-btn.gc-memo-btn { position: relative; }
-.gc-memo-dot {
-  position: absolute;
-  right: 5px;
-  bottom: 5px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--status-recording);
-  pointer-events: none;
-}
-
-/* Elapsed clock shown beside the memo mic while it records. */
+/* Elapsed clock shown beside the mic toggle while it records. */
 .gc-voice-elapsed {
   margin-left: 2px;
   font-size: 11px;
@@ -930,7 +918,7 @@
 }
 .gc-voice-player-speed:hover { color: var(--text); }
 
-/* No speech-capable provider: dimmed, explains itself on click. */
+/* Mic OFF — the toggle's idle face: a dimmed slashed mic. */
 .gc-voice-btn.gc-voice-off { opacity: 0.45; }
 
 /* Recording: red pulse ring while the mic is live. */
