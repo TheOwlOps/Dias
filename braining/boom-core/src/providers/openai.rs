@@ -5,15 +5,133 @@
 //! `LLMProvider` in `agent/src/providers/llm.py` (thought scrubbing,
 //! reasoning-content fallback, tool-call argument error capture, SSE tool-call
 //! delta accumulation, `stream_options.include_usage`).
+//!
+//! This client is the ONE canonical OpenAI-compatible wire implementation:
+//! every gateway that speaks the dialect (hosted APIs, local servers,
+//! self-hosted routers configured as `custom`) goes through the same
+//! base-URL normalization ([`normalize_base_url`]), request builder,
+//! response/SSE parsers, and error-envelope handling. Per-endpoint
+//! differences are declared as data in [`CompatCaps`] — never as ad-hoc
+//! provider-name checks scattered through the request path.
 
 use super::{
-    drive_stream, effective_model, ensure_success, none_if_blank, trunc, ChatRequest,
-    ChatResponse, EventQueue, EventStream, LlmClient, ProviderError, ProviderKind, SseEvent,
-    StreamAccumulator, StreamEvent, ToolCall, Usage,
+    drive_stream, effective_model, ensure_success, format_error_envelope, none_if_blank, trunc,
+    ChatRequest, ChatResponse, EventQueue, EventStream, LlmClient, ProviderError, ProviderKind,
+    SseEvent, StreamAccumulator, StreamEvent, ToolCall, Usage,
 };
 use async_trait::async_trait;
 use serde_json::Value;
 use std::{collections::BTreeMap, time::Duration};
+
+/// Normalize an OpenAI-compatible base URL into the canonical form every
+/// Boom caller builds on: `{base}/chat/completions` and `{base}/models`
+/// must both resolve by simple concatenation.
+///
+/// Rules (applied in order):
+/// - surrounding whitespace and trailing `/`s are stripped;
+/// - a pasted full endpoint ending in `/chat/completions` loses that
+///   suffix (the client appends it itself);
+/// - a bare **official** host (`api.openai.com`, `api.x.ai`,
+///   `api.deepseek.com`) gains `/v1`: those roots serve no
+///   OpenAI-compatible API at all, so a path-less base there is
+///   unambiguously the versioned root pasted without its suffix.
+///   Every other base is used verbatim — local and `custom` endpoints
+///   may legitimately serve the dialect at the root, and Boom has
+///   always treated a stored base_url as authoritative.
+///
+/// Shared by the chat client, model discovery, and the settings probe
+/// so all three resolve the same configured base the same way.
+pub(crate) fn normalize_base_url(raw: &str) -> String {
+    let mut base = raw.trim().trim_end_matches('/').to_string();
+    if let Some(stripped) = base.strip_suffix("/chat/completions") {
+        base = stripped.trim_end_matches('/').to_string();
+    }
+    let host = base
+        .split("://")
+        .nth(1)
+        .unwrap_or(&base)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let has_path = base
+        .split("://")
+        .nth(1)
+        .map(|rest| rest.contains('/'))
+        .unwrap_or(false);
+    if !has_path
+        && matches!(
+            host,
+            "api.openai.com" | "api.x.ai" | "api.deepseek.com"
+        )
+    {
+        base.push_str("/v1");
+    }
+    base
+}
+
+/// Whether the base URL points at OpenAI's own API surface (official
+/// endpoint or an Azure OpenAI resource).
+fn is_openai_host(base_url: &str) -> bool {
+    let host = base_url
+        .split("://")
+        .nth(1)
+        .unwrap_or(base_url)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    host == "api.openai.com" || host.ends_with(".openai.azure.com")
+}
+
+/// Whether a model id belongs to OpenAI's reasoning families, whose API
+/// surface differs from the chat models: they require
+/// `max_completion_tokens` (rejecting `max_tokens`) and are the models
+/// `reasoning_effort` applies to. Gateway-prefixed ids
+/// (`vendor/model`) are matched on their final segment.
+fn is_reasoning_model_family(model: &str) -> bool {
+    let m = model.rsplit('/').next().unwrap_or(model);
+    ["o1", "o3", "o4", "gpt-5"].iter().any(|p| {
+        m == *p
+            || m.starts_with(&format!("{p}-"))
+            || m.starts_with(&format!("{p}."))
+    })
+}
+
+/// Declared capability profile for one OpenAI-compatible endpoint —
+/// the single place per-endpoint dialect differences live, so the
+/// request builder never branches on provider names inline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CompatCaps {
+    /// Send `max_completion_tokens` instead of `max_tokens`
+    /// (OpenAI reasoning families reject `max_tokens` outright).
+    pub max_completion_tokens: bool,
+    /// The endpoint accepts `reasoning_effort`. OpenAI's API rejects
+    /// it for non-reasoning models, and DeepSeek/Ollama do not
+    /// document it, so it is only sent where it is known to belong:
+    /// OpenAI reasoning models, xAI, and `custom` gateways (which are
+    /// configured precisely to pass OpenAI fields through).
+    pub reasoning_effort: bool,
+    /// The endpoint accepts `prompt_cache_key`. OpenAI's prompt cache
+    /// routes on a hash of the prompt's first ~256 tokens; a
+    /// caller-supplied key is combined with that hash to colocate
+    /// requests sharing a long prefix. Only emitted to OpenAI's own
+    /// hosts — arbitrary compatible backends may reject unknown fields.
+    pub prompt_cache_key: bool,
+}
+
+/// Resolve the capability profile for a (kind, base_url, model) triple.
+pub(crate) fn compat_caps(kind: ProviderKind, base_url: &str, model: &str) -> CompatCaps {
+    let openai_host = is_openai_host(base_url);
+    let reasoning_model = is_reasoning_model_family(model);
+    CompatCaps {
+        max_completion_tokens: (kind == ProviderKind::OpenAI || openai_host) && reasoning_model,
+        reasoning_effort: match kind {
+            ProviderKind::OpenAI => reasoning_model,
+            ProviderKind::Xai | ProviderKind::Custom => true,
+            _ => false,
+        },
+        prompt_cache_key: openai_host,
+    }
+}
 
 /// OpenAI / OpenAI-compatible chat client.
 ///
@@ -45,7 +163,7 @@ impl OpenAiClient {
             .build()
             .map_err(ProviderError::from_reqwest)?;
         Ok(Self {
-            base_url: base_url.into().trim_end_matches('/').to_string(),
+            base_url: normalize_base_url(&base_url.into()),
             api_key: api_key.filter(|k| !k.trim().is_empty()),
             model: model.into(),
             kind,
@@ -67,57 +185,77 @@ impl OpenAiClient {
         }
     }
 
-    /// Whether `prompt_cache_key` may be sent to this endpoint.
-    /// OpenAI's prompt cache routes on a hash of the prompt's first
-    /// ~256 tokens; a caller-supplied key is combined with that hash
-    /// to colocate requests sharing a long prefix (and on the newest
-    /// model families the key is required for the reliable matching
-    /// path). The field is only emitted for endpoints known to
-    /// accept it — the official OpenAI API and Azure OpenAI — because
-    /// this one client also serves arbitrary OpenAI-compatible
-    /// backends (Ollama, local gateways) that may reject unknown
-    /// fields.
-    fn accepts_cache_key(&self) -> bool {
-        let host = self
-            .base_url
-            .split("://")
-            .nth(1)
-            .unwrap_or(&self.base_url)
-            .split('/')
-            .next()
-            .unwrap_or("");
-        host == "api.openai.com" || host.ends_with(".openai.azure.com")
+    /// The model a request will actually run under (the request's own
+    /// model, else this client's default), or a Boom-side error when
+    /// both are empty. Failing here — before any HTTP — replaces the
+    /// gateway's opaque `400 Missing model` with an actionable message.
+    fn model_or_err<'a>(&'a self, req: &'a ChatRequest) -> Result<&'a str, ProviderError> {
+        let model = effective_model(&self.model, req);
+        if model.trim().is_empty() {
+            return Err(ProviderError::Parse(format!(
+                "no model configured for provider '{}' at {}: pick a model for this \
+                 provider in Settings → Providers before chatting",
+                self.kind.id(),
+                self.base_url
+            )));
+        }
+        Ok(model)
     }
 
     /// Build the `/chat/completions` JSON body. `pub(crate)` so tests can
     /// assert on the exact wire format without network I/O.
     pub(crate) fn build_body(&self, req: &ChatRequest, model: &str, stream: bool) -> Value {
-        // Messages carrying images serialize their content as parts
-        // (text + image_url data URIs); plain messages keep the exact
-        // legacy shape.
+        // Messages are rendered into the OpenAI wire shape explicitly:
+        // images become content parts (text + image_url data URIs) and
+        // assistant tool calls become `{id, type: "function", function:
+        // {name, arguments: "<json string>"}}` — Boom's internal
+        // `ToolCall` shape is NOT the wire shape, so a raw serde
+        // passthrough would send history strict gateways reject.
         let messages: Vec<Value> = req
             .messages
             .iter()
             .map(|m| {
                 let mut v = serde_json::to_value(m).unwrap_or(Value::Null);
-                if !m.images.is_empty() {
-                    let mut parts = vec![serde_json::json!({
-                        "type": "text", "text": m.content,
-                    })];
-                    for img in &m.images {
-                        parts.push(serde_json::json!({
-                            "type": "image_url",
-                            "image_url": { "url": img.data_url() },
-                        }));
-                    }
-                    if let Some(obj) = v.as_object_mut() {
+                if let Some(obj) = v.as_object_mut() {
+                    if !m.images.is_empty() {
+                        let mut parts = vec![serde_json::json!({
+                            "type": "text", "text": m.content,
+                        })];
+                        for img in &m.images {
+                            parts.push(serde_json::json!({
+                                "type": "image_url",
+                                "image_url": { "url": img.data_url() },
+                            }));
+                        }
                         obj.insert("content".to_string(), Value::Array(parts));
                         obj.remove("images");
+                    }
+                    if !m.tool_calls.is_empty() {
+                        let wire: Vec<Value> = m
+                            .tool_calls
+                            .iter()
+                            .map(|tc| {
+                                let arguments = match &tc.arguments {
+                                    Value::String(s) => s.clone(),
+                                    other => other.to_string(),
+                                };
+                                serde_json::json!({
+                                    "id": tc.id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": tc.name,
+                                        "arguments": arguments,
+                                    },
+                                })
+                            })
+                            .collect();
+                        obj.insert("tool_calls".to_string(), Value::Array(wire));
                     }
                 }
                 v
             })
             .collect();
+        let caps = compat_caps(self.kind, &self.base_url, model);
         let mut body = serde_json::json!({
             "model": model,
             "messages": messages,
@@ -127,22 +265,31 @@ impl OpenAiClient {
             // Ask for the final usage block; without it streamed turns report 0 tokens.
             body["stream_options"] = serde_json::json!({"include_usage": true});
         }
-        if self.accepts_cache_key() {
+        if caps.prompt_cache_key {
             if let Some(key) = &req.cache_key {
                 body["prompt_cache_key"] = serde_json::json!(key);
             }
         }
         if let Some(max_tokens) = req.max_tokens {
-            body["max_tokens"] = Value::from(max_tokens);
+            // OpenAI's reasoning families reject `max_tokens` outright;
+            // the declared capability picks the field they accept.
+            if caps.max_completion_tokens {
+                body["max_completion_tokens"] = Value::from(max_tokens);
+            } else {
+                body["max_tokens"] = Value::from(max_tokens);
+            }
         }
         if let Some(temperature) = req.temperature {
             body["temperature"] = serde_json::json!(temperature);
         }
-        // Per-provider effort → native `reasoning_effort`. Applies to every
-        // OpenAI-compatible backend (OpenAI, xAI, DeepSeek, Ollama, Custom);
-        // providers that don't know the field ignore it.
-        if let Some(effort) = req.effort {
-            body["reasoning_effort"] = serde_json::json!(effort.as_str());
+        // Per-provider effort → native `reasoning_effort`, but only
+        // where the declared capability says the endpoint accepts it
+        // (OpenAI rejects it for non-reasoning models; DeepSeek and
+        // Ollama do not document the field at all).
+        if caps.reasoning_effort {
+            if let Some(effort) = req.effort {
+                body["reasoning_effort"] = serde_json::json!(effort.as_str());
+            }
         }
         if let Some(tools) = req.tools.as_deref().filter(|t| !t.is_empty()) {
             let mapped: Vec<Value> = tools
@@ -164,14 +311,16 @@ impl OpenAiClient {
 
     /// Parse a non-streaming completion body. `pub(crate)` for unit tests.
     pub(crate) fn parse_response(data: &Value, model: &str) -> Result<ChatResponse, ProviderError> {
-        if let Some(err) = data.get("error") {
+        if data.get("error").is_some() {
+            // The gateway answered 200 with an error envelope: surface
+            // its parsed message/type/code, not a raw JSON dump.
+            let detail = super::parse_error_envelope(data)
+                .map(|env| format_error_envelope(&env))
+                .unwrap_or_else(|| trunc(&data["error"].to_string(), 400));
             return Err(ProviderError::Api {
                 retry_after: None,
                 status: 200,
-                message: format!(
-                    "LLM error from provider for model '{model}': {}",
-                    trunc(&err.to_string(), 400)
-                ),
+                message: format!("LLM error from provider for model '{model}': {detail}"),
             });
         }
         let choice = data
@@ -280,7 +429,7 @@ impl std::fmt::Debug for OpenAiClient {
 #[async_trait]
 impl LlmClient for OpenAiClient {
     async fn complete(&self, req: &ChatRequest) -> Result<ChatResponse, ProviderError> {
-        let model = effective_model(&self.model, req);
+        let model = self.model_or_err(req)?;
         let key = self.key()?;
         let url = format!("{}/chat/completions", self.base_url);
 
@@ -295,7 +444,7 @@ impl LlmClient for OpenAiClient {
     }
 
     async fn stream(&self, req: &ChatRequest) -> Result<EventStream, ProviderError> {
-        let model = effective_model(&self.model, req);
+        let model = self.model_or_err(req)?;
         let key = self.key()?;
         let url = format!("{}/chat/completions", self.base_url);
 
@@ -362,10 +511,12 @@ impl StreamAccumulator for OpenAiStreamAccum {
             Ok(v) => v,
             Err(_) => return, // keep-alive / malformed frames are not fatal
         };
-        if let Some(err) = chunk.get("error") {
+        if chunk.get("error").is_some() {
+            let detail = super::parse_error_envelope(&chunk)
+                .map(|env| format_error_envelope(&env))
+                .unwrap_or_else(|| trunc(&chunk["error"].to_string(), 400));
             self.queue.push_error(ProviderError::StreamError(format!(
-                "LLM stream error: {}",
-                trunc(&err.to_string(), 400)
+                "LLM stream error: {detail}"
             )));
             return;
         }
@@ -467,19 +618,216 @@ mod tests {
         let client = OpenAiClient::new(
             "https://api.openai.com/v1",
             Some("k".to_string()),
-            "gpt-x",
+            "gpt-5.5",
             std::time::Duration::from_secs(30),
             crate::providers::ProviderKind::OpenAI,
         )
         .unwrap();
-        let mut req = ChatRequest::new("gpt-x", vec![]);
+        let mut req = ChatRequest::new("gpt-5.5", vec![]);
         // None → nothing sent (provider default).
-        let body = client.build_body(&req, "gpt-x", false);
+        let body = client.build_body(&req, "gpt-5.5", false);
         assert!(body.get("reasoning_effort").is_none());
-        // Some → native param.
+        // Some → native param (reasoning family accepts the field).
         req.effort = Some(crate::providers::EffortLevel::High);
-        let body = client.build_body(&req, "gpt-x", false);
+        let body = client.build_body(&req, "gpt-5.5", false);
         assert_eq!(body["reasoning_effort"], serde_json::json!("high"));
+    }
+
+    #[test]
+    fn build_body_gates_reasoning_effort_by_capability() {
+        let effort_req = |model: &str| {
+            let mut req = ChatRequest::new(model, vec![Message::user("hi")]);
+            req.effort = Some(crate::providers::EffortLevel::Low);
+            req
+        };
+        let mk = |base: &str, kind: ProviderKind| {
+            OpenAiClient::new(
+                base,
+                Some("k".to_string()),
+                "m",
+                Duration::from_secs(30),
+                kind,
+            )
+            .unwrap()
+        };
+        // OpenAI chat models reject reasoning_effort — it must not ride.
+        let c = mk("https://api.openai.com/v1", ProviderKind::OpenAI);
+        let body = c.build_body(&effort_req("gpt-4o"), "gpt-4o", false);
+        assert!(body.get("reasoning_effort").is_none());
+        // DeepSeek does not document the field — gated off.
+        let c = mk("https://api.deepseek.com/v1", ProviderKind::DeepSeek);
+        let body = c.build_body(&effort_req("deepseek-chat"), "deepseek-chat", false);
+        assert!(body.get("reasoning_effort").is_none());
+        // Ollama likewise.
+        let c = mk("http://localhost:11434/v1", ProviderKind::Ollama);
+        let body = c.build_body(&effort_req("llama3.3"), "llama3.3", false);
+        assert!(body.get("reasoning_effort").is_none());
+        // xAI documents it; custom gateways pass OpenAI fields through.
+        let c = mk("https://api.x.ai/v1", ProviderKind::Xai);
+        let body = c.build_body(&effort_req("grok-4.7"), "grok-4.7", false);
+        assert_eq!(body["reasoning_effort"], serde_json::json!("low"));
+        let c = mk("http://localhost:20128/v1", ProviderKind::Custom);
+        let body = c.build_body(&effort_req("any"), "any", false);
+        assert_eq!(body["reasoning_effort"], serde_json::json!("low"));
+    }
+
+    #[test]
+    fn build_body_picks_token_cap_field_by_capability() {
+        let capped_req = |model: &str| {
+            let mut req = ChatRequest::new(model, vec![Message::user("hi")]);
+            req.max_tokens = Some(300);
+            req
+        };
+        let c = client(); // OpenAI, default model gpt-4o
+        // Reasoning family on OpenAI: max_completion_tokens only.
+        let body = c.build_body(&capped_req("gpt-5.5"), "gpt-5.5", false);
+        assert_eq!(body["max_completion_tokens"], serde_json::json!(300));
+        assert!(body.get("max_tokens").is_none());
+        // Chat model on OpenAI: classic max_tokens.
+        let body = c.build_body(&capped_req("gpt-4o"), "gpt-4o", false);
+        assert_eq!(body["max_tokens"], serde_json::json!(300));
+        assert!(body.get("max_completion_tokens").is_none());
+        // Same model name through a non-OpenAI gateway kind keeps
+        // max_tokens — the capability follows the endpoint, not the name.
+        let local = OpenAiClient::new(
+            "http://localhost:20128/v1",
+            Some("k".to_string()),
+            "gpt-5.5",
+            Duration::from_secs(30),
+            ProviderKind::Custom,
+        )
+        .unwrap();
+        let body = local.build_body(&capped_req("gpt-5.5"), "gpt-5.5", false);
+        assert_eq!(body["max_tokens"], serde_json::json!(300));
+    }
+
+    #[test]
+    fn build_body_renders_history_tool_calls_in_openai_shape() {
+        let c = client();
+        let mut assistant = Message::assistant("");
+        assistant.tool_calls = vec![
+            ToolCall {
+                id: "call_1".to_string(),
+                name: "get_weather".to_string(),
+                arguments: serde_json::json!({"city": "Hanoi"}),
+                args_error: None,
+                thought_signature: None,
+            },
+            ToolCall {
+                id: "call_2".to_string(),
+                name: "get_time".to_string(),
+                arguments: serde_json::json!("{\"tz\":\"ICT\"}"),
+                args_error: Some("earlier parse failure".to_string()),
+                thought_signature: Some("sig".to_string()),
+            },
+        ];
+        let req = ChatRequest::new(
+            "gpt-4o",
+            vec![
+                Message::user("weather and time?"),
+                assistant,
+                Message::tool_result("call_1", "{\"temp\":30}"),
+                Message::tool_result("call_2", "{\"time\":\"09:00\"}"),
+            ],
+        );
+        let body = c.build_body(&req, "gpt-4o", false);
+        let tcs = body["messages"][1]["tool_calls"].as_array().unwrap();
+        assert_eq!(tcs.len(), 2);
+        // OpenAI wire shape: {id, type: "function", function: {name, arguments: string}}.
+        assert_eq!(tcs[0]["id"], serde_json::json!("call_1"));
+        assert_eq!(tcs[0]["type"], serde_json::json!("function"));
+        assert_eq!(tcs[0]["function"]["name"], serde_json::json!("get_weather"));
+        assert_eq!(
+            tcs[0]["function"]["arguments"],
+            serde_json::json!("{\"city\":\"Hanoi\"}")
+        );
+        // Object arguments are stringified; string arguments pass through.
+        assert_eq!(
+            tcs[1]["function"]["arguments"],
+            serde_json::json!("{\"tz\":\"ICT\"}")
+        );
+        // Internal bookkeeping fields never reach the wire.
+        assert!(tcs[0].get("name").is_none());
+        assert!(tcs[1].get("args_error").is_none());
+        assert!(tcs[1].get("thought_signature").is_none());
+        // Tool results keep the standard correlation shape.
+        assert_eq!(body["messages"][2]["role"], serde_json::json!("tool"));
+        assert_eq!(
+            body["messages"][2]["tool_call_id"],
+            serde_json::json!("call_1")
+        );
+    }
+
+    #[test]
+    fn normalize_base_url_variants() {
+        use super::normalize_base_url as norm;
+        // Trailing slash + whitespace.
+        assert_eq!(
+            norm(" https://api.openai.com/v1/ "),
+            "https://api.openai.com/v1"
+        );
+        // Pasted full endpoint loses the suffix.
+        assert_eq!(
+            norm("https://api.deepseek.com/v1/chat/completions"),
+            "https://api.deepseek.com/v1"
+        );
+        // Bare OFFICIAL hosts gain /v1 (their roots serve no
+        // OpenAI-compatible API at all).
+        assert_eq!(
+            norm("https://api.openai.com"),
+            "https://api.openai.com/v1"
+        );
+        assert_eq!(
+            norm("https://api.x.ai"),
+            "https://api.x.ai/v1"
+        );
+        // Any other bare host is used verbatim: a stored base_url is
+        // authoritative, and local endpoints may serve at the root
+        // (the settings probe's mock-server contract).
+        assert_eq!(
+            norm("http://localhost:11434"),
+            "http://localhost:11434"
+        );
+        // Custom gateways may serve at the root — untouched.
+        assert_eq!(
+            norm("http://localhost:20128"),
+            "http://localhost:20128"
+        );
+        // An explicit non-/v1 path on a custom base is respected.
+        assert_eq!(
+            norm("http://localhost:20128/api"),
+            "http://localhost:20128/api"
+        );
+        // Already-canonical bases pass through unchanged.
+        assert_eq!(
+            norm("https://api.x.ai/v1"),
+            "https://api.x.ai/v1"
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_model_fails_before_network() {
+        // No default model on the client and none on the request: the
+        // old behaviour sent "model": "" and let the gateway answer
+        // 400 Missing model. Boom must fail first, with its own words.
+        let c = OpenAiClient::new(
+            "http://127.0.0.1:9",
+            Some("k".to_string()),
+            "",
+            Duration::from_secs(2),
+            ProviderKind::Custom,
+        )
+        .unwrap();
+        let req = ChatRequest::new("", vec![Message::user("hi")]);
+        match c.complete(&req).await {
+            Err(ProviderError::Parse(msg)) => assert!(msg.contains("no model configured")),
+            other => panic!("expected Parse error, got {other:?}"),
+        }
+        match c.stream(&req).await {
+            Err(ProviderError::Parse(msg)) => assert!(msg.contains("no model configured")),
+            Err(e) => panic!("expected Parse error, got {e:?}"),
+            Ok(_) => panic!("expected Parse error, got Ok(stream)"),
+        }
     }
 
     use super::*;

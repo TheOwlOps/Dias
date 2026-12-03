@@ -426,6 +426,83 @@ pub fn parse_retry_after(
     Some(Duration::from_secs(delta.max(0) as u64))
 }
 
+/// A provider error envelope, parsed: `{error: {message, type, code}}`
+/// (OpenAI's shape; Anthropic and Gemini nest `message` the same way).
+/// `code` may be a string or a number on the wire; it is kept as text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ErrorEnvelope {
+    pub message: String,
+    pub kind: Option<String>,
+    pub code: Option<String>,
+}
+
+/// Parse an error envelope out of a provider response body value.
+/// Handles the nested-object shape, a bare-string `error`, and a
+/// top-level `message`. Returns `None` when nothing message-like is
+/// present — callers then fall back to the raw body.
+pub(crate) fn parse_error_envelope(v: &serde_json::Value) -> Option<ErrorEnvelope> {
+    let text = |x: &serde_json::Value| -> Option<String> {
+        match x {
+            serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        }
+    };
+    match v.get("error") {
+        Some(serde_json::Value::Object(err)) => {
+            let message = err.get("message").and_then(|m| text(m))?;
+            Some(ErrorEnvelope {
+                message,
+                kind: err.get("type").and_then(|t| text(t)),
+                code: err.get("code").and_then(|c| text(c)),
+            })
+        }
+        Some(other) => text(other).map(|message| ErrorEnvelope {
+            message,
+            kind: None,
+            code: None,
+        }),
+        None => v.get("message").and_then(|m| text(m)).map(|message| {
+            ErrorEnvelope {
+                message,
+                kind: None,
+                code: None,
+            }
+        }),
+    }
+}
+
+/// Render an envelope as one line: the gateway's own message first,
+/// then its `type`/`code` when it sent them.
+pub(crate) fn format_error_envelope(env: &ErrorEnvelope) -> String {
+    let mut out = env.message.clone();
+    let mut tags = Vec::new();
+    if let Some(kind) = &env.kind {
+        tags.push(format!("type: {kind}"));
+    }
+    if let Some(code) = &env.code {
+        tags.push(format!("code: {code}"));
+    }
+    if !tags.is_empty() {
+        out.push_str(&format!(" ({})", tags.join(", ")));
+    }
+    out
+}
+
+/// The detail tail of an HTTP error message: the parsed envelope when
+/// the body carries one (message-first, with type/code), else the raw
+/// body. 2000 chars, not 400: provider schema errors carry a long
+/// dotted field path (e.g. "...properties[rows].items.items"), and a
+/// 400-char cut once hid exactly that root cause for weeks.
+fn error_detail(body: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        if let Some(env) = parse_error_envelope(&v) {
+            return trunc(&format_error_envelope(&env), 2000);
+        }
+    }
+    trunc(body, 2000)
+}
+
 /// Turn an HTTP response into `Ok(response)` on 2xx, else an [`ProviderError::Api`]
 /// carrying the (truncated) body. The URL is never included — for Gemini it
 /// carries the API key as a query parameter.
@@ -446,10 +523,7 @@ pub(crate) async fn ensure_success(
         status: status.as_u16(),
         message: format!(
             "LLM request failed: HTTP {status} from {provider} for model '{model}': {}",
-            // 2000, not 400: provider schema errors carry a long dotted
-            // field path (e.g. "...properties[rows].items.items"), and a
-            // 400-char cut once hid exactly that root cause for weeks.
-            trunc(&body, 2000)
+            error_detail(&body)
         ),
         retry_after,
     })
@@ -900,5 +974,60 @@ mod tests {
     fn trunc_is_char_boundary_safe() {
         assert_eq!(trunc("héllo wörld", 5), "héllo");
         assert_eq!(trunc("short", 100), "short");
+    }
+
+    #[test]
+    fn error_envelope_parses_openai_shape() {
+        let v = serde_json::json!({
+            "error": {
+                "message": "Missing model",
+                "type": "invalid_request_error",
+                "code": "bad_request",
+                "param": "model"
+            }
+        });
+        let env = parse_error_envelope(&v).unwrap();
+        assert_eq!(env.message, "Missing model");
+        assert_eq!(env.kind.as_deref(), Some("invalid_request_error"));
+        assert_eq!(env.code.as_deref(), Some("bad_request"));
+        assert_eq!(
+            format_error_envelope(&env),
+            "Missing model (type: invalid_request_error, code: bad_request)"
+        );
+    }
+
+    #[test]
+    fn error_envelope_handles_variants() {
+        // Numeric code (some gateways send one).
+        let v = serde_json::json!({"error": {"message": "boom", "code": 429}});
+        let env = parse_error_envelope(&v).unwrap();
+        assert_eq!(env.code.as_deref(), Some("429"));
+        assert_eq!(format_error_envelope(&env), "boom (code: 429)");
+        // Bare-string error.
+        let v = serde_json::json!({"error": "plain failure"});
+        let env = parse_error_envelope(&v).unwrap();
+        assert_eq!(env.message, "plain failure");
+        assert_eq!(format_error_envelope(&env), "plain failure");
+        // Anthropic shape: {type: "error", error: {type, message}}.
+        let v = serde_json::json!({
+            "type": "error",
+            "error": {"type": "overloaded_error", "message": "Overloaded"}
+        });
+        let env = parse_error_envelope(&v).unwrap();
+        assert_eq!(env.message, "Overloaded");
+        assert_eq!(env.kind.as_deref(), Some("overloaded_error"));
+        // Nothing message-like → None (callers fall back to raw body).
+        assert!(parse_error_envelope(&serde_json::json!({"choices": []})).is_none());
+        assert!(parse_error_envelope(&serde_json::json!({"error": {}})).is_none());
+        // error_detail prefers the envelope over the raw JSON dump.
+        let detail = error_detail(
+            r#"{"error":{"message":"Missing model","type":"invalid_request_error","code":"bad_request"}}"#,
+        );
+        assert_eq!(
+            detail,
+            "Missing model (type: invalid_request_error, code: bad_request)"
+        );
+        // Non-JSON bodies pass through raw.
+        assert_eq!(error_detail("gateway timeout"), "gateway timeout");
     }
 }
