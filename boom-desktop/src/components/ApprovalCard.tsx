@@ -451,14 +451,15 @@ export function formatPaymentAmount(amount: string): string {
 }
 
 /**
- * The payment card layout (payment-card polish, 2026-11-08): a
- * wallet chip + plain "Payment" title on its own line, the amount
- * prominent with its currency, ONE plain description line (the
- * core-extracted description, else the humanized summary — never a
- * raw tool identifier), and a quiet footer: the waiting hint +
- * expiry as a small pill, with Allow once / Deny grouped at the
- * card's right edge. When the core extracted nothing, the card
- * degrades to the humanized one-liner with no amount block.
+ * The payment card layout (pending polish, 2026-12): ONE horizontal
+ * identity row — wallet chip, the "Payment" title + bot label over
+ * the plain description (the core-extracted description, else the
+ * humanized summary — never a raw tool identifier; full text on the
+ * title tooltip), and the amount with its currency anchored at the
+ * right edge — over ONE action row: the waiting hint + expiry pill
+ * on the left, Allow once / Deny capsules on the right. When the
+ * core extracted nothing, the card degrades to the humanized
+ * one-liner with no amount block.
  */
 function PaymentPendingCard({
   pending: p,
@@ -482,14 +483,21 @@ function PaymentPendingCard({
       role="alert"
       data-kind="broker"
     >
-      <div className="approval-prompt-main">
-        <div className="approval-prompt-head">
-          <span className="approval-prompt-paychip" aria-hidden="true">
-            <Wallet size={15} />
-          </span>
-          <span className="approval-prompt-title">{t("approvals.paymentTitle")}</span>
-          {botLabel !== null && (
-            <span className="approval-prompt-bot">{botLabel}</span>
+      <div className="approval-prompt-toprow">
+        <span className="approval-prompt-paychip" aria-hidden="true">
+          <Wallet size={14} />
+        </span>
+        <div className="approval-prompt-titles">
+          <div className="approval-prompt-head">
+            <span className="approval-prompt-title">{t("approvals.paymentTitle")}</span>
+            {botLabel !== null && (
+              <span className="approval-prompt-bot">{botLabel}</span>
+            )}
+          </div>
+          {description && (
+            <div className="approval-prompt-desc" title={description}>
+              {description}
+            </div>
           )}
         </div>
         {pay?.amount && (
@@ -500,44 +508,41 @@ function PaymentPendingCard({
             )}
           </div>
         )}
-        {description && (
-          <div className="approval-prompt-desc">{description}</div>
-        )}
-        {description && <HiddenCharsNote text={description} />}
-        <ReviewNote review={p.review} />
-        <div className="approval-prompt-foot">
-          <span className="approval-prompt-hint-inline">
-            {t("approvals.promptHint")}
-          </span>
-          <span
-            className={`approval-prompt-expchip${
-              p.expires_at - nowSecs <= 120
-                ? " approval-prompt-expchip--urgent"
-                : ""
-            }`}
-          >
-            <Clock size={11} aria-hidden="true" />
-            <ExpiryLabel expiresAt={p.expires_at} nowSecs={nowSecs} />
-          </span>
-        </div>
       </div>
-      <div className="approval-prompt-actions">
-        <button
-          type="button"
-          className="approval-prompt-allow"
-          disabled={busy}
-          onClick={() => onDecide(p, "allow_once")}
+      {description && <HiddenCharsNote text={description} />}
+      <ReviewNote review={p.review} />
+      <div className="approval-prompt-foot">
+        <span className="approval-prompt-hint-inline">
+          {t("approvals.promptHint")}
+        </span>
+        <span
+          className={`approval-prompt-expchip${
+            p.expires_at - nowSecs <= 120
+              ? " approval-prompt-expchip--urgent"
+              : ""
+          }`}
         >
-          {t("approvals.allowOnce")}
-        </button>
-        <button
-          type="button"
-          className="approval-prompt-deny"
-          disabled={busy}
-          onClick={() => onDecide(p, "deny")}
-        >
-          {t("approvals.deny")}
-        </button>
+          <Clock size={11} aria-hidden="true" />
+          <ExpiryLabel expiresAt={p.expires_at} nowSecs={nowSecs} />
+        </span>
+        <div className="approval-prompt-actions">
+          <button
+            type="button"
+            className="approval-prompt-allow"
+            disabled={busy}
+            onClick={() => onDecide(p, "allow_once")}
+          >
+            {t("approvals.allowOnce")}
+          </button>
+          <button
+            type="button"
+            className="approval-prompt-deny"
+            disabled={busy}
+            onClick={() => onDecide(p, "deny")}
+          >
+            {t("approvals.deny")}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -1163,16 +1168,23 @@ export function ApprovalSettledCardView({
       className="approval-prompt-card approval-prompt-card--payment approval-prompt-card--settled"
       data-kind="settled"
     >
-      <div className="approval-prompt-main">
-        <div className="approval-prompt-head">
-          <span className="approval-prompt-paychip" aria-hidden="true">
-            {isPayment ? <Wallet size={15} /> : <ShieldAlert size={15} />}
-          </span>
-          <span className="approval-prompt-title">
-            {isPayment ? t("approvals.paymentTitle") : t("approvals.brokerTitle")}
-          </span>
-          {botLabel(s.bot_id) !== null && (
-            <span className="approval-prompt-bot">{botLabel(s.bot_id)}</span>
+      <div className="approval-prompt-toprow">
+        <span className="approval-prompt-paychip" aria-hidden="true">
+          {isPayment ? <Wallet size={14} /> : <ShieldAlert size={14} />}
+        </span>
+        <div className="approval-prompt-titles">
+          <div className="approval-prompt-head">
+            <span className="approval-prompt-title">
+              {isPayment ? t("approvals.paymentTitle") : t("approvals.brokerTitle")}
+            </span>
+            {botLabel(s.bot_id) !== null && (
+              <span className="approval-prompt-bot">{botLabel(s.bot_id)}</span>
+            )}
+          </div>
+          {description && (
+            <div className="approval-prompt-desc" title={description}>
+              {description}
+            </div>
           )}
         </div>
         {pay?.amount && (
@@ -1183,7 +1195,8 @@ export function ApprovalSettledCardView({
             )}
           </div>
         )}
-        {description && <div className="approval-prompt-desc">{description}</div>}
+      </div>
+      <div className="approval-prompt-main">
         {description && <HiddenCharsNote text={description} />}
         <ReviewNote review={s.review} />
         <div className="approval-prompt-foot">
