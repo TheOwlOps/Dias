@@ -29,7 +29,7 @@ function startBridge() {
   const child = spawn(process.execPath, [SERVER], {
     env: {
       ...process.env,
-      BOOM_HOME: home,
+      DIAS_HOME: home,
       FB_APPSTATE_PATH: path.join(home, "no-session.json"),
     },
     stdio: ["pipe", "pipe", "pipe"],

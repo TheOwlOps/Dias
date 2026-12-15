@@ -1,11 +1,11 @@
-# 🐳 Boom self-host (Docker / Podman)
+# 🐳 Dias self-host (Docker / Podman)
 
 <img alt="Area: guides" src="https://img.shields.io/badge/area-guides-2ea44f" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
-Run the Boom core server 24/7 on your own machine or VPS, so bots
+Run the Dias core server 24/7 on your own machine or VPS, so bots
 stay reachable and routines keep firing while your desktop is off.
 This is a packaging of the existing headless server
-(`boom-core-server`) — no separate hosted product, no account with
+(`dias-core-server`) — no separate hosted product, no account with
 anyone, your data never leaves your volume.
 
 ## Quick start
@@ -24,7 +24,7 @@ Then check `curl http://127.0.0.1:18081/api/health`.
   browser sidecar (with Node + Chromium) — channels, routines,
   subagents, browser tools and MCP all work as in a local install.
   The MCP catalog is embedded in the binary; the portable Node
-  runtime Boom provisions for `npx` MCP servers lands in the volume.
+  runtime Dias provisions for `npx` MCP servers lands in the volume.
 - The Tauri **desktop app is not in the image**. Point the desktop
   (or any API client) at `http://127.0.0.1:18081`, or drive the API
   directly. The owner API token is at `/data/.api_token` inside the
@@ -32,10 +32,10 @@ Then check `curl http://127.0.0.1:18081/api/health`.
 
 ## State & backup
 
-Everything lives in the `boom-data` volume (`BOOM_HOME=/data`):
+Everything lives in the `dias-data` volume (`DIAS_HOME=/data`):
 bots and their browser profiles, channel credentials (in the secret
 store), routines, meeting notes, learned skills. Back up the volume
-and you have backed up Boom; restore it into a fresh container and
+and you have backed up Dias; restore it into a fresh container and
 everything resumes.
 
 ## Exposure — read before widening
@@ -72,10 +72,10 @@ The volume is untouched by image rebuilds.
   image's Node/Chromium and work immediately.
 - Voice/video surfaces that need a desktop shell are not part of
   the headless server; channels and routines are.
-- The container runs as an unprivileged `boom` user; the browser
+- The container runs as an unprivileged `dias` user; the browser
   runs headless (no X server), which matches how bot browsers run
   under the desktop app too.
 
 ---
 
-<p align="center"><sub>📚 <a href="../docs/README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="../docs/README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

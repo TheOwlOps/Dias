@@ -1,17 +1,17 @@
-# 📜 Boom Code Signing Policy
+# 📜 Dias Code Signing Policy
 
-The rules for what Boom signs with SignPath, who may trigger signing, and what review a release must pass before it is signed.
+The rules for what Dias signs with SignPath, who may trigger signing, and what review a release must pass before it is signed.
 
 <img alt="Area: guides" src="https://img.shields.io/badge/area-guides-2ea44f" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 > [!IMPORTANT]
-> **Template — required by SignPath for the free open-source code signing tier.** Fill in the bracketed placeholders once the SignPath Foundation project application is approved. (The Boom repository is currently private, so registration is pending; see §8.)
+> **Template — required by SignPath for the free open-source code signing tier.** Fill in the bracketed placeholders once the SignPath Foundation project application is approved. (The Dias repository is currently private, so registration is pending; see §8.)
 
 ---
 
 ## 1. Purpose
 
-This policy defines what the Boom project signs with SignPath, who may trigger signing, and what review a release must pass before it is signed. It exists to satisfy the SignPath Foundation's requirement for a documented signing policy and to make sure a Boom signature always means "this installer was built by our CI from reviewed source".
+This policy defines what the Dias project signs with SignPath, who may trigger signing, and what review a release must pass before it is signed. It exists to satisfy the SignPath Foundation's requirement for a documented signing policy and to make sure a Dias signature always means "this installer was built by our CI from reviewed source".
 
 ---
 
@@ -19,13 +19,13 @@ This policy defines what the Boom project signs with SignPath, who may trigger s
 
 **Signed:**
 
-- The Windows installer (`.msi` bundle, plus any `.exe` sidecar shipped with it) produced by `.github/workflows/desktop.yml` for official Boom Desktop releases.
+- The Windows installer (`.msi` bundle, plus any `.exe` sidecar shipped with it) produced by `.github/workflows/desktop.yml` for official Dias Desktop releases.
 
 **Explicitly out of scope:**
 
 - Linux AppImage and macOS DMG builds (handled separately).
 - Development, pull-request, and ad-hoc builds.
-- Any third-party binary not built by the Boom CI pipeline.
+- Any third-party binary not built by the Dias CI pipeline.
 - Re-signing artifacts that were not produced by the same workflow run.
 
 Signing changes the installer bytes. The release pipeline always publishes the SignPath-signed MSI — never the unsigned build — once signing is enabled.
@@ -79,13 +79,13 @@ Authenticode signing plus a trusted timestamp is the complete technical story on
 
 ## 8. Enabling signing (checklist)
 
-Registration is blocked until the Boom repository is public.
+Registration is blocked until the Dias repository is public.
 
 1. Make the repository public.
 2. Apply to the SignPath Foundation (free for open source) and get the project approved.
 3. Record the assigned identifiers:
    - `SIGNPATH_ORGANIZATION_ID` — [TODO: GUID from SignPath]
-   - `SIGNPATH_PROJECT_SLUG` — [TODO: e.g. `boom`]
+   - `SIGNPATH_PROJECT_SLUG` — [TODO: e.g. `dias`]
    - `SIGNPATH_SIGNING_POLICY_SLUG` — [TODO: e.g. `release-signing`]
    - Optional: `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG` — [TODO]
 4. Add them as repository secrets (repo → Settings → Secrets and variables → Actions). `SIGNPATH_API_TOKEN` must be a user API token with permission to submit signing requests.
@@ -106,4 +106,4 @@ Registration is blocked until the Boom repository is public.
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

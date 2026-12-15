@@ -1,6 +1,6 @@
-# 🔎 Deep Research in Boom — The Multi-Hop Research Pattern
+# 🔎 Deep Research in Dias — The Multi-Hop Research Pattern
 
-How a Boom bot answers a research question: a multi-hop loop of searching, reading sources in full, and following up on the gaps — with citations to the sources it actually opened. For the single-call version of this pattern, see the `deep_research` tool below.
+How a Dias bot answers a research question: a multi-hop loop of searching, reading sources in full, and following up on the gaps — with citations to the sources it actually opened. For the single-call version of this pattern, see the `deep_research` tool below.
 
 <img alt="Area: guides" src="https://img.shields.io/badge/area-guides-2ea44f" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -8,7 +8,7 @@ How a Boom bot answers a research question: a multi-hop loop of searching, readi
 
 ## The loop
 
-A Boom bot does not stop at one search. For a research question it runs a **multi-hop loop**: search, read the sources in full, note what is still missing, search again with sharper questions, and only then write the answer — with citations to the sources it actually opened.
+A Dias bot does not stop at one search. For a research question it runs a **multi-hop loop**: search, read the sources in full, note what is still missing, search again with sharper questions, and only then write the answer — with citations to the sources it actually opened.
 
 ```mermaid
 flowchart TD
@@ -53,4 +53,4 @@ The `grounded-citations` skill (in `skills/research/`) packages the citation dis
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

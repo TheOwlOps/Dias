@@ -1,0 +1,253 @@
+/* ============================================================
+ * Dias Web UI — semantic component styles
+ * Maps ONLY the semantic class names the workers actually used
+ * (ChatView, Sidebar, SettingsPanel, ChannelMonitor). No new
+ * vocabulary is invented here. Colors/spacing come from
+ * tokens/theme.css via var() — no hardcoded hex values.
+ * Keyframes/utilities live in tokens/animations.css.
+ * Imported in main.tsx AFTER animations.css.
+ * ============================================================ */
+
+/* ---------------- Chat view ---------------- */
+
+.chat-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+
+.chat-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px;
+}
+
+/* Chat column max-width 960px, centered (Wave S2/G7 — the shared
+   --chat-column-max token; matches the grokchat reading column). */
+.chat-messages > * {
+  max-width: var(--chat-column-max);
+  margin-inline: auto;
+}
+
+.error-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  margin: 8px 0;
+  border-radius: var(--radius-card);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.error-card p {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+}
+
+.error-text {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+}
+
+.retry-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid color-mix(in srgb, var(--danger) 50%, transparent);
+  background: transparent;
+  color: var(--danger);
+  font-size: 13px;
+  flex-shrink: 0;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.retry-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.retry-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ---------------- Sidebar ---------------- */
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 12px 10px;
+  gap: 8px;
+}
+
+.sidebar-collapsed {
+  align-items: center;
+  padding: 12px 8px;
+}
+
+.sidebar-collapsed-spacer {
+  flex: 1;
+}
+
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  /* P3.3 unified chrome: the sidebar header is one half of the single
+     48px top band — no border-bottom (surface contrast with the main
+     column carries the separation), no text selection in the row. */
+  height: 48px;
+  min-height: 48px;
+  padding: 8px 16px;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.sidebar-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--icon-inactive);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.icon-btn:hover {
+  background: var(--fill-hover);
+  color: var(--text);
+}
+
+.icon-btn.accent {
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.icon-btn.accent:hover {
+  background: var(--accent-hover);
+  color: var(--bg);
+}
+
+.sidebar-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.sidebar-search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--icon-inactive);
+  pointer-events: none;
+}
+
+.sidebar-search input {
+  width: 100%;
+  padding: 8px 10px 8px 34px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-input);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: var(--text-caption-size);
+}
+
+.sidebar-search input::placeholder {
+  color: var(--text-3);
+}
+
+.sidebar-search input:focus {
+  border-color: var(--border-strong);
+}
+
+.sidebar-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 4px 2px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.settings-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font-body);
+  font-size: var(--text-body-compact-size);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.settings-btn:hover {
+  background: var(--fill-hover);
+  color: var(--text);
+}
+
+/* ---------------- reduced motion ---------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .icon-btn,
+  .retry-button,
+  .settings-btn {
+    transition: none;
+  }
+}
+
+/* ---------------- bot identity glow ---------------- */
+
+/* The ONE aurora recipe (identity-colour design §5.5): a radial wash
+   in the scoped bot colour (--bot-graphic, set by lib/botIdentity)
+   at 8% alpha, centered behind the avatar. Used ONLY in the 1:1 chat
+   empty state and the BotPanel hero — nowhere else. The host is
+   position:relative; the glow centers itself and never takes
+   pointer events. Static paint (no animation), so reduced-motion
+   has nothing to collapse. */
+.bot-glow {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 480px;
+  height: 480px;
+  max-width: 92%;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--bot-graphic, transparent) 8%, transparent) 0%,
+    transparent 70%
+  );
+  pointer-events: none;
+}
+
+.bot-glow--sm {
+  width: 240px;
+  height: 240px;
+}

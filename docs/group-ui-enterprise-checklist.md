@@ -1,9 +1,9 @@
 # ✅ Checklist nghiệm thu giao diện Group Bot — chuẩn enterprise
 
-Checklist nghiệm thu (acceptance checklist) cho giao diện nhóm bot của Boom Desktop: mỗi dòng là một tiêu chí kiểm chứng được, kèm cách kiểm chứng và trạng thái đọc tĩnh tại thời điểm viết.
+Checklist nghiệm thu (acceptance checklist) cho giao diện nhóm bot của Dias Desktop: mỗi dòng là một tiêu chí kiểm chứng được, kèm cách kiểm chứng và trạng thái đọc tĩnh tại thời điểm viết.
 
-> **Phạm vi:** giao diện nhóm bot (bot group / team workspace) của Boom Desktop
-> (`boom-desktop/`): sidebar danh sách group, tạo nhóm, quản lý nhóm, group chat
+> **Phạm vi:** giao diện nhóm bot (bot group / team workspace) của Dias Desktop
+> (`dias-desktop/`): sidebar danh sách group, tạo nhóm, quản lý nhóm, group chat
 > workspace, composer, trạng thái stream, empty/onboarding, i18n, accessibility,
 > responsive, light theme và hiệu năng render.
 >
@@ -20,17 +20,17 @@ Checklist nghiệm thu (acceptance checklist) cho giao diện nhóm bot của Bo
 >
 > **Nền tảng thiết kế bắt buộc (áp cho mọi mục):**
 >
-> | Hạng mục | Chuẩn Boom | Nguồn |
+> | Hạng mục | Chuẩn Dias | Nguồn |
 > |---|---|---|
-> | Bảng màu | Monochrome xám–đen, chỉ dùng token: `--bg`, `--surface`, `--surface-2`, `--border`, `--text`, `--muted`, `--accent` (+ `--accent-hover`, `--success`, `--warning`, `--danger` vẫn là sắc xám) | `boom-desktop/src/tokens/theme.css` |
-> | Token dark (mặc định) | `--bg #1a1a1a`, `--surface #1e1e1e`, `--surface-2 #262626`, `--border rgba(255,255,255,0.08)`, `--text #fafafa`, `--muted #a1a1aa`, `--accent #ffffff` | `boom-desktop/src/tokens/theme.css` |
-> | Token light | `--bg #f7f7f7`, `--surface #ffffff`, `--surface-2 #ededed`, `--border rgba(0,0,0,0.1)`, `--text #0d0d0d`, `--muted #6f6f6f`, `--accent #0d0d0d` | `boom-desktop/src/tokens/theme.css` (`[data-theme="light"]`) |
-> | Font hiển thị (display) | **Outfit** 600/700 — `--font-display` | `boom-desktop/src/tokens/theme.css`, `boom-desktop/index.html` |
-> | Font nội dung (body) | **Work Sans** 400/500/600 — `--font-body` | `boom-desktop/src/tokens/theme.css`, `boom-desktop/index.html` |
-> | Font mono | JetBrains Mono 400/500 — `--font-mono` | `boom-desktop/src/tokens/theme.css` |
-> | Header chuẩn dự án | **48px** (`.tc-header`: `height/min-height: 48px`) | `boom-desktop/src/styles/teamchat.css` |
-> | Group command header | **60px** (`.group-command-header`: `height/min-height: 60px`, ghi đè header chuẩn) | `boom-desktop/src/styles/teamchat.css` |
-> | Bo góc | `--radius-card: 10px`, `--radius-control: 8px`, `--radius-pill: 999px`; composer group nổi dùng `border-radius: 22px`, inspector card `18px`–`20px` | `boom-desktop/src/tokens/theme.css`, `boom-desktop/src/styles/teamchat.css` |
+> | Bảng màu | Monochrome xám–đen, chỉ dùng token: `--bg`, `--surface`, `--surface-2`, `--border`, `--text`, `--muted`, `--accent` (+ `--accent-hover`, `--success`, `--warning`, `--danger` vẫn là sắc xám) | `dias-desktop/src/tokens/theme.css` |
+> | Token dark (mặc định) | `--bg #1a1a1a`, `--surface #1e1e1e`, `--surface-2 #262626`, `--border rgba(255,255,255,0.08)`, `--text #fafafa`, `--muted #a1a1aa`, `--accent #ffffff` | `dias-desktop/src/tokens/theme.css` |
+> | Token light | `--bg #f7f7f7`, `--surface #ffffff`, `--surface-2 #ededed`, `--border rgba(0,0,0,0.1)`, `--text #0d0d0d`, `--muted #6f6f6f`, `--accent #0d0d0d` | `dias-desktop/src/tokens/theme.css` (`[data-theme="light"]`) |
+> | Font hiển thị (display) | **Outfit** 600/700 — `--font-display` | `dias-desktop/src/tokens/theme.css`, `dias-desktop/index.html` |
+> | Font nội dung (body) | **Work Sans** 400/500/600 — `--font-body` | `dias-desktop/src/tokens/theme.css`, `dias-desktop/index.html` |
+> | Font mono | JetBrains Mono 400/500 — `--font-mono` | `dias-desktop/src/tokens/theme.css` |
+> | Header chuẩn dự án | **48px** (`.tc-header`: `height/min-height: 48px`) | `dias-desktop/src/styles/teamchat.css` |
+> | Group command header | **60px** (`.group-command-header`: `height/min-height: 60px`, ghi đè header chuẩn) | `dias-desktop/src/styles/teamchat.css` |
+> | Bo góc | `--radius-card: 10px`, `--radius-control: 8px`, `--radius-pill: 999px`; composer group nổi dùng `border-radius: 22px`, inspector card `18px`–`20px` | `dias-desktop/src/tokens/theme.css`, `dias-desktop/src/styles/teamchat.css` |
 >
 > **Chú thích trạng thái tĩnh:**
 > `ĐẠT (tĩnh)` = code hiện tại đã thể hiện đúng tiêu chí khi đọc tĩnh ·
@@ -42,16 +42,16 @@ Checklist nghiệm thu (acceptance checklist) cho giao diện nhóm bot của Bo
 
 | Surface | File chính | CSS / lib đi kèm |
 |---|---|---|
-| Sidebar — hàng group + rail thu gọn | `boom-desktop/src/components/Sidebar.tsx` (`GroupRow`) | `boom-desktop/src/components/Sidebar.css`, `MemberAvatarStack` trong `boom-desktop/src/components/BotGroupManager.tsx` |
-| Tạo nhóm | `NewGroupModal` trong `boom-desktop/src/components/BotGroupManager.tsx`, mở từ `boom-desktop/src/App.tsx` | `apiCreateGroup` trong `boom-desktop/src/lib/botGroups.ts` |
-| Quản lý nhóm (trang quản lý) | `BotGroupManager.tsx` (`GroupListView`, `GroupDetailView`, `DeleteGroupModal`) | `boom-desktop/src/lib/botGroups.ts` |
-| Group chat workspace | `boom-desktop/src/components/GroupChatView.tsx` | `boom-desktop/src/styles/teamchat.css` (khối `.group-*`) |
-| Mention / nội dung tin nhắn group | `boom-desktop/src/components/GroupMessageParts.tsx` (`MentionDropdown`, `getMentionQuery`, `GroupMessageBody`) | `.tc-mention*`, `.tc-quote` trong `teamchat.css` |
-| DM handoff card | `boom-desktop/src/components/DmHandoffCard.tsx` | `.dm-handoff-*`, `.dm-status-*` trong `teamchat.css` |
-| Plan / Thoughts (chat 1:1 — chuẩn đối chiếu cho group) | `boom-desktop/src/components/PlanCard.tsx`, `boom-desktop/src/components/Thoughts.tsx` | `boom-desktop/src/components/ChatView.tsx` |
-| API group | `boom-desktop/src/lib/botGroups.ts` | Backend: `braining/boom-core/src/server/routes/bot_groups.rs`, route đăng ký ở `braining/boom-core/src/server/mod.rs` |
-| i18n | `boom-desktop/src/lib/language.tsx` + `boom-desktop/public/locales/{vi,en,zh,ja,ko,es,fr,de}.json` | 8 locale, xem mục 8 |
-| Theme | `boom-desktop/src/lib/useTheme.ts` (`data-theme` trên `<html>`) | `boom-desktop/src/tokens/theme.css` |
+| Sidebar — hàng group + rail thu gọn | `dias-desktop/src/components/Sidebar.tsx` (`GroupRow`) | `dias-desktop/src/components/Sidebar.css`, `MemberAvatarStack` trong `dias-desktop/src/components/BotGroupManager.tsx` |
+| Tạo nhóm | `NewGroupModal` trong `dias-desktop/src/components/BotGroupManager.tsx`, mở từ `dias-desktop/src/App.tsx` | `apiCreateGroup` trong `dias-desktop/src/lib/botGroups.ts` |
+| Quản lý nhóm (trang quản lý) | `BotGroupManager.tsx` (`GroupListView`, `GroupDetailView`, `DeleteGroupModal`) | `dias-desktop/src/lib/botGroups.ts` |
+| Group chat workspace | `dias-desktop/src/components/GroupChatView.tsx` | `dias-desktop/src/styles/teamchat.css` (khối `.group-*`) |
+| Mention / nội dung tin nhắn group | `dias-desktop/src/components/GroupMessageParts.tsx` (`MentionDropdown`, `getMentionQuery`, `GroupMessageBody`) | `.tc-mention*`, `.tc-quote` trong `teamchat.css` |
+| DM handoff card | `dias-desktop/src/components/DmHandoffCard.tsx` | `.dm-handoff-*`, `.dm-status-*` trong `teamchat.css` |
+| Plan / Thoughts (chat 1:1 — chuẩn đối chiếu cho group) | `dias-desktop/src/components/PlanCard.tsx`, `dias-desktop/src/components/Thoughts.tsx` | `dias-desktop/src/components/ChatView.tsx` |
+| API group | `dias-desktop/src/lib/botGroups.ts` | Backend: `braining/dias-core/src/server/routes/bot_groups.rs`, route đăng ký ở `braining/dias-core/src/server/mod.rs` |
+| i18n | `dias-desktop/src/lib/language.tsx` + `dias-desktop/public/locales/{vi,en,zh,ja,ko,es,fr,de}.json` | 8 locale, xem mục 8 |
+| Theme | `dias-desktop/src/lib/useTheme.ts` (`data-theme` trên `<html>`) | `dias-desktop/src/tokens/theme.css` |
 
 > **Phân biệt hai khái niệm dễ nhầm:** `GroupManager.tsx` là quản lý *channel
 > group* (mute/policy lệnh theo kênh) — **không** phải quản lý bot group.
@@ -174,7 +174,7 @@ chọn chief và preview đội hình là **gap đã biết** (xem trạng thái
   `POST /api/bot-groups` với 7 `bot_ids` và kỳ vọng bị từ chối.
   *Trạng thái tĩnh:* MỘT PHẦN — phía UI: `toggle` bỏ qua lặng lẽ khi đã đủ 6
   (không có thông báo "đã đủ 6" cho người dùng); phía backend: cần kiểm
-  chứng runtime (route ở `braining/boom-core/src/server/routes/bot_groups.rs`).
+  chứng runtime (route ở `braining/dias-core/src/server/routes/bot_groups.rs`).
 - [ ] **Danh sách chọn member:** mỗi dòng là checkbox + avatar 24px + tên
   bot; vùng danh sách cuộn độc lập (`max-h-56 overflow-y-auto`); chưa có bot
   nào thì hiện `group.noBotsYet` thay vì danh sách trống.
@@ -222,7 +222,7 @@ Settings riêng cho bot group** — đừng nghiệm thu theo một surface khô
   `POST/GET /api/bot-groups`, `GET/DELETE /api/bot-groups/{id}`,
   `POST /api/bot-groups/{id}/bots`, `DELETE …/bots/{bot_id}`,
   `POST …/message`, `PUT …/chief`, `POST …/messages/{msg_id}/reactions`,
-  `GET …/dms` (`braining/boom-core/src/server/mod.rs`). Tên group hiện là
+  `GET …/dms` (`braining/dias-core/src/server/mod.rs`). Tên group hiện là
   text tĩnh ở mọi surface. **Tiêu chí này phải để trống cho tới khi có API
   rename (đề xuất `PATCH /api/bot-groups/{id}`) + UI đi kèm — không được
   tích dựa trên rename của bot lẻ trong `Sidebar.tsx`.**
@@ -631,12 +631,12 @@ render inline; không ghi "đạt PlanCard" cho group.
 
 ## 7. Empty state & onboarding
 
-- [ ] **Group chat trống:** nhóm chưa có tin hiện `BoomiEmptyState`
+- [ ] **Group chat trống:** nhóm chưa có tin hiện `DiasiEmptyState`
   animation `waving`, kích thước 112, tiêu đề "Welcome to \<tên nhóm\>"
   và mô tả `group.emptyChatDesc`; không hiện skeleton hay list rỗng.
   *Kiểm chứng:* tạo nhóm mới và mở vào.
   *Trạng thái tĩnh:* ĐẠT (tĩnh) — `GroupChatView.tsx`.
-- [ ] **Chưa có bot group nào (trang quản lý):** hiện `BoomiEmptyState`
+- [ ] **Chưa có bot group nào (trang quản lý):** hiện `DiasiEmptyState`
   animation `sleeping`, tiêu đề `group.noBotGroupsYet`, mô tả
   `group.noBotGroupsDesc`, CTA "＋ New Group" mở đúng modal tạo nhóm.
   *Kiểm chứng:* tài khoản/môi trường chưa có group; bấm CTA.
@@ -649,13 +649,13 @@ render inline; không ghi "đạt PlanCard" cho group.
   *Kiểm chứng:* môi trường 0 group nhưng ≥1 bot; và 0 bot 0 group.
   *Trạng thái tĩnh:* ĐẠT (tĩnh) theo nghĩa "xác nhận hiện trạng trên".
 - [ ] **Empty state dùng đúng hệ hình:** mọi empty state group dùng
-  mascot Boomi (`BoomiEmptyState`) hoặc primitive `EmptyState`
+  mascot Diasi (`DiasiEmptyState`) hoặc primitive `EmptyState`
   (icon Lucide trong vòng tròn `--surface-2`), chỉ dùng token màu,
   có `role="status"` và animation vào `.fade-in`.
   *Kiểm chứng:* rà 3 vị trí: chat trống, quản lý trống, detail 0 member/
   0 tin trong `BotGroupManager.tsx` (vị trí cuối dùng icon
-  `MessageSquare` + chữ, không dùng Boomi — ghi nhận như hiện trạng).
-  *Trạng thái tĩnh:* ĐẠT (tĩnh) — `BoomiEmptyState.tsx`, `EmptyState.tsx`.
+  `MessageSquare` + chữ, không dùng Diasi — ghi nhận như hiện trạng).
+  *Trạng thái tĩnh:* ĐẠT (tĩnh) — `DiasiEmptyState.tsx`, `EmptyState.tsx`.
 - [ ] **Trạng thái tải & lỗi có lối thoát:** tải tin hiện skeleton 3
   hàng kèm `role="status"`/`aria-busy`; lỗi tải hiện thẻ lỗi
   `role="alert"` + nút Retry tải lại được; lỗi không bị nuốt thành
@@ -674,14 +674,14 @@ render inline; không ghi "đạt PlanCard" cho group.
 ## 8. i18n — 8 locale
 
 Surface: `language.tsx` (`Locale = vi | en | zh | ja | ko | es | fr | de`,
-mặc định `vi`, lưu ở `localStorage` key `boom.locale`) +
+mặc định `vi`, lưu ở `localStorage` key `dias.locale`) +
 `public/locales/*.json`.
 
 - [ ] **Đủ 8 locale, parity tuyệt đối:** cả 8 file có đúng **845 khóa lá**
   và namespace `group` có đúng **136 khóa** ở mọi locale; thêm khóa mới
   phải thêm đồng thời vào cả 8 file.
   *Kiểm chứng:* chạy script đếm khóa lá đệ quy trên
-  `boom-desktop/public/locales/*.json` và so sánh tập khóa giữa các file.
+  `dias-desktop/public/locales/*.json` và so sánh tập khóa giữa các file.
   *Trạng thái tĩnh:* ĐẠT (tĩnh) — đã đếm tại thời điểm viết: 845/845 và
   `group` 136/136 ở cả 8 locale.
 - [ ] **Mọi chuỗi group đi qua `t()`:** tiêu đề, nút, `aria-label`,
@@ -735,7 +735,7 @@ ARIA trong `GroupChatView.tsx`/`BotGroupManager.tsx`/`GroupMessageParts.tsx`.
   `focus:outline-none`.
 - [ ] **Skip link:** liên kết "Skip to content" ẩn cho tới khi focus,
   khi focus thì hiện ở góc trên-trái trên mọi lớp khác (`z-index: 100`)
-  và nhảy tới `#boom-main`.
+  và nhảy tới `#dias-main`.
   *Kiểm chứng:* reload trang, bấm Tab đầu tiên.
   *Trạng thái tĩnh:* ĐẠT (tĩnh) — `App.tsx` + `.skip-link`.
 - [ ] **Vùng tin nhắn là log đọc được:** vùng transcript có
@@ -874,7 +874,7 @@ Surface: media query trong `teamchat.css` (1180px, 820px),
 ## 11. Light theme parity
 
 Surface: `[data-theme="light"]` trong `theme.css`, `useTheme.ts`
-(dark/light/system, lưu `localStorage` key `boom-theme`).
+(dark/light/system, lưu `localStorage` key `dias-theme`).
 
 - [ ] **Chuyển theme:** đổi dark → light → system áp dụng ngay qua
   `data-theme` trên `<html>` mà không reload; lựa chọn giữ qua lần mở
@@ -915,8 +915,8 @@ Surface: `[data-theme="light"]` trong `theme.css`, `useTheme.ts`
   *Trạng thái tĩnh:* ĐẠT (tĩnh) theo nghĩa "ngoại lệ có thật và đã liệt
   kê" — mục này chỉ tích khi quyết định chấp nhận/từ chối đã được ghi lại.
 - [ ] **Ảnh/mascot/emoji không bị đảo màu:** chuyển theme không áp
-  filter đảo màu lên avatar bot, mascot Boomi hay ảnh đính kèm.
-  *Kiểm chứng:* so sánh một tin có ảnh + empty state Boomi ở hai theme.
+  filter đảo màu lên avatar bot, mascot Diasi hay ảnh đính kèm.
+  *Kiểm chứng:* so sánh một tin có ảnh + empty state Diasi ở hai theme.
   *Trạng thái tĩnh:* Cần kiểm chứng runtime (không thấy quy tắc filter
   theo theme khi đọc tĩnh).
 
@@ -1000,7 +1000,7 @@ Surface: `[data-theme="light"]` trong `theme.css`, `useTheme.ts`
 |---|---|---|---|---|
 | G1 | Modal nhóm chưa có focus trap / Escape / trả focus | Cao (a11y) | 9 | `ModalShell` trong `BotGroupManager.tsx` không có handler phím/trap |
 | G2 | Mention chưa đủ mẫu combobox ARIA (`role="combobox"`, `aria-activedescendant`, `id` cho option) | Trung bình (a11y) | 9 | `GroupChatView.tsx`, `MentionDropdown` trong `GroupMessageParts.tsx` |
-| G3 | Rename nhóm: **chưa có backend API** và chưa có UI | Cao (thiếu tính năng) | 3 | Không có route/UI rename trong `botGroups.ts`, `braining/boom-core/src/server/mod.rs` |
+| G3 | Rename nhóm: **chưa có backend API** và chưa có UI | Cao (thiếu tính năng) | 3 | Không có route/UI rename trong `botGroups.ts`, `braining/dias-core/src/server/mod.rs` |
 | G4 | Tạo nhóm chưa chọn được chief, chưa có preview đội hình; modal là một màn hình, chưa phải wizard nhiều bước | Trung bình | 2 | `NewGroupModal`, `apiCreateGroup(name, botIds)` |
 | G5 | Hàng group ở sidebar chưa có chief badge và chưa có chỉ dấu đang hoạt động | Trung bình | 1 | `GroupRow` trong `Sidebar.tsx` |
 | G6 | `/help` của group liệt kê `/compact`, `/resume` nhưng group không xử lý hai lệnh này (rơi vào "unknown") | Trung bình | 5 | `SLASH_COMMANDS` (`slashCommands.ts`) vs nhánh xử lý trong `GroupChatView.tsx` |
@@ -1024,4 +1024,4 @@ Surface: `[data-theme="light"]` trong `theme.css`, `useTheme.ts`
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

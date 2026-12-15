@@ -1,6 +1,6 @@
-# 🖥️ Boom Desktop — Tauri Build Guide
+# 🖥️ Dias Desktop — Tauri Build Guide
 
-How to build the Boom desktop app in `boom-desktop/`: system requirements, build steps, output locations, the in-process Rust backend, and how release builds and auto-update work.
+How to build the Dias desktop app in `dias-desktop/`: system requirements, build steps, output locations, the in-process Rust backend, and how release builds and auto-update work.
 
 <img alt="Area: desktop" src="https://img.shields.io/badge/area-desktop-24c8db" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -47,7 +47,7 @@ rustup default stable
 ## 2. Build steps
 
 ```bash
-cd boom-desktop
+cd dias-desktop
 npm ci
 npx tauri build
 ```
@@ -55,7 +55,7 @@ npx tauri build
 For development (hot reload):
 
 ```bash
-cd boom-desktop
+cd dias-desktop
 npm install
 npx tauri dev
 ```
@@ -74,7 +74,7 @@ npm run typecheck    # tsc --noEmit
 
 ## 3. Build outputs
 
-Bundles land under `boom-desktop/src-tauri/target/release/bundle/`:
+Bundles land under `dias-desktop/src-tauri/target/release/bundle/`:
 
 | OS | Artifact |
 |---|---|
@@ -86,18 +86,18 @@ Bundles land under `boom-desktop/src-tauri/target/release/bundle/`:
 
 ---
 
-## 4. Rust backend (`braining/boom-core`)
+## 4. Rust backend (`braining/dias-core`)
 
-The Tauri window ships the **frontend** (the Vite build in `../dist`) plus the **boom-core** Rust backend, which runs in-process (default `:18080`) — no separate process, no Python. The server starts automatically with the app via `boom_core::server::spawn_server`, and the desktop attaches the per-install API token (`$BOOM_HOME/.api_token`) to its core calls. See [API.md](API.md) for the served surface.
+The Tauri window ships the **frontend** (the Vite build in `../dist`) plus the **dias-core** Rust backend, which runs in-process (default `:18080`) — no separate process, no Python. The server starts automatically with the app via `dias_core::server::spawn_server`, and the desktop attaches the per-install API token (`$DIAS_HOME/.api_token`) to its core calls. See [API.md](API.md) for the served surface.
 
 ---
 
 ## 5. Notes
 
-- App identifier: `com.theowlops.boom` (reversed-DNS for the TheOwlOps org).
-- Window title: `Boom`, default size 1280×800.
+- App identifier: `com.theowlops.dias` (reversed-DNS for the TheOwlOps org).
+- Window title: `Dias`, default size 1280×800.
 - Icons: all required formats present in `src-tauri/icons/` (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.icns`, `icon.ico`).
-- Version is kept in sync across `boom-desktop/package.json`, `boom-desktop/src-tauri/tauri.conf.json`, and `boom-desktop/src-tauri/Cargo.toml` (currently `0.4.3` in all three).
+- Version is kept in sync across `dias-desktop/package.json`, `dias-desktop/src-tauri/tauri.conf.json`, and `dias-desktop/src-tauri/Cargo.toml` (currently `0.4.3` in all three).
 
 ---
 
@@ -111,9 +111,9 @@ The `desktop.yml` workflow builds installers for all 4 targets on:
 
    ```bash
    # IMPORTANT: bump the app version first so installer filenames match the tag.
-   # Update the version in boom-desktop/package.json,
-   # boom-desktop/src-tauri/tauri.conf.json and
-   # boom-desktop/src-tauri/Cargo.toml, commit, then:
+   # Update the version in dias-desktop/package.json,
+   # dias-desktop/src-tauri/tauri.conf.json and
+   # dias-desktop/src-tauri/Cargo.toml, commit, then:
    git tag desktop-v0.4.3
    git push origin desktop-v0.4.3
    ```
@@ -124,28 +124,28 @@ The `desktop.yml` workflow builds installers for all 4 targets on:
 
 After all build jobs succeed, the `release` job (in the same workflow) runs:
 
-1. Downloads the build artifacts (kept in per-target directories — the two macOS legs produce the same `Boom.app.tar.gz` basename, so they are never merged) and locates the installers (`Boom_<version>_amd64.AppImage`, `Boom_<version>_x64_en-US.msi`, `Boom_<version>_x64.dmg`, `Boom_<version>_aarch64.dmg`) plus the Tauri updater bundles (`Boom_<version>_x64.app.tar.gz`, `Boom_<version>_aarch64.app.tar.gz`; Linux/Windows updaters re-use the `.AppImage`/`.msi` directly).
+1. Downloads the build artifacts (kept in per-target directories — the two macOS legs produce the same `Dias.app.tar.gz` basename, so they are never merged) and locates the installers (`Dias_<version>_amd64.AppImage`, `Dias_<version>_x64_en-US.msi`, `Dias_<version>_x64.dmg`, `Dias_<version>_aarch64.dmg`) plus the Tauri updater bundles (`Dias_<version>_x64.app.tar.gz`, `Dias_<version>_aarch64.app.tar.gz`; Linux/Windows updaters re-use the `.AppImage`/`.msi` directly).
 2. Creates the GitHub release `v<version>` if it does not exist yet (with `--generate-notes`); if it already exists, assets are re-uploaded with `--clobber`, so re-running the workflow is safe.
 3. Flattens everything into `dist/flat/`, renaming the macOS updater archives with an arch suffix (minisign signatures cover file bytes, not names). When the SignPath-signed MSI is shipped, its `.sig` is regenerated with `tauri signer sign` because Authenticode signing changes the file bytes the build-time `.sig` was made for.
 4. Generates `latest.json` via `scripts/generate-latest-json.sh <version>` (Tauri updater v2 format — `version`, `notes` from the release body, `pub_date`, and a `platforms` map with `signature` + `url` per platform), filling `signature` from the `.sig` files. The script aborts if any platform's signature is missing — a manifest with an empty signature is rejected by every client, so failing loudly beats shipping it.
 5. Uploads installers, updater bundles, `.sig` files, `latest.json` and `SHA256SUMS.txt` to the `v<version>` release, then publishes `latest.json` to the floating `desktop-latest` release (see below).
 
-The desktop app polls the updater endpoint `https://github.com/TheOwlOps/Boom/releases/download/desktop-latest/latest.json` (configured in `boom-desktop/src-tauri/tauri.conf.json` under `plugins.updater.endpoints`). The floating `desktop-latest` tag+release is maintained by the workflow (tag moved, `latest.json` re-uploaded with `--clobber`) because `release.yml` also creates `vX.Y.Z` releases, which would otherwise steal GitHub's `/releases/latest/` redirect and 404 the updater for every user. The manifest's asset URLs always point at the versioned `vX.Y.Z` release, so only `latest.json` itself floats.
+The desktop app polls the updater endpoint `https://github.com/TheOwlOps/Dias/releases/download/desktop-latest/latest.json` (configured in `dias-desktop/src-tauri/tauri.conf.json` under `plugins.updater.endpoints`). The floating `desktop-latest` tag+release is maintained by the workflow (tag moved, `latest.json` re-uploaded with `--clobber`) because `release.yml` also creates `vX.Y.Z` releases, which would otherwise steal GitHub's `/releases/latest/` redirect and 404 the updater for every user. The manifest's asset URLs always point at the versioned `vX.Y.Z` release, so only `latest.json` itself floats.
 
 ### Updater signing keys
 
 Update signatures cannot be disabled. One keypair signs all releases:
 
 - Private key: stored as the `TAURI_SIGNING_PRIVATE_KEY` repository secret. The build job fails fast with instructions if it is missing; `tauri build` only writes `.sig` files when this variable is set.
-- Public key: in `boom-desktop/src-tauri/tauri.conf.json` under `plugins.updater.pubkey` (the base64 content of the `.pub` file produced by `tauri signer generate` — it is base64-wrapped, that is the exact format the updater plugin decodes).
+- Public key: in `dias-desktop/src-tauri/tauri.conf.json` under `plugins.updater.pubkey` (the base64 content of the `.pub` file produced by `tauri signer generate` — it is base64-wrapped, that is the exact format the updater plugin decodes).
 
 Generate a new keypair with:
 
 ```bash
-cd boom-desktop
-npx tauri signer generate -w ~/.tauri/boom.key
-# put the printed public key (content of boom.key.pub) into tauri.conf.json
-# and the private key (content of boom.key) into the TAURI_SIGNING_PRIVATE_KEY secret
+cd dias-desktop
+npx tauri signer generate -w ~/.tauri/dias.key
+# put the printed public key (content of dias.key.pub) into tauri.conf.json
+# and the private key (content of dias.key) into the TAURI_SIGNING_PRIVATE_KEY secret
 ```
 
 ### Generating `latest.json` by hand
@@ -166,4 +166,4 @@ APPIMAGE_FILE=... MSI_FILE=... MACOS_X64_FILE=... MACOS_AARCH64_FILE=... \
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

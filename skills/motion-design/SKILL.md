@@ -2,11 +2,11 @@
 name: motion-design
 description: "Design motion: easing, timing, kinetic type, pacing."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [motion, easing, typography, video]
     related_skills: [video-creator, motion-template-kinetic, motion-template-showcase, motion-template-card]
 ---

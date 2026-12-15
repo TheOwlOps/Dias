@@ -30,7 +30,7 @@ const NAME_BY_CODE = new Map<number, string>(
     .map(([name, v]) => [v as number, name]),
 );
 
-/** Extract the numeric WA status code from a Boom/disconnect error, if any. */
+/** Extract the numeric WA status code from a Dias/disconnect error, if any. */
 export function statusCodeOf(error: unknown): number | undefined {
   if (error && typeof error === "object") {
     const e = error as { output?: { statusCode?: unknown }; statusCode?: unknown };

@@ -3,10 +3,10 @@
 <img alt="Status: on main, unreleased" src="https://img.shields.io/badge/status-on%20main%2C%20unreleased-d29922" />
 
 > [!NOTE]
-> **On the main branch, not yet released.** The group-UI features described here are on Boom's main branch and are not yet in a release; the latest release is v0.4.2. This changelog is the source for the release notes when a release containing the group-UI programme ships.
+> **On the main branch, not yet released.** The group-UI features described here are on Dias's main branch and are not yet in a release; the latest release is v0.4.2. This changelog is the source for the release notes when a release containing the group-UI programme ships.
 
 > Bản tóm tắt những gì đã thay đổi trong trải nghiệm chat nhóm của
-> Boom, viết cho người dùng cuối. Toàn bộ nội dung dưới đây **đã có
+> Dias, viết cho người dùng cuối. Toàn bộ nội dung dưới đây **đã có
 > trên nhánh chính nhưng chưa phát hành** — changelog này là nguồn để
 > soạn release notes khi có bản phát hành chứa chương trình group UI.
 > Chi tiết kỹ thuật và bằng chứng tích hợp nằm ở
@@ -122,4 +122,4 @@ vào đây theo cùng giọng văn như trên._
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

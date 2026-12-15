@@ -17,7 +17,7 @@ own account.
   ("điền đầy đủ thông tin ... vào form liên hệ rồi").
 - Mechanism (most consistent explanation): the form needs open +
   5 field fills + 1 submit click. The ReAct loop budget is
-  `max_turns: 6` (crates/boom-core/src/harness/mod.rs), one turn per
+  `max_turns: 6` (crates/dias-core/src/harness/mod.rs), one turn per
   model step. If the model fills one field per step — which its
   other single-action steps in this run suggest — open + 5 fills
   consume all 6 steps and the submit click never happens. An
@@ -41,7 +41,7 @@ own account.
   `selectOption()`). The model had no working tool path for the
   dropdown. (Verified by code inspection of
   tools/browser-sidecar/server.mjs `type` handler vs
-  crates/boom-core/src/tools/browser.rs schema text.)
+  crates/dias-core/src/tools/browser.rs schema text.)
 - The approval-request claim in the reply could not be verified from
   the eval record; regardless of whether an approval entry exists,
   the browser task was deflected, not completed.

@@ -11,7 +11,7 @@
 //   in the same pass — an over-cap shard never survives to be
 //   sampled, which is the watchdog working as designed.)
 //
-//   Scenario RECYCLE (BOOM_BROWSER_SHARD_RSS_CAP_MB=1, any live
+//   Scenario RECYCLE (DIAS_BROWSER_SHARD_RSS_CAP_MB=1, any live
 //   Chromium tree is far over it):
 //     a. an over-cap shard is recycled (counter +1, reason
 //        "shard_rss_cap"), the bot's state lands on disk, and the
@@ -54,11 +54,11 @@ const pageServer = http.createServer((req, res) => {
   const q = new URLSearchParams(location.search);
   const v = q.get("set");
   if (v) {
-    document.cookie = "boom_state=" + v + "; path=/";
-    try { localStorage.setItem("boom_state", v); } catch (e) {}
+    document.cookie = "dias_state=" + v + "; path=/";
+    try { localStorage.setItem("dias_state", v); } catch (e) {}
   }
   let ls = "";
-  try { ls = localStorage.getItem("boom_state") || ""; } catch (e) {}
+  try { ls = localStorage.getItem("dias_state") || ""; } catch (e) {}
   document.getElementById("state").textContent =
     "STATE cookie=[" + document.cookie + "] ls=[" + ls + "]";
 </script></body>`);
@@ -74,8 +74,8 @@ function cleanEnv() {
 }
 
 function startSidecar(overrides) {
-  const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-watchdog-test-"));
-  const env = Object.assign(cleanEnv(), { BOOM_HOME: boomHome }, overrides);
+  const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-watchdog-test-"));
+  const env = Object.assign(cleanEnv(), { DIAS_HOME: diasHome }, overrides);
   const child = spawn(process.execPath, [SIDECAR], { env, stdio: ["pipe", "pipe", "inherit"] });
   let nextId = 0;
   const pending = new Map();
@@ -131,7 +131,7 @@ function startSidecar(overrides) {
       child.kill("SIGKILL");
     } catch {}
   }
-  return { rpc, waitForStatus, shutdown, boomHome };
+  return { rpc, waitForStatus, shutdown, diasHome };
 }
 
 function isChromiumMissing(e) {
@@ -147,9 +147,9 @@ function skipBanner() {
 // --- scenario OBSERVE -------------------------------------------------------
 async function scenarioObserve() {
   const sc = startSidecar({
-    BOOM_BROWSER_SWEEP_MS: "300",
-    BOOM_BROWSER_HOT_IDLE_MS: "600000",
-    BOOM_BROWSER_WARM_IDLE_MS: "600000",
+    DIAS_BROWSER_SWEEP_MS: "300",
+    DIAS_BROWSER_HOT_IDLE_MS: "600000",
+    DIAS_BROWSER_WARM_IDLE_MS: "600000",
   });
   const BOT = "obsbot";
   try {
@@ -208,19 +208,19 @@ async function scenarioObserve() {
 // --- scenario RECYCLE -------------------------------------------------------
 async function scenarioRecycle() {
   const sc = startSidecar({
-    BOOM_BROWSER_HOT_CAP: "2",
-    BOOM_BROWSER_WARM_CAP: "6",
+    DIAS_BROWSER_HOT_CAP: "2",
+    DIAS_BROWSER_WARM_CAP: "6",
     // Tier cooling must not interfere: only the watchdog may move bots.
-    BOOM_BROWSER_HOT_IDLE_MS: "600000",
-    BOOM_BROWSER_WARM_IDLE_MS: "600000",
+    DIAS_BROWSER_HOT_IDLE_MS: "600000",
+    DIAS_BROWSER_WARM_IDLE_MS: "600000",
     // A 5s sweep (not the 300ms a pure timing test would want): see
     // the protection dance below — a sweep queued during a slow
     // shard spawn runs before any control_set written after it, so
     // the sweep period must comfortably exceed a spawn's duration
     // for a hold to be able to land first at all.
-    BOOM_BROWSER_SWEEP_MS: "5000",
+    DIAS_BROWSER_SWEEP_MS: "5000",
     // Any real Chromium tree is orders of magnitude over 1 MB.
-    BOOM_BROWSER_SHARD_RSS_CAP_MB: "1",
+    DIAS_BROWSER_SHARD_RSS_CAP_MB: "1",
   });
   const BOT = "watchbot";
   try {
@@ -244,7 +244,7 @@ async function scenarioRecycle() {
     }
     ok("watchdog recycled the over-cap shard (reason shard_rss_cap)");
 
-    const statePath = path.join(sc.boomHome, "bots", BOT, "browser", "storage-state.json");
+    const statePath = path.join(sc.diasHome, "bots", BOT, "browser", "storage-state.json");
     if (!fs.existsSync(statePath)) {
       fail(`the recycle should have saved the bot's state to ${statePath}`);
     }

@@ -2,11 +2,11 @@
 name: local-search
 description: "Find nearest places (quán gần nhất, nearby, nearest)."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [local-search, nearby, nearest, gần nhất, quanh đây, places, restaurants, shops, maps, distance, location]
     related_skills: [maps]
 ---

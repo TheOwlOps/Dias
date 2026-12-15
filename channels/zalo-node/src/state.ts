@@ -1,7 +1,7 @@
 // Bridge state: connection status, inbound queues, SSE subscribers,
-// and the bridge-local access lists (the Boom equivalent of zaloclaw's
+// and the bridge-local access lists (the Dias equivalent of zaloclaw's
 // OpenClaw-level block/allow actions — enforced locally on inbound
-// messages, persisted under $BOOM_HOME/zalo_personal/access.json).
+// messages, persisted under $DIAS_HOME/zalo_personal/access.json).
 
 import fs from "node:fs";
 import path from "node:path";
@@ -30,7 +30,7 @@ export interface BridgeAttachment {
  * exact one the Python bridge produced (text + ts in seconds); the
  * optional fields below are additive only — media messages carry
  * `attachments`, quoted/group messages may carry `quote`/`mentions`,
- * and self-messages (only delivered with BOOM_ZALO_SELF_LISTEN=1)
+ * and self-messages (only delivered with DIAS_ZALO_SELF_LISTEN=1)
  * carry `self: true`.
  */
 export interface BridgeMessage {

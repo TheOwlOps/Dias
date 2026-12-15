@@ -1,7 +1,7 @@
 // Offline smoke test for the Facebook Personal MCP bridge.
 //
 // Boots dist/server.js (built by the pretest step) over stdio with
-// NO session present and speaks the NDJSON JSON-RPC subset Boom's
+// NO session present and speaks the NDJSON JSON-RPC subset Dias's
 // MCP client uses. Verifies the handshake, the tool catalog, and
 // that a tool call without a session fails honestly
 // (connected:false) instead of crashing. No network, no Facebook
@@ -23,7 +23,7 @@ function startBridge() {
   const child = spawn(process.execPath, [SERVER], {
     env: {
       ...process.env,
-      BOOM_HOME: home,
+      DIAS_HOME: home,
       FB_APPSTATE_PATH: path.join(home, "no-session.json"),
     },
     stdio: ["pipe", "pipe", "pipe"],
@@ -65,7 +65,7 @@ test("bridge handshake, tool catalog, honest no-session status", async () => {
   const { child, rpc } = startBridge();
   try {
     const init = await rpc("initialize", { protocolVersion: "2024-11-05" });
-    assert.equal(init.result.serverInfo.name, "boom-facebook-personal");
+    assert.equal(init.result.serverInfo.name, "dias-facebook-personal");
     // serverInfo.version must come from package.json, not a literal.
     assert.equal(
       init.result.serverInfo.version,

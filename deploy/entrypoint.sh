@@ -1,5 +1,5 @@
 #!/bin/sh
-# Boom self-host entrypoint.
+# Dias self-host entrypoint.
 #
 # The core server binds 127.0.0.1 only (its deliberate loopback
 # posture). To make the API reachable through the container's
@@ -11,4 +11,4 @@
 set -e
 
 socat TCP-LISTEN:18081,fork,reuseaddr TCP:127.0.0.1:18080 &
-exec /opt/boom/boom-core-server
+exec /opt/dias/dias-core-server

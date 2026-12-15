@@ -11,7 +11,7 @@ Use `cua_computer` whenever a task needs a full OS desktop environment isolated 
 
 1. **Check status first**: call `cua_computer` with `{ "action": "status" }`.
    - If `reachable: false` and `docker_available: true`, start an isolated Docker desktop container with `{ "action": "start_sandbox" }` (defaults to `trycua/cua-xfce:latest` on `http://127.0.0.1:8000` with noVNC on `http://127.0.0.1:6901`), wait a few seconds, then re-check `status`.
-   - If the owner runs `python -m computer_server --port 8000` or a Lume/Cloud VM, configure its URL in **Desktop Control → Cua Sandbox VM** (`$BOOM_HOME/cua.json`).
+   - If the owner runs `python -m computer_server --port 8000` or a Lume/Cloud VM, configure its URL in **Desktop Control → Cua Sandbox VM** (`$DIAS_HOME/cua.json`).
 2. **Observe before acting**:
    - Call `{ "action": "screenshot", "question": "Describe visible windows and target coordinates" }` or `{ "action": "accessibility_tree" }` before clicking.
 3. **Act deterministically**:

@@ -1,7 +1,7 @@
-// Shared helpers for the Boom WhatsApp Node bridge (mirrors the
+// Shared helpers for the Dias WhatsApp Node bridge (mirrors the
 // Zalo bridge's util.ts conventions). Dependency-free. Security
 // contract: loopback only, per-boot token, session/state files mode
-// 0600, directories 0700, file paths confined to $BOOM_HOME, capped
+// 0600, directories 0700, file paths confined to $DIAS_HOME, capped
 // inputs, and message content is never logged (ids/types only).
 
 import fs from "node:fs";
@@ -15,12 +15,12 @@ export const MAX_TEXT_LEN = 65536; // WhatsApp's platform cap is ~65k; no bridge
 /** Pinned WhatsApp Web version (spike finding: fetching the latest
  *  version at runtime works but took ~78s through this VM's proxy —
  *  the bridge pins the spike-proven version instead; set
- *  BOOM_WHATSAPP_FETCH_LATEST_VERSION=1 to re-enable the fetch). */
+ *  DIAS_WHATSAPP_FETCH_LATEST_VERSION=1 to re-enable the fetch). */
 export const PINNED_WA_VERSION: [number, number, number] = [2, 3000, 1043857760];
 
-/** Bridge configuration, resolved once at boot from env + $BOOM_HOME. */
+/** Bridge configuration, resolved once at boot from env + $DIAS_HOME. */
 export interface BridgeConfig {
-  boomHome: string;
+  diasHome: string;
   stateDir: string;
   /** Baileys multi-file auth dir (<stateDir>/auth). */
   authDir: string;
@@ -33,19 +33,19 @@ export interface BridgeConfig {
 }
 
 export function loadConfig(): BridgeConfig {
-  const boomHome = process.env.BOOM_HOME || path.join(os.homedir(), ".boom");
-  const stateDir = path.join(boomHome, "whatsapp_personal");
+  const diasHome = process.env.DIAS_HOME || path.join(os.homedir(), ".dias");
+  const stateDir = path.join(diasHome, "whatsapp_personal");
   return {
-    boomHome,
+    diasHome,
     stateDir,
     authDir: path.join(stateDir, "auth"),
     riskAckPath: path.join(stateDir, "risk-ack.json"),
-    instanceIdPath: path.join(boomHome, ".whatsapp_bridge_id"),
-    port: Number(process.env.BOOM_WHATSAPP_BRIDGE_PORT || 17891),
+    instanceIdPath: path.join(diasHome, ".whatsapp_bridge_id"),
+    port: Number(process.env.DIAS_WHATSAPP_BRIDGE_PORT || 17891),
     // Restored (already-paired) sessions reconnect on boot; a fresh
     // login is NEVER started implicitly (it is ack-gated, §gate).
-    autologin: process.env.BOOM_WHATSAPP_AUTOLOGIN !== "0",
-    fetchLatestVersion: process.env.BOOM_WHATSAPP_FETCH_LATEST_VERSION === "1",
+    autologin: process.env.DIAS_WHATSAPP_AUTOLOGIN !== "0",
+    fetchLatestVersion: process.env.DIAS_WHATSAPP_FETCH_LATEST_VERSION === "1",
     proxyUrl:
       process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || null,
   };
@@ -94,14 +94,14 @@ export function newSessionId(): string {
 }
 
 /**
- * Resolve a caller-supplied file path and confine it to $BOOM_HOME
+ * Resolve a caller-supplied file path and confine it to $DIAS_HOME
  * (same traversal guard as the Zalo bridge). Returns the absolute
  * path or null.
  */
 export function safePath(config: BridgeConfig, p: unknown): string | null {
   if (typeof p !== "string" || !p) return null;
   const abs = path.resolve(p);
-  const home = path.resolve(config.boomHome);
+  const home = path.resolve(config.diasHome);
   if (abs !== home && !abs.startsWith(home + path.sep)) return null;
   try {
     if (!fs.statSync(abs).isFile()) return null;

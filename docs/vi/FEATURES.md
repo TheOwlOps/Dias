@@ -1,8 +1,8 @@
-# ✨ Tính năng Boom
+# ✨ Tính năng Dias
 
 > 🌐 **Tiếng Việt** · [English](../en/FEATURES.md) · [中文](../zh/FEATURES.md)
 
-Mọi thứ Boom làm được, xếp theo từng mảng — từ vòng lặp agent cho tới kênh chat và lớp bảo mật.
+Mọi thứ Dias làm được, xếp theo từng mảng — từ vòng lặp agent cho tới kênh chat và lớp bảo mật.
 
 <img alt="Area: guides" src="https://img.shields.io/badge/area-guides-2ea44f" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -25,7 +25,7 @@ Vòng lặp agent là đường chạy chính: mô hình suy nghĩ, gọi tool, 
 ## 🤖 Bot — Các trợ lý AI
 
 - **Tạo bao nhiêu bot tùy thích**, mỗi bot có tên, avatar, mô tả và system prompt riêng
-- **Avatar tự động** — bot mới được gán diện mạo tự động bởi engine avatar của Boom; bot đã có giữ nguyên diện mạo của mình
+- **Avatar tự động** — bot mới được gán diện mạo tự động bởi engine avatar của Dias; bot đã có giữ nguyên diện mạo của mình
 - **Trí nhớ độc lập** — mỗi bot nhớ riêng; bot A không bao giờ thấy chat của bot B
 - **Mỗi bot một máy tính** — không gian làm việc bền vững, hồ sơ trình duyệt riêng, tập tin, shell và các host SSH bạn bật riêng cho nó
 - **Quản lý tại chỗ** — tạo/sửa/xoá ngay từ sidebar; sửa chi tiết ở panel của bot
@@ -139,4 +139,4 @@ Thao tác kênh cũng là **tool của bot** (`telegram_send`, `discord_send`…
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Trang chính (VI)</a> · <a href="../README.md">Mục lục tài liệu</a> · <a href="../../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Trang chính (VI)</a> · <a href="../README.md">Mục lục tài liệu</a> · <a href="../../README.md">Dias README</a></sub></p>

@@ -1,6 +1,6 @@
-# Boom research eval
+# Dias research eval
 
-A benchmark of **309 research cases** that grade how well Boom
+A benchmark of **309 research cases** that grade how well Dias
 answers questions which need knowledge or live data — the failure
 mode behind "tìm thông tin thì nó trả lời vẫn bừa" (searching but
 answering sloppily). Cases live in `cases/*.jsonl`, grouped:

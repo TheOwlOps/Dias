@@ -7,7 +7,7 @@
 //
 // The result needs no Node installation and no node_modules on the
 // target machine. Published per-OS to the `zalo-node-bridge-v1`
-// GitHub release by .github/workflows/zalo-bridge.yml; the Boom
+// GitHub release by .github/workflows/zalo-bridge.yml; the Dias
 // desktop app lazy-downloads it on first use.
 //
 // Usage:

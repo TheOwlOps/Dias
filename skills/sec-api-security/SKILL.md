@@ -2,11 +2,11 @@
 name: sec-api-security
 description: "Audit REST and GraphQL APIs against the OWASP API Top 10."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [security, api, owasp, bola, graphql]
     related_skills: [sec-web-vulns, sec-auth-session, sec-pentest-methodology]
 ---

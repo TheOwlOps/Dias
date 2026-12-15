@@ -1,6 +1,6 @@
-// Smoke tests for the Boom Zalo Node bridge — no Zalo account needed.
-// Boots the bridge on an ephemeral port with BOOM_ZALO_AUTOLOGIN=0 and
-// verifies the HTTP contract Boom's frontend relies on: /status shape,
+// Smoke tests for the Dias Zalo Node bridge — no Zalo account needed.
+// Boots the bridge on an ephemeral port with DIAS_ZALO_AUTOLOGIN=0 and
+// verifies the HTTP contract Dias's frontend relies on: /status shape,
 // Host guard, token auth, /actions catalogue, and honest offline
 // errors (503) instead of fake successes.
 
@@ -11,8 +11,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-process.env.BOOM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "boom-zalo-test-"));
-process.env.BOOM_ZALO_AUTOLOGIN = "0";
+process.env.DIAS_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "dias-zalo-test-"));
+process.env.DIAS_ZALO_AUTOLOGIN = "0";
 
 const { startBridge } = await import("../server.js");
 
@@ -75,7 +75,7 @@ test("GET /status has the contract fields", async () => {
 });
 
 test("instance id file was written for desktop adoption", () => {
-  const file = path.join(process.env.BOOM_HOME, ".zalo_bridge_id");
+  const file = path.join(process.env.DIAS_HOME, ".zalo_bridge_id");
   assert.equal(fs.readFileSync(file, "utf8"), bridge.instanceId);
 });
 

@@ -2,11 +2,11 @@
 name: sec-recon-attack-surface
 description: "Map your own attack surface before attackers do it first."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [security, reconnaissance, attack-surface, osint]
     related_skills: [sec-pentest-methodology, sec-hardening, sec-threat-modeling]
 ---

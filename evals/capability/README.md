@@ -1,4 +1,4 @@
-# Boom capability eval
+# Dias capability eval
 
 Breadth battery over the capabilities the browser and research
 evals do not cover: planning, files, shell/code, memory, skills,
@@ -9,21 +9,21 @@ disk and live API state. No LLM judging inside the runner.
 
 ## Run it
 
-Prerequisites: a Boom server built from this tree
-(`target/debug/boom-core-server`) and a BOOM_HOME seeded with a
+Prerequisites: a Dias server built from this tree
+(`target/debug/dias-core-server`) and a DIAS_HOME seeded with a
 working provider (see "Seeding a home" below).
 
 ```sh
 # terminal 1 — server (egress proxy is required on this VM for the
 # provider and for web access; the proxy URL is line 1 of
 # ~/.git-credentials with %3a decoded to ':')
-BOOM_HOME=~/workspace/boom-eval-home BOOM_API_PORT=18091 \
+DIAS_HOME=~/workspace/dias-eval-home DIAS_API_PORT=18091 \
   https_proxy="$PROXY" http_proxy="$PROXY" \
-  target/debug/boom-core-server
+  target/debug/dias-core-server
 
 # terminal 2 — the battery (one command)
 python3 evals/capability/run_eval.py \
-  --home ~/workspace/boom-eval-home --port 18091 \
+  --home ~/workspace/dias-eval-home --port 18091 \
   --run-name baseline
 ```
 
@@ -70,7 +70,7 @@ Outputs land in `results/<run-name>/`:
   Group turns go through `POST /api/bot-groups/{id}/message` and
   are scored against `GET /api/bot-groups/{id}` state.
 - Bot file tools are jailed to
-  `$BOOM_HOME/bots/<bot_id>/machine/workspace`; the runner seeds
+  `$DIAS_HOME/bots/<bot_id>/machine/workspace`; the runner seeds
   and verifies files there directly, so file checks are byte-truth,
   not the bot's claims.
 - A case passes only if **all** its checks pass. One failing case
@@ -94,7 +94,7 @@ the saved transcript.
 
 Minimal seed that makes live chat turns succeed against the
 antigravity provider (copied from an existing working home, e.g.
-`~/workspace/boomtest-home-demo`):
+`~/workspace/diastest-home-demo`):
 
 - `providers.json` — with `"active": "antigravity"` and the
   antigravity entry's `model` (`gemini-3.8-flash-tiered`).

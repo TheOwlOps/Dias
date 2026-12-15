@@ -660,7 +660,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "boom-agents"
+name = "dias-agents"
 version = "0.1.0"
 dependencies = [
  "chrono",
@@ -672,7 +672,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "boom-core"
+name = "dias-core"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
@@ -681,9 +681,9 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "boom-agents",
- "boom-mcp",
- "boom-video",
+ "dias-agents",
+ "dias-mcp",
+ "dias-video",
  "bytes",
  "chrono",
  "dirs 5.0.1",
@@ -726,7 +726,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "boom-mcp"
+name = "dias-mcp"
 version = "0.1.0"
 dependencies = [
  "async-trait",
@@ -747,7 +747,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "boom-video"
+name = "dias-video"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -758,7 +758,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "boom_cli"
+name = "dias_cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -771,10 +771,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "boom_desktop"
+name = "dias_desktop"
 version = "0.4.3"
 dependencies = [
- "boom-core",
+ "dias-core",
  "log",
  "reqwest 0.13.5",
  "serde",

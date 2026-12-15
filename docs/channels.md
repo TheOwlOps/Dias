@@ -2,13 +2,13 @@
 
 <img alt="Area: channels" src="https://img.shields.io/badge/area-channels-7c3aed" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
-Boom connects to chat platforms for real — no fake "connected" states.
+Dias connects to chat platforms for real — no fake "connected" states.
 Every credential is verified **live** against the platform API before it is
-stored, and tokens live in `$BOOM_HOME/channels/<id>.json` (mode `0600`).
+stored, and tokens live in `$DIAS_HOME/channels/<id>.json` (mode `0600`).
 
 ## Design principles
 
-All channels are implemented in the core (`braining/boom-core/src/server/channels/`,
+All channels are implemented in the core (`braining/dias-core/src/server/channels/`,
 routes in `server/routes/channels.rs`) and share one contract:
 
 - **One contract for every platform.** Connect, verify, send, and receive
@@ -17,7 +17,7 @@ routes in `server/routes/channels.rs`) and share one contract:
   means adding one implementation — the dispatcher never changes.
 - **Only what the platform really offers.** Each channel implements the
   operations its platform actually has and nothing more. Where a platform
-  has no capability, Boom says so honestly instead of faking it — for
+  has no capability, Dias says so honestly instead of faking it — for
   example Slack has no polling API, so its `/updates` endpoint returns
   `501` (see below).
 - **Verified before stored.** A credential that the platform rejects is
@@ -110,7 +110,7 @@ can use them when the channel is connected.
 ## Webhook ingress (Messenger / WhatsApp / LINE / Zalo / Feishu)
 
 Platforms without a polling API deliver inbound messages to a webhook URL
-you register on their developer console. Boom exposes one endpoint per
+you register on their developer console. Dias exposes one endpoint per
 platform; verified events are queued and `GET /api/channels/{id}/updates`
 drains the queue.
 
@@ -118,9 +118,9 @@ drains the queue.
 1. Create an app at <https://developers.facebook.com/apps> → add the
    **Messenger** product.
 2. Create/link a Facebook Page; generate a **Page access token**
-   (paste into Boom's Messenger connect, or use the OAuth login flow).
+   (paste into Dias's Messenger connect, or use the OAuth login flow).
 3. `POST /api/channels/messenger/webhook/verify-token` with
-   `{"token": "<your-verify-token>"}` — Boom echoes `hub.challenge`
+   `{"token": "<your-verify-token>"}` — Dias echoes `hub.challenge`
    only when Meta's `hub.verify_token` matches.
 4. In the app dashboard → Messenger → Webhooks → subscribe the Page with
    callback URL `https://<your-host>/api/channels/messenger/webhook`
@@ -131,7 +131,7 @@ drains the queue.
 ### WhatsApp
 Same Meta webhook scheme as Messenger:
 1. Meta App → add **WhatsApp** product → get a **phone number id**.
-2. Generate a System User **access token**; Boom's connect credential is
+2. Generate a System User **access token**; Dias's connect credential is
    `<access_token>:<phone_number_id>`.
 3. `POST /api/channels/whatsapp/webhook/verify-token` with your verify token.
 4. Subscribe webhook `https://<your-host>/api/channels/whatsapp/webhook`
@@ -142,18 +142,18 @@ Same Meta webhook scheme as Messenger:
 ### LINE
 1. <https://developers.line.biz/console> → create a **Messaging API**
    channel → issue a long-lived **Channel access token**.
-2. Paste the token into Boom's LINE connect.
+2. Paste the token into Dias's LINE connect.
 3. In the channel's **Messaging API** settings, set the Webhook URL to
    `https://<your-host>/api/channels/line/webhook` and enable it.
 4. `POST /api/channels/line/webhook` receives events → parsed via
    `line::parse_webhook` (text messages only).
 5. For production, verify the `X-Line-Signature` header with the channel
-   secret (not yet enforced by Boom — put the endpoint behind your own
+   secret (not yet enforced by Dias — put the endpoint behind your own
    check if exposed publicly).
 
 ### Zalo
 1. <https://developers.zalo.me> → create an **Official Account (OA)**.
-2. OA → get an **access token**; paste into Boom's Zalo connect.
+2. OA → get an **access token**; paste into Dias's Zalo connect.
 3. In the OA settings, register the webhook URL
    `https://<your-host>/api/channels/zalo/webhook`.
 4. `POST /api/channels/zalo/webhook` receives `user_send_text` events →
@@ -163,17 +163,17 @@ Same Meta webhook scheme as Messenger:
 1. Create a **self-built app** at <https://open.feishu.cn> → enable the
    **Bot** capability → grant the scopes `im:message` and
    `im:message:send_as_bot`.
-2. Connect in Boom with the credential `<app_id>:<app_secret>` (or use
-   the unified login flow, which asks for each value in turn); Boom
+2. Connect in Dias with the credential `<app_id>:<app_secret>` (or use
+   the unified login flow, which asks for each value in turn); Dias
    verifies the pair live (`tenant_access_token` + `bot/v3/info`)
    before saving. For Lark (international) the same API is hosted at
    `https://open.larksuite.com`.
 3. In the app's **Event Subscription**, choose HTTP mode, set the
    Request URL to `https://<your-host>/api/channels/feishu/webhook`
    and subscribe to `im.message.receive_v1`. A public HTTPS endpoint
-   is required because Boom binds localhost — the same constraint as
+   is required because Dias binds localhost — the same constraint as
    the other webhook channels. Copy the **Verification Token** (and
-   the **Encrypt Key** if you enable encryption) into Boom via the
+   the **Encrypt Key** if you enable encryption) into Dias via the
    unified login flow, then publish the app version.
 4. `POST /api/channels/feishu/webhook` is **fail-closed** (unlike the
    legacy webhook routes above): every payload must carry the stored
@@ -189,9 +189,9 @@ Slack has no simple polling API. Two options:
 1. **Socket Mode** (recommended for bots): enable in the app dashboard,
    get an **app-level token** (`xapp-...`), connect to
    `wss://wss-primary.slack.com` and listen for `message` events.
-   (Not implemented in Boom yet — the `501` from `/updates` is honest.)
+   (Not implemented in Dias yet — the `501` from `/updates` is honest.)
 2. **Events API**: subscribe to `message.channels` etc. with a public
-   HTTPS request URL. (Not implemented in Boom yet.)
+   HTTPS request URL. (Not implemented in Dias yet.)
 
 ## Discord ingress
 
@@ -204,13 +204,13 @@ Setup notes:
    add a Bot, copy the token.
 2. **Privileged intent:** to read message *content*, enable **Message
    Content Intent** under Bot → Privileged Gateway Intents. Without it,
-   `content` comes back empty (Discord's rule, not a Boom bug).
+   `content` comes back empty (Discord's rule, not a Dias bug).
 3. Invite the bot with `bot` scope (+ `Send Messages`, `Read Message
    History` permissions).
 4. Get a channel id: Discord client → Settings → Advanced → Developer
    Mode → right-click channel → Copy Channel ID.
 5. For realtime push instead of polling, use the Gateway WebSocket
-   (`wss://gateway.discord.gg`) — not implemented in Boom yet; polling
+   (`wss://gateway.discord.gg`) — not implemented in Dias yet; polling
    covers most automation needs.
 
 Skip your own bot's messages when processing (compare `sender` against
@@ -218,14 +218,14 @@ your bot id) to avoid echo loops.
 
 ## Messenger OAuth login (browser-based, no token paste)
 
-Boom can log you in with Facebook instead of asking for a Page token:
+Dias can log you in with Facebook instead of asking for a Page token:
 
 1. Create a free Facebook App at <https://developers.facebook.com>
    → **Create App**, then add the **Facebook Login** product.
 2. Copy the **App ID** and **App Secret** (App Settings → Basic) and
-   paste them into Boom: Tools → Channels → Messenger → expand →
-   they are stored at `$BOOM_HOME/channels/messenger_oauth.json` (`0600`).
-3. Click **Connect with Facebook**: Boom opens the Facebook login page
+   paste them into Dias: Tools → Channels → Messenger → expand →
+   they are stored at `$DIAS_HOME/channels/messenger_oauth.json` (`0600`).
+3. Click **Connect with Facebook**: Dias opens the Facebook login page
    in your browser. After you approve, Facebook redirects back to
    `http://localhost:<port>/api/channels/messenger/oauth/callback`
    (this server) which exchanges the code, picks your first managed
@@ -263,9 +263,9 @@ webhook subscription:
 1. Create an app at <https://developers.facebook.com/apps> → add the
    **Messenger** product.
 2. Create/link a Facebook Page; generate a **Page access token**
-   (paste into Boom's Messenger connect, or use the OAuth login flow above).
+   (paste into Dias's Messenger connect, or use the OAuth login flow above).
 3. `POST /api/channels/messenger/webhook/verify-token` with
-   `{"token": "<your-verify-token>"}` — Boom echoes `hub.challenge`
+   `{"token": "<your-verify-token>"}` — Dias echoes `hub.challenge`
    only when Meta's `hub.verify_token` matches.
 4. In the app dashboard → Messenger → Webhooks → subscribe the Page with
    callback URL `https://<your-host>/api/channels/messenger/webhook`
@@ -281,9 +281,9 @@ webhook subscription:
 > some platforms put the token in the URL).
 
 - Channel files are written atomically with `0600` permissions
-  (Unix); the legacy single-file `$BOOM_HOME/channels.json` is still
+  (Unix); the legacy single-file `$DIAS_HOME/channels.json` is still
   read as a fallback and migrated on next connect/disconnect.
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

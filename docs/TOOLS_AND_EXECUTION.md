@@ -1,16 +1,16 @@
-# 🛠️ Boom Tools: Execution Engine & Safety Guardrails Specification
+# 🛠️ Dias Tools: Execution Engine & Safety Guardrails Specification
 
 <img alt="Status: design spec" src="https://img.shields.io/badge/status-design%20spec-7c3aed" />
 
 > [!NOTE]
-> **Design specification.** This document records the design of Boom's tool execution engine and its safety guardrails. The current implementation lives in the Rust core in `braining/boom-core` (built-in tools in `braining/boom-core/src/tools/`); file paths and module names in the body refer to the original design stack. For the current tool set see [Tools](TOOLS.md).
+> **Design specification.** This document records the design of Dias's tool execution engine and its safety guardrails. The current implementation lives in the Rust core in `braining/dias-core` (built-in tools in `braining/dias-core/src/tools/`); file paths and module names in the body refer to the original design stack. For the current tool set see [Tools](TOOLS.md).
 
 
 ---
 
 ## 1. Tool Subsystem Overview
 
-Boom uses a hybrid tool dispatch system that balances broad capability with context efficiency:
+Dias uses a hybrid tool dispatch system that balances broad capability with context efficiency:
 1. **Core Tools** (Directly loaded in system prompt): High-frequency operations like terminal execution, file manipulation, and skill inspection.
 2. **Deferred Tools** (Dynamic Catalog): 100+ specialized tools (GitHub, Canva, Cloud integrations) discovered on-demand via `tool_search`, described with `tool_describe`, and invoked with `tool_call`.
 3. **Programmatic Meta-Execution (`execute_code`)**: Executes Python scripts that invoke tools locally via RPC, collapsing multi-step workflows into zero-context-cost iterations.
@@ -26,7 +26,7 @@ Boom uses a hybrid tool dispatch system that balances broad capability with cont
 - **Safety Floors**: Prohibits interactive blocking commands unless running in PTY mode; enforces timeouts (default 180s, max 600s).
 
 ### B. Precision File Manipulation
-Boom avoids brute-force file rewriting:
+Dias avoids brute-force file rewriting:
 - **`read_file`**: 1-indexed pagination (`offset`, `limit`) with document text extractors for PDF, Office, and SQLite files.
 - **`patch` (`fuzzy_match.py`)**: Unified find-and-replace using 9 fuzzy matching heuristics (whitespace tolerance, indentation alignment) to guarantee safe edits without clobbering concurrent changes.
 - **`write_file`**: Full file overwriter with mandatory read-before-write safety validation; automatically triggers syntax linters (`ast.parse`, `json.loads`, etc.) upon saving.
@@ -34,7 +34,7 @@ Boom avoids brute-force file rewriting:
 ### C. Programmatic Kernel (`execute_code`)
 Instead of making 10 individual tool calls (wasting 10 LLM round-trips and filling the context window), the agent can execute a Python script:
 ```python
-from boom_tools import search_files, read_file, patch
+from dias_tools import search_files, read_file, patch
 
 # Multi-file refactor inside a single turn:
 files = search_files(pattern="old_api_v1", target="content")["matches"]
@@ -84,4 +84,4 @@ Tool Invocation Request
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

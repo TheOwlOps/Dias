@@ -1,8 +1,8 @@
-# 🏗️ Kiến trúc Boom
+# 🏗️ Kiến trúc Dias
 
 > 🌐 **Tiếng Việt** · [English](../en/ARCHITECTURE.md) · [中文](../zh/ARCHITECTURE.md)
 
-Cách Boom được lắp ráp — từ cấu trúc repo cho tới một lượt chat, với lõi Rust chạy ngay trong ứng dụng desktop.
+Cách Dias được lắp ráp — từ cấu trúc repo cho tới một lượt chat, với lõi Rust chạy ngay trong ứng dụng desktop.
 
 <img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -11,15 +11,15 @@ Cách Boom được lắp ráp — từ cấu trúc repo cho tới một lượt
 ## 📁 Cấu trúc repo
 
 ```text
-Boom/
-├── boom-desktop/                  # Tauri 2 + React + TypeScript
+Dias/
+├── dias-desktop/                  # Tauri 2 + React + TypeScript
 │   ├── src/                       # Giao diện React (chat, sidebar, settings, panel)
 │   ├── src-tauri/                 # Vỏ Rust: cửa sổ, updater, khởi động lõi
 │   └── public/                    # Locale UI (8 ngôn ngữ, JSON lồng nhau), âm thanh, icon
-├── boom-mobile/                   # PWA ở thư mục gốc + app Android
+├── dias-mobile/                   # PWA ở thư mục gốc + app Android
 │   └── android/                   # Kotlin + Jetpack Compose (Android native)
 ├── braining/
-│   ├── boom-core/                 # BỘ NÃO — Rust, chạy in-process trong app desktop
+│   ├── dias-core/                 # BỘ NÃO — Rust, chạy in-process trong app desktop
 │   │   └── src/
 │   │       ├── harness/           # Vòng lặp agent, sub-agent, loop guard
 │   │       ├── providers/         # Client LLM (OpenAI, Anthropic, Gemini…)
@@ -38,7 +38,7 @@ Boom/
 │   ├── facebook-personal/
 │   ├── whatsapp-node/
 │   └── zalo-node/
-├── plugins/boom-mcp/              # Hạ tầng MCP dùng chung
+├── plugins/dias-mcp/              # Hạ tầng MCP dùng chung
 ├── skills/                        # 61 skill (mỗi skill một SKILL.md)
 ├── assets/logo/                   # Logo và nhận diện
 ├── evals/                         # Bộ kiểm tra năng lực
@@ -85,18 +85,18 @@ Triển khai API thật sau trait `ChannelAdapter`:
 - **Slack / WhatsApp / LINE / Zalo OA** — verify + gửi thật; webhook nhận tin
 - **Kênh cá nhân** — bridge độc lập trong `channels/` (`facebook-personal`, `whatsapp-node`, `zalo-node`), đăng nhập bằng phiên/QR ngay trên máy của bạn
 
-Token kênh lưu ở `$BOOM_HOME/channels/<id>.json` (0600).
+Token kênh lưu ở `$DIAS_HOME/channels/<id>.json` (0600).
 
 ### Tầng 2 — Server (`server/`)
 
-HTTP API [Axum](https://github.com/tokio-rs/axum) trên `127.0.0.1`, cổng lấy từ biến `BOOM_API_PORT` (mặc định `18080`):
+HTTP API [Axum](https://github.com/tokio-rs/axum) trên `127.0.0.1`, cổng lấy từ biến `DIAS_API_PORT` (mặc định `18080`):
 
 - `POST /api/chat` — một lượt chat (JSON hoặc SSE stream)
 - `GET/POST /api/bots` — CRUD bot
 - `POST /api/bot-groups/*` — nhóm đa agent
 - `GET/POST /api/connectors/*` — luồng OAuth & quản lý token
 - `POST /api/tools/run` — chạy tool trực tiếp
-- Auth: token theo máy tại `$BOOM_HOME/.api_token` (0600), gửi qua `Authorization: Bearer`; `/api/health` luôn mở để app phát hiện backend.
+- Auth: token theo máy tại `$DIAS_HOME/.api_token` (0600), gửi qua `Authorization: Bearer`; `/api/health` luôn mở để app phát hiện backend.
 
 ### Tầng 3 — Não (`harness/`)
 
@@ -131,7 +131,7 @@ Vòng lặp agent là đường chạy chính của mọi lượt chat: mô hìn
 
 ## 🗄️ Lưu trữ (`storage/`)
 
-Dữ liệu nằm trong `$BOOM_HOME`, mọi secret đều 0600:
+Dữ liệu nằm trong `$DIAS_HOME`, mọi secret đều 0600:
 
 | Thành phần | Dùng làm gì |
 |---|---|
@@ -159,14 +159,14 @@ Dữ liệu nằm trong `$BOOM_HOME`, mọi secret đều 0600:
 | Sản phẩm | Build bởi | Đầu ra |
 |---|---|---|
 | Desktop | `.github/workflows/desktop.yml` (Tauri) | `.msi` / `.dmg` / `.AppImage` + chữ ký updater |
-| Android | `.github/workflows/mobile.yml` (Gradle) | APK từ `boom-mobile/android` |
+| Android | `.github/workflows/mobile.yml` (Gradle) | APK từ `dias-mobile/android` |
 | Bridge kênh | Đóng gói kèm bản cài desktop | Binary theo OS trong thư mục `channels/` |
 
 Tự động cập nhật: Tauri updater ký số qua `latest.json`. Bản phát hành mới nhất là **v0.4.2**.
 
 > [!TIP]
-> Kiểm chứng nhanh sau khi sửa lõi: `cargo test -p boom-core`. Phía desktop: `npm test` và `npm run typecheck` trong `boom-desktop`.
+> Kiểm chứng nhanh sau khi sửa lõi: `cargo test -p dias-core`. Phía desktop: `npm test` và `npm run typecheck` trong `dias-desktop`.
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Trang chính (VI)</a> · <a href="../README.md">Mục lục tài liệu</a> · <a href="../../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Trang chính (VI)</a> · <a href="../README.md">Mục lục tài liệu</a> · <a href="../../README.md">Dias README</a></sub></p>

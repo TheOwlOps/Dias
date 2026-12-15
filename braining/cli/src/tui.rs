@@ -14,7 +14,7 @@ use ratatui::{
 };
 use std::{io, time::Duration};
 
-// BoomBot Owl & Claude Aesthetic Color Palette
+// DiasBot Owl & Claude Aesthetic Color Palette
 const COLOR_TERRACOTTA: Color = Color::Rgb(215, 119, 87);
 const COLOR_OWL_BLUE: Color = Color::Rgb(87, 105, 247); // Owl wings & body
 const COLOR_ACCENT_BLUE: Color = COLOR_OWL_BLUE; // Bullet blue
@@ -200,7 +200,7 @@ fn run_event_loop<B: ratatui::backend::Backend>(
             // 1. Content Viewport (Mascot header + Conversation)
             let mut lines = Vec::new();
 
-            // BoomBot Geometric Pixel Owl (Matching 5d588e965709eae60ce4157589dfe1a6.png)
+            // DiasBot Geometric Pixel Owl (Matching 5d588e965709eae60ce4157589dfe1a6.png)
             // Row 0: Ears + Top of head
             lines.push(Line::from(vec![
                 Span::raw("   "),
@@ -208,7 +208,7 @@ fn run_event_loop<B: ratatui::backend::Backend>(
                 Span::raw("   "),
                 Span::styled("▜▙", Style::default().fg(COLOR_OWL_TEAL).add_modifier(Modifier::BOLD)),
                 Span::raw("      "),
-                Span::styled("Boom Code ", Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+                Span::styled("Dias Code ", Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
                 Span::styled("(v0.1.0)", Style::default().fg(COLOR_TEXT_DIM)),
             ]));
             // Row 1: Orange Eye Rings (Top) + Wings
@@ -220,7 +220,7 @@ fn run_event_loop<B: ratatui::backend::Backend>(
                 Span::styled("▛▀▜", Style::default().fg(COLOR_OWL_ORANGE)),
                 Span::styled("▌", Style::default().fg(COLOR_OWL_BLUE)),
                 Span::raw("     "),
-                Span::styled("D:\\Boom", Style::default().fg(COLOR_TEXT_DIM)),
+                Span::styled("D:\\Dias", Style::default().fg(COLOR_TEXT_DIM)),
             ]));
             // Row 2: Orange Eye Rings (Bottom) + Orange Beak + Wings
             lines.push(Line::from(vec![
@@ -312,10 +312,10 @@ fn run_event_loop<B: ratatui::backend::Backend>(
             };
 
             let status_lines = vec![
-                // Line 1: [model · high] · Boom · Cost $0.0000
+                // Line 1: [model · high] · Dias · Cost $0.0000
                 Line::from(vec![
                     Span::styled(format!("[{} · high]", model_display), Style::default().fg(Color::Rgb(56, 189, 248))),
-                    Span::styled(" · Boom · ", Style::default().fg(COLOR_TEXT_DIM)),
+                    Span::styled(" · Dias · ", Style::default().fg(COLOR_TEXT_DIM)),
                     Span::styled(format!("Cost ${:.4}", app.total_cost), Style::default().fg(COLOR_TEXT_DIM)),
                 ]),
                 // Line 2: Context: 0%

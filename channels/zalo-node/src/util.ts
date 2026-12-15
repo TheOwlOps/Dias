@@ -1,8 +1,8 @@
-// Shared helpers for the Boom Zalo Node bridge.
+// Shared helpers for the Dias Zalo Node bridge.
 //
 // Everything here is dependency-free. Security contract: loopback
 // only, per-boot token, session files mode 0600, file paths confined
-// to $BOOM_HOME, capped inputs, and message content is never logged
+// to $DIAS_HOME, capped inputs, and message content is never logged
 // (ids/types only).
 
 import fs from "node:fs";
@@ -95,9 +95,9 @@ export function reactionIcon(input: unknown): string {
   return REACTION_ICONS[raw] ?? REACTION_ICONS[raw.toLowerCase()] ?? Reactions.HEART;
 }
 
-/** Bridge configuration, resolved once at boot from env + $BOOM_HOME. */
+/** Bridge configuration, resolved once at boot from env + $DIAS_HOME. */
 export interface BridgeConfig {
-  boomHome: string;
+  diasHome: string;
   stateDir: string;
   credentialsPath: string;
   accessPath: string;
@@ -113,11 +113,11 @@ export interface BridgeConfig {
 }
 
 export function loadConfig(): BridgeConfig {
-  const boomHome =
-    process.env.BOOM_HOME || path.join(os.homedir(), ".boom");
-  const stateDir = path.join(boomHome, "zalo_personal");
+  const diasHome =
+    process.env.DIAS_HOME || path.join(os.homedir(), ".dias");
+  const stateDir = path.join(diasHome, "zalo_personal");
   return {
-    boomHome,
+    diasHome,
     stateDir,
     // zca-js credentials ({imei, cookie, userAgent, language}). A
     // different file name than the Python bridge's session.json on
@@ -126,20 +126,20 @@ export function loadConfig(): BridgeConfig {
     credentialsPath: path.join(stateDir, "credentials.json"),
     accessPath: path.join(stateDir, "access.json"),
     passiveDir: path.join(stateDir, "passive"),
-    instanceIdPath: path.join(boomHome, ".zalo_bridge_id"),
-    port: Number(process.env.BOOM_ZALO_BRIDGE_PORT || 17890),
+    instanceIdPath: path.join(diasHome, ".zalo_bridge_id"),
+    port: Number(process.env.DIAS_ZALO_BRIDGE_PORT || 17890),
     welcomeTemplate:
-      process.env.BOOM_ZALO_WELCOME ||
+      process.env.DIAS_ZALO_WELCOME ||
       "Chào mừng {name} đã tham gia nhóm! 🎉",
-    passive: process.env.BOOM_ZALO_PASSIVE === "1",
-    autologin: process.env.BOOM_ZALO_AUTOLOGIN !== "0",
+    passive: process.env.DIAS_ZALO_PASSIVE === "1",
+    autologin: process.env.DIAS_ZALO_AUTOLOGIN !== "0",
     // Opt-in: also receive messages this account sends from other
     // devices (zca-js Options.selfListen). Default off — the Python
-    // bridge dropped self-messages and Boom does not expect them.
-    selfListen: process.env.BOOM_ZALO_SELF_LISTEN === "1",
-    language: process.env.BOOM_ZALO_LANGUAGE || "vi",
+    // bridge dropped self-messages and Dias does not expect them.
+    selfListen: process.env.DIAS_ZALO_SELF_LISTEN === "1",
+    language: process.env.DIAS_ZALO_LANGUAGE || "vi",
     userAgent:
-      process.env.BOOM_ZALO_USER_AGENT ||
+      process.env.DIAS_ZALO_USER_AGENT ||
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
   };
@@ -204,7 +204,7 @@ export function validText(v: unknown): v is string {
 }
 
 /**
- * Resolve a caller-supplied file path and confine it to $BOOM_HOME
+ * Resolve a caller-supplied file path and confine it to $DIAS_HOME
  * (same traversal guard as the Python bridge) plus an extension list.
  * Returns the absolute path or null.
  */
@@ -215,7 +215,7 @@ export function safePath(
 ): string | null {
   if (typeof p !== "string" || !p) return null;
   const abs = path.resolve(p);
-  const home = path.resolve(config.boomHome);
+  const home = path.resolve(config.diasHome);
   if (abs !== home && !abs.startsWith(home + path.sep)) return null;
   if (allowedExts) {
     const ext = path.extname(abs).toLowerCase();
@@ -260,7 +260,7 @@ export interface ZaloMention {
 }
 
 /**
- * Build zca-js mentions from Boom's [{uid, name}] list, mirroring the
+ * Build zca-js mentions from Dias's [{uid, name}] list, mirroring the
  * Python bridge: "@name" tags are appended to the text and each
  * mention is { pos, len, uid } over the final string.
  */

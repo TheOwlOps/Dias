@@ -16,8 +16,8 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 
-process.env.BOOM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "boom-zalo-bbp-"));
-process.env.BOOM_ZALO_AUTOLOGIN = "0";
+process.env.DIAS_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "dias-zalo-bbp-"));
+process.env.DIAS_ZALO_AUTOLOGIN = "0";
 
 const { startBridge } = await import("../server.js");
 const { BBP_CAPABILITIES, CAPABILITIES_HASH } = await import("../src/bbp.js");
@@ -362,14 +362,14 @@ test("reaction / undo / seen / group / friend events map to BBP kinds", async ()
 });
 
 test("setStatus maps to login.state_changed, and error also emits meta.error", async () => {
-  bridge.state.setStatus("error", "boom failed");
+  bridge.state.setStatus("error", "dias failed");
   bridge.state.setStatus("starting"); // restore for other tests
   const all = await drain();
   const changed = all.filter((e) => e.kind === "login.state_changed");
   assert.ok(changed.some((e) => e.data.state === "error"));
   const meta = all.find((e) => e.kind === "meta.error");
   assert.ok(meta);
-  assert.equal(meta.data.message, "boom failed");
+  assert.equal(meta.data.message, "dias failed");
   // Heartbeats are SSE-only: never in the ring buffer.
   assert.ok(!all.some((e) => e.kind === "meta.heartbeat"));
 });
@@ -422,7 +422,7 @@ test("SSE /bbp/v1/events replays the backlog and then streams live events", asyn
 // -- endpoint file ---------------------------------------------------------
 
 test("bbp-endpoint.json exists with mode 0600 and matching port/instance/token", () => {
-  const file = path.join(process.env.BOOM_HOME, "zalo_personal", "bbp-endpoint.json");
+  const file = path.join(process.env.DIAS_HOME, "zalo_personal", "bbp-endpoint.json");
   const stat = fs.statSync(file);
   assert.equal(stat.mode & 0o777, 0o600);
   const parsed = JSON.parse(fs.readFileSync(file, "utf8"));

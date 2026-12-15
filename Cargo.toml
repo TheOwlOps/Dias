@@ -1,11 +1,11 @@
 [workspace]
-exclude = ["boom-installer"]
+exclude = ["dias-installer"]
 members = [
-    "braining/boom-core",
-    "braining/boom-agents",
-    "braining/boom-video",
-    "plugins/boom-mcp",
+    "braining/dias-core",
+    "braining/dias-agents",
+    "braining/dias-video",
+    "plugins/dias-mcp",
     "braining/cli",
-    "boom-desktop/src-tauri"
+    "dias-desktop/src-tauri"
 ]
 resolver = "2"

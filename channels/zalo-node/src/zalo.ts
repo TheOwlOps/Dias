@@ -1,7 +1,7 @@
 // Zalo client manager: owns the zca-js session for the bridge.
 //
 // Login paths (same UX as the Python bridge):
-//   1. Saved credentials ($BOOM_HOME/zalo_personal/credentials.json,
+//   1. Saved credentials ($DIAS_HOME/zalo_personal/credentials.json,
 //      mode 0600, zca-js format {imei, cookie, userAgent, language})
 //      -> zalo.login().
 //   2. Otherwise QR login -> zalo.loginQR(); the QR PNG is kept in

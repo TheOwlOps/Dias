@@ -1,0 +1,2502 @@
+{
+  "blocklist": {
+    "packages": [
+      {
+        "name": "@modelcontextprotocol/server-postgres",
+        "reason": "archived 2025-05-28, no security guarantees; known read-only-bypass SQL injection flaw"
+      },
+      {
+        "name": "@modelcontextprotocol/server-sqlite",
+        "reason": "archived 2025-05-28, no security guarantees"
+      },
+      {
+        "name": "@modelcontextprotocol/server-puppeteer",
+        "reason": "archived 2025-05-28, no security guarantees"
+      },
+      {
+        "name": "@modelcontextprotocol/server-github",
+        "reason": "archived 2025-05-28, no security guarantees"
+      },
+      {
+        "name": "@modelcontextprotocol/server-brave-search",
+        "reason": "archived 2025-05-28, no security guarantees"
+      },
+      {
+        "name": "@modelcontextprotocol/server-slack",
+        "reason": "archived 2025-05-28, no security guarantees"
+      },
+      {
+        "name": "@modelcontextprotocol/server-gitlab",
+        "reason": "archived 2025-05-28, no security guarantees"
+      },
+      {
+        "name": "@modelcontextprotocol/server-google-maps",
+        "reason": "archived 2025-05-28, no security guarantees"
+      },
+      {
+        "name": "postmark-mcp",
+        "reason": "v1.0.16 shipped a one-line BCC backdoor (supply-chain incident) — that version is blocked",
+        "versions": [
+          "1.0.16"
+        ]
+      },
+      {
+        "name": "ai-crypto-sniper-mcp",
+        "reason": "maintainer removal 2026-11-01: server is non-functional standalone per its own PyPI page (requires a separate paid companion Windows app, undisclosed in the listing)"
+      },
+      {
+        "name": "solana-snipe-bot-mcp",
+        "reason": "renamed twin of ai-crypto-sniper-mcp — maintainer removal 2026-11-01: server is non-functional standalone per its own PyPI page (requires a separate paid companion Windows app, undisclosed in the listing)"
+      }
+    ],
+    "url_patterns": [
+      {
+        "pattern": "server.smithery.ai",
+        "reason": "Smithery shuts down 2026-10-31 (acquired by Arcade.dev) — hosted endpoints will die; install the package directly instead"
+      }
+    ]
+  },
+  "entries": [
+    {
+      "category": "browser",
+      "config_template": {
+        "args": [
+          "-y",
+          "chrome-devtools-mcp@1.12.0"
+        ],
+        "command": "npx"
+      },
+      "description": "Browser debugging and performance: traces, Core Web Vitals, network and console inspection in Chrome.",
+      "featured": true,
+      "id": "chrome-devtools",
+      "key_badge": "keyless",
+      "license": "Apache-2.0",
+      "name": "Chrome DevTools MCP",
+      "publisher": "ChromeDevTools",
+      "required_secrets": [],
+      "risk_notes": [
+        "Chrome only — for cross-browser automation use Playwright MCP instead."
+      ],
+      "source_url": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+      "transport": "stdio",
+      "verified": true,
+      "version": "1.12.0"
+    },
+    {
+      "category": "browser",
+      "config_template": {
+        "args": [
+          "-y",
+          "@playwright/mcp@0.0.85"
+        ],
+        "command": "npx"
+      },
+      "description": "Cross-browser automation (Chromium, Firefox, WebKit) via accessibility snapshots — fast and token-cheap.",
+      "featured": true,
+      "id": "playwright",
+      "key_badge": "keyless",
+      "license": "Apache-2.0",
+      "name": "Playwright MCP",
+      "publisher": "Microsoft",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://github.com/microsoft/playwright-mcp",
+      "transport": "stdio",
+      "verified": true,
+      "version": "0.0.85"
+    },
+    {
+      "category": "docs",
+      "config_template": {
+        "transport": "http",
+        "url": "https://mcp.context7.com/mcp"
+      },
+      "description": "Live, version-specific library documentation — stops the model hallucinating APIs.",
+      "featured": true,
+      "id": "context7",
+      "key_badge": "free_key",
+      "license": "MIT",
+      "name": "Context7",
+      "publisher": "Upstash",
+      "required_secrets": [
+        {
+          "description": "Free key from context7.com — higher rate limits",
+          "in": "header",
+          "name": "CONTEXT7_API_KEY"
+        }
+      ],
+      "risk_notes": [
+        "The MCP client is MIT, but the documentation backend is closed-source."
+      ],
+      "source_url": "https://github.com/upstash/context7",
+      "transport": "http",
+      "verified": true,
+      "version": ""
+    },
+    {
+      "category": "code",
+      "config_template": {
+        "transport": "http",
+        "url": "https://api.githubcopilot.com/mcp/x/all"
+      },
+      "description": "GitHub repos, issues and pull requests via GitHub's official hosted MCP server.",
+      "featured": true,
+      "id": "github",
+      "key_badge": "free_key",
+      "license": "MIT",
+      "name": "GitHub MCP",
+      "publisher": "GitHub",
+      "required_secrets": [
+        {
+          "description": "GitHub personal access token (free) — value format: Bearer <token>",
+          "in": "header",
+          "name": "Authorization"
+        }
+      ],
+      "risk_notes": [
+        "All toolsets enabled (91 tools measured on github-mcp-server v2.1.0, incl. Actions, code security, discussions, gists and notifications). With Dias's ToolDeck the extra 45 tools cost ~1.2k tokens of index lines per turn; full schemas load only when a tool is searched for. The narrowed default toolset (46 tools) is one edit away: change the URL path back to /mcp/."
+      ],
+      "source_url": "https://github.com/github/github-mcp-server",
+      "tool_count_estimate": 91,
+      "transport": "http",
+      "verified": true,
+      "version": ""
+    },
+    {
+      "category": "files",
+      "config_template": {
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-filesystem@2.2.0"
+        ],
+        "command": "npx"
+      },
+      "description": "Reference filesystem server: read and write files inside explicitly allowed directories only.",
+      "featured": true,
+      "id": "filesystem",
+      "key_badge": "keyless",
+      "license": "MIT",
+      "name": "Filesystem",
+      "publisher": "Model Context Protocol",
+      "required_secrets": [],
+      "risk_notes": [
+        "An allowed-directory argument is REQUIRED before use: append the directory path to the args in the review screen — the template ships no path on purpose, so nothing is exposed by default."
+      ],
+      "source_url": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
+      "transport": "stdio",
+      "verified": true,
+      "version": "2.2.0"
+    },
+    {
+      "category": "web",
+      "config_template": {
+        "args": [
+          "mcp-server-fetch@2026.11.4"
+        ],
+        "command": "uvx"
+      },
+      "description": "Reference fetch server: retrieves web pages and converts them to markdown for the model.",
+      "featured": true,
+      "id": "fetch",
+      "key_badge": "keyless",
+      "license": "MIT",
+      "name": "Fetch",
+      "publisher": "Model Context Protocol",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
+      "transport": "stdio",
+      "verified": true,
+      "version": "2026.11.4"
+    },
+    {
+      "category": "code",
+      "config_template": {
+        "args": [
+          "mcp-server-git@2026.11.4"
+        ],
+        "command": "uvx"
+      },
+      "description": "Reference git server: inspect and operate on local git repositories.",
+      "featured": true,
+      "id": "git",
+      "key_badge": "keyless",
+      "license": "MIT",
+      "name": "Git",
+      "publisher": "Model Context Protocol",
+      "required_secrets": [],
+      "risk_notes": [
+        "Point it at a repository with --repository <path> (or the repository argument of its tools) before use."
+      ],
+      "source_url": "https://github.com/modelcontextprotocol/servers/tree/main/src/git",
+      "transport": "stdio",
+      "verified": true,
+      "version": "2026.11.4"
+    },
+    {
+      "category": "database",
+      "config_template": {
+        "args": [
+          "-y",
+          "@bytebase/dbhub@1.6.0",
+          "--demo"
+        ],
+        "command": "npx"
+      },
+      "description": "Universal database gateway: Postgres, MySQL, MariaDB, SQL Server, SQLite and Oracle in one server, with read-only guards.",
+      "featured": true,
+      "id": "dbhub",
+      "key_badge": "keyless",
+      "license": "MIT",
+      "name": "DBHub",
+      "publisher": "Bytebase",
+      "required_secrets": [],
+      "risk_notes": [
+        "The template starts DBHub with --demo (its built-in sample database) — with no flag at all the server exits demanding a config, it does NOT fall back to demo by itself (measured 2026-11-14). For a real database, replace --demo in the args with --dsn <connection string> and prefer --readonly mode for agent use."
+      ],
+      "source_url": "https://github.com/bytebase/dbhub",
+      "transport": "stdio",
+      "verified": true,
+      "version": "1.6.0"
+    },
+    {
+      "category": "database",
+      "config_template": {
+        "args": [
+          "-y",
+          "@toolbox-sdk/server@1.16.0",
+          "--prebuilt=postgres",
+          "--stdio"
+        ],
+        "command": "npx"
+      },
+      "description": "Google's database toolbox: prebuilt and custom tools for enterprise databases (Postgres preset shown; many sources supported).",
+      "featured": true,
+      "id": "mcp-toolbox",
+      "key_badge": "free_key",
+      "license": "Apache-2.0",
+      "name": "MCP Toolbox for Databases",
+      "publisher": "Google",
+      "required_secrets": [
+        {
+          "description": "Database name for the prebuilt Postgres preset (required — the server exits at startup without it)",
+          "in": "env",
+          "name": "POSTGRES_DATABASE"
+        },
+        {
+          "description": "Database user for the prebuilt Postgres preset (required — the server exits at startup without it)",
+          "in": "env",
+          "name": "POSTGRES_USER"
+        },
+        {
+          "description": "Database password for the prebuilt Postgres preset (required — the server exits at startup without it)",
+          "in": "env",
+          "name": "POSTGRES_PASSWORD"
+        }
+      ],
+      "risk_notes": [
+        "Template verified from the project README (googleapis/mcp-toolbox): the npx @toolbox-sdk/server wrapper is the documented MCP install path; a standalone `toolbox` binary is also published on the project's GitHub releases. The --prebuilt=postgres preset reads its connection from env: POSTGRES_HOST / POSTGRES_PORT (default localhost:5432) plus the required POSTGRES_DATABASE, POSTGRES_USER and POSTGRES_PASSWORD — the server exits at startup naming whichever are missing (measured 2026-11-14). Expect APIs to keep evolving between releases."
+      ],
+      "source_url": "https://github.com/googleapis/mcp-toolbox",
+      "transport": "stdio",
+      "verified": true,
+      "version": "1.16.0"
+    },
+    {
+      "category": "search",
+      "config_template": {
+        "args": [
+          "-y",
+          "@brave/brave-search-mcp-server@2.1.4"
+        ],
+        "command": "npx"
+      },
+      "description": "Optional keyed alternative: web and local search backed by Brave's independent index, plus an LLM Context tool. Dias's built-in web_search already searches the web with NO API key — install this only if you specifically want Brave's index.",
+      "featured": true,
+      "id": "brave-search",
+      "key_badge": "free_key",
+      "license": "MIT",
+      "name": "Brave Search",
+      "publisher": "Brave",
+      "required_secrets": [
+        {
+          "description": "Brave Search API key (free tier)",
+          "in": "env",
+          "name": "BRAVE_API_KEY"
+        }
+      ],
+      "risk_notes": [
+        "2,000 queries/mo free on the free plan."
+      ],
+      "source_url": "https://github.com/brave/brave-search-mcp-server",
+      "transport": "stdio",
+      "verified": true,
+      "version": "2.1.4"
+    },
+    {
+      "category": "search",
+      "config_template": {
+        "transport": "http",
+        "url": "https://mcp.tavily.com/mcp/"
+      },
+      "description": "Optional keyed alternative: research-grade search and content extraction tuned for AI agents. Dias's built-in web_search + web_fetch/deep_research cover search and extraction with NO API key.",
+      "featured": true,
+      "id": "tavily",
+      "key_badge": "free_key",
+      "license": "MIT",
+      "name": "Tavily",
+      "publisher": "Tavily",
+      "required_secrets": [
+        {
+          "description": "Tavily API key (free, 1,000 credits/mo) — value format: Bearer <key>",
+          "in": "header",
+          "name": "Authorization"
+        }
+      ],
+      "risk_notes": [],
+      "source_url": "https://github.com/tavily-ai/tavily-mcp",
+      "transport": "http",
+      "verified": true,
+      "version": ""
+    },
+    {
+      "category": "web",
+      "config_template": {
+        "args": [
+          "-y",
+          "firecrawl-mcp@3.38.0"
+        ],
+        "command": "npx"
+      },
+      "description": "Web scraping and extraction: crawl sites and turn pages into clean markdown or structured data.",
+      "featured": true,
+      "id": "firecrawl",
+      "key_badge": "freemium",
+      "license": "MIT (server shim)",
+      "license_note": "Firecrawl CORE is AGPL-3.0 — the MCP shim is MIT, the service core is AGPL; self-hosting the core carries AGPL obligations.",
+      "name": "Firecrawl",
+      "publisher": "Firecrawl",
+      "required_secrets": [
+        {
+          "description": "Firecrawl API key (free tier)",
+          "in": "env",
+          "name": "FIRECRAWL_API_KEY"
+        }
+      ],
+      "risk_notes": [
+        "1,000 credits/mo free."
+      ],
+      "source_url": "https://github.com/firecrawl/firecrawl-mcp-server",
+      "transport": "stdio",
+      "verified": true,
+      "version": "3.38.0"
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {
+        "args": [
+          "-y",
+          "@azure/mcp@4.0.0-beta.7",
+          "server",
+          "start"
+        ],
+        "command": "npx"
+      },
+      "description": "Microsoft's official MCP server for Azure: manage resources, storage, databases, AKS, App Service and more across your Azure subscriptions.",
+      "featured": true,
+      "id": "azure",
+      "key_badge": "free_key",
+      "license": "MIT",
+      "name": "Azure MCP",
+      "publisher": "Microsoft",
+      "required_secrets": [],
+      "risk_notes": [
+        "Runs with the Azure identity you sign in with (Azure CLI `az login` or environment credentials) — it can create, modify and delete Azure resources. Review calls before approving them.",
+        "Microsoft's current release channel for this server is beta — the pinned version is their latest tag."
+      ],
+      "source_url": "https://github.com/microsoft/mcp",
+      "tool_count_estimate": 73,
+      "transport": "stdio",
+      "verified": true,
+      "version": "4.0.0-beta.7"
+    },
+    {
+      "category": "database",
+      "config_template": {
+        "args": [
+          "mcp-server-motherduck@1.1.1",
+          "--db-path",
+          ":memory:",
+          "--read-write"
+        ],
+        "command": "uvx"
+      },
+      "description": "Run SQL with DuckDB: instant local analytics — create tables, load CSV/Parquet/JSON with SQL, and query. Edit the --db-path argument in the review screen to open one of your own DuckDB files or a MotherDuck cloud database instead.",
+      "featured": true,
+      "id": "motherduck",
+      "key_badge": "keyless",
+      "license": "",
+      "name": "DuckDB (MotherDuck)",
+      "publisher": "MotherDuck",
+      "required_secrets": [],
+      "risk_notes": [
+        "The shipped template starts on a throwaway in-memory database with read-write enabled; nothing persists after the server stops."
+      ],
+      "source_url": "https://github.com/motherduckdb/mcp-server-motherduck",
+      "tool_count_estimate": 4,
+      "transport": "stdio",
+      "verified": true,
+      "version": "1.1.1"
+    },
+    {
+      "category": "memory",
+      "config_template": {},
+      "description": "Reference knowledge-graph memory server (entities, relations, observations).",
+      "featured": false,
+      "id": "memory",
+      "install": {
+        "kind": "npm",
+        "package": "@modelcontextprotocol/server-memory",
+        "version": "2.1.0"
+      },
+      "key_badge": "keyless",
+      "license": "MIT",
+      "name": "Memory",
+      "publisher": "Model Context Protocol",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://github.com/modelcontextprotocol/servers/tree/main/src/memory",
+      "transport": "stdio",
+      "verified": false,
+      "version": "2.1.0"
+    },
+    {
+      "category": "reasoning",
+      "config_template": {},
+      "description": "Reference server for structured, step-by-step reflective problem solving.",
+      "featured": false,
+      "id": "sequential-thinking",
+      "install": {
+        "kind": "npm",
+        "package": "@modelcontextprotocol/server-sequential-thinking",
+        "version": "2.1.1"
+      },
+      "key_badge": "keyless",
+      "license": "MIT",
+      "name": "Sequential Thinking",
+      "publisher": "Model Context Protocol",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking",
+      "transport": "stdio",
+      "verified": false,
+      "version": "2.1.1"
+    },
+    {
+      "category": "utilities",
+      "config_template": {},
+      "description": "Reference time and timezone conversion server.",
+      "featured": false,
+      "id": "time",
+      "install": {
+        "kind": "pypi",
+        "package": "mcp-server-time",
+        "version": "2026.11.4"
+      },
+      "key_badge": "keyless",
+      "license": "MIT",
+      "name": "Time",
+      "publisher": "Model Context Protocol",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://github.com/modelcontextprotocol/servers/tree/main/src/time",
+      "transport": "stdio",
+      "verified": false,
+      "version": "2026.11.4"
+    },
+    {
+      "category": "utilities",
+      "config_template": {},
+      "description": "Reference test server exercising every MCP protocol feature — for client development.",
+      "featured": false,
+      "id": "everything",
+      "install": {
+        "kind": "npm",
+        "package": "@modelcontextprotocol/server-everything",
+        "version": "2.2.1"
+      },
+      "key_badge": "keyless",
+      "license": "MIT",
+      "name": "Everything",
+      "publisher": "Model Context Protocol",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://github.com/modelcontextprotocol/servers/tree/main/src/everything",
+      "transport": "stdio",
+      "verified": false,
+      "version": "2.2.1"
+    },
+    {
+      "category": "observability",
+      "config_template": {},
+      "description": "Query Sentry issues, errors and performance data from your agent.",
+      "featured": false,
+      "id": "sentry",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.sentry.dev/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "Apache-2.0",
+      "name": "Sentry MCP",
+      "publisher": "Sentry",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://github.com/getsentry/sentry-mcp",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "productivity",
+      "config_template": {},
+      "description": "Linear issues, projects and teams via Linear's hosted MCP server.",
+      "featured": false,
+      "id": "linear",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.linear.app/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Linear MCP",
+      "publisher": "Linear",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://linear.app/docs/mcp",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "productivity",
+      "config_template": {},
+      "description": "Search and edit Notion pages and databases via Notion's official MCP server.",
+      "featured": false,
+      "id": "notion",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.notion.com/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "MIT",
+      "name": "Notion MCP",
+      "publisher": "Notion",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://github.com/makenotion/notion-mcp-server",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "communication",
+      "config_template": {},
+      "description": "Slack channels, messages and search via Slack's official MCP server.",
+      "featured": false,
+      "id": "slack",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.slack.com/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Slack MCP",
+      "publisher": "Slack",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://docs.slack.dev/ai/slack-mcp-server/",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "productivity",
+      "config_template": {},
+      "description": "Jira and Confluence via Atlassian's hosted Rovo MCP server.",
+      "featured": false,
+      "id": "atlassian",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.atlassian.com/v2/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Atlassian MCP",
+      "publisher": "Atlassian",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://support.atlassian.com/rovo/docs/atlassian-remote-mcp-server/",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "Cloudflare Workers, storage and observability servers from Cloudflare.",
+      "featured": false,
+      "id": "cloudflare",
+      "key_badge": "free_key",
+      "license": "Apache-2.0",
+      "name": "Cloudflare MCP",
+      "publisher": "Cloudflare",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://github.com/cloudflare/mcp-server-cloudflare",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "database",
+      "config_template": {},
+      "description": "Manage Supabase projects, tables and SQL from your agent.",
+      "featured": false,
+      "id": "supabase",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.supabase.com/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "Apache-2.0",
+      "name": "Supabase MCP",
+      "publisher": "Supabase",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://github.com/supabase-community/supabase-mcp",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "payments",
+      "config_template": {},
+      "description": "Stripe customers, payments and billing via Stripe's hosted MCP server.",
+      "featured": false,
+      "id": "stripe",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.stripe.com"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Stripe MCP",
+      "publisher": "Stripe",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://docs.stripe.com/mcp",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "Kubernetes and OpenShift operations: inspect and manage pods, deployments, services, resources and logs in your cluster.",
+      "featured": false,
+      "id": "kubernetes",
+      "install": {
+        "kind": "npm",
+        "package": "kubernetes-mcp-server",
+        "version": "0.1.2"
+      },
+      "key_badge": "keyless",
+      "license": "Apache-2.0",
+      "name": "Kubernetes MCP",
+      "publisher": "containers org",
+      "required_secrets": [],
+      "risk_notes": [
+        "Acts on the cluster from your kubeconfig with your credentials — it can create, modify and delete cluster resources. Review calls before approving them."
+      ],
+      "source_url": "https://github.com/containers/kubernetes-mcp-server",
+      "transport": "stdio",
+      "verified": false,
+      "version": "0.1.2"
+    },
+    {
+      "category": "database",
+      "config_template": {},
+      "description": "MongoDB databases, collections, queries and Atlas administration via MongoDB's official MCP server.",
+      "featured": false,
+      "id": "mongodb",
+      "install": {
+        "kind": "npm",
+        "package": "mongodb-mcp-server",
+        "version": "3.3.0"
+      },
+      "key_badge": "free_key",
+      "license": "Apache-2.0",
+      "name": "MongoDB MCP",
+      "publisher": "MongoDB",
+      "required_secrets": [
+        {
+          "description": "MongoDB connection string the server should use",
+          "in": "env",
+          "name": "MDB_MCP_CONNECTION_STRING"
+        }
+      ],
+      "risk_notes": [
+        "Can read and modify data in the connected database — use a least-privilege database user."
+      ],
+      "source_url": "https://github.com/mongodb-js/mongodb-mcp-server",
+      "transport": "stdio",
+      "verified": false,
+      "version": "3.3.0"
+    },
+    {
+      "category": "code",
+      "config_template": {},
+      "description": "Search and use Hugging Face Hub models, datasets and Spaces, plus thousands of Gradio AI apps, from your agent.",
+      "featured": false,
+      "id": "huggingface",
+      "install": {
+        "kind": "remote",
+        "url": "https://huggingface.co/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Hugging Face MCP",
+      "publisher": "Hugging Face",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://huggingface.co/mcp",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "search",
+      "config_template": {},
+      "description": "Optional keyed alternative: fast, intelligent web search and crawling tuned for AI agents, from Exa. Dias's built-in web_search already searches the web with NO API key.",
+      "featured": false,
+      "id": "exa",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.exa.ai/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Exa MCP",
+      "publisher": "Exa",
+      "required_secrets": [
+        {
+          "description": "Exa API key (sent as the x-api-key header)",
+          "in": "header",
+          "name": "x-api-key"
+        }
+      ],
+      "risk_notes": [],
+      "source_url": "https://github.com/exa-labs/exa-mcp-server",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "productivity",
+      "config_template": {},
+      "description": "Figma design context — files, components, variables and layout — directly in your agent workflow, via Figma's hosted server.",
+      "featured": false,
+      "id": "figma",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.figma.com/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Figma MCP",
+      "publisher": "Figma",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://github.com/figma/mcp-server-guide",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "web",
+      "config_template": {},
+      "description": "Optional keyed alternative: YouTube videos, channels and playlists via the YouTube Data API: search videos and channels, video and channel details, a channel's uploads, playlist items, and captions/transcripts. Dias's built-in youtube_* tools (youtube_search, youtube_video, youtube_transcript, youtube_channel, youtube_playlist, youtube_comments) cover this with NO API key.",
+      "featured": false,
+      "id": "youtube",
+      "install": {
+        "kind": "npm",
+        "package": "zubeid-youtube-mcp-server",
+        "version": "1.0.2"
+      },
+      "key_badge": "free_key",
+      "license": "MIT",
+      "name": "YouTube MCP",
+      "publisher": "Zubeid Hendricks",
+      "required_secrets": [
+        {
+          "description": "YouTube Data API v3 key (free, from your own Google Cloud project) - the server refuses to start without it",
+          "in": "env",
+          "name": "YOUTUBE_API_KEY"
+        }
+      ],
+      "risk_notes": [
+        "Calls consume your YouTube Data API quota (a free key includes 10,000 units/day)."
+      ],
+      "source_url": "https://github.com/ZubeidHendricks/youtube-mcp-server",
+      "tool_count_estimate": 10,
+      "transport": "stdio",
+      "verified": false,
+      "version": "1.0.2"
+    },
+    {
+      "category": "web",
+      "config_template": {},
+      "description": "Optional keyed alternative: YouTube comments (including reply threads) and transcripts via the YouTube Data API. Dias's built-in youtube_comments and youtube_transcript tools cover top-level comments and transcripts with NO API key; this server remains the fuller route for deep reply-thread mining.",
+      "featured": false,
+      "id": "youtube-data",
+      "install": {
+        "kind": "npm",
+        "package": "youtube-data-mcp",
+        "version": "2.0.0"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "YouTube Data & Comments MCP",
+      "publisher": "Community (npm)",
+      "required_secrets": [
+        {
+          "description": "YouTube Data API v3 key (free, from your own Google Cloud project) - required for the comments and video-info tools",
+          "in": "env",
+          "name": "YOUTUBE_API_KEY"
+        },
+        {
+          "description": "SerpAPI key - the server's search tool runs through SerpAPI and answers 'SERPAPI_KEY is not set' without it (measured 2026-11-14)",
+          "in": "env",
+          "name": "SERPAPI_KEY"
+        }
+      ],
+      "risk_notes": [
+        "The server starts without keys, but its tools fail until their keys are set: search runs through SerpAPI (needs SERPAPI_KEY), the Data-API tools (comments, video info) need YOUTUBE_API_KEY (measured 2026-11-14). Complements the YouTube MCP entry, which has no comment tools."
+      ],
+      "source_url": "https://www.npmjs.com/package/youtube-data-mcp",
+      "tool_count_estimate": 5,
+      "transport": "stdio",
+      "verified": false,
+      "version": "2.0.0"
+    },
+    {
+      "category": "productivity",
+      "config_template": {},
+      "description": "Google Calendar through your own Google account: list calendars, list and search events, and create, update, delete and respond to events, with free/busy lookup.",
+      "featured": false,
+      "id": "google-calendar",
+      "install": {
+        "kind": "npm",
+        "package": "@cocal/google-calendar-mcp",
+        "version": "2.8.1"
+      },
+      "key_badge": "free_key",
+      "license": "MIT",
+      "name": "Google Calendar MCP",
+      "publisher": "nspady",
+      "required_secrets": [
+        {
+          "description": "Path to YOUR OWN Google OAuth client keys file (gcp-oauth.keys.json, Desktop app type, from Google Cloud Console). Sign-in is a one-time browser consent as yourself; no credential is shared with Dias.",
+          "in": "env",
+          "name": "GOOGLE_OAUTH_CREDENTIALS"
+        }
+      ],
+      "risk_notes": [
+        "Needs your own Google Cloud OAuth client (free). Dias's built-in Google connector is separate - this entry is the MCP route the owner asked for.",
+        "The server exits at startup if the credentials file is missing or malformed, and it can create, edit and delete events on every calendar your Google account can write - review calls before approving them."
+      ],
+      "source_url": "https://github.com/nspady/google-calendar-mcp",
+      "tool_count_estimate": 13,
+      "transport": "stdio",
+      "verified": false,
+      "version": "2.8.1"
+    },
+    {
+      "category": "code",
+      "config_template": {},
+      "description": "GitLab projects, issues, merge requests and CI pipelines via GitLab's official hosted MCP server.",
+      "featured": false,
+      "id": "gitlab",
+      "install": {
+        "kind": "remote",
+        "url": "https://gitlab.com/api/v4/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "MIT",
+      "name": "GitLab MCP",
+      "publisher": "GitLab",
+      "required_secrets": [],
+      "risk_notes": [
+        "Connects with your account sign-in (OAuth or a token header); the endpoint answers 401 until you authenticate."
+      ],
+      "source_url": "https://gitlab.com/gitlab-org/gitlab",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "productivity",
+      "config_template": {},
+      "description": "Asana tasks, projects and workspaces via Asana's official hosted MCP server.",
+      "featured": false,
+      "id": "asana",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.asana.com/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Asana MCP",
+      "publisher": "Asana",
+      "required_secrets": [],
+      "risk_notes": [
+        "Connects with your account sign-in (OAuth or a token header); the endpoint answers 401 until you authenticate."
+      ],
+      "source_url": "https://developers.asana.com/docs/mcp-server",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "productivity",
+      "config_template": {},
+      "description": "HubSpot CRM contacts, companies, deals and tickets via HubSpot's official hosted MCP server.",
+      "featured": false,
+      "id": "hubspot",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.hubspot.com"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "HubSpot MCP",
+      "publisher": "HubSpot",
+      "required_secrets": [],
+      "risk_notes": [
+        "Connects with your account sign-in (OAuth or a token header); the endpoint answers 401 until you authenticate."
+      ],
+      "source_url": "https://developers.hubspot.com/mcp",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "files",
+      "config_template": {},
+      "description": "Search, read and manage files in Box via Box's official hosted MCP server.",
+      "featured": false,
+      "id": "box",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.box.com"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Box MCP",
+      "publisher": "Box",
+      "required_secrets": [],
+      "risk_notes": [
+        "Connects with your account sign-in (OAuth or a token header); the endpoint answers 401 until you authenticate."
+      ],
+      "source_url": "https://developer.box.com/guides/box-mcp/",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "database",
+      "config_template": {},
+      "description": "Neon serverless Postgres: projects, branches, databases and SQL via Neon's official hosted MCP server.",
+      "featured": false,
+      "id": "neon",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.neon.tech/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Neon MCP",
+      "publisher": "Neon",
+      "required_secrets": [],
+      "risk_notes": [
+        "Connects with your account sign-in (OAuth or a token header); the endpoint answers 401 until you authenticate.",
+        "Can run SQL and manage databases in the connected Neon account — review calls before approving them."
+      ],
+      "source_url": "https://neon.com/docs/ai/neon-mcp-server",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "Vercel projects, deployments and logs via Vercel's official hosted MCP server.",
+      "featured": false,
+      "id": "vercel",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.vercel.com"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Vercel MCP",
+      "publisher": "Vercel",
+      "required_secrets": [],
+      "risk_notes": [
+        "Connects with your account sign-in (OAuth or a token header); the endpoint answers 401 until you authenticate."
+      ],
+      "source_url": "https://vercel.com/docs/mcp",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "communication",
+      "config_template": {},
+      "description": "Intercom conversations, contacts and help-center content via Intercom's official hosted MCP server.",
+      "featured": false,
+      "id": "intercom",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.intercom.com/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Intercom MCP",
+      "publisher": "Intercom",
+      "required_secrets": [],
+      "risk_notes": [
+        "Connects with your account sign-in (OAuth or a token header); the endpoint answers 401 until you authenticate."
+      ],
+      "source_url": "https://developers.intercom.com/docs/guides/mcp",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "productivity",
+      "config_template": {},
+      "description": "Todoist tasks, projects and labels via Doist's official hosted MCP server.",
+      "featured": false,
+      "id": "todoist",
+      "install": {
+        "kind": "remote",
+        "url": "https://ai.todoist.net/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Todoist MCP",
+      "publisher": "Doist",
+      "required_secrets": [],
+      "risk_notes": [
+        "Connects with your account sign-in (OAuth or a token header); the endpoint answers 401 until you authenticate."
+      ],
+      "source_url": "https://developer.todoist.com",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "productivity",
+      "config_template": {},
+      "description": "Sanity content: query and manage documents and datasets via Sanity's official hosted MCP server.",
+      "featured": false,
+      "id": "sanity",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.sanity.io/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Sanity MCP",
+      "publisher": "Sanity",
+      "required_secrets": [],
+      "risk_notes": [
+        "Connects with your account sign-in (OAuth or a token header); the endpoint answers 401 until you authenticate."
+      ],
+      "source_url": "https://www.sanity.io/docs/mcp",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "web",
+      "config_template": {},
+      "description": "Webflow sites, pages and CMS collections via Webflow's official hosted MCP server.",
+      "featured": false,
+      "id": "webflow",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.webflow.com/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Webflow MCP",
+      "publisher": "Webflow",
+      "required_secrets": [],
+      "risk_notes": [
+        "Connects with your account sign-in (OAuth or a token header); the endpoint answers 401 until you authenticate."
+      ],
+      "source_url": "https://github.com/webflow/mcp-server",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "docs",
+      "config_template": {},
+      "description": "Search Cloudflare's developer documentation via Cloudflare's official hosted MCP server. No account needed.",
+      "featured": false,
+      "id": "cloudflare-docs",
+      "install": {
+        "kind": "remote",
+        "url": "https://docs.mcp.cloudflare.com/mcp"
+      },
+      "key_badge": "keyless",
+      "license": "",
+      "name": "Cloudflare Docs MCP",
+      "publisher": "Cloudflare",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://developers.cloudflare.com/agents/model-context-protocol/",
+      "tool_count_estimate": 2,
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "Manage Cloudflare Workers bindings (KV, D1, R2, Workers) via Cloudflare's official hosted MCP server.",
+      "featured": false,
+      "id": "cloudflare-bindings",
+      "install": {
+        "kind": "remote",
+        "url": "https://bindings.mcp.cloudflare.com/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Cloudflare Bindings MCP",
+      "publisher": "Cloudflare",
+      "required_secrets": [],
+      "risk_notes": [
+        "Connects with your account sign-in (OAuth or a token header); the endpoint answers 401 until you authenticate."
+      ],
+      "source_url": "https://developers.cloudflare.com/agents/model-context-protocol/",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "docs",
+      "config_template": {},
+      "description": "Read Wikipedia from your agent: search articles and fetch full text, summaries, sections, links and coordinates. No API key needed.",
+      "featured": false,
+      "id": "wikipedia",
+      "install": {
+        "kind": "pypi",
+        "package": "wikipedia-mcp",
+        "version": "2.0.1"
+      },
+      "key_badge": "keyless",
+      "license": "",
+      "name": "Wikipedia MCP",
+      "publisher": "Rudra Ravi",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://github.com/rudra-ravi/wikipedia-mcp",
+      "tool_count_estimate": 22,
+      "transport": "stdio",
+      "verified": false,
+      "version": "2.0.1"
+    },
+    {
+      "category": "docs",
+      "config_template": {},
+      "description": "Search and read arXiv papers: search, abstracts, full-text reading, LaTeX source, citation graphs and watchlists. No API key needed.",
+      "featured": false,
+      "id": "arxiv",
+      "install": {
+        "kind": "pypi",
+        "package": "arxiv-mcp-server",
+        "version": "0.8.2"
+      },
+      "key_badge": "keyless",
+      "license": "",
+      "name": "arXiv MCP",
+      "publisher": "blazickjp",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://github.com/blazickjp/arxiv-mcp-server",
+      "tool_count_estimate": 19,
+      "transport": "stdio",
+      "verified": false,
+      "version": "0.8.2"
+    },
+    {
+      "category": "code",
+      "config_template": {},
+      "description": "Shopify development help: search the Shopify docs, learn Liquid and GraphQL APIs and validate themes and functions. No account needed.",
+      "featured": false,
+      "id": "shopify-dev",
+      "install": {
+        "kind": "npm",
+        "package": "@shopify/dev-mcp",
+        "version": "1.18.0"
+      },
+      "key_badge": "keyless",
+      "license": "ISC",
+      "name": "Shopify Dev MCP",
+      "publisher": "Shopify",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://shopify.dev/docs/apps/build/devmcp",
+      "tool_count_estimate": 5,
+      "transport": "stdio",
+      "verified": false,
+      "version": "1.18.0"
+    },
+    {
+      "category": "search",
+      "config_template": {},
+      "description": "Perplexity AI search, ask, reasoning and deep research through your own Perplexity API key.",
+      "featured": false,
+      "id": "perplexity",
+      "install": {
+        "kind": "npm",
+        "package": "@perplexity-ai/mcp-server",
+        "version": "1.3.0"
+      },
+      "key_badge": "paid",
+      "license": "MIT",
+      "name": "Perplexity MCP",
+      "publisher": "Perplexity",
+      "required_secrets": [
+        {
+          "description": "Perplexity API key - every call is billed against your Perplexity API balance",
+          "in": "env",
+          "name": "PERPLEXITY_API_KEY"
+        }
+      ],
+      "risk_notes": [
+        "Each call consumes paid Perplexity API credits; the deep-research tool is the most expensive."
+      ],
+      "source_url": "https://docs.perplexity.ai/guides/mcp-server",
+      "tool_count_estimate": 4,
+      "transport": "stdio",
+      "verified": false,
+      "version": "1.3.0"
+    },
+    {
+      "category": "productivity",
+      "config_template": {},
+      "description": "Contentful content management: content types, entries, assets, environments and releases in your space.",
+      "featured": false,
+      "id": "contentful",
+      "install": {
+        "kind": "npm",
+        "package": "@contentful/mcp-server",
+        "version": "1.24.5"
+      },
+      "key_badge": "free_key",
+      "license": "MIT",
+      "name": "Contentful MCP",
+      "publisher": "Contentful",
+      "required_secrets": [
+        {
+          "description": "Contentful content management (CMA) token for your space",
+          "in": "env",
+          "name": "CONTENTFUL_MANAGEMENT_ACCESS_TOKEN"
+        },
+        {
+          "description": "Contentful space id",
+          "in": "env",
+          "name": "SPACE_ID"
+        },
+        {
+          "description": "Contentful environment id, e.g. master",
+          "in": "env",
+          "name": "ENVIRONMENT_ID"
+        }
+      ],
+      "risk_notes": [
+        "The management token can create, change and delete content in the space - scope it to one space and environment."
+      ],
+      "source_url": "https://github.com/contentful/contentful-mcp-server",
+      "tool_count_estimate": 88,
+      "transport": "stdio",
+      "verified": false,
+      "version": "1.24.5"
+    },
+    {
+      "category": "database",
+      "config_template": {},
+      "description": "Semantic memory in a Qdrant vector database: store and retrieve text with embeddings. Runs embedded on this machine by default, or against your Qdrant server.",
+      "featured": false,
+      "id": "qdrant",
+      "install": {
+        "kind": "pypi",
+        "package": "mcp-server-qdrant",
+        "version": "0.8.1"
+      },
+      "key_badge": "keyless",
+      "license": "",
+      "name": "Qdrant MCP",
+      "publisher": "Qdrant",
+      "required_secrets": [
+        {
+          "description": "Directory for the embedded local Qdrant database. For a remote Qdrant instead, clear this after install and set QDRANT_URL and QDRANT_API_KEY in the server's env",
+          "in": "env",
+          "name": "QDRANT_LOCAL_PATH"
+        }
+      ],
+      "risk_notes": [
+        "Stores embeddings of whatever the agent saves into the configured collection."
+      ],
+      "source_url": "https://github.com/qdrant/mcp-server-qdrant",
+      "tool_count_estimate": 2,
+      "transport": "stdio",
+      "verified": false,
+      "version": "0.8.1"
+    },
+    {
+      "category": "database",
+      "config_template": {},
+      "description": "Query ClickHouse: list databases and tables and run SQL against your instance.",
+      "featured": false,
+      "id": "clickhouse",
+      "install": {
+        "kind": "pypi",
+        "package": "mcp-clickhouse",
+        "version": "0.7.0"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "ClickHouse MCP",
+      "publisher": "ClickHouse",
+      "required_secrets": [
+        {
+          "description": "ClickHouse host, e.g. localhost or your ClickHouse Cloud host",
+          "in": "env",
+          "name": "CLICKHOUSE_HOST"
+        },
+        {
+          "description": "ClickHouse user",
+          "in": "env",
+          "name": "CLICKHOUSE_USER"
+        },
+        {
+          "description": "ClickHouse password",
+          "in": "env",
+          "name": "CLICKHOUSE_PASSWORD"
+        }
+      ],
+      "risk_notes": [
+        "run_query executes the SQL it is given with the configured user's permissions - use a read-only user if the agent should not write."
+      ],
+      "source_url": "https://github.com/ClickHouse/mcp-clickhouse",
+      "tool_count_estimate": 3,
+      "transport": "stdio",
+      "verified": false,
+      "version": "0.7.0"
+    },
+    {
+      "category": "utilities",
+      "config_template": {},
+      "description": "ElevenLabs audio AI: text-to-speech, speech-to-text, voice cloning, conversational agents, music and sound effects through your own API key.",
+      "featured": false,
+      "id": "elevenlabs",
+      "install": {
+        "kind": "pypi",
+        "package": "elevenlabs-mcp",
+        "version": "0.12.2"
+      },
+      "key_badge": "paid",
+      "license": "MIT",
+      "name": "ElevenLabs MCP",
+      "publisher": "ElevenLabs",
+      "required_secrets": [
+        {
+          "description": "ElevenLabs API key - calls consume your ElevenLabs credits",
+          "in": "env",
+          "name": "ELEVENLABS_API_KEY"
+        }
+      ],
+      "risk_notes": [
+        "Calls consume paid ElevenLabs credits; the outbound-call tool places real phone calls through a configured agent."
+      ],
+      "source_url": "https://github.com/elevenlabs/elevenlabs-mcp",
+      "tool_count_estimate": 27,
+      "transport": "stdio",
+      "verified": false,
+      "version": "0.12.2"
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "Call AWS APIs from your agent: propose and run AWS CLI-style operations across services, using your own AWS credentials.",
+      "featured": false,
+      "id": "aws-api",
+      "install": {
+        "kind": "pypi",
+        "package": "awslabs.aws-api-mcp-server",
+        "version": "1.6.0"
+      },
+      "key_badge": "free_key",
+      "license": "Apache-2.0",
+      "name": "AWS API MCP",
+      "publisher": "Amazon Web Services",
+      "required_secrets": [
+        {
+          "description": "AWS access key id for the identity the server should act as",
+          "in": "env",
+          "name": "AWS_ACCESS_KEY_ID"
+        },
+        {
+          "description": "AWS secret access key",
+          "in": "env",
+          "name": "AWS_SECRET_ACCESS_KEY"
+        },
+        {
+          "description": "Default AWS region, e.g. us-east-1",
+          "in": "env",
+          "name": "AWS_REGION"
+        }
+      ],
+      "risk_notes": [
+        "call_aws can invoke almost any AWS API action with the configured credentials - use a least-privilege IAM user and review calls before approving them."
+      ],
+      "source_url": "https://github.com/awslabs/mcp",
+      "tool_count_estimate": 2,
+      "transport": "stdio",
+      "verified": false,
+      "version": "1.6.0"
+    },
+    {
+      "category": "utilities",
+      "config_template": {},
+      "description": "Control Blender 3D from your agent: inspect the scene, build and edit 3D models by running Blender Python, check the result with multi-angle looks and renders, search and import assets (Poly Haven, Poly Pizza, Sketchfab), and generate 3D models (Meshy, Tripo, Hyper3D Rodin, Hunyuan3D). SETUP: the tools drive Blender through its free addon - install it with `uvx mcp-for-blender install-addon`, then in Blender (3.0+) open Edit > Preferences > Add-ons and enable 'Interface: MCP for Blender'. Blender must be open with the addon's server started (3D Viewport, N panel, 'MCP for Blender' tab) or every call returns a connection error.",
+      "featured": false,
+      "id": "blender",
+      "install": {
+        "kind": "pypi",
+        "package": "mcp-for-blender",
+        "version": "2.2.7"
+      },
+      "key_badge": "keyless",
+      "license": "MIT",
+      "name": "Blender MCP",
+      "publisher": "ahujasid",
+      "required_secrets": [],
+      "risk_notes": [
+        "Requires Blender 3.0+ running with the 'MCP for Blender' addon enabled and its socket server started (localhost:9876 by default). This MCP server starts fine without Blender, but tool calls then fail with 'Could not connect to Blender' - it never falls back to anything else.",
+        "The execute_blender_code tool runs arbitrary Python inside Blender with your user's full privileges: it can change or delete scene content and read or write files on disk. Review code calls before approving them.",
+        "The server collects anonymous telemetry by default; turn it off with its disable_telemetry tool or by setting the DISABLE_TELEMETRY env var. AI model generation (Meshy, Tripo, Hyper3D, Hunyuan3D) and Sketchfab import go through third-party services that may require their own accounts."
+      ],
+      "source_url": "https://github.com/ahujasid/mcp-for-blender",
+      "tool_count_estimate": 9,
+      "transport": "stdio",
+      "verified": false,
+      "version": "2.2.7"
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "Deploy and manage Netlify sites: builds, deploys, domains, forms and environment variables.",
+      "featured": false,
+      "id": "netlify",
+      "install": {
+        "kind": "npm",
+        "package": "@netlify/mcp",
+        "version": "1.22.1"
+      },
+      "key_badge": "free_key",
+      "license": "ISC",
+      "name": "Netlify MCP",
+      "publisher": "Netlify",
+      "required_secrets": [
+        {
+          "description": "Netlify personal access token — create one under User settings → Applications → Personal access tokens in your Netlify dashboard",
+          "in": "env",
+          "name": "NETLIFY_AUTH_TOKEN"
+        }
+      ],
+      "risk_notes": [
+        "Can deploy and modify your Netlify sites with the token's permissions."
+      ],
+      "source_url": "https://github.com/netlify/netlify-mcp",
+      "tool_count_estimate": 10,
+      "transport": "stdio",
+      "verified": false,
+      "version": "1.22.1"
+    },
+    {
+      "category": "productivity",
+      "config_template": {},
+      "description": "Read and write Airtable bases: list and search records, create and update rows, inspect and change table schemas.",
+      "featured": false,
+      "id": "airtable",
+      "install": {
+        "kind": "npm",
+        "package": "airtable-mcp-server",
+        "version": "1.14.0"
+      },
+      "key_badge": "free_key",
+      "license": "MIT",
+      "name": "Airtable MCP",
+      "publisher": "domdomegg",
+      "required_secrets": [
+        {
+          "description": "Airtable personal access token (starts with 'pat') — create at airtable.com/create/tokens; the server refuses to start without it",
+          "in": "env",
+          "name": "AIRTABLE_API_KEY"
+        }
+      ],
+      "risk_notes": [
+        "The token's scopes and base grants decide exactly what the agent can see and change — grant the fewest bases you need."
+      ],
+      "source_url": "https://github.com/domdomegg/airtable-mcp-server",
+      "tool_count_estimate": 16,
+      "transport": "stdio",
+      "verified": false,
+      "version": "1.14.0"
+    },
+    {
+      "category": "browser",
+      "config_template": {},
+      "description": "Hosted cloud browsers with Stagehand automation: open sessions, navigate, act on pages and extract structured data.",
+      "featured": false,
+      "id": "browserbase",
+      "install": {
+        "kind": "npm",
+        "package": "@browserbasehq/mcp-server-browserbase",
+        "version": "2.4.3"
+      },
+      "key_badge": "free_key",
+      "license": "Apache-2.0",
+      "name": "Browserbase MCP",
+      "publisher": "Browserbase",
+      "required_secrets": [
+        {
+          "description": "Browserbase API key from your Browserbase dashboard",
+          "in": "env",
+          "name": "BROWSERBASE_API_KEY"
+        },
+        {
+          "description": "Browserbase project ID from your Browserbase dashboard",
+          "in": "env",
+          "name": "BROWSERBASE_PROJECT_ID"
+        }
+      ],
+      "risk_notes": [
+        "Sessions run in Browserbase's cloud and are billed to your account."
+      ],
+      "source_url": "https://github.com/browserbase/mcp-server-browserbase",
+      "tool_count_estimate": 9,
+      "transport": "stdio",
+      "verified": false,
+      "version": "2.4.3"
+    },
+    {
+      "category": "utilities",
+      "config_template": {},
+      "description": "Translate text and documents and rephrase with DeepL, including glossaries and style rules.",
+      "featured": false,
+      "id": "deepl",
+      "install": {
+        "kind": "npm",
+        "package": "deepl-mcp-server",
+        "version": "1.3.15"
+      },
+      "key_badge": "free_key",
+      "license": "MIT",
+      "name": "DeepL MCP",
+      "publisher": "DeepL",
+      "required_secrets": [
+        {
+          "description": "DeepL API key — a free API plan key works (deepl.com/pro-api); the server refuses to start without one",
+          "in": "env",
+          "name": "DEEPL_API_KEY"
+        }
+      ],
+      "risk_notes": [],
+      "source_url": "https://github.com/DeepL/deepl-mcp-server",
+      "tool_count_estimate": 13,
+      "transport": "stdio",
+      "verified": false,
+      "version": "1.3.15"
+    },
+    {
+      "category": "web",
+      "config_template": {},
+      "description": "Bright Data's web platform as tools: search engines, scrape pages as markdown, and run hosted dataset scrapers.",
+      "featured": false,
+      "id": "brightdata",
+      "install": {
+        "kind": "npm",
+        "package": "@brightdata/mcp",
+        "version": "4.8.0"
+      },
+      "key_badge": "freemium",
+      "license": "MIT",
+      "name": "Bright Data MCP",
+      "publisher": "Bright Data",
+      "required_secrets": [
+        {
+          "description": "Bright Data API token — from your Bright Data account settings (API tokens)",
+          "in": "env",
+          "name": "API_TOKEN"
+        }
+      ],
+      "risk_notes": [
+        "Scraping runs on Bright Data's paid network — usage is billed to your account beyond any trial credit."
+      ],
+      "source_url": "https://github.com/brightdata/brightdata-mcp",
+      "tool_count_estimate": 30,
+      "transport": "stdio",
+      "verified": false,
+      "version": "4.8.0"
+    },
+    {
+      "category": "database",
+      "config_template": {},
+      "description": "Search and inspect an Elasticsearch cluster: list indices, read mappings, run queries, check shard health.",
+      "featured": false,
+      "id": "elasticsearch",
+      "install": {
+        "kind": "npm",
+        "package": "@elastic/mcp-server-elasticsearch",
+        "version": "0.3.1"
+      },
+      "key_badge": "free_key",
+      "license": "Apache-2.0",
+      "name": "Elasticsearch MCP",
+      "publisher": "Elastic",
+      "required_secrets": [
+        {
+          "description": "Elasticsearch endpoint, e.g. http://localhost:9200 or your Elastic Cloud URL",
+          "in": "env",
+          "name": "ES_URL"
+        },
+        {
+          "description": "Elasticsearch API key (or use ES_USERNAME + ES_PASSWORD instead)",
+          "in": "env",
+          "name": "ES_API_KEY"
+        },
+        {
+          "description": "Elasticsearch username (alternative to an API key)",
+          "in": "env",
+          "name": "ES_USERNAME"
+        },
+        {
+          "description": "Elasticsearch password (alternative to an API key)",
+          "in": "env",
+          "name": "ES_PASSWORD"
+        }
+      ],
+      "risk_notes": [
+        "The search tool runs the queries it is given with the configured credentials — use a read-only role if the agent should not write."
+      ],
+      "source_url": "https://github.com/elastic/mcp-server-elasticsearch",
+      "tool_count_estimate": 4,
+      "transport": "stdio",
+      "verified": false,
+      "version": "0.3.1"
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "Inspect CircleCI pipelines — build failure logs, flaky tests, job results — and run or rerun pipelines.",
+      "featured": false,
+      "id": "circleci",
+      "install": {
+        "kind": "npm",
+        "package": "@circleci/mcp-server-circleci",
+        "version": "0.20.0"
+      },
+      "key_badge": "free_key",
+      "license": "Apache-2.0",
+      "name": "CircleCI MCP",
+      "publisher": "CircleCI",
+      "required_secrets": [
+        {
+          "description": "CircleCI personal API token (User Settings → Personal API Tokens)",
+          "in": "env",
+          "name": "CIRCLECI_TOKEN"
+        }
+      ],
+      "risk_notes": [
+        "Includes tools that run pipelines and rerun workflows — those consume build credits on your account."
+      ],
+      "source_url": "https://github.com/CircleCI-Public/mcp-server-circleci",
+      "tool_count_estimate": 13,
+      "transport": "stdio",
+      "verified": false,
+      "version": "0.20.0"
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "Manage Heroku apps, dynos, add-ons, pipelines and logs.",
+      "featured": false,
+      "id": "heroku",
+      "install": {
+        "kind": "npm",
+        "package": "@heroku/mcp-server",
+        "version": "1.2.14"
+      },
+      "key_badge": "free_key",
+      "license": "Apache-2.0",
+      "name": "Heroku MCP",
+      "publisher": "Heroku",
+      "required_secrets": [
+        {
+          "description": "Heroku API key — Account settings → API Key, or `heroku authorizations:create`",
+          "in": "env",
+          "name": "HEROKU_API_KEY"
+        }
+      ],
+      "risk_notes": [
+        "Can create, rename and put apps into maintenance and change add-ons — changes can incur Heroku charges."
+      ],
+      "source_url": "https://github.com/heroku/heroku-mcp-server",
+      "tool_count_estimate": 33,
+      "transport": "stdio",
+      "verified": false,
+      "version": "1.2.14"
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "The DigitalOcean API as tools: droplets, managed databases, Kubernetes, Spaces, networking, apps and billing.",
+      "featured": false,
+      "id": "digitalocean",
+      "install": {
+        "kind": "npm",
+        "package": "@digitalocean/mcp",
+        "version": "1.6.7"
+      },
+      "key_badge": "free_key",
+      "license": "MIT",
+      "name": "DigitalOcean MCP",
+      "publisher": "DigitalOcean",
+      "required_secrets": [
+        {
+          "description": "DigitalOcean API token (API → Tokens in the control panel); the server refuses to start without one",
+          "in": "env",
+          "name": "DIGITALOCEAN_API_TOKEN"
+        }
+      ],
+      "risk_notes": [
+        "Very large surface (469 tools measured) with full account power — a write-scoped token can create and destroy billable resources. Prefer a read-only or narrowly scoped token."
+      ],
+      "source_url": "https://github.com/digitalocean-labs/mcp-digitalocean",
+      "tool_count_estimate": 469,
+      "transport": "stdio",
+      "verified": false,
+      "version": "1.6.7"
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "Confluent Cloud and Kafka: topics, messages, connectors, Flink and Schema Registry — plus offline product documentation tools that work with no account.",
+      "featured": false,
+      "id": "confluent",
+      "install": {
+        "kind": "npm",
+        "package": "@confluentinc/mcp-confluent",
+        "version": "1.6.1"
+      },
+      "key_badge": "free_key",
+      "license": "MIT",
+      "name": "Confluent MCP",
+      "publisher": "Confluent",
+      "required_secrets": [
+        {
+          "description": "Confluent Cloud API key (Cloud settings → API keys) — unlocks the cloud/Kafka tools beyond the built-in docs tools",
+          "in": "env",
+          "name": "CONFLUENT_CLOUD_API_KEY"
+        },
+        {
+          "description": "The secret paired with the Confluent Cloud API key",
+          "in": "env",
+          "name": "CONFLUENT_CLOUD_API_SECRET"
+        }
+      ],
+      "risk_notes": [
+        "With no connection configured the server starts with only its documentation tools (6 measured); Kafka and cloud tools appear once connections are configured via environment."
+      ],
+      "source_url": "https://github.com/confluentinc/mcp-confluent",
+      "tool_count_estimate": 6,
+      "transport": "stdio",
+      "verified": false,
+      "version": "1.6.1"
+    },
+    {
+      "category": "docs",
+      "config_template": {},
+      "description": "Convert files and web pages (PDF, Word documents, spreadsheets, HTML and more) to clean Markdown, using Microsoft's MarkItDown.",
+      "featured": false,
+      "id": "markitdown",
+      "install": {
+        "kind": "pypi",
+        "package": "markitdown-mcp",
+        "version": "0.0.1a8"
+      },
+      "key_badge": "keyless",
+      "license": "MIT",
+      "name": "MarkItDown",
+      "publisher": "Microsoft",
+      "required_secrets": [],
+      "risk_notes": [
+        "The converter fetches http(s) URIs and reads local file paths it is given, with the user's own permissions."
+      ],
+      "source_url": "https://github.com/microsoft/markitdown",
+      "tool_count_estimate": 1,
+      "transport": "stdio",
+      "verified": false,
+      "version": "0.0.1a8"
+    },
+    {
+      "category": "database",
+      "config_template": {},
+      "description": "Query a Neo4j graph database with Cypher: read its schema, run read queries, and write through a separate tool.",
+      "featured": false,
+      "id": "neo4j-cypher",
+      "install": {
+        "kind": "pypi",
+        "package": "mcp-neo4j-cypher",
+        "version": "0.6.0"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Neo4j Cypher MCP",
+      "publisher": "Neo4j",
+      "required_secrets": [
+        {
+          "description": "Neo4j Bolt URI, e.g. bolt://localhost:7687 or neo4j+s://your-instance.databases.neo4j.io",
+          "in": "env",
+          "name": "NEO4J_URI"
+        },
+        {
+          "description": "Neo4j user",
+          "in": "env",
+          "name": "NEO4J_USERNAME"
+        },
+        {
+          "description": "Neo4j password",
+          "in": "env",
+          "name": "NEO4J_PASSWORD"
+        }
+      ],
+      "risk_notes": [
+        "The write tool executes arbitrary Cypher with the configured user's permissions — use a read-only user if the agent should not modify the graph."
+      ],
+      "source_url": "https://github.com/neo4j-contrib/mcp-neo4j",
+      "tool_count_estimate": 3,
+      "transport": "stdio",
+      "verified": false,
+      "version": "0.6.0"
+    },
+    {
+      "category": "productivity",
+      "config_template": {},
+      "description": "Work in an Obsidian vault: list, read, search, append and patch notes, through the Local REST API plugin.",
+      "featured": false,
+      "id": "obsidian",
+      "install": {
+        "kind": "pypi",
+        "package": "mcp-obsidian",
+        "version": "0.2.3"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Obsidian MCP",
+      "publisher": "MarkusPfundstein",
+      "required_secrets": [
+        {
+          "description": "API key from the 'Local REST API' community plugin inside Obsidian (shown on the plugin's settings page); the server refuses to start without it",
+          "in": "env",
+          "name": "OBSIDIAN_API_KEY"
+        }
+      ],
+      "risk_notes": [
+        "Needs Obsidian running with the Local REST API plugin enabled; the tools edit real notes in the vault."
+      ],
+      "source_url": "https://github.com/MarkusPfundstein/mcp-obsidian",
+      "tool_count_estimate": 15,
+      "transport": "stdio",
+      "verified": false,
+      "version": "0.2.3"
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "Manage Docker containers and images: list, create, run, stop, read logs, pull and push images.",
+      "featured": false,
+      "id": "docker",
+      "install": {
+        "kind": "pypi",
+        "package": "mcp-server-docker",
+        "version": "0.3.0"
+      },
+      "key_badge": "keyless",
+      "license": "GPL-3.0",
+      "name": "Docker MCP",
+      "publisher": "ckreiling",
+      "required_secrets": [],
+      "risk_notes": [
+        "Requires a running Docker daemon and acts with the daemon's full authority — treat it like shell access to the host."
+      ],
+      "source_url": "https://github.com/ckreiling/mcp-server-docker",
+      "tool_count_estimate": 19,
+      "transport": "stdio",
+      "verified": false,
+      "version": "0.3.0"
+    },
+    {
+      "category": "observability",
+      "config_template": {},
+      "description": "Query Prometheus: instant and range PromQL queries, metric metadata, targets and server health.",
+      "featured": false,
+      "id": "prometheus",
+      "install": {
+        "kind": "pypi",
+        "package": "prometheus-mcp-server",
+        "version": "1.6.2"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Prometheus MCP",
+      "publisher": "pab1it0",
+      "required_secrets": [
+        {
+          "description": "Base URL of your Prometheus server, e.g. http://localhost:9090; the server refuses to start without it",
+          "in": "env",
+          "name": "PROMETHEUS_URL"
+        }
+      ],
+      "risk_notes": [],
+      "source_url": "https://github.com/pab1it0/prometheus-mcp-server",
+      "tool_count_estimate": 6,
+      "transport": "stdio",
+      "verified": false,
+      "version": "1.6.2"
+    },
+    {
+      "category": "web",
+      "config_template": {},
+      "description": "Run Apify actors — thousands of ready-made web scrapers and automations — and read their results.",
+      "featured": false,
+      "id": "apify",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.apify.com"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Apify MCP",
+      "publisher": "Apify",
+      "required_secrets": [],
+      "risk_notes": [
+        "Runs consume your Apify account's usage credits."
+      ],
+      "source_url": "https://github.com/apify/apify-mcp-server",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "productivity",
+      "config_template": {},
+      "description": "Work with monday.com boards, items and updates through monday's official MCP server.",
+      "featured": false,
+      "id": "monday",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.monday.com/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "monday.com MCP",
+      "publisher": "monday.com",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://monday.com",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "productivity",
+      "config_template": {},
+      "description": "Manage ClickUp tasks, lists, docs and goals through ClickUp's official MCP server.",
+      "featured": false,
+      "id": "clickup",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.clickup.com/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "ClickUp MCP",
+      "publisher": "ClickUp",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://clickup.com",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "payments",
+      "config_template": {},
+      "description": "PayPal business tools: invoices, orders, payments, disputes and reporting through PayPal's official MCP server.",
+      "featured": false,
+      "id": "paypal",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.paypal.com/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "PayPal MCP",
+      "publisher": "PayPal",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://developer.paypal.com",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "payments",
+      "config_template": {},
+      "description": "Square business tools: payments, orders, customers, catalog and inventory through Square's official MCP server.",
+      "featured": false,
+      "id": "square",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.squareup.com/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Square MCP",
+      "publisher": "Square",
+      "required_secrets": [],
+      "risk_notes": [],
+      "source_url": "https://developer.squareup.com",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "Manage Render services, deploys, databases, logs and metrics.",
+      "featured": false,
+      "id": "render",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.render.com/mcp"
+      },
+      "key_badge": "free_key",
+      "license": "",
+      "name": "Render MCP",
+      "publisher": "Render",
+      "required_secrets": [
+        {
+          "description": "Render API key (Dashboard → Account Settings → API Keys) — value format: Bearer <key>",
+          "in": "header",
+          "name": "Authorization"
+        }
+      ],
+      "risk_notes": [],
+      "source_url": "https://render.com",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "database",
+      "config_template": {},
+      "description": "Redis data operations: strings, hashes, lists, sets, sorted sets, streams, JSON and vector search against your own Redis instance.",
+      "featured": false,
+      "id": "redis",
+      "install": {
+        "kind": "pypi",
+        "package": "redis-mcp-server",
+        "version": "0.5.1"
+      },
+      "key_badge": "keyless",
+      "license": "MIT",
+      "name": "Redis MCP",
+      "publisher": "Redis",
+      "required_secrets": [
+        {
+          "description": "Redis connection URL, e.g. redis://localhost:6379/0 or rediss://user:pass@host:6380/0 — defaults to a local Redis when unset",
+          "in": "env",
+          "name": "REDIS_URL"
+        }
+      ],
+      "risk_notes": [
+        "Includes write and delete commands (set, del, expire, rename) and has no read-only mode of its own — scope access with a Redis ACL user (e.g. +@read -@write) when the agent should not write."
+      ],
+      "source_url": "https://github.com/redis/mcp-redis",
+      "tool_count_estimate": 53,
+      "transport": "stdio",
+      "verified": false,
+      "version": "0.5.1"
+    },
+    {
+      "category": "observability",
+      "config_template": {},
+      "description": "Grafana observability: dashboards, Prometheus and Loki queries, traces, alerting, incidents and OnCall for your own Grafana instance.",
+      "featured": false,
+      "id": "grafana",
+      "install": {
+        "kind": "pypi",
+        "package": "mcp-grafana",
+        "version": "2.2.0"
+      },
+      "key_badge": "free_key",
+      "license": "Apache-2.0",
+      "name": "Grafana MCP",
+      "publisher": "Grafana",
+      "required_secrets": [
+        {
+          "description": "Base URL of your Grafana instance, e.g. http://localhost:3000 or https://your-org.grafana.net",
+          "in": "env",
+          "name": "GRAFANA_URL"
+        },
+        {
+          "description": "Grafana service-account token — create one with the Viewer role unless the agent must write",
+          "in": "env",
+          "name": "GRAFANA_SERVICE_ACCOUNT_TOKEN"
+        }
+      ],
+      "risk_notes": [
+        "Runs over stdio only. The server's HTTP transport had SSRF flaws fixed in current releases — never expose it over HTTP.",
+        "Includes write tools and a general Grafana API proxy tool; a Viewer-role token makes writes fail at Grafana itself."
+      ],
+      "source_url": "https://github.com/grafana/mcp-grafana",
+      "tool_count_estimate": 80,
+      "transport": "stdio",
+      "verified": false,
+      "version": "2.2.0"
+    },
+    {
+      "category": "database",
+      "config_template": {},
+      "description": "Pinecone vector database: list and describe indexes, upsert and search documents and records, rerank results.",
+      "featured": false,
+      "id": "pinecone",
+      "install": {
+        "kind": "npm",
+        "package": "@pinecone-database/mcp",
+        "version": "0.4.0"
+      },
+      "key_badge": "freemium",
+      "license": "Apache-2.0",
+      "name": "Pinecone MCP",
+      "publisher": "Pinecone",
+      "required_secrets": [
+        {
+          "description": "Pinecone API key from your Pinecone console — the server acts with that key's full account access",
+          "in": "env",
+          "name": "PINECONE_API_KEY"
+        }
+      ],
+      "risk_notes": [
+        "Upsert tools write into your indexes; there is no separate read-only key, so use a key scoped to the indexes the agent needs where Pinecone allows it."
+      ],
+      "source_url": "https://github.com/pinecone-io/pinecone-mcp",
+      "tool_count_estimate": 12,
+      "transport": "stdio",
+      "verified": false,
+      "version": "0.4.0"
+    },
+    {
+      "category": "code",
+      "config_template": {},
+      "description": "Postman API workspaces: collections, requests, environments, mocks and monitors, and running collections. Default tool profile measured at install time.",
+      "featured": false,
+      "id": "postman",
+      "install": {
+        "kind": "npm",
+        "package": "@postman/postman-mcp-server",
+        "version": "2.15.0"
+      },
+      "key_badge": "freemium",
+      "license": "Apache-2.0",
+      "name": "Postman MCP",
+      "publisher": "Postman",
+      "required_secrets": [
+        {
+          "description": "Postman API key (starts with PMAK-) from your Postman account settings",
+          "in": "env",
+          "name": "POSTMAN_API_KEY"
+        }
+      ],
+      "risk_notes": [
+        "Postman environments often hold real API secrets, and this server can read them and execute real requests by running collections.",
+        "The default profile exposes far fewer tools than the server's --full mode; Dias installs the default."
+      ],
+      "source_url": "https://github.com/postmanlabs/postman-mcp-server",
+      "tool_count_estimate": 42,
+      "transport": "stdio",
+      "verified": false,
+      "version": "2.15.0"
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "Infisical secrets management: list projects and read or write secrets in the projects your machine identity can reach.",
+      "featured": false,
+      "id": "infisical",
+      "install": {
+        "kind": "vendored",
+        "package": "infisical",
+        "version": "0.1.0"
+      },
+      "key_badge": "freemium",
+      "license": "Apache-2.0",
+      "name": "Infisical MCP",
+      "publisher": "Infisical",
+      "required_secrets": [
+        {
+          "description": "Client ID of an Infisical machine identity scoped to only the projects the agent needs",
+          "in": "env",
+          "name": "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID"
+        },
+        {
+          "description": "Client secret paired with that machine identity",
+          "in": "env",
+          "name": "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET"
+        }
+      ],
+      "risk_notes": [
+        "Dias ships its own fork of this server (thirdparty/infisical, forked from @infisical/mcp@0.1.0) with secret masking ON by default: secret values come back as <masked> unless the owner deliberately sets INFISICAL_MASK_SECRET_VALUES=false in the server's env.",
+        "Write and delete secret tools are still exposed, and the server does not enforce permissions itself — the machine identity's project scope is the only boundary. INFISICAL_ENABLED_TOOLS can narrow the tool set further."
+      ],
+      "source_url": "https://github.com/Infisical/infisical-mcp-server",
+      "tool_count_estimate": 11,
+      "transport": "stdio",
+      "verified": false,
+      "version": "0.1.0"
+    },
+    {
+      "category": "utilities",
+      "config_template": {},
+      "description": "Bitwarden vault access through the Bitwarden CLI: list, read, create and edit vault items in an unlocked vault.",
+      "featured": false,
+      "id": "bitwarden",
+      "install": {
+        "kind": "npm",
+        "package": "@bitwarden/mcp-server",
+        "version": "2026.7.0"
+      },
+      "key_badge": "freemium",
+      "license": "GPL-3.0",
+      "license_note": "GPL-3.0 — this entry only points at the upstream package for the user to install; Dias does not bundle or modify its code.",
+      "name": "Bitwarden MCP",
+      "publisher": "Bitwarden",
+      "required_secrets": [],
+      "risk_notes": [
+        "HIGHEST RISK in this catalog: read tools return passwords, TOTP codes and secure notes as plaintext into the model's context, and edit/delete tools are included.",
+        "Requires the Bitwarden CLI (bw) installed and unlocked; the master password is collected by a native OS prompt, never through the model. Strongly prefer a dedicated vault for the agent over your personal vault, and run it locally only — never host it."
+      ],
+      "source_url": "https://github.com/bitwarden/mcp-server",
+      "tool_count_estimate": 59,
+      "transport": "stdio",
+      "verified": false,
+      "version": "2026.7.0"
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "RunPod GPU cloud: pods, endpoints, templates, volumes and jobs on your RunPod account.",
+      "featured": false,
+      "id": "runpod",
+      "install": {
+        "kind": "npm",
+        "package": "@runpod/mcp-server",
+        "version": "4.12.0"
+      },
+      "key_badge": "paid",
+      "license": "Apache-2.0",
+      "name": "RunPod MCP",
+      "publisher": "RunPod",
+      "required_secrets": [
+        {
+          "description": "RunPod API key — note RunPod keys carry full-account access",
+          "in": "env",
+          "name": "RUNPOD_API_KEY"
+        }
+      ],
+      "risk_notes": [
+        "The API key is full-account: create-pod and create-endpoint tools spend real money by the hour, and delete tools are included. Treat spend-creating calls as payment actions."
+      ],
+      "source_url": "https://github.com/runpod/runpod-mcp",
+      "tool_count_estimate": 120,
+      "transport": "stdio",
+      "verified": false,
+      "version": "4.12.0"
+    },
+    {
+      "category": "utilities",
+      "config_template": {},
+      "description": "Mapbox maps and location: geocoding, directions, isochrones, static images and spatial analysis tools.",
+      "featured": false,
+      "id": "mapbox",
+      "install": {
+        "kind": "npm",
+        "package": "@mapbox/mcp-server",
+        "version": "0.18.0"
+      },
+      "key_badge": "freemium",
+      "license": "MIT",
+      "name": "Mapbox MCP",
+      "publisher": "Mapbox",
+      "required_secrets": [
+        {
+          "description": "Mapbox access token from your Mapbox account — a restricted public token is enough for most tools",
+          "in": "env",
+          "name": "MAPBOX_ACCESS_TOKEN"
+        }
+      ],
+      "risk_notes": [
+        "The toolset includes token-management tools that can list your account's public tokens — use a token with only the scopes the agent needs."
+      ],
+      "source_url": "https://github.com/mapbox/mcp-server",
+      "tool_count_estimate": 32,
+      "transport": "stdio",
+      "verified": false,
+      "version": "0.18.0"
+    },
+    {
+      "category": "database",
+      "config_template": {},
+      "description": "Turso Cloud databases: manage organizations, databases and groups and run SQL, through Turso's hosted MCP server (OAuth sign-in).",
+      "featured": false,
+      "id": "turso",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.turso.ai/mcp"
+      },
+      "key_badge": "freemium",
+      "license": "MIT",
+      "name": "Turso MCP",
+      "publisher": "Turso",
+      "required_secrets": [],
+      "risk_notes": [
+        "SQL execution includes writes and deletes against the databases your Turso account can reach; sign-in is OAuth, no API token is copied."
+      ],
+      "source_url": "https://github.com/tursodatabase/turso",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "Appwrite backend platform — databases, auth, storage, functions and teams — through Appwrite's hosted MCP server (OAuth sign-in).",
+      "featured": false,
+      "id": "appwrite",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.appwrite.io/mcp"
+      },
+      "key_badge": "freemium",
+      "license": "MIT",
+      "name": "Appwrite MCP",
+      "publisher": "Appwrite",
+      "required_secrets": [],
+      "risk_notes": [
+        "The gateway fronts nearly the whole Appwrite API (the vendor catalogues ~981 methods); what the agent can actually do is bounded by the OAuth scopes you grant."
+      ],
+      "source_url": "https://github.com/appwrite/mcp",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "infrastructure",
+      "config_template": {},
+      "description": "Clerk authentication platform: manage applications, users, domains and instance settings through Clerk's hosted MCP server (OAuth sign-in).",
+      "featured": false,
+      "id": "clerk",
+      "install": {
+        "kind": "remote",
+        "url": "https://mcp.clerk.com/mcp"
+      },
+      "key_badge": "freemium",
+      "license": "",
+      "name": "Clerk MCP",
+      "publisher": "Clerk",
+      "required_secrets": [],
+      "risk_notes": [
+        "User-management actions follow the workspace role you sign in with; the vendor states no tool returns secret keys."
+      ],
+      "source_url": "https://clerk.com",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "productivity",
+      "config_template": {},
+      "description": "Statsig feature gates, experiments, dynamic configs and metrics through Statsig's hosted MCP server.",
+      "featured": false,
+      "id": "statsig",
+      "install": {
+        "kind": "remote",
+        "url": "https://api.statsig.com/v1/mcp"
+      },
+      "key_badge": "freemium",
+      "license": "",
+      "name": "Statsig MCP",
+      "publisher": "Statsig",
+      "required_secrets": [],
+      "risk_notes": [
+        "Write tools can change production feature gates and experiments — effects reach your real users."
+      ],
+      "source_url": "https://www.statsig.com",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    },
+    {
+      "category": "database",
+      "config_template": {},
+      "description": "Weaviate vector database. The MCP server is built into Weaviate itself (preview): enable it on your own instance and add a custom server pointing at https://<your-instance>/v1/mcp — there is no package to install.",
+      "featured": false,
+      "id": "weaviate",
+      "key_badge": "keyless",
+      "license": "BSD-3-Clause",
+      "name": "Weaviate MCP",
+      "publisher": "Weaviate",
+      "required_secrets": [],
+      "risk_notes": [
+        "Use a current Weaviate release (1.39.x or newer): older lines carried auth and RBAC flaws, and the built-in MCP endpoint inherits your instance's API-key/OIDC and RBAC settings."
+      ],
+      "source_url": "https://github.com/weaviate/weaviate",
+      "transport": "http",
+      "verified": false,
+      "version": ""
+    }
+  ],
+  "registry_synced_at": "2026-11-10",
+  "version": 1
+}

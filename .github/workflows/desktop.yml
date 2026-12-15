@@ -44,7 +44,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: boom-desktop
+        working-directory: dias-desktop
 
     steps:
       - uses: actions/checkout@v4
@@ -65,12 +65,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: boom-desktop/src-tauri -> target
+          workspaces: dias-desktop/src-tauri -> target
 
       - name: Install frontend deps
         run: npm install --no-audit --no-fund
 
-      # Desktop backend is now pure Rust (braining/boom-core), built in-process
+      # Desktop backend is now pure Rust (braining/dias-core), built in-process
       # by Tauri. No Python/PyInstaller sidecar needed.
 
       # The Tauri updater cannot be disabled and every update is verified
@@ -86,7 +86,7 @@ jobs:
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY secret is not set - auto-update will be disabled in this build." >&2
             echo "To enable auto-update: run 'tauri signer generate' on a trusted machine," >&2
             echo "store the private key as the TAURI_SIGNING_PRIVATE_KEY secret, and put" >&2
-            echo "the public key in boom-desktop/src-tauri/tauri.conf.json under plugins.updater.pubkey." >&2
+            echo "the public key in dias-desktop/src-tauri/tauri.conf.json under plugins.updater.pubkey." >&2
             echo "UPDATER_UNSIGNED=1" >> "$GITHUB_ENV"
           elif ! echo "$TAURI_SIGNING_PRIVATE_KEY" | grep -q "untrusted comment:"; then
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY is invalid format - auto-update will be disabled in this build." >&2
@@ -96,24 +96,24 @@ jobs:
             echo "Updater signing key is configured."
           fi
 
-      # boom-mcp sidecar (MCP server exposing the connectors) must be
+      # dias-mcp sidecar (MCP server exposing the connectors) must be
       # built and staged BEFORE tauri build — tauri.conf externalBin
-      # expects binaries/boom-mcp-<triple>[.exe] in src-tauri.
-      - name: Build boom-mcp sidecar
+      # expects binaries/dias-mcp-<triple>[.exe] in src-tauri.
+      - name: Build dias-mcp sidecar
         run: |
-          cargo build -p boom-core --bin boom-mcp --target ${{ matrix.target }} --release
-          mkdir -p boom-desktop/src-tauri/binaries
-          if [ -f "target/${{ matrix.target }}/release/boom-mcp.exe" ]; then
-            cp "target/${{ matrix.target }}/release/boom-mcp.exe" "boom-desktop/src-tauri/binaries/boom-mcp-${{ matrix.target }}.exe"
+          cargo build -p dias-core --bin dias-mcp --target ${{ matrix.target }} --release
+          mkdir -p dias-desktop/src-tauri/binaries
+          if [ -f "target/${{ matrix.target }}/release/dias-mcp.exe" ]; then
+            cp "target/${{ matrix.target }}/release/dias-mcp.exe" "dias-desktop/src-tauri/binaries/dias-mcp-${{ matrix.target }}.exe"
           else
-            cp "target/${{ matrix.target }}/release/boom-mcp" "boom-desktop/src-tauri/binaries/boom-mcp-${{ matrix.target }}"
+            cp "target/${{ matrix.target }}/release/dias-mcp" "dias-desktop/src-tauri/binaries/dias-mcp-${{ matrix.target }}"
           fi
         shell: bash
 
       # Channel bridges (Zalo + Facebook Personal, Node SEA) ship inside
       # the installer too — tauri.conf externalBin expects
       # binaries/<bridge>-<triple>[.exe] in src-tauri, staged BEFORE tauri
-      # build, same as boom-mcp above. Each runner builds its own
+      # build, same as dias-mcp above. Each runner builds its own
       # platform's SEA (the channel build-sea.mjs injects into the
       # runner's Node binary), so no cross-injection is needed here.
       - name: Build channel bridge sidecars (Zalo + Facebook SEA)
@@ -141,8 +141,8 @@ jobs:
                 npm run build
               fi
               ASSET_NAME="$name-$PLAT$EXT" node scripts/build-sea.mjs )
-            mkdir -p boom-desktop/src-tauri/binaries
-            cp "$dir/dist/$name-$PLAT$EXT" "boom-desktop/src-tauri/binaries/$name-${{ matrix.target }}$EXT"
+            mkdir -p dias-desktop/src-tauri/binaries
+            cp "$dir/dist/$name-$PLAT$EXT" "dias-desktop/src-tauri/binaries/$name-${{ matrix.target }}$EXT"
           }
           build_bridge channels/zalo-node zalo-node-bridge
           build_bridge channels/facebook-personal facebook-personal-bridge
@@ -158,7 +158,7 @@ jobs:
       # bundler only cleans it when MacOsBundle is not a requested target).
       # The .app.tar.gz updater archive and the .dmg are already built, so
       # drop the .app directory to keep the artifact small. The *.app glob
-      # cannot match Boom.app.tar.gz.
+      # cannot match Dias.app.tar.gz.
       - name: Drop raw .app bundle (macOS)
         if: runner.os == 'macOS'
         run: rm -rf "target/${{ matrix.target }}/release/bundle/macos/"*.app
@@ -168,7 +168,7 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: boom-desktop-${{ matrix.target }}
+          name: dias-desktop-${{ matrix.target }}
           path: |
             target/${{ matrix.target }}/release/bundle/
           retention-days: 30
@@ -214,7 +214,7 @@ jobs:
         if: steps.signpath.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: boom-desktop-${{ matrix.target }}-signed
+          name: dias-desktop-${{ matrix.target }}-signed
           path: signed/
           retention-days: 30
 
@@ -250,14 +250,14 @@ jobs:
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
 
       # NOTE: deliberately no merge-multiple here. Both macOS legs produce
-      # bundle/macos/Boom.app.tar.gz with the SAME basename (the updater
+      # bundle/macos/Dias.app.tar.gz with the SAME basename (the updater
       # archive is named after the .app, without an arch suffix); merging
       # would let one arch silently overwrite the other. Per-artifact
       # directories keep them apart until the flatten step renames them.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: boom-desktop-*
+          pattern: dias-desktop-*
           path: dist/
 
       - name: Locate installers and updater bundles
@@ -265,11 +265,11 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          LINUX_DIR="dist/boom-desktop-x86_64-unknown-linux-gnu"
-          WIN_DIR="dist/boom-desktop-x86_64-pc-windows-msvc"
-          WIN_SIGNED_DIR="dist/boom-desktop-x86_64-pc-windows-msvc-signed"
-          MAC_X64_DIR="dist/boom-desktop-x86_64-apple-darwin"
-          MAC_ARM64_DIR="dist/boom-desktop-aarch64-apple-darwin"
+          LINUX_DIR="dist/dias-desktop-x86_64-unknown-linux-gnu"
+          WIN_DIR="dist/dias-desktop-x86_64-pc-windows-msvc"
+          WIN_SIGNED_DIR="dist/dias-desktop-x86_64-pc-windows-msvc-signed"
+          MAC_X64_DIR="dist/dias-desktop-x86_64-apple-darwin"
+          MAC_ARM64_DIR="dist/dias-desktop-aarch64-apple-darwin"
           WINDOWS_ONLY="${{ needs.setup.outputs.windows_only }}"
 
           # Exactly one file must match; anything else is a hard failure so a
@@ -323,7 +323,7 @@ jobs:
             echo "Release $TAG already exists; assets will be re-uploaded with --clobber."
           else
             gh release create "$TAG" \
-              --title "Boom Desktop v${{ steps.version.outputs.version }}" \
+              --title "Dias Desktop v${{ steps.version.outputs.version }}" \
               --target "$GITHUB_SHA" \
               --generate-notes
           fi
@@ -331,7 +331,7 @@ jobs:
       # Assemble the exact file set attached to the release in dist/flat/:
       # updater bundles (+ their .sig files) and manual-download installers.
       # macOS updater archives are renamed with an arch suffix because both
-      # arches build the same Boom.app.tar.gz basename. Minisign signatures
+      # arches build the same Dias.app.tar.gz basename. Minisign signatures
       # cover file bytes, not names, so renaming never invalidates a .sig.
       - name: Flatten release assets
         env:
@@ -351,8 +351,8 @@ jobs:
             cp "${{ steps.files.outputs.appimage_path }}" dist/flat/
             cp "${{ steps.files.outputs.appimage_path }}.sig" dist/flat/
 
-            MAC_X64_BASE="Boom_${VERSION}_x64.app.tar.gz"
-            MAC_ARM64_BASE="Boom_${VERSION}_aarch64.app.tar.gz"
+            MAC_X64_BASE="Dias_${VERSION}_x64.app.tar.gz"
+            MAC_ARM64_BASE="Dias_${VERSION}_aarch64.app.tar.gz"
             cp "${{ steps.files.outputs.updater_mac_x64_path }}" "dist/flat/${MAC_X64_BASE}"
             cp "${{ steps.files.outputs.updater_mac_x64_path }}.sig" "dist/flat/${MAC_X64_BASE}.sig"
             cp "${{ steps.files.outputs.updater_mac_arm64_path }}" "dist/flat/${MAC_ARM64_BASE}"
@@ -402,8 +402,8 @@ jobs:
           MSI_FILE="$(basename "${{ steps.files.outputs.msi_path }}")"
           if [ "$WINDOWS_ONLY" != "true" ]; then
             APPIMAGE_FILE="$(basename "${{ steps.files.outputs.appimage_path }}")"
-            MACOS_X64_FILE="Boom_${VERSION}_x64.app.tar.gz"
-            MACOS_AARCH64_FILE="Boom_${VERSION}_aarch64.app.tar.gz"
+            MACOS_X64_FILE="Dias_${VERSION}_x64.app.tar.gz"
+            MACOS_AARCH64_FILE="Dias_${VERSION}_aarch64.app.tar.gz"
           fi
           bash scripts/generate-latest-json.sh "$VERSION" /tmp/release-notes.md -o dist/flat/latest.json
           if [ "$WINDOWS_ONLY" = "true" ]; then
@@ -449,9 +449,9 @@ jobs:
             gh release upload "$FLOAT_TAG" dist/flat/latest.json --clobber
           else
             gh release create "$FLOAT_TAG" \
-              --title "Boom Desktop (latest)" \
+              --title "Dias Desktop (latest)" \
               --prerelease \
               --notes "Floating release hosting the Tauri updater manifest (latest.json). Updated automatically by the Desktop Build workflow; installers live on the versioned vX.Y.Z releases." \
               dist/flat/latest.json
           fi
-          echo "Updater endpoint: https://github.com/TheOwlOps/Boom/releases/download/$FLOAT_TAG/latest.json"
+          echo "Updater endpoint: https://github.com/TheOwlOps/Dias/releases/download/$FLOAT_TAG/latest.json"

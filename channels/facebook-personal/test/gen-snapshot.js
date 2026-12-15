@@ -11,7 +11,7 @@ const path = require("node:path");
 const entry = process.argv[2] || path.join(__dirname, "..", "dist", "server.js");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "fb-snapgen-"));
 const child = spawn(process.execPath, [entry], {
-  env: { ...process.env, BOOM_HOME: home, FB_APPSTATE_PATH: path.join(home, "no-session.json") },
+  env: { ...process.env, DIAS_HOME: home, FB_APPSTATE_PATH: path.join(home, "no-session.json") },
   stdio: ["pipe", "pipe", "pipe"],
 });
 let buf = "";

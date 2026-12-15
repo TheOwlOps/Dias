@@ -1,8 +1,8 @@
-# 🚀 Boom 使用指南
+# 🚀 Dias 使用指南
 
 > 🌐 [Tiếng Việt](../vi/USAGE.md) · [English](../en/USAGE.md) · **中文**
 
-Boom 的日常使用——聊天、管理机器人、连接服务与渠道、安排例行任务。
+Dias 的日常使用——聊天、管理机器人、连接服务与渠道、安排例行任务。
 
 <img alt="Area: guides" src="https://img.shields.io/badge/area-guides-2ea44f" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -38,7 +38,7 @@ Boom 的日常使用——聊天、管理机器人、连接服务与渠道、安
 1. 侧栏 **+** → **Create bot group**（一个对话框完成创建）
 2. 拉 2–6 个 Bot，设一个 **👑 Chief-of-Staff** 负责分派与汇总
 3. 聊天——Chief 负责分派，Bot 用 `[HANDOFF:@name]` 交接；机器人之间也能直接私信协作
-4. 共享文件在 `$BOOM_HOME/workspace/`
+4. 共享文件在 `$DIAS_HOME/workspace/`
 
 > [!TIP]
 > 还可以在 Bot 面板把某个机器人设为全队的 **Primary Bot**：你不在群里时，它负责把新工作通过私信分派给合适的队友并汇总结果。
@@ -82,4 +82,4 @@ Boom 的日常使用——聊天、管理机器人、连接服务与渠道、安
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">中文主页</a> · <a href="../README.md">文档索引</a> · <a href="../../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">中文主页</a> · <a href="../README.md">文档索引</a> · <a href="../../README.md">Dias README</a></sub></p>

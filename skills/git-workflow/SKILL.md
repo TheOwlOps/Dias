@@ -2,11 +2,11 @@
 name: git-workflow
 description: "Git workflow helper: smart_commit() auto-generates commit messages from diffs, branch_status() shows branch state, pr_checklist() checks before creating a PR."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [git, commit, pull-request, workflow]
     related_skills: [code-review, test-writer]
 ---

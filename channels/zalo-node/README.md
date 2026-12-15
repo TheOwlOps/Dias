@@ -1,8 +1,8 @@
-# Boom Zalo Node bridge (zca-js)
+# Dias Zalo Node bridge (zca-js)
 
-A Zalo **Personal** channel bridge for Boom, written in Node on top of
+A Zalo **Personal** channel bridge for Dias, written in Node on top of
 the unofficial [`zca-js`](https://zca-js.tdung.com/) library. It
-replaced Boom's former Python bridge, keeping the same HTTP contract,
+replaced Dias's former Python bridge, keeping the same HTTP contract,
 same port, and same security model, and adds the full action surface popularised by
 [monas-team/zaloclaw](https://github.com/monas-team/zaloclaw) (MIT;
 this bridge is an independent implementation against the public
@@ -22,13 +22,13 @@ zca-js API, organised after zaloclaw's published action reference).
 | Runtime | Python (PyInstaller binary) | Node ≥ 20 (ESM; TypeScript sources compiled in place, see Development) |
 
 The desktop app keeps working unchanged: it already speaks this HTTP
-contract via `boom-desktop/src/lib/zaloPersonal.ts` and adopts any
-bridge whose `instance_id` matches `$BOOM_HOME/.zalo_bridge_id`.
+contract via `dias-desktop/src/lib/zaloPersonal.ts` and adopts any
+bridge whose `instance_id` matches `$DIAS_HOME/.zalo_bridge_id`.
 
 **Wired into the desktop:** the Tauri launcher lazy-downloads the
 standalone build of this bridge (Node SEA single executable, see
 `scripts/build-sea.mjs`) from the `zalo-node-bridge-v1` GitHub release
-into `$BOOM_HOME/bin/zalo-node-bridge`, verifies its SHA256, and starts
+into `$DIAS_HOME/bin/zalo-node-bridge`, verifies its SHA256, and starts
 it on demand. Dev checkouts fall back to `node channels/zalo-node/server.js`.
 You can also run it manually as below — the desktop will adopt it on
 port 17890 like any other bridge instance.
@@ -57,7 +57,7 @@ local shim for the used API surface in `src/types/zca-js.d.ts`.
 cd channels/zalo-node
 npm install
 npm run build   # needed once (and after editing any .ts source)
-BOOM_HOME=~/.boom node server.js
+DIAS_HOME=~/.dias node server.js
 ```
 
 ## Packaging (standalone binary)
@@ -75,21 +75,21 @@ lazy-downloads from.
 On first boot there are no saved credentials, so the bridge starts a
 QR login: open `http://127.0.0.1:17890/qr` and scan it with the Zalo
 app. Credentials are saved (mode 0600) to
-`$BOOM_HOME/zalo_personal/credentials.json`; later boots log in
-directly. The bridge prints `BOOM_ZALO_BRIDGE_TOKEN=<hex>` on stdout —
+`$DIAS_HOME/zalo_personal/credentials.json`; later boots log in
+directly. The bridge prints `DIAS_ZALO_BRIDGE_TOKEN=<hex>` on stdout —
 the per-boot token every POST must present as `X-Bridge-Token`.
 
 Environment:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `BOOM_HOME` | `~/.boom` | Boom state directory |
-| `BOOM_ZALO_BRIDGE_PORT` | `17890` | Listen port (127.0.0.1 only) |
-| `BOOM_ZALO_WELCOME` | `Chào mừng {name} đã tham gia nhóm! 🎉` | Group-join welcome template (empty disables) |
-| `BOOM_ZALO_PASSIVE` | — | `1` enables the passive group-history JSONL log (`recall-group-history`) |
-| `BOOM_ZALO_AUTOLOGIN` | on | `0` boots the HTTP server without logging in (tests) |
-| `BOOM_ZALO_LANGUAGE` | `vi` | zca-js language |
-| `BOOM_ZALO_USER_AGENT` | Chrome/Windows UA | User agent for login |
+| `DIAS_HOME` | `~/.dias` | Dias state directory |
+| `DIAS_ZALO_BRIDGE_PORT` | `17890` | Listen port (127.0.0.1 only) |
+| `DIAS_ZALO_WELCOME` | `Chào mừng {name} đã tham gia nhóm! 🎉` | Group-join welcome template (empty disables) |
+| `DIAS_ZALO_PASSIVE` | — | `1` enables the passive group-history JSONL log (`recall-group-history`) |
+| `DIAS_ZALO_AUTOLOGIN` | on | `0` boots the HTTP server without logging in (tests) |
+| `DIAS_ZALO_LANGUAGE` | `vi` | zca-js language |
+| `DIAS_ZALO_USER_AGENT` | Chrome/Windows UA | User agent for login |
 
 ## HTTP contract (compat)
 
@@ -150,13 +150,13 @@ must be the bridge's own loopback address (anti DNS-rebinding); POSTs
 require the per-boot `X-Bridge-Token` and
 `Content-Type: application/json`; per-boot `instance_id` file (0600)
 for desktop adoption; credentials file 0600; attachment paths must
-resolve inside `$BOOM_HOME`; request bodies capped at 64 KB; message
+resolve inside `$DIAS_HOME`; request bodies capped at 64 KB; message
 content is never logged (ids/types only).
 
 ## BBP v1 (dual-stack)
 
 Alongside the legacy contract above, the bridge speaks **BBP v1**
-(the Boom Bridge Protocol; manifest in `bridge.json`, implementation
+(the Dias Bridge Protocol; manifest in `bridge.json`, implementation
 in `src/bbp.ts`). The legacy routes are untouched — BBP is additive.
 
 | Endpoint | Auth | Meaning |
@@ -174,7 +174,7 @@ Implemented actions: `message.send`, `message.react`,
 catalogue), `typing.stop` (zca-js typing is one-shot), `history.list`.
 
 **Endpoint file:** after listen, the bridge writes
-`$BOOM_HOME/zalo_personal/bbp-endpoint.json` (mode 0600) containing
+`$DIAS_HOME/zalo_personal/bbp-endpoint.json` (mode 0600) containing
 `{port, instance_id, token}` so a supervisor that did not spawn the
 process — including an adopted bridge — can find and authenticate to
 it (design §9.2 mechanism 2).

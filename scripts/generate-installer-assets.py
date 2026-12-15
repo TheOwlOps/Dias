@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""Generate the NSIS installer brand bitmaps from the Boomi logo.
+"""Generate the NSIS installer brand bitmaps from the Diasi logo.
 
 The installer has exactly one visible surface — the progress page — and
 its only brand carrier is the MUI header bitmap (150x57). This script
-builds that bitmap from `assets/logo/boomi-logo.png`:
+builds that bitmap from `assets/logo/diasi-logo.png`:
 
 - the logo ships as a render on an opaque white background, so the
   mascot is cut out with a border-connected flood matte (interior
   whites — belly, eye rings — stay opaque), edges feathered and
   decontaminated against white;
 - the cut-out head is composited on the flat near-black brand block
-  (#0e0e0e, the desktop app's panel colour) next to the "Boom" wordmark.
+  (#0e0e0e, the desktop app's panel colour) next to the "Dias" wordmark.
 
 No version number is baked in: the bitmap must survive every release.
 
 Usage:  python3 scripts/generate-installer-assets.py
-Output: boom-desktop/src-tauri/installer/header.bmp  (150x57, BMP 24-bit)
+Output: dias-desktop/src-tauri/installer/header.bmp  (150x57, BMP 24-bit)
         /tmp/installer-assets/header-preview.png    (same pixels, for review)
 """
 
@@ -26,8 +26,8 @@ from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage
 
 REPO = Path(__file__).resolve().parent.parent
-LOGO = REPO / "assets" / "logo" / "boomi-logo.png"
-OUT_BMP = REPO / "boom-desktop" / "src-tauri" / "installer" / "header.bmp"
+LOGO = REPO / "assets" / "logo" / "diasi-logo.png"
+OUT_BMP = REPO / "dias-desktop" / "src-tauri" / "installer" / "header.bmp"
 PREVIEW_DIR = Path("/tmp/installer-assets")
 
 W, H = 150, 57
@@ -84,7 +84,7 @@ def main() -> None:
     font = ImageFont.truetype(font_path, 21)
     # Slight letter-spacing, drawn per glyph.
     x = TEXT_X
-    for ch in "Boom":
+    for ch in "Dias":
         draw.text((x, H // 2), ch, font=font, fill=WORDMARK, anchor="lm")
         x += round(draw.textlength(ch, font=font)) + 1
 

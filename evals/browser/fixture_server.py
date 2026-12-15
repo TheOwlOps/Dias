@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Boom browser-eval fixture web app.
+Dias browser-eval fixture web app.
 
 A dependency-free (Python stdlib only) HTTP server that serves
 deterministic, self-contained pages for the browser-action eval
@@ -202,7 +202,7 @@ class Handler(BaseHTTPRequestHandler):
     def page_home(self, sid, sess, qs, ck):
         body = nav_header() + """
         <h1>Chào mừng đến Fixture Mart</h1>
-        <p>Đây là trang kiểm thử trình duyệt của Boom. Mọi trang đều xác định
+        <p>Đây là trang kiểm thử trình duyệt của Dias. Mọi trang đều xác định
         và không tải tài nguyên ngoài.</p>
         <ul>
           <li><a href='/shop'>Vào cửa hàng</a></li>

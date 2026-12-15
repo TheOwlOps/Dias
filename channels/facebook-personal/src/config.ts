@@ -14,26 +14,26 @@ export const USER_AGENT =
 /**
  * Session file location, first hit wins:
  *   1. $FB_APPSTATE_PATH
- *   2. $BOOM_HOME/facebook_personal/appstate.json
+ *   2. $DIAS_HOME/facebook_personal/appstate.json
  *   3. appstate.json next to the bridge root (dev fallback)
  */
 export function appStatePath(): string {
   if (process.env.FB_APPSTATE_PATH) return process.env.FB_APPSTATE_PATH;
-  if (process.env.BOOM_HOME) {
-    return path.join(process.env.BOOM_HOME, "facebook_personal", "appstate.json");
+  if (process.env.DIAS_HOME) {
+    return path.join(process.env.DIAS_HOME, "facebook_personal", "appstate.json");
   }
   // This file compiles to dist/config.js; the bridge root is one up.
   return path.join(__dirname, "..", "appstate.json");
 }
 
-export function boomHome(): string {
-  return process.env.BOOM_HOME || path.join(os.homedir(), ".boom");
+export function diasHome(): string {
+  return process.env.DIAS_HOME || path.join(os.homedir(), ".dias");
 }
 
 /**
  * Persisted inbound-event inbox. It lives NEXT TO the appState file,
  * which in the standard layout is exactly
- * $BOOM_HOME/facebook_personal/inbox.json; keeping it beside the
+ * $DIAS_HOME/facebook_personal/inbox.json; keeping it beside the
  * session means the FB_APPSTATE_PATH override (tests, custom
  * installs) moves the inbox with the session it belongs to.
  */
@@ -61,14 +61,14 @@ export function bbpEndpointPath(): string {
  * the manifest's transport.default_port stays None because the
  * port is not core-assigned; the bridge announces the ACTUAL bound
  * port through bbp-endpoint.json). Overridable with
- * $BOOM_FACEBOOK_BRIDGE_PORT (the BOOM_<CHANNEL>_BRIDGE_PORT
+ * $DIAS_FACEBOOK_BRIDGE_PORT (the DIAS_<CHANNEL>_BRIDGE_PORT
  * convention of the other bridges; $FB_BBP_PORT is accepted as a
  * bridge-local alias). Port 0 is a valid override and means
  * "ephemeral" (tests).
  */
 export function bbpPort(): number {
   const raw =
-    process.env.BOOM_FACEBOOK_BRIDGE_PORT || process.env.FB_BBP_PORT;
+    process.env.DIAS_FACEBOOK_BRIDGE_PORT || process.env.FB_BBP_PORT;
   if (raw) {
     const n = Number(raw);
     if (Number.isFinite(n) && n >= 0 && n <= 65535) return Math.floor(n);

@@ -1,8 +1,8 @@
-# ✨ Boom Features
+# ✨ Dias Features
 
 > 🌐 [Tiếng Việt](../vi/FEATURES.md) · **English** · [中文](../zh/FEATURES.md)
 
-Everything Boom can do, organised by area — for owners deciding what to set up first and contributors looking for the right subsystem.
+Everything Dias can do, organised by area — for owners deciding what to set up first and contributors looking for the right subsystem.
 
 <img alt="Area: desktop" src="https://img.shields.io/badge/area-desktop-24c8db" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -10,7 +10,7 @@ Everything Boom can do, organised by area — for owners deciding what to set up
 
 ## 🧠 The Agent Loop
 
-Every turn runs through one agent loop (`braining/boom-core/src/harness/`): the model thinks, calls tools, reads the observations, and continues until the work is done.
+Every turn runs through one agent loop (`braining/dias-core/src/harness/`): the model thinks, calls tools, reads the observations, and continues until the work is done.
 
 | Mechanism | When it is used | What happens |
 |-----------|-----------------|--------------|
@@ -39,7 +39,7 @@ Every turn runs through one agent loop (`braining/boom-core/src/harness/`): the 
 - **[HANDOFF:@name]** tags let bots pass work to each other inside a group
 - **Bot-to-bot DMs** — bots can message each other directly, with per-bot and per-pair daily caps and a kill switch
 - **Primary Bot** — designate one bot as the roster's coordinator: you talk to it, and it routes work to the right teammate over DM
-- **Shared workspace** (`$BOOM_HOME/workspace/`) with `shared_write` / `shared_read` tools (10 MiB cap)
+- **Shared workspace** (`$DIAS_HOME/workspace/`) with `shared_write` / `shared_read` tools (10 MiB cap)
 - Group chat UI with per-bot message attribution
 
 ---
@@ -86,7 +86,7 @@ Standalone bridges also live in `channels/` for Facebook Personal and WhatsApp. 
 
 ## 🛠️ Tools — 150 Built-in
 
-The registry lives in `braining/boom-core/src/tools/mod.rs`; tools are selected per turn so the model only sees what it needs.
+The registry lives in `braining/dias-core/src/tools/mod.rs`; tools are selected per turn so the model only sees what it needs.
 
 | Family | Examples |
 |--------|----------|
@@ -100,7 +100,7 @@ The registry lives in `braining/boom-core/src/tools/mod.rs`; tools are selected 
 | 📊 Docs & data | DOCX/XLSX/PDF creation, spreadsheets, SQLite queries, calculations |
 
 > [!NOTE]
-> An unconnected connector's tools refuse to run and say why — Boom never reports a fake success.
+> An unconnected connector's tools refuse to run and say why — Dias never reports a fake success.
 
 ---
 
@@ -118,7 +118,7 @@ The registry lives in `braining/boom-core/src/tools/mod.rs`; tools are selected 
 - **Chat layout** — bot messages left, yours right, hover timestamps
 - **Model pill** — provider icon + model name at the right of the chat header; switch between configured models without opening Settings
 - **Bot panel** — inline editing of name, system prompt, and per-bot options
-- **Boomi mascot** — the owl companion with idle/thinking/happy/talking/waving/sleeping videos
+- **Diasi mascot** — the owl companion with idle/thinking/happy/talking/waving/sleeping videos
 - **Marketplace** — install community bots, skills, and MCP servers with install review and hash-pinned catalog entries
 - **Auto-update** — signed Tauri updater, background checks
 
@@ -137,4 +137,4 @@ The registry lives in `braining/boom-core/src/tools/mod.rs`; tools are selected 
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">English home</a> · <a href="../README.md">Documentation index</a> · <a href="../../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">English home</a> · <a href="../README.md">Documentation index</a> · <a href="../../README.md">Dias README</a></sub></p>

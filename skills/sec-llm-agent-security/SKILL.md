@@ -2,18 +2,18 @@
 name: sec-llm-agent-security
 description: "Defend LLM apps and agents from prompt injection and abuse."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [security, llm, agent, prompt-injection, owasp, mitre]
     related_skills: [sec-threat-modeling, sec-secrets-supply-chain, sec-pentest-methodology]
 ---
 
 # LLM & Agent Security
 
-Boom *is* an agent platform, so this is the pack's core skill: how
+Dias *is* an agent platform, so this is the pack's core skill: how
 LLM applications and tool-using agents get attacked, and the
 controls that actually contain the damage. Frameworks: OWASP Top 10
 for LLM Applications, OWASP Top 10 for Agentic Applications
@@ -98,7 +98,7 @@ With the owner's permission, against your own deployment:
 Models, plugins, MCP servers, and *skills* are code you load on
 trust. Pin versions, verify provenance/integrity, scan before
 install, keep an inventory (AI-BOM), and treat updates as new
-installs, not as paperwork. (Boom's own skill install pipeline —
+installs, not as paperwork. (Dias's own skill install pipeline —
 scan, stage, approve — is this control; keep it fail-closed.)
 
 ### 5. Handle output as untrusted

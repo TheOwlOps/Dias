@@ -2,11 +2,11 @@
 name: meeting-join-notes
 description: "Join web meetings muted and note speech, captions, and chat."
 version: 0.1.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [Meetings, Notes, Productivity]
     related_skills: [meeting-action-items, teams-meeting-pipeline]
 ---
@@ -70,7 +70,7 @@ Call `meeting_join` with the owner's link. Read the result:
   disclosure posted (or not), captions on/off, and the
   `audio_state` (if `failed`/`unavailable`, say so with the
   `audio_error` — notes will rest on captions/chat only).
-- `waiting` → the host must admit "Boom Bot". Tell the owner you're
+- `waiting` → the host must admit "Dias Bot". Tell the owner you're
   waiting at the door; the watch flips to `watching` on its own when
   admitted (the disclosure is posted then).
 - `failed` with a sign-in reason → the bot's browser profile isn't

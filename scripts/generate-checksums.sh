@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# generate-checksums.sh — Create SHA256SUMS.txt for Boom desktop installers.
+# generate-checksums.sh — Create SHA256SUMS.txt for Dias desktop installers.
 #
 # Usage:
 #   bash scripts/generate-checksums.sh [DIR]

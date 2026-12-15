@@ -1,5 +1,0 @@
-Boom installer shell — development placeholder payload.
-This file stands in for the real NSIS installer (Boom_<version>_x64-setup.exe)
-so the shell crate compiles and `cargo check` runs without a Windows build.
-The packaging script (scripts/build-installer-shell-windows.sh) points
-BOOM_PAYLOAD_PATH at the real payload; never ship a build made from this file.

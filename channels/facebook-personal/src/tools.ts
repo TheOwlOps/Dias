@@ -386,7 +386,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "fb_send_image",
     description:
-      "Send an image file from disk to a thread, with an optional caption. The file must resolve inside BOOM_HOME when BOOM_HOME is set.",
+      "Send an image file from disk to a thread, with an optional caption. The file must resolve inside DIAS_HOME when DIAS_HOME is set.",
     inputSchema: {
       type: "object",
       properties: {

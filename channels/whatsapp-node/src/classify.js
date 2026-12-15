@@ -2,7 +2,7 @@ import { DisconnectReason } from "@whiskeysockets/baileys";
 const NAME_BY_CODE = new Map(Object.entries(DisconnectReason)
     .filter(([, v]) => typeof v === "number")
     .map(([name, v]) => [v, name]));
-/** Extract the numeric WA status code from a Boom/disconnect error, if any. */
+/** Extract the numeric WA status code from a Dias/disconnect error, if any. */
 export function statusCodeOf(error) {
     if (error && typeof error === "object") {
         const e = error;

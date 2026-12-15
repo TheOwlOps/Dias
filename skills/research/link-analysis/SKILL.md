@@ -2,11 +2,11 @@
 name: link-analysis
 description: "Use when the user shares a link to evaluate."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [Research, Links, Evaluation, GitHub, Web]
     category: research
     related_skills: [grounded-citations, blocked-page-recovery]

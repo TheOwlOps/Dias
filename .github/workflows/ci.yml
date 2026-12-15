@@ -16,15 +16,15 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: boom-desktop/package.json
+          cache-dependency-path: dias-desktop/package.json
       - name: Install
-        working-directory: boom-desktop
+        working-directory: dias-desktop
         run: npm install --no-audit --no-fund
       - name: Typecheck
-        working-directory: boom-desktop
+        working-directory: dias-desktop
         run: npx tsc --noEmit
       - name: Build
-        working-directory: boom-desktop
+        working-directory: dias-desktop
         run: npm run build
 
   rust:

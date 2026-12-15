@@ -2,11 +2,11 @@
 name: video-creator
 description: "Create MP4 videos locally with ffmpeg and HyperFrames."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [video, ffmpeg, mp4, media, render]
     related_skills: [motion-design, motion-template-kinetic, motion-template-showcase, motion-template-card]
 ---

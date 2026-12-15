@@ -8,7 +8,7 @@
 //   2. a following status call answers normally (queue unblocked);
 //   3. closing stdin exits the child with code 0 within 10s.
 // Run with `npm test` in tools/browser-sidecar. Needs a Chromium in
-// the Playwright cache (or BOOM_CHROMIUM_PATH). If none can launch,
+// the Playwright cache (or DIAS_CHROMIUM_PATH). If none can launch,
 // the test SKIPS loudly (banner + exit 0) instead of passing vacuously.
 
 import { spawn } from "node:child_process";
@@ -41,13 +41,13 @@ await new Promise((r) => pageServer.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${pageServer.address().port}`;
 
 // --- sidecar process --------------------------------------------------------
-const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-queue-timeout-test-"));
+const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-queue-timeout-test-"));
 const env = { ...process.env };
 for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) delete env[k];
 Object.assign(env, {
-  BOOM_HOME: boomHome,
-  BOOM_BROWSER_CALL_TIMEOUT_MS: "400",
-  BOOM_BROWSER_SHUTDOWN_TIMEOUT_MS: "2000",
+  DIAS_HOME: diasHome,
+  DIAS_BROWSER_CALL_TIMEOUT_MS: "400",
+  DIAS_BROWSER_SHUTDOWN_TIMEOUT_MS: "2000",
 });
 const child = spawn(process.execPath, [SIDECAR], { env, stdio: ["pipe", "pipe", "inherit"] });
 

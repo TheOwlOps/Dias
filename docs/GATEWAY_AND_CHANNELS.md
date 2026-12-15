@@ -1,16 +1,16 @@
-# 🌐 Boom Gateway: Multi-Channel Ingress & Egress Architecture
+# 🌐 Dias Gateway: Multi-Channel Ingress & Egress Architecture
 
 <img alt="Status: design spec" src="https://img.shields.io/badge/status-design%20spec-7c3aed" />
 
 > [!NOTE]
-> **Design specification.** This document records the design of Boom's multi-channel gateway — platform ingress, event normalisation, and egress delivery. The current implementation lives in the Rust core in `braining/boom-core` (channel adapters in `braining/boom-core/src/server/channels/`); file paths and module names in the body refer to the original design stack. For the current channel documentation see [Channels](channels.md).
+> **Design specification.** This document records the design of Dias's multi-channel gateway — platform ingress, event normalisation, and egress delivery. The current implementation lives in the Rust core in `braining/dias-core` (channel adapters in `braining/dias-core/src/server/channels/`); file paths and module names in the body refer to the original design stack. For the current channel documentation see [Channels](channels.md).
 
 
 ---
 
 ## 1. Architectural Role
 
-The Boom Gateway is a unified multiplexing server that bridges external communication channels into the agent reasoning core. It decouples network protocols, rate limits, and platform-specific message formatting from the internal ReAct engine.
+The Dias Gateway is a unified multiplexing server that bridges external communication channels into the agent reasoning core. It decouples network protocols, rate limits, and platform-specific message formatting from the internal ReAct engine.
 
 ---
 
@@ -110,4 +110,4 @@ While the ReAct loop is iterating or calling external tools, the gateway emits c
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

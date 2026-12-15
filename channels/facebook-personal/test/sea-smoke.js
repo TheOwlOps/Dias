@@ -10,7 +10,7 @@ const path = require("node:path");
 const bin = process.argv[2];
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "fb-sea-smoke-"));
 const child = spawn(bin, [], {
-  env: { ...process.env, BOOM_HOME: home, FB_APPSTATE_PATH: path.join(home, "no-session.json") },
+  env: { ...process.env, DIAS_HOME: home, FB_APPSTATE_PATH: path.join(home, "no-session.json") },
   stdio: ["pipe", "pipe", "pipe"],
 });
 let stderr = "";

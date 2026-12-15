@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Automatic user location — the `geolocation` RPC (internal plumbing
-// for boom-core's get_current_location cascade, NOT a bot tool).
+// for dias-core's get_current_location cascade, NOT a bot tool).
 // Drives the REAL server.mjs over stdio JSON-RPC and proves:
 //   a. a bot with no live page answers {ok:false, code:"NO_PAGE"}
 //      immediately and is NOT hydrated (status shows no live/cold
@@ -16,7 +16,7 @@
 //      is refused with CONTROL_HELD, like every bot page action.
 //
 // Run with `npm test` in tools/browser-sidecar. Needs a Chromium in
-// the Playwright cache (or BOOM_CHROMIUM_PATH). Case (a) runs
+// the Playwright cache (or DIAS_CHROMIUM_PATH). Case (a) runs
 // without one; if no Chromium can launch, the rest SKIPS loudly
 // (banner + exit 0) instead of passing vacuously.
 
@@ -50,10 +50,10 @@ await new Promise((r) => pageServer.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${pageServer.address().port}`;
 
 // --- sidecar process --------------------------------------------------------
-const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-geolocation-test-"));
+const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-geolocation-test-"));
 const env = { ...process.env };
 for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) delete env[k];
-Object.assign(env, { BOOM_HOME: boomHome });
+Object.assign(env, { DIAS_HOME: diasHome });
 const child = spawn(process.execPath, [SIDECAR], { env, stdio: ["pipe", "pipe", "inherit"] });
 
 let nextId = 0;

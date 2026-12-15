@@ -1,8 +1,8 @@
-# 🚀 Hướng dẫn dùng Boom
+# 🚀 Hướng dẫn dùng Dias
 
 > 🌐 **Tiếng Việt** · [English](../en/USAGE.md) · [中文](../zh/USAGE.md)
 
-Dùng Boom mỗi ngày: chat, quản lý bot, làm việc nhóm, kết nối dịch vụ và hẹn giờ cho bot làm việc thay bạn.
+Dùng Dias mỗi ngày: chat, quản lý bot, làm việc nhóm, kết nối dịch vụ và hẹn giờ cho bot làm việc thay bạn.
 
 <img alt="Area: guides" src="https://img.shields.io/badge/area-guides-2ea44f" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -42,7 +42,7 @@ Dùng Boom mỗi ngày: chat, quản lý bot, làm việc nhóm, kết nối d�
 1. Sidebar **+** → **Create bot group**
 2. Thêm 2–6 bot vào nhóm
 3. Chat trong group — các bot tự phối hợp, bot nào lên tiếng do ngữ cảnh quyết định
-4. File dùng chung nằm ở `$BOOM_HOME/workspace/`
+4. File dùng chung nằm ở `$DIAS_HOME/workspace/`
 
 Để điều phối việc trên toàn roster, đặt một bot làm **Primary Bot** từ panel của bot đó: Primary nhận việc từ bạn qua chat riêng rồi uỷ việc qua DM tới đúng bot chuyên trách và tổng hợp kết quả về cho bạn.
 
@@ -86,9 +86,9 @@ Cứ bảo bot: *"Nhắc anh mỗi sáng thứ 2–6 lúc 9h check email"* — b
 
 - **Đổi model giữa chừng** bằng pill ở header — đổi provider/model mà không mất ngữ cảnh
 - **Trí nhớ mỗi bot** là tự động — bot nào nhớ chuyện của bot đó
-- **Dark mode** là chuẩn giao diện của Boom; tuỳ chọn hiển thị nằm ở Settings → Appearance
+- **Dark mode** là chuẩn giao diện của Dias; tuỳ chọn hiển thị nằm ở Settings → Appearance
 - **Check cập nhật** ở Settings → About (updater ký số)
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Trang chính (VI)</a> · <a href="../README.md">Mục lục tài liệu</a> · <a href="../../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Trang chính (VI)</a> · <a href="../README.md">Mục lục tài liệu</a> · <a href="../../README.md">Dias README</a></sub></p>

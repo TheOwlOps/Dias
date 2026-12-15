@@ -1,18 +1,18 @@
-# 📐 Boom Agent: System Architecture & Execution Lifecycle Specification
+# 📐 Dias Agent: System Architecture & Execution Lifecycle Specification
 
 <img alt="Status: design spec" src="https://img.shields.io/badge/status-design%20spec-7c3aed" />
 
 > [!NOTE]
-> **Design specification.** This document records the design of Boom's system architecture and turn execution lifecycle — the reasoning loop, context construction, and tool execution cycle. The current implementation lives in the Rust core in `braining/boom-core` (the agent harness in `braining/boom-core/src/harness/`); file paths and module names in the body refer to the original design stack. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
+> **Design specification.** This document records the design of Dias's system architecture and turn execution lifecycle — the reasoning loop, context construction, and tool execution cycle. The current implementation lives in the Rust core in `braining/dias-core` (the agent harness in `braining/dias-core/src/harness/`); file paths and module names in the body refer to the original design stack. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
 
 
 ---
 
 ## 1. Executive Summary
 
-Boom Agent is a production-grade, self-improving autonomous agent framework designed to execute complex reasoning and coding workflows across diverse deployment environments (local CLI, cloud VM, serverless sandboxes, and multi-channel messaging platforms).
+Dias Agent is a production-grade, self-improving autonomous agent framework designed to execute complex reasoning and coding workflows across diverse deployment environments (local CLI, cloud VM, serverless sandboxes, and multi-channel messaging platforms).
 
-Unlike static prompt-wrapper architectures, Boom features:
+Unlike static prompt-wrapper architectures, Dias features:
 - **Closed-Loop Self-Improvement**: Dynamic skill synthesis, in-session memory curation, and FTS5-backed episodic memory retrieval.
 - **Micro-Compaction & Trajectory Compression**: Token budget-aware trajectory management preventing context degradation.
 - **Asynchronous Multi-Platform Gateway**: Unified ingestion bus multiplexing Telegram, Discord, Slack, WhatsApp, and Webhooks into a single event loop.
@@ -108,7 +108,7 @@ User Input Received
 
 ## 4. Context Engineering & Memory Compaction
 
-To prevent token blowout in long-running tasks, Boom utilizes a three-tier context strategy:
+To prevent token blowout in long-running tasks, Dias utilizes a three-tier context strategy:
 
 ### A. Progressive Disclosure
 Full tool documentation and skill instructions are not dumped into the system prompt. Instead:
@@ -129,4 +129,4 @@ Full tool documentation and skill instructions are not dumped into the system pr
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

@@ -45,10 +45,10 @@ const pageServer = http.createServer((req, res) => {
 await new Promise((r) => pageServer.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${pageServer.address().port}`;
 
-const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-help-resolution-"));
+const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-help-resolution-"));
 const env = { ...process.env };
 for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) delete env[k];
-Object.assign(env, { BOOM_HOME: boomHome });
+Object.assign(env, { DIAS_HOME: diasHome });
 const child = spawn(process.execPath, [SIDECAR], { env, stdio: ["pipe", "pipe", "pipe"] });
 
 let nextId = 0;

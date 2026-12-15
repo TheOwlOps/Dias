@@ -2,7 +2,7 @@
 // Integration test for the navigation-level SSRF guard (A3-N28):
 // drives the REAL server.mjs over stdio JSON-RPC against local
 // fixture pages whose redirect chains / iframes try to hop to
-// addresses boom-core's ssrf_check_url would block.
+// addresses dias-core's ssrf_check_url would block.
 //   0. baseline: RPC-open of a 127.0.0.1 fixture directly succeeds
 //      (the one-shot entry-URL exemption, loopback-only: core's
 //      browser_open policy allows loopback initial targets in
@@ -49,7 +49,7 @@
 //  13. final sanity: a normal same-origin open still succeeds
 //      after the direct-private blocks too.
 // Run with `npm test` in tools/browser-sidecar. Needs a Chromium in
-// the Playwright cache (or BOOM_CHROMIUM_PATH). If none can launch,
+// the Playwright cache (or DIAS_CHROMIUM_PATH). If none can launch,
 // the test SKIPS loudly (banner + exit 0) instead of passing vacuously.
 
 import { spawn } from "node:child_process";
@@ -196,18 +196,18 @@ await new Promise((r) => serverA.listen(0, "127.0.0.1", r));
 baseA = `http://127.0.0.1:${serverA.address().port}`;
 
 // --- sidecar process ----------------------------------------------------------
-const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-ssrf-test-"));
+const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-ssrf-test-"));
 const env = { ...process.env };
 for (const k of [
   "http_proxy",
   "https_proxy",
   "HTTP_PROXY",
   "HTTPS_PROXY",
-  "BOOM_EGRESS_PROXY",
+  "DIAS_EGRESS_PROXY",
 ]) {
   delete env[k];
 }
-Object.assign(env, { BOOM_HOME: boomHome });
+Object.assign(env, { DIAS_HOME: diasHome });
 const child = spawn(process.execPath, [SIDECAR], {
   env,
   stdio: ["pipe", "pipe", "inherit"],

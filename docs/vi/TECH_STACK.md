@@ -1,19 +1,19 @@
-# 🧰 Công nghệ dùng trong Boom
+# 🧰 Công nghệ dùng trong Dias
 
 > 🌐 **Tiếng Việt** · [English](../en/TECH_STACK.md) · [中文](../zh/TECH_STACK.md)
 
-Mọi công nghệ trong Boom, chia theo từng thành phần. Không có gì trang trí — cái nào cũng nằm trên đường chạy thật.
+Mọi công nghệ trong Dias, chia theo từng thành phần. Không có gì trang trí — cái nào cũng nằm trên đường chạy thật.
 
 <img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 ---
 
-## <img src="../../assets/logo/boomi-icon.png" alt="Boom" width="28" /> Core — `braining/boom-core` (Rust)
+## <img src="../../assets/logo/diasi-icon.png" alt="Dias" width="28" /> Core — `braining/dias-core` (Rust)
 
 | Crate | Phiên bản | Để làm gì |
 |---|---|---|
 | [tokio](https://tokio.rs) | 1.x (full) | Runtime async — server, harness, polling kênh |
-| [axum](https://github.com/tokio-rs/axum) | 0.8 | HTTP server (`127.0.0.1`, cổng `BOOM_API_PORT`, mặc định `18080`) |
+| [axum](https://github.com/tokio-rs/axum) | 0.8 | HTTP server (`127.0.0.1`, cổng `DIAS_API_PORT`, mặc định `18080`) |
 | [tower](https://github.com/tower-rs/tower) / tower-http | 0.5 / 0.6 | Middleware: CORS, giới hạn body |
 | [reqwest](https://github.com/seanmonstar/reqwest) | 0.12 | HTTP client — **TLS thuần Rust** (`rustls-tls-native-roots`, không cần OpenSSL), tôn trọng `HTTP(S)_PROXY` |
 | [rusqlite](https://github.com/rusqlite/rusqlite) | 0.40 (bundled) | SQLite đóng gói sẵn — không phụ thuộc hệ thống |
@@ -33,7 +33,7 @@ Repo còn ba crate hỗ trợ: `braining/cli/` (công cụ dòng lệnh), `brain
 
 ---
 
-## 🖥️ Desktop — `boom-desktop`
+## 🖥️ Desktop — `dias-desktop`
 
 ### Vỏ app (Rust, `src-tauri/`)
 
@@ -55,11 +55,11 @@ Repo còn ba crate hỗ trợ: `braining/cli/` (công cụ dòng lệnh), `brain
 | [lucide-react](https://lucide.dev) | — | Icon |
 | [react-markdown](https://github.com/remarkjs/react-markdown) + remark-gfm | — | Render markdown trong chat |
 
-**Ngôn ngữ thiết kế:** dark mode nền `#000000`, panel `#0e0e0e`, lớp nổi `#1a1a1a`, viền trắng 9%, chữ `#f5f5f5`; màu nhấn dành cho avatar bot và logo hãng. Giao diện có **8 locale × 1.865 key** (JSON lồng nhau ở `boom-desktop/public/locales/`).
+**Ngôn ngữ thiết kế:** dark mode nền `#000000`, panel `#0e0e0e`, lớp nổi `#1a1a1a`, viền trắng 9%, chữ `#f5f5f5`; màu nhấn dành cho avatar bot và logo hãng. Giao diện có **8 locale × 1.865 key** (JSON lồng nhau ở `dias-desktop/public/locales/`).
 
 ---
 
-## 📱 Mobile — `boom-mobile/`
+## 📱 Mobile — `dias-mobile/`
 
 | Thành phần | Công nghệ | Để làm gì |
 |---|---|---|
@@ -87,7 +87,7 @@ Phân phối **đóng gói sẵn trong bộ cài desktop** (Tauri `externalBin`,
 
 ## 🤖 LLM Provider
 
-Boom không khoá vào một hãng mô hình nào — bạn mang provider của mình, cấu hình một lần trong **Settings**, và trong chat chỉ chọn lại từ danh sách đã cấu hình.
+Dias không khoá vào một hãng mô hình nào — bạn mang provider của mình, cấu hình một lần trong **Settings**, và trong chat chỉ chọn lại từ danh sách đã cấu hình.
 
 | Provider | Đăng nhập |
 |---|---|
@@ -155,9 +155,9 @@ Thao tác kênh cũng là **tool của bot** (`telegram_send`, `discord_send`…
 |---|---|
 | GitHub Actions | CI (`ci.yml`), build desktop (`desktop.yml`), Android (`mobile.yml`), bridge Zalo (`zalo-bridge.yml`) |
 | `devbox.json` | Môi trường dev tái lập được (Node 22, Rust) |
-| `cargo test -p boom-core` | Bộ test của lõi Rust |
-| `npm test` + `npm run typecheck` | Test và kiểm tra kiểu cho UI desktop (trong `boom-desktop`) |
+| `cargo test -p dias-core` | Bộ test của lõi Rust |
+| `npm test` + `npm run typecheck` | Test và kiểm tra kiểu cho UI desktop (trong `dias-desktop`) |
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Trang chính (VI)</a> · <a href="../README.md">Mục lục tài liệu</a> · <a href="../../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Trang chính (VI)</a> · <a href="../README.md">Mục lục tài liệu</a> · <a href="../../README.md">Dias README</a></sub></p>

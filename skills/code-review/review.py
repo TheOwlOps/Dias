@@ -1,6 +1,6 @@
-"""Skill code-review: review tinh code Python, wrap module codereview cua Boom.
+"""Skill code-review: review tinh code Python, wrap module codereview cua Dias.
 
-Dung module `agent/src/autonomous/codereview.py` tu repo Boom (load read-only,
+Dung module `agent/src/autonomous/codereview.py` tu repo Dias (load read-only,
 khong copy code), bo sung truong `file` va `suggestion` cho moi issue.
 
 Chay doc lap:
@@ -8,7 +8,7 @@ Chay doc lap:
     python3 review.py --diff-file thay_doi.diff [--json]
 
 Bien moi truong:
-    BOOM_REPO: duong dan repo Boom (mac dinh: /tmp/boom_git)
+    DIAS_REPO: duong dan repo Dias (mac dinh: /tmp/dias_git)
 """
 
 from __future__ import annotations
@@ -25,27 +25,27 @@ from typing import Any, Dict, List, Literal
 from pydantic import BaseModel, Field
 
 # ---------------------------------------------------------------------------
-# Load module codereview tu repo Boom (read-only)
+# Load module codereview tu repo Dias (read-only)
 # ---------------------------------------------------------------------------
 
 def _tim_repo() -> Path:
-    """Tim repo Boom theo thu tu: env BOOM_REPO -> /tmp/boom_git -> cwd."""
-    for ung_vien in (os.environ.get("BOOM_REPO"), "/tmp/boom_git", os.getcwd()):
+    """Tim repo Dias theo thu tu: env DIAS_REPO -> /tmp/dias_git -> cwd."""
+    for ung_vien in (os.environ.get("DIAS_REPO"), "/tmp/dias_git", os.getcwd()):
         if not ung_vien:
             continue
         p = Path(ung_vien) / "agent" / "src" / "autonomous" / "codereview.py"
         if p.is_file():
             return Path(ung_vien)
     raise FileNotFoundError(
-        "khong tim thay agent/src/autonomous/codereview.py trong repo Boom "
-        "(thu BOOM_REPO, /tmp/boom_git, cwd)")
+        "khong tim thay agent/src/autonomous/codereview.py trong repo Dias "
+        "(thu DIAS_REPO, /tmp/dias_git, cwd)")
 
 
 def _load_codereview():
     """Load module codereview.py cua repo bang importlib (khong can sys.path)."""
     repo = _tim_repo()
     duong_dan = repo / "agent" / "src" / "autonomous" / "codereview.py"
-    spec = importlib.util.spec_from_file_location("boom_codereview", duong_dan)
+    spec = importlib.util.spec_from_file_location("dias_codereview", duong_dan)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)  # type: ignore[union-attr]
     return module
@@ -185,7 +185,7 @@ def issues_to_json(issues: List[ReviewIssue]) -> str:
 
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Skill code-review: review tinh code Python (wrap codereview.py cua Boom)")
+        description="Skill code-review: review tinh code Python (wrap codereview.py cua Dias)")
     parser.add_argument("paths", nargs="*", help="file .py hoac thu muc can review")
     parser.add_argument("--diff-file", default=None,
                         help="review git diff tu file thay vi review file")

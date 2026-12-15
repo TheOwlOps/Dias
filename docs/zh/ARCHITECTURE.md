@@ -1,8 +1,8 @@
-# 🏗️ Boom 架构
+# 🏗️ Dias 架构
 
 > 🌐 [Tiếng Việt](../vi/ARCHITECTURE.md) · [English](../en/ARCHITECTURE.md) · **中文**
 
-Boom 是如何组装起来的——从仓库结构到一轮完整的聊天。
+Dias 是如何组装起来的——从仓库结构到一轮完整的聊天。
 
 <img alt="Area: core" src="https://img.shields.io/badge/area-core-orange" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -11,15 +11,15 @@ Boom 是如何组装起来的——从仓库结构到一轮完整的聊天。
 ## 📁 仓库结构
 
 ```text
-Boom/
-├── boom-desktop/                  # Tauri 2 + React + TypeScript 桌面应用
+Dias/
+├── dias-desktop/                  # Tauri 2 + React + TypeScript 桌面应用
 │   ├── src/                       # React 界面（聊天、侧栏、设置、面板）
 │   ├── src-tauri/                 # Rust 外壳：窗口、托盘、更新器
-│   └── public/                    # 语言包、Boomi 吉祥物视频、音效、图标
-├── boom-mobile/                   # 移动端：根目录 PWA + android/ Kotlin 应用
+│   └── public/                    # 语言包、Diasi 吉祥物视频、音效、图标
+├── dias-mobile/                   # 移动端：根目录 PWA + android/ Kotlin 应用
 │   └── android/                   # Kotlin + Jetpack Compose（原生安卓）
 ├── braining/
-│   ├── boom-core/                 # 核心——纯 Rust，进程内运行
+│   ├── dias-core/                 # 核心——纯 Rust，进程内运行
 │   │   └── src/
 │   │       ├── harness/           # ReAct 循环、子代理、循环防护
 │   │       ├── providers/         # LLM 客户端（OpenAI、Anthropic、Gemini…）
@@ -38,7 +38,7 @@ Boom/
 │   ├── facebook-personal/         # Facebook 个人号桥接
 │   ├── whatsapp-node/             # WhatsApp 桥接
 │   └── zalo-node/                 # Zalo 个人号桥接
-├── plugins/boom-mcp/              # MCP 插件
+├── plugins/dias-mcp/              # MCP 插件
 ├── skills/                        # 61 个技能（SKILL.md playbook）
 ├── assets/logo/                   # 品牌素材
 ├── evals/                         # 能力评测
@@ -85,11 +85,11 @@ flowchart TB
 - **Slack / WhatsApp / LINE / Zalo OA / 飞书** —— 真实校验与发送；入站消息走 Webhook 或长连接
 - **个人号桥接** —— `channels/` 下的独立 Node 桥接（`facebook-personal`、`whatsapp-node`、`zalo-node`），随桌面应用分发，扫码登录
 
-渠道 Token 存于 `$BOOM_HOME/channels/<id>.json`（0600 权限）。
+渠道 Token 存于 `$DIAS_HOME/channels/<id>.json`（0600 权限）。
 
 ### 第 2 层——服务端（`server/`）
 
-[Axum](https://github.com/tokio-rs/axum) HTTP API，监听 `127.0.0.1`，端口由环境变量 `BOOM_API_PORT` 决定（默认 `18080`）：
+[Axum](https://github.com/tokio-rs/axum) HTTP API，监听 `127.0.0.1`，端口由环境变量 `DIAS_API_PORT` 决定（默认 `18080`）：
 
 - `POST /api/chat` —— 一轮对话（JSON 或 SSE 流）
 - `GET/POST /api/bots` —— Bot 的增删改查
@@ -98,7 +98,7 @@ flowchart TB
 - `POST /api/tools/run` —— 直接执行工具
 
 > [!IMPORTANT]
-> 鉴权：所有 `/api/*` 都需要 `Authorization: Bearer <token>`，Token 位于 `$BOOM_HOME/.api_token`（0600）。`/api/health` 保持公开，以便桌面外壳检测核心是否就绪。
+> 鉴权：所有 `/api/*` 都需要 `Authorization: Bearer <token>`，Token 位于 `$DIAS_HOME/.api_token`（0600）。`/api/health` 保持公开，以便桌面外壳检测核心是否就绪。
 
 ### 第 3 层——核心引擎（`harness/`）
 
@@ -150,7 +150,7 @@ sequenceDiagram
 
 ## 🗄️ 存储（`storage/`）
 
-SQLite（`$BOOM_HOME/boom.db`，未设置 `BOOM_HOME` 时为 `~/.boom/boom.db`），所有密钥文件 0600：
+SQLite（`$DIAS_HOME/dias.db`，未设置 `DIAS_HOME` 时为 `~/.dias/dias.db`），所有密钥文件 0600：
 
 | 表 | 用途 |
 |---|---|
@@ -166,7 +166,7 @@ SQLite（`$BOOM_HOME/boom.db`，未设置 `BOOM_HOME` 时为 `~/.boom/boom.db`�
 
 ## 🔐 安全模型
 
-- **本地 API Token** —— 所有 `/api/*` 需 `Authorization: Bearer`（Token 在 `$BOOM_HOME/.api_token`，0600）；API 只绑定 `127.0.0.1`，不对外暴露
+- **本地 API Token** —— 所有 `/api/*` 需 `Authorization: Bearer`（Token 在 `$DIAS_HOME/.api_token`，0600）；API 只绑定 `127.0.0.1`，不对外暴露
 - **CORS 白名单** —— 仅 `tauri://`、`https://tauri.localhost`、`http://localhost:*`
 - **密钥** —— 系统钥匙串 → AES-256-GCM 文件；不打日志、不经 API 返回
 - **秘密防护罩**（`security/secret_shield.rs`）—— 凭据与密钥不出现在模型输出中
@@ -188,4 +188,4 @@ SQLite（`$BOOM_HOME/boom.db`，未设置 `BOOM_HOME` 时为 `~/.boom/boom.db`�
 ---
 
 
-<p align="center"><sub>📚 <a href="README.md">中文主页</a> · <a href="../README.md">文档索引</a> · <a href="../../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">中文主页</a> · <a href="../README.md">文档索引</a> · <a href="../../README.md">Dias README</a></sub></p>

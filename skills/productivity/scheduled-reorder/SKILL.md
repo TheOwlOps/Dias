@@ -2,11 +2,11 @@
 name: scheduled-reorder
 description: "Reorder a standing list on a schedule, pausing to approve."
 version: 0.1.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [Shopping, Routines, Reorder, Productivity]
     related_skills: [web-ordering, product-price-monitor]
 ---

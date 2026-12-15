@@ -3,7 +3,7 @@
 <img alt="Status: audit snapshot" src="https://img.shields.io/badge/status-audit%20snapshot-9e9e9e" />
 
 > [!WARNING]
-> **Audit snapshot.** This document is a static, code-read-only audit of Boom's group UI taken on 2026-10-23, before the repository's later history rewrite. It records the state found at that moment; surfaces, files, and line references may have changed since. It is kept as the record of that audit.
+> **Audit snapshot.** This document is a static, code-read-only audit of Dias's group UI taken on 2026-10-23, before the repository's later history rewrite. It records the state found at that moment; surfaces, files, and line references may have changed since. It is kept as the record of that audit.
 
 > [!IMPORTANT]
 > **Phương pháp & giới hạn.** Đây là audit **tĩnh bằng đọc code** trên
@@ -13,9 +13,9 @@
 > thị giác/pixel nào. Mọi kết luận hoặc ghi căn cứ `file:line`, hoặc ghi rõ
 > là *"suy luận từ CSS"* (tức hệ quả suy ra từ cascade/token, chưa được xác
 > nhận bằng ảnh chụp). Không có tài sản hay văn bản của bên thứ ba nào được
-> sao chép vào đây; các pattern được mô tả bằng lời của Boom.
+> sao chép vào đây; các pattern được mô tả bằng lời của Dias.
 >
-> Đường dẫn rút gọn: `boom-desktop/src/…` viết tắt là `src/…`.
+> Đường dẫn rút gọn: `dias-desktop/src/…` viết tắt là `src/…`.
 
 
 ---
@@ -350,4 +350,4 @@ mount lại thì phải dùng lại token/component của (a) ngay từ đầu.
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

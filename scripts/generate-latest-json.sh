@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate Tauri updater v2 `latest.json` for a Boom desktop release.
+# Generate Tauri updater v2 `latest.json` for a Dias desktop release.
 #
 # Usage:
 #   scripts/generate-latest-json.sh <version> [notes-file] [-o <output>]
@@ -105,10 +105,10 @@ PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # Default updater bundle filenames produced by the desktop build workflow.
 # macOS uses the .app.tar.gz updater archive: the updater cannot install a .dmg.
-APPIMAGE_FILE="${APPIMAGE_FILE:-Boom_${VERSION}_amd64.AppImage}"
-MSI_FILE="${MSI_FILE:-Boom_${VERSION}_x64_en-US.msi}"
-MACOS_X64_FILE="${MACOS_X64_FILE:-Boom_${VERSION}_x64.app.tar.gz}"
-MACOS_AARCH64_FILE="${MACOS_AARCH64_FILE:-Boom_${VERSION}_aarch64.app.tar.gz}"
+APPIMAGE_FILE="${APPIMAGE_FILE:-Dias_${VERSION}_amd64.AppImage}"
+MSI_FILE="${MSI_FILE:-Dias_${VERSION}_x64_en-US.msi}"
+MACOS_X64_FILE="${MACOS_X64_FILE:-Dias_${VERSION}_x64.app.tar.gz}"
+MACOS_AARCH64_FILE="${MACOS_AARCH64_FILE:-Dias_${VERSION}_aarch64.app.tar.gz}"
 
 # Read a .sig file produced by `tauri build` (or `tauri signer sign`)
 # when SIG_DIR is provided.
@@ -158,7 +158,7 @@ import sys
 version = os.environ["VERSION"]
 pub_date = os.environ["PUB_DATE"]
 notes = os.environ["NOTES"]
-base = f"https://github.com/TheOwlOps/Boom/releases/download/v{version}"
+base = f"https://github.com/TheOwlOps/Dias/releases/download/v{version}"
 
 # RFC 3339 UTC, e.g. 2026-10-17T02:30:00Z
 if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", pub_date):

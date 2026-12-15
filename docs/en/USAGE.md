@@ -1,8 +1,8 @@
-# 🚀 Boom Usage Guide
+# 🚀 Dias Usage Guide
 
 > 🌐 [Tiếng Việt](../vi/USAGE.md) · **English** · [中文](../zh/USAGE.md)
 
-Day-to-day Boom: chatting with bots, managing the roster, running groups, and connecting services and channels — for anyone who has Boom installed and wants to get work out of it.
+Day-to-day Dias: chatting with bots, managing the roster, running groups, and connecting services and channels — for anyone who has Dias installed and wants to get work out of it.
 
 <img alt="Area: guides" src="https://img.shields.io/badge/area-guides-2ea44f" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -42,7 +42,7 @@ Day-to-day Boom: chatting with bots, managing the roster, running groups, and co
 1. Sidebar **+** → **Create bot group**
 2. Add 2–6 bots and name a group lead
 3. Chat — the lead coordinates, and bots hand off work with `[HANDOFF:@name]`
-4. Shared files appear in `$BOOM_HOME/workspace/`
+4. Shared files appear in `$DIAS_HOME/workspace/`
 5. Bots can also message each other directly (DM) outside the group — daily caps and a kill switch keep it bounded
 
 ---
@@ -88,4 +88,4 @@ Ask the bot: *"Remind me every weekday at 9am to check email"* — routines can 
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">English home</a> · <a href="../README.md">Documentation index</a> · <a href="../../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">English home</a> · <a href="../README.md">Documentation index</a> · <a href="../../README.md">Dias README</a></sub></p>

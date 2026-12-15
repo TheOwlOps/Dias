@@ -1,19 +1,19 @@
 ---
 name: code-review
-description: "Statically review Python code: complexity, dead code, bare except, print, TODO. Wraps Boom's codereview.py."
+description: "Statically review Python code: complexity, dead code, bare except, print, TODO. Wraps Dias's codereview.py."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [code-review, static-analysis, quality, ast]
     related_skills: [security-audit, test-writer]
 ---
 
 # Code Review
 
-Statically review Python files using real AST (no blind regex), wrapping Boom's
+Statically review Python files using real AST (no blind regex), wrapping Dias's
 `agent/src/autonomous/codereview.py` module and adding `file` and `suggestion`
 (fix suggestion) fields to each issue.
 
@@ -99,8 +99,8 @@ print(issues_to_json(issues))
 
 ## Configuration
 
-Environment variable `BOOM_REPO`: path to the Boom repo containing
-`agent/src/autonomous/codereview.py` (default: `/tmp/boom_git`).
+Environment variable `DIAS_REPO`: path to the Dias repo containing
+`agent/src/autonomous/codereview.py` (default: `/tmp/dias_git`).
 
 ## Pitfalls
 

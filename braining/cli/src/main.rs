@@ -11,8 +11,8 @@ use tui::{run_tui, TuiApp};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "boom",
-    about = "Boom Agent Harness - High-Performance Rust CLI & TUI",
+    name = "dias",
+    about = "Dias Agent Harness - High-Performance Rust CLI & TUI",
     version = "0.1.0"
 )]
 struct Cli {
@@ -71,7 +71,7 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn run_single_task(task: &str, user: &str, yolo: bool) -> anyhow::Result<()> {
-    println!("[Boom Rust CLI] Executing task: \"{}\" (User: {}, YOLO: {})", task, user, yolo);
+    println!("[Dias Rust CLI] Executing task: \"{}\" (User: {}, YOLO: {})", task, user, yolo);
 
     // 1. Owner-Only Guard Check
     if let Err(rejection) = OwnerGuard::evaluate(task, user) {
@@ -92,7 +92,7 @@ async fn run_single_task(task: &str, user: &str, yolo: bool) -> anyhow::Result<(
 }
 
 async fn check_status() -> anyhow::Result<()> {
-    println!("=== Boom Agent Harness System Health ===");
+    println!("=== Dias Agent Harness System Health ===");
     let ipc = CoreIpcClient::new("127.0.0.1:51234");
     let ipc_ok = ipc.check_health().await;
     println!("  • Core IPC Server (127.0.0.1:51234): {}", if ipc_ok { "HEALTHY (ONLINE)" } else { "OFFLINE" });
@@ -108,7 +108,7 @@ async fn check_status() -> anyhow::Result<()> {
 }
 
 async fn run_repl(model: String, yolo: bool) -> anyhow::Result<()> {
-    println!("=== Boom Agent Harness Interactive REPL ===");
+    println!("=== Dias Agent Harness Interactive REPL ===");
     println!("Model: {} | Mode: {}", model, if yolo { "YOLO" } else { "Approval Gate" });
     println!("Type /help for slash commands, or /exit to quit.\n");
 
@@ -127,7 +127,7 @@ async fn run_repl(model: String, yolo: bool) -> anyhow::Result<()> {
         }
 
         if trimmed == "/exit" || trimmed == "/quit" {
-            println!("Exiting Boom REPL.");
+            println!("Exiting Dias REPL.");
             break;
         }
 

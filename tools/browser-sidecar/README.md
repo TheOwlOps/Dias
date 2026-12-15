@@ -1,9 +1,9 @@
-# Boom browser-automation sidecar
+# Dias browser-automation sidecar
 
 A persistent Node process that drives headless Chromium through
 [playwright-core](https://playwright.dev), spoken to over stdio with
-line-delimited JSON-RPC 2.0. It backs Boom's `browser_*` builtin tools
-(`braining/boom-core/src/tools/browser.rs`), which spawn it lazily, keep
+line-delimited JSON-RPC 2.0. It backs Dias's `browser_*` builtin tools
+(`braining/dias-core/src/tools/browser.rs`), which spawn it lazily, keep
 it alive across calls, and restart it once if it dies. It is not a
 user-facing entry point.
 
@@ -13,9 +13,9 @@ Since v2 the sidecar is a pool, built on one rule: **ownership is
 permanent, liveness is rented.**
 
 - **Every bot owns a profile on disk** at
-  `$BOOM_HOME/bots/<bot_id>/browser/` (`storage-state.json` +
-  a `profile.json` identity note). `$BOOM_HOME` resolves like the
-  Rust side: the env var, else `~/.boom`.
+  `$DIAS_HOME/bots/<bot_id>/browser/` (`storage-state.json` +
+  a `profile.json` identity note). `$DIAS_HOME` resolves like the
+  Rust side: the env var, else `~/.dias`.
 - **Live resources are pooled**: a small array of Chromium processes
   ("shards", up to 6 contexts each) hosts one isolated `BrowserContext`
   per bot and one page per context. Shards launch lazily and close
@@ -27,10 +27,10 @@ permanent, liveness is rented.**
   cooling/evicting the least-recently-used *other* bot.
 - **Caps** derive from total RAM (≤9 GB → hot 2 / warm 6;
   ≤17 GB → hot 4 / warm 12; otherwise hot 8 / warm 24) and can be
-  overridden with `BOOM_BROWSER_HOT_CAP` / `BOOM_BROWSER_WARM_CAP`.
+  overridden with `DIAS_BROWSER_HOT_CAP` / `DIAS_BROWSER_WARM_CAP`.
   Idle timeouts and the sweep interval are likewise overridable:
-  `BOOM_BROWSER_HOT_IDLE_MS`, `BOOM_BROWSER_WARM_IDLE_MS`,
-  `BOOM_BROWSER_SWEEP_MS`.
+  `DIAS_BROWSER_HOT_IDLE_MS`, `DIAS_BROWSER_WARM_IDLE_MS`,
+  `DIAS_BROWSER_SWEEP_MS`.
 - **Persistence**: a bot's `storageState` (cookies + localStorage) is
   loaded when its context is created and saved whenever it cools,
   is evicted, is closed, and opportunistically (debounced) after
@@ -49,7 +49,7 @@ npm test      # pool integration test (needs a Chromium, see below)
 
 A Chromium executable is resolved at launch, in this order:
 
-1. `$BOOM_CHROMIUM_PATH`
+1. `$DIAS_CHROMIUM_PATH`
 2. The Playwright browser cache (`~/.cache/ms-playwright` on Linux,
    `~/Library/Caches/ms-playwright` on macOS,
    `%LOCALAPPDATA%\ms-playwright` on Windows) — **headless-shell
@@ -142,12 +142,12 @@ ride out in page state either. A page with no login form gets a
 clean `NO_LOGIN_FORM` error.
 
 **Downloads.** Every download a page starts is intercepted. The
-policy file `$BOOM_HOME/browser-permissions.json` is re-read for
+policy file `$DIAS_HOME/browser-permissions.json` is re-read for
 each event (`{"visit": ..., "submit": ..., "download": ...,
 "fill_login": ...}`; missing file/keys = allow — `fill_login` is
 the exception and is gated on the Rust side). `"download": "deny"`
 cancels the download; otherwise it is saved into
-`$BOOM_HOME/bots/<bot_id>/downloads/` (filename sanitized,
+`$DIAS_HOME/bots/<bot_id>/downloads/` (filename sanitized,
 collisions deduped). The last 20 outcomes
 (`{bot_id, filename, url, state: saved|denied|failed, path?}`) are
 kept in `status.downloads`. A download error never crashes the pool.
@@ -155,7 +155,7 @@ kept in `status.downloads`. A download error never crashes the pool.
 Snapshot `elements` are the visible interactive elements
 (`a, button, input, textarea, select, [role=button], [contenteditable]`,
 capped at 200) with refs `e1…eN`, per bot page; the live handles are
-kept page-side on `window.__boomRefs`, so refs stay valid until the
+kept page-side on `window.__diasRefs`, so refs stay valid until the
 next snapshot or navigation on that bot's page. Page text is
 `document.body.innerText` capped at 8000 chars.
 
@@ -172,7 +172,7 @@ slow Chromium growth inside a long-lived shard would be unbounded.
 So shards are spawned **directly** (the pool owns an exact root PID
 and kill handle) and attached with `chromium.connectOverCDP`;
 Playwright's `launch()` does not expose the browser PID. Each
-shard's profile dir is pool scratch (`$BOOM_HOME/browser-pool/
+shard's profile dir is pool scratch (`$DIAS_HOME/browser-pool/
 shard-<n>`, wiped at startup) — bot identity still lives only in
 the per-bot storageState profiles, and bots always get fresh
 isolated contexts, never the browser's default context. (A CDP
@@ -184,11 +184,11 @@ Every sweep takes **one** process-table read (Linux: `/proc`
 each shard's process-tree RSS. The pure decision function then
 recycles **at most one shard per sweep**, by priority:
 
-1. a shard over `BOOM_BROWSER_SHARD_RSS_CAP_MB` (default 600) —
+1. a shard over `DIAS_BROWSER_SHARD_RSS_CAP_MB` (default 600) —
    reason `shard_rss_cap`;
-2. the pool over `BOOM_BROWSER_POOL_RSS_BUDGET_MB` (default 25% of
+2. the pool over `DIAS_BROWSER_POOL_RSS_BUDGET_MB` (default 25% of
    RAM, floor 800) — the fattest shard, reason `pool_rss_budget`;
-3. a shard older than `BOOM_BROWSER_SHARD_MAX_AGE_MS` (default 2h)
+3. a shard older than `DIAS_BROWSER_SHARD_MAX_AGE_MS` (default 2h)
    with no hot bots — reason `shard_max_age`.
 
 A shard hosting a bot a human is **driving** (control held) or

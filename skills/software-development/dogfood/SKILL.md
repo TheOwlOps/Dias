@@ -2,11 +2,11 @@
 name: dogfood
 description: "Exploratory QA of web apps: find bugs, evidence, reports."
 version: 1.0.0
-author: Teknium (teknium1), Boom Agent
+author: Teknium (teknium1), Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [qa, testing, browser, web, dogfood]
     related_skills: []
 ---

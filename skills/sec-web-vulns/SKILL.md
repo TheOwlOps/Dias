@@ -2,11 +2,11 @@
 name: sec-web-vulns
 description: "Hunt and fix the OWASP Top 10 web vulnerability classes."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [security, owasp, web, vulnerabilities, xss, sqli]
     related_skills: [sec-api-security, sec-secure-code-review, sec-pentest-methodology]
 ---

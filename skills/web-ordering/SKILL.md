@@ -2,11 +2,11 @@
 name: web-ordering
 description: "Order food and goods on websites; stop before payment."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [ordering, food, delivery, shopeefood, grabfood, cart, checkout, browser]
     related_skills: [blocked-page-recovery]
 ---

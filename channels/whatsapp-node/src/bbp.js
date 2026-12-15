@@ -9,7 +9,7 @@
 //   5003 PACING_DAILY_CAP)
 //
 // The wire shapes satisfy the Rust serde model in
-// braining/boom-core/src/server/channels/model.rs exactly (optional
+// braining/dias-core/src/server/channels/model.rs exactly (optional
 // fields omitted when absent; segment Option fields as explicit
 // null), same as the Zalo surface.
 import crypto from "node:crypto";
@@ -375,13 +375,13 @@ export class BbpSurface {
                 if (content.length === 0) {
                     return this.#failed(echo, 3002, "empty content");
                 }
-                // Local-path media must stay under $BOOM_HOME (safePath),
+                // Local-path media must stay under $DIAS_HOME (safePath),
                 // exactly like the Zalo surface's path-media rule.
                 for (const seg of content) {
                     if (seg?.media &&
                         typeof seg.media.path === "string" &&
                         !safePath(this.deps.config, seg.media.path)) {
-                        return this.#failed(echo, 3002, "media path is outside $BOOM_HOME");
+                        return this.#failed(echo, 3002, "media path is outside $DIAS_HOME");
                     }
                 }
                 const r = await pacer.run(() => whatsapp.sendSegments(convId, content));

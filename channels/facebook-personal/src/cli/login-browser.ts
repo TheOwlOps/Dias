@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Boom Facebook Personal — browser login (the PRIMARY login path).
+// Dias Facebook Personal — browser login (the PRIMARY login path).
 //
 // Why this exists: password login through the unofficial chat client
 // is dead (Facebook rejects it with a misleading "Wrong
@@ -21,14 +21,14 @@
 //                                     (the file is deleted after read)
 // A two-step CODE, when Facebook asks for one instead of a device
 // approval, is read from FB_2FA_CODE or from the file
-//   $BOOM_HOME/facebook_personal/login-code.txt
+//   $DIAS_HOME/facebook_personal/login-code.txt
 // (write the code into that file; it is consumed and deleted).
 //
 // Progress is printed as JSON lines on stdout. A screenshot of the
 // current state is kept at login-state.png next to the appState.
 // The browser runs headed under Xvfb when available (xvfb-run -a).
 //
-// Session output: $FB_APPSTATE_PATH | $BOOM_HOME/facebook_personal/
+// Session output: $FB_APPSTATE_PATH | $DIAS_HOME/facebook_personal/
 // appstate.json (mode 0600, written by import-cookies.js).
 //
 // TypeScript port note: this is a straight language port of the

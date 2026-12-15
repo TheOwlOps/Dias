@@ -1,1 +1,0 @@
-{"$schema":"../gen/schemas/desktop-schema.json","description":"Default capability for the Boom Setup main window. The installer's own commands (start_install, retry_install, open_log, close_app) are application commands and need no capability entries.","identifier":"default","permissions":["core:default","core:event:default","core:window:default"],"windows":["main"]}

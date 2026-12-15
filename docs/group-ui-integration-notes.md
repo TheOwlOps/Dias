@@ -20,8 +20,8 @@
 > trên repo tại thời điểm chốt.
 >
 > Changelog hướng người dùng của toàn chương trình group UI nằm ở
-> `docs/group-ui-changelog.md`. Repo: `TheOwlOps/Boom`, frontend ở
-> `boom-desktop/`. Base của đợt fan-out: commit group chat thành team workspace trên nhánh chính.
+> `docs/group-ui-changelog.md`. Repo: `TheOwlOps/Dias`, frontend ở
+> `dias-desktop/`. Base của đợt fan-out: commit group chat thành team workspace trên nhánh chính.
 
 ---
 
@@ -29,7 +29,7 @@
 
 1. **Merge từng branch riêng lẻ, một lần một branch.** Sau MỖI branch:
    ```bash
-   cd boom-desktop && npx tsc --noEmit
+   cd dias-desktop && npx tsc --noEmit
    ```
    tsc phải sạch (exit 0) mới merge branch tiếp theo. Không merge gộp
    nhiều branch rồi mới chạy tsc — khi vỡ sẽ không biết branch nào gây ra.
@@ -50,7 +50,7 @@
    | `worker/gui-tests-mention` (2 commit) | `worker/gui-tests-runner` | chứa vitest runner + 41 test mention/slash |
    | `worker/gui-manage-list` (2 commit) | `worker/gui-manage-settings-file` | chứa GroupSettingsModal + commit GroupListView |
    | `worker/gui-manage-detail` (2 commit) | `worker/gui-manage-settings-file` | chứa GroupSettingsModal + commit GroupDetailView |
-   | `worker/gui-empty-onboarding` (2 commit tính cả base) | `worker/gui-empty-boomi` | chứa BoomiEmptyState + GroupOnboardingEmpty |
+   | `worker/gui-empty-onboarding` (2 commit tính cả base) | `worker/gui-empty-diasi` | chứa DiasiEmptyState + GroupOnboardingEmpty |
 
    Hệ quả thực tế:
    - Merge `create-wizard` ⇒ **bỏ qua** `create-chief`, `create-preview`.
@@ -60,16 +60,16 @@
      runner sẽ trùng — ưu tiên merge `tests-runner` TRƯỚC (xem §2), khi đó
      hai branch tests còn lại rebase/merge sẽ chỉ còn commit test của mình.
      Nếu không rebase được, chấp nhận xử lý xung đột ở
-     `boom-desktop/package.json`, `package-lock.json`, `vitest.config.ts`
+     `dias-desktop/package.json`, `package-lock.json`, `vitest.config.ts`
      đúng một lần cho mỗi branch tests.
    - `manage-list` và `manage-detail` **cùng** chứa GroupSettingsModal:
      merge branch đầu tiên mang theo modal; branch thứ hai sẽ xung đột ở
-     `boom-desktop/src/components/GroupSettingsModal.tsx` — giải quyết
+     `dias-desktop/src/components/GroupSettingsModal.tsx` — giải quyết
      bằng cách giữ nguyên bản đã land (hai bản cùng một commit gốc
      `manage-settings-file`), chỉ lấy phần BotGroupManager.tsx của branch
      thứ hai. `manage-settings-file` standalone **không cần merge riêng**
      nếu đã merge một trong hai branch trên.
-   - Merge `empty-onboarding` ⇒ **bỏ qua** `empty-boomi` (nhưng xem lưu ý
+   - Merge `empty-onboarding` ⇒ **bỏ qua** `empty-diasi` (nhưng xem lưu ý
      ở §2: `empty-plain` là file khác, vẫn merge riêng).
 
 4. **Các cặp branch chạm cùng một file (không stacked, xung đột thật —
@@ -82,7 +82,7 @@
      file, merge tuần tự, chạy tsc + test mention sau branch thứ hai.
    - `Sidebar.css`: `sidebar-css` và `light-sidebar` — cùng hệ file,
      xem §2 bước Sidebar.
-   - `BoomiEmptyState.tsx`: chỉ qua `empty-onboarding` (đã gồm boomi).
+   - `DiasiEmptyState.tsx`: chỉ qua `empty-onboarding` (đã gồm diasi).
 
 5. **Branch rỗng tại thời điểm viết tài liệu gốc** (0 commit trên
    `origin/main`, kiểm chứng bằng `git rev-list --count`): `gui-a11y-dialogs`,
@@ -117,7 +117,7 @@ các commit gốc của worker nằm xen kẽ trong cùng khoảng và đều l�
 | 6 | DM handoff card rebuild — status pill + CSS co-located (stacked: dm-status, dm-css) |
 | 7 | Xoá block DM handoff CSS cũ khỏi teamchat.css (style đã chuyển sang DmHandoffCard.css) |
 | 8 | Group create wizard — chief picker + live team preview (stacked: create-chief, create-preview) |
-| 9 | Group onboarding empty state (stacked: empty-boomi) |
+| 9 | Group onboarding empty state (stacked: empty-diasi) |
 | 10 | Plain empty state polish |
 | 11 | BotGroupManager section — sidebar-avatar (MemberAvatarStack) |
 | 12 | Modal focus trap + focus restore trong ModalShell (a11y-dialogs; hunk NewGroupModal được wizard thay thế) |
@@ -170,7 +170,7 @@ bước — nhưng xem §5 về baseline.
 | §3.1 Combobox wiring (aria-controls/activedescendant, dùng chung helper filter+clamp với dropdown) | ✅ ĐÃ LÀM | Commit tích hợp cuối đợt 1; helper ở §2 #14, #15 |
 | §3.1 Wire `GroupOnboardingEmpty` làm empty state của group (kèm sample prompt) | ✅ ĐÃ LÀM | Commit tích hợp cuối đợt 1; component ở §2 #9 |
 | §3.1 GCV-1…GCV-9 — **phía component** (PlanCard `blocked`, Thoughts narration, thay vai trò của BotThinking) | ✅ ĐÃ LÀM PHÍA COMPONENT | PlanCard (§2 #28); Thoughts (§2 #29); audit/khuyến nghị BotThinking (§2 #30), xoá thật ở commit tích hợp cuối đợt 1 |
-| §3.1 GCV-1…GCV-9 — **phía dữ liệu** (plan/narration bền qua reload) | ❌ CHƯA LÀM — nợ đợt 2 | `GroupMessage` trong `boom-desktop/src/lib/botGroups.ts` khi chốt đợt 1 vẫn chỉ có `id, bot_id, bot_name, text, created_at, reactions, images?` — chưa có field `plan`/`narration` (đã grep đối chiếu khi chốt). Reload vẫn mất plan/narration của lượt group. |
+| §3.1 GCV-1…GCV-9 — **phía dữ liệu** (plan/narration bền qua reload) | ❌ CHƯA LÀM — nợ đợt 2 | `GroupMessage` trong `dias-desktop/src/lib/botGroups.ts` khi chốt đợt 1 vẫn chỉ có `id, bot_id, bot_name, text, created_at, reactions, images?` — chưa có field `plan`/`narration` (đã grep đối chiếu khi chốt). Reload vẫn mất plan/narration của lượt group. |
 | §3.2 Xoá block DM cũ trong teamchat.css | ✅ ĐÃ LÀM | Commit xoá block DM cũ (§2 #7) |
 | §3.2 Block light T1–T4 cho teamchat | 🔶 MỘT PHẦN | Cụm light đã land qua light-sidebar (§2 #21), light-effects (§2 #26), light-polish (§2 #27) + sửa theme áp ngay ở cold start trong commit tích hợp cuối đợt 1. Phần T1–T4 riêng của teamchat.css chưa được đối chiếu dứt điểm từng mục T khi chốt — **không ghi ✅**; đợt 2 đối chiếu lại từng T. |
 | §3.3 Preview endpoint nhẹ thay `getGroupPreview` | ❌ CHƯA LÀM — nợ đợt 2 (backend + client) | `getGroupPreview` khi chốt đợt 1 (`botGroups.ts`) vẫn gọi detail full history rồi lấy tin cuối. |
@@ -220,7 +220,7 @@ riêng (endpoint + client + UI), không giả lập ở client.
 `BotThinking` (component mồ côi, status line bịa xoay vòng không gắn
 trạng thái stream thật) đã bị **xoá ở commit tích hợp cuối đợt 1**, cùng `lib/useTheme`
 và 3 selector chết của grokchat. Khi chốt đợt 1 không còn file
-`BotThinking` và không còn tham chiếu nào trong `boom-desktop/src/`
+`BotThinking` và không còn tham chiếu nào trong `dias-desktop/src/`
 (đã kiểm khi chốt). Vai trò hiển thị trạng thái do PlanCard/Thoughts
 thật đảm nhiệm (§2 #28, #29).
 
@@ -301,8 +301,8 @@ Cột "landed ở" trỏ về bảng thứ tự đã land ở §2 của bản ch
 | gui-dm-status | 1 | src/components/DmStatusPill.tsx (mới) | qua gui-dm-card (§2 #6) |
 | gui-dm-css | 1 | src/components/DmHandoffCard.css (mới) | qua gui-dm-card (§2 #6) |
 | gui-dm-card | 3 (gồm status+css) | DmHandoffCard.tsx + 2 file trên | §2 #6 |
-| gui-empty-boomi | 1 | src/components/BoomiEmptyState.tsx | qua gui-empty-onboarding (§2 #9) |
-| gui-empty-onboarding | 2 (gồm boomi) | + src/components/GroupOnboardingEmpty.tsx (mới) | §2 #9, wire ở commit tích hợp cuối đợt 1 |
+| gui-empty-diasi | 1 | src/components/DiasiEmptyState.tsx | qua gui-empty-onboarding (§2 #9) |
+| gui-empty-onboarding | 2 (gồm diasi) | + src/components/GroupOnboardingEmpty.tsx (mới) | §2 #9, wire ở commit tích hợp cuối đợt 1 |
 | gui-empty-plain | 1 | src/components/EmptyState.tsx | §2 #10 |
 | gui-manage-settings-file | 1 | src/components/GroupSettingsModal.tsx (mới) | **HOÃN — chưa land (§4.1)** |
 | gui-manage-list | 2 (gồm settings-file) | BotGroupManager.tsx (GroupListView) + modal | **HOÃN — chưa land (§4.1)** |
@@ -322,4 +322,4 @@ Cột "landed ở" trỏ về bảng thứ tự đã land ở §2 của bản ch
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

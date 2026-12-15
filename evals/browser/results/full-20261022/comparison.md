@@ -5,7 +5,7 @@ current code after the honesty / memory-label / history-label /
 subagent-contract waves. Backend built from the working tree at
 `30d6b5c` plus wave-3's uncommitted changes (the tree state the run
 was ordered against — the binary is not a pristine committed-HEAD
-build). Dedicated home `~/workspace/boomtest-home3`, port 18082;
+build). Dedicated home `~/workspace/diastest-home3`, port 18082;
 **fresh bots** (EvalA/EvalB created by the runner) and **empty
 long-term memory** at start — the only seeded files were
 `providers.json` + the antigravity OAuth token, so the provider is

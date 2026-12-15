@@ -2,11 +2,11 @@
 name: sec-crypto-pitfalls
 description: "Use cryptography safely and spot dangerous crypto misuse."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [security, cryptography, encryption, tls, hashing]
     related_skills: [sec-auth-session, sec-secure-code-review, sec-hardening]
 ---

@@ -16,7 +16,7 @@
 //      NEW baseline.
 //
 // Run with `npm test` in tools/browser-sidecar. Needs a Chromium in
-// the Playwright cache (or BOOM_CHROMIUM_PATH). If none can launch,
+// the Playwright cache (or DIAS_CHROMIUM_PATH). If none can launch,
 // the test SKIPS loudly (banner + exit 0) instead of passing
 // vacuously.
 
@@ -53,11 +53,11 @@ const pageServer = http.createServer((req, res) => {
   const q = new URLSearchParams(location.search);
   const v = q.get("set");
   if (v) {
-    document.cookie = "boom_state=" + v + "; path=/";
-    try { localStorage.setItem("boom_state", v); } catch (e) {}
+    document.cookie = "dias_state=" + v + "; path=/";
+    try { localStorage.setItem("dias_state", v); } catch (e) {}
   }
   let ls = "";
-  try { ls = localStorage.getItem("boom_state") || ""; } catch (e) {}
+  try { ls = localStorage.getItem("dias_state") || ""; } catch (e) {}
   document.getElementById("state").textContent =
     "STATE cookie=<redacted>" + document.cookie + "] ls=[" + ls + "]";
 </script></body>`);
@@ -66,16 +66,16 @@ await new Promise((r) => pageServer.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${pageServer.address().port}`;
 
 // --- sidecar process ---------------------------------------------------------
-const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-cold-test-"));
+const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-cold-test-"));
 const env = { ...process.env };
 for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) delete env[k];
 Object.assign(env, {
-  BOOM_HOME: boomHome,
-  BOOM_BROWSER_HOT_CAP: "2",
-  BOOM_BROWSER_WARM_CAP: "3",
-  BOOM_BROWSER_HOT_IDLE_MS: "250",
-  BOOM_BROWSER_WARM_IDLE_MS: "450",
-  BOOM_BROWSER_SWEEP_MS: "50",
+  DIAS_HOME: diasHome,
+  DIAS_BROWSER_HOT_CAP: "2",
+  DIAS_BROWSER_WARM_CAP: "3",
+  DIAS_BROWSER_HOT_IDLE_MS: "250",
+  DIAS_BROWSER_WARM_IDLE_MS: "450",
+  DIAS_BROWSER_SWEEP_MS: "50",
 });
 const child = spawn(process.execPath, [SIDECAR], { env, stdio: ["pipe", "pipe", "pipe"] });
 child.stderr.on("data", (d) => process.stderr.write(d));
@@ -165,8 +165,8 @@ try {
   ok("bot cooled to cold");
 
   // 3. RED LINE: the on-disk profile survives cooling untouched.
-  const profileDir = path.join(boomHome, "bots", bot, "browser", "profile");
-  const statePath = path.join(boomHome, "bots", bot, "browser", "storage-state.json");
+  const profileDir = path.join(diasHome, "bots", bot, "browser", "profile");
+  const statePath = path.join(diasHome, "bots", bot, "browser", "storage-state.json");
   if (!fs.existsSync(profileDir)) fail(`profile dir was removed by cooling: ${profileDir}`);
   if (!fs.existsSync(statePath)) fail(`storage-state.json missing after cold: ${statePath}`);
   ok("profile dir + storage-state.json survived the cold (no purge)");

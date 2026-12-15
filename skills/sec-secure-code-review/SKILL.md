@@ -2,18 +2,18 @@
 name: sec-secure-code-review
 description: "Review code for exploitable flaws, not just style issues."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [security, code-review, sast, vulnerabilities]
     related_skills: [security-audit, sec-web-vulns, sec-crypto-pitfalls]
 ---
 
 # Secure Code Review
 
-A manual, security-first review method for any language Boom touches
+A manual, security-first review method for any language Dias touches
 (Rust, TypeScript, Python, Kotlin). Automated scanning
 (`security-audit` skill, linters, SAST) finds patterns; this review
 finds *logic* — the flaws scanners structurally miss.

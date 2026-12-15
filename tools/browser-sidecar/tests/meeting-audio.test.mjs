@@ -115,11 +115,11 @@ const httpServer = http.createServer((req, res) => {
 await new Promise((r) => httpServer.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${httpServer.address().port}`;
 
-const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-meeting-audio-test-"));
+const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-meeting-audio-test-"));
 const env = { ...process.env };
 for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"]) delete env[k];
-env.BOOM_HOME = boomHome;
-env.BOOM_BROWSER_SIDECAR_IDLE_MS = "0";
+env.DIAS_HOME = diasHome;
+env.DIAS_BROWSER_SIDECAR_IDLE_MS = "0";
 
 const child = spawn(process.execPath, [serverPath], { env, stdio: ["pipe", "pipe", "pipe"] });
 let buf = "";
@@ -250,7 +250,7 @@ try {
   } catch {}
   child.kill("SIGKILL");
   httpServer.close();
-  fs.rmSync(boomHome, { recursive: true, force: true });
+  fs.rmSync(diasHome, { recursive: true, force: true });
 }
 
 if (failures > 0) {

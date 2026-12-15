@@ -2,11 +2,11 @@
 name: motion-template-kinetic
 description: "Kinetic-type intro template for HyperFrames videos."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [motion, template, hyperframes, kinetic-type]
     related_skills: [video-creator, motion-design]
 ---

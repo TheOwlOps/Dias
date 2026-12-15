@@ -1,9 +1,9 @@
 """Skill security-audit: kiem toan bao mat code Python.
 
 Ket hop:
-  - `agent/src/security/secretscan.py` cua Boom: quet hardcoded secret
+  - `agent/src/security/secretscan.py` cua Dias: quet hardcoded secret
     (load read-only tu repo, khong copy code).
-  - `agent/src/security/sanitize.py` cua Boom: phat hien chuoi nghi
+  - `agent/src/security/sanitize.py` cua Dias: phat hien chuoi nghi
     prompt-injection nhung trong source.
   - AST check tu viet: ham nguy hiem (eval/exec/os.system/subprocess
     shell=True/pickle.loads), SQL string concat, thieu validate input.
@@ -14,7 +14,7 @@ Chay doc lap:
     python3 audit.py <file.py|thu_muc> [--json] [--markdown]
 
 Bien moi truong:
-    BOOM_REPO: duong dan repo Boom (mac dinh: /tmp/boom_git)
+    DIAS_REPO: duong dan repo Dias (mac dinh: /tmp/dias_git)
 """
 
 from __future__ import annotations
@@ -31,18 +31,18 @@ from typing import Any, Dict, List, Literal, Optional, Set
 from pydantic import BaseModel, Field
 
 # ---------------------------------------------------------------------------
-# Load secretscan + sanitize tu repo Boom (read-only)
+# Load secretscan + sanitize tu repo Dias (read-only)
 # ---------------------------------------------------------------------------
 
 def _tim_repo() -> Path:
-    for ung_vien in (os.environ.get("BOOM_REPO"), "/tmp/boom_git", os.getcwd()):
+    for ung_vien in (os.environ.get("DIAS_REPO"), "/tmp/dias_git", os.getcwd()):
         if not ung_vien:
             continue
         p = Path(ung_vien) / "agent" / "src" / "security" / "secretscan.py"
         if p.is_file():
             return Path(ung_vien)
     raise FileNotFoundError(
-        "khong tim thay agent/src/security/secretscan.py trong repo Boom")
+        "khong tim thay agent/src/security/secretscan.py trong repo Dias")
 
 
 def _load_repo_module(ten_file: str, ten_module: str):
@@ -282,7 +282,7 @@ def _quet_ast(tree: ast.AST, file: str) -> List[AuditFinding]:
                           "khong validate truoc" % (
                               ", ".join(sorted(chua_validate)), ten),
                     fix="Validate input truoc: isinstance()/regex/shlex.quote() "
-                        "hoac dung sanitize.check_tool_args() cua Boom; "
+                        "hoac dung sanitize.check_tool_args() cua Dias; "
                         "voi shell thi de shell=False."))
 
     findings.sort(key=lambda f: (f.line, f.category))
@@ -315,8 +315,8 @@ def _quet_prompt_injection_string(tree: ast.AST, file: str,
 
 def audit_source(source: str, filename: str = "<string>") -> List[AuditFinding]:
     """Kiem toan 1 doan source code (chuoi)."""
-    secretscan = _load_repo_module("secretscan.py", "boom_secretscan")
-    sanitize_mod = _load_repo_module("sanitize.py", "boom_sanitize")
+    secretscan = _load_repo_module("secretscan.py", "dias_secretscan")
+    sanitize_mod = _load_repo_module("sanitize.py", "dias_sanitize")
     findings: List[AuditFinding] = []
 
     # 1. hardcoded secret: dung secretscan quet theo dong

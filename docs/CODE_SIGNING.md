@@ -1,6 +1,6 @@
 # 🔏 Code Signing
 
-Why Boom's installers currently trigger an "Unknown publisher" warning, what the plan is to fix it, and how to verify a download in the meantime.
+Why Dias's installers currently trigger an "Unknown publisher" warning, what the plan is to fix it, and how to verify a download in the meantime.
 
 <img alt="Area: guides" src="https://img.shields.io/badge/area-guides-2ea44f" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -8,7 +8,7 @@ Why Boom's installers currently trigger an "Unknown publisher" warning, what the
 
 ## Current status
 
-Boom's release installers (`.msi`, `.exe`, `.AppImage`, `.dmg`) are currently **unsigned** — there is no trusted publisher identity attached to the binaries. As a result, Windows SmartScreen labels the publisher as **"Unknown publisher"** and shows a *"Windows protected your PC"* warning when the MSI installer is run.
+Dias's release installers (`.msi`, `.exe`, `.AppImage`, `.dmg`) are currently **unsigned** — there is no trusted publisher identity attached to the binaries. As a result, Windows SmartScreen labels the publisher as **"Unknown publisher"** and shows a *"Windows protected your PC"* warning when the MSI installer is run.
 
 The reason is practical, not technical: the repository is still private, and free code-signing programs for open source projects (such as SignPath) require a public repository. Nothing in the build pipeline blocks signing — the builds simply have not been enrolled in a signing program yet.
 
@@ -30,7 +30,7 @@ Windows identifies software by its digital signature:
 
 Once the repository is public, we will enroll in [SignPath](https://signpath.io/) (free code signing for open source projects):
 
-1. Register the Boom project on SignPath against the public repository.
+1. Register the Dias project on SignPath against the public repository.
 2. Enable the signing step that already exists in the release workflow (`.github/workflows/desktop.yml` — the "Sign Windows installer (SignPath)" step runs on the Windows leg and skips silently until the `SIGNPATH_*` secrets are configured) so every published MSI is Authenticode-signed before upload.
 3. The SmartScreen "Unknown publisher" warning then goes away, replaced by the verified publisher name.
 
@@ -47,7 +47,7 @@ Every release ships a `SHA256SUMS.txt` file alongside the installers. It lists t
 **Windows (PowerShell):**
 
 ```powershell
-Get-FileHash .\Boom_<version>_x64_en-US.msi -Algorithm SHA256
+Get-FileHash .\Dias_<version>_x64_en-US.msi -Algorithm SHA256
 ```
 
 Then check that the printed hash matches the entry for that file in `SHA256SUMS.txt` from the same release.
@@ -59,7 +59,7 @@ Then check that the printed hash matches the entry for that file in `SHA256SUMS.
 sha256sum -c SHA256SUMS.txt
 
 # or check a single file
-sha256sum Boom_<version>_amd64.AppImage
+sha256sum Dias_<version>_amd64.AppImage
 ```
 
 > [!TIP]
@@ -67,4 +67,4 @@ sha256sum Boom_<version>_amd64.AppImage
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

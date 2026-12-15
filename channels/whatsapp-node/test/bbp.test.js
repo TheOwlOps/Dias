@@ -15,8 +15,8 @@ import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 
-process.env.BOOM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "boom-wa-bbp-"));
-process.env.BOOM_WHATSAPP_AUTOLOGIN = "0";
+process.env.DIAS_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "dias-wa-bbp-"));
+process.env.DIAS_WHATSAPP_AUTOLOGIN = "0";
 
 const { startBridge } = await import("../server.js");
 const { BBP_CAPABILITIES, CAPABILITIES_HASH, PACING } = await import("../src/bbp.js");
@@ -277,7 +277,7 @@ test("account.ack_risk writes risk-ack.json (0600) and the ack survives a state 
   assert.equal(body.data.acknowledged, true);
   assert.ok(typeof body.data.at === "string");
 
-  const file = path.join(process.env.BOOM_HOME, "whatsapp_personal", "risk-ack.json");
+  const file = path.join(process.env.DIAS_HOME, "whatsapp_personal", "risk-ack.json");
   const stat = fs.statSync(file);
   assert.equal(stat.mode & 0o777, 0o600);
   const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -293,9 +293,9 @@ test("account.ack_risk writes risk-ack.json (0600) and the ack survives a state 
 });
 
 test("restored (already-paired) session operation is NOT ack-gated", async () => {
-  const home2 = fs.mkdtempSync(path.join(os.tmpdir(), "boom-wa-restored-"));
-  const prev = process.env.BOOM_HOME;
-  process.env.BOOM_HOME = home2;
+  const home2 = fs.mkdtempSync(path.join(os.tmpdir(), "dias-wa-restored-"));
+  const prev = process.env.DIAS_HOME;
+  process.env.DIAS_HOME = home2;
   try {
     const { loadConfig } = await import("../src/util.js");
     const { BridgeState } = await import("../src/state.js");
@@ -318,7 +318,7 @@ test("restored (already-paired) session operation is NOT ack-gated", async () =>
     assert.ok(manager2.getSocket(), "restored session created a socket without any ack");
     await manager2.stop();
   } finally {
-    process.env.BOOM_HOME = prev;
+    process.env.DIAS_HOME = prev;
   }
 });
 
@@ -637,10 +637,10 @@ test("presence composing maps to a typing event; heartbeats stay out of the ring
 
 // -- classifier-driven reconnect behaviour ---------------------------------------
 
-function boomError(statusCode) {
+function diasError(statusCode) {
   const err = new Error(`synthetic disconnect ${statusCode}`);
   err.output = { statusCode };
-  err.isBoom = true;
+  err.isDias = true;
   return err;
 }
 
@@ -648,7 +648,7 @@ test("515 restartRequired recreates the socket immediately with the same auth", 
   const callsBefore = factoryCalls;
   lastFake.emit("connection.update", {
     connection: "close",
-    lastDisconnect: { error: boomError(515) },
+    lastDisconnect: { error: diasError(515) },
   });
   await tick();
   await tick();
@@ -660,7 +660,7 @@ test("408 transient close schedules a backoff reconnect (no immediate socket)", 
   const callsBefore = factoryCalls;
   lastFake.emit("connection.update", {
     connection: "close",
-    lastDisconnect: { error: boomError(408) },
+    lastDisconnect: { error: diasError(408) },
   });
   await tick();
   assert.equal(factoryCalls, callsBefore);
@@ -674,7 +674,7 @@ test("401 loggedOut kills the session: state logged_out, no reconnect", async ()
   assert.ok(fake);
   fake.emit("connection.update", {
     connection: "close",
-    lastDisconnect: { error: boomError(401) },
+    lastDisconnect: { error: diasError(401) },
   });
   await tick();
   const st = await status();
@@ -689,7 +689,7 @@ test("401 loggedOut kills the session: state logged_out, no reconnect", async ()
 // -- endpoint / instance files ------------------------------------------------------
 
 test("bbp-endpoint.json is 0600 with matching port/instance/token; bridge-instance.json exists", () => {
-  const dir = path.join(process.env.BOOM_HOME, "whatsapp_personal");
+  const dir = path.join(process.env.DIAS_HOME, "whatsapp_personal");
   const endpoint = path.join(dir, "bbp-endpoint.json");
   assert.equal(fs.statSync(endpoint).mode & 0o777, 0o600);
   const parsed = JSON.parse(fs.readFileSync(endpoint, "utf8"));

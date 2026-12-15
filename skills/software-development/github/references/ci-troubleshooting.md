@@ -11,7 +11,7 @@ gh run view <RUN_ID> --log-failed
 # With curl — download and extract
 curl -sL -H "Authorization: token $GITHUB_TOKEN" \
   https://api.github.com/repos/$GH_OWNER/$GH_REPO/actions/runs/<RUN_ID>/logs \
-  -o ~/.boom/cache/scratch/ci-logs.zip && unzip -o ~/.boom/cache/scratch/ci-logs.zip -d ~/.boom/cache/scratch/ci-logs
+  -o ~/.dias/cache/scratch/ci-logs.zip && unzip -o ~/.dias/cache/scratch/ci-logs.zip -d ~/.dias/cache/scratch/ci-logs
 ```
 
 ## Common Failure Patterns

@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-  Build Boom Desktop for Windows locally and publish the GitHub release.
+  Build Dias Desktop for Windows locally and publish the GitHub release.
   Fallback when GitHub Actions minutes/quota are exhausted.
 
 .DESCRIPTION
@@ -21,7 +21,7 @@
   Release version without the 'v' prefix. Default: 0.13.9
 
 .PARAMETER RepoDir
-  Directory to clone/update the repo in. Default: $HOME\boom-local-build
+  Directory to clone/update the repo in. Default: $HOME\dias-local-build
 
 .EXAMPLE
   $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content .\tauri.key -Raw
@@ -29,7 +29,7 @@
 #>
 param(
   [string]$Version = "0.13.9",
-  [string]$RepoDir = (Join-Path $HOME "boom-local-build")
+  [string]$RepoDir = (Join-Path $HOME "dias-local-build")
 )
 
 $ErrorActionPreference = "Stop"
@@ -83,22 +83,22 @@ if (Test-Path (Join-Path $RepoDir ".git")) {
   git -C $RepoDir checkout main
   git -C $RepoDir pull --ff-only origin main
 } else {
-  git clone --depth 1 --branch main https://github.com/TheOwlOps/Boom.git $RepoDir
+  git clone --depth 1 --branch main https://github.com/TheOwlOps/Dias.git $RepoDir
 }
 $sha = (git -C $RepoDir rev-parse --short HEAD).Trim()
 Ok "main at $sha"
 
 # ---------------------------------------------------------------- build
-Step "Building Boom Desktop (this takes ~20-30 min on first run)"
-Push-Location (Join-Path $RepoDir "boom-desktop")
+Step "Building Dias Desktop (this takes ~20-30 min on first run)"
+Push-Location (Join-Path $RepoDir "dias-desktop")
 try {
   rustup target add x86_64-pc-windows-msvc
   npm install --no-audit --no-fund
   npx tauri build --target x86_64-pc-windows-msvc --bundles msi
 } finally { Pop-Location }
 
-$bundleDir = Join-Path $RepoDir "boom-desktop\target\x86_64-pc-windows-msvc\release\bundle\msi"
-$msi = Get-ChildItem $bundleDir -Filter "Boom_*.msi" | Select-Object -First 1
+$bundleDir = Join-Path $RepoDir "dias-desktop\target\x86_64-pc-windows-msvc\release\bundle\msi"
+$msi = Get-ChildItem $bundleDir -Filter "Dias_*.msi" | Select-Object -First 1
 if (-not $msi) { Die "No MSI found in $bundleDir" }
 Ok "Built $($msi.Name) ($([math]::Round($msi.Length / 1MB, 1)) MiB)"
 
@@ -106,7 +106,7 @@ $sigFile = "$($msi.FullName).sig"
 $msiSig = ""
 if (Test-Path $sigFile) { $msiSig = (Get-Content $sigFile -Raw).Trim(); Ok "Updater signature present" }
 elseif ($haveSigningKey) { Warn ".sig not written by tauri build; signing explicitly"
-  Push-Location (Join-Path $RepoDir "boom-desktop")
+  Push-Location (Join-Path $RepoDir "dias-desktop")
   try { npx --yes @tauri-apps/cli@2 signer sign --app-version $Version $msi.FullName } finally { Pop-Location }
   if (Test-Path $sigFile) { $msiSig = (Get-Content $sigFile -Raw).Trim(); Ok "Updater signature created" }
 }
@@ -138,7 +138,7 @@ if ($msiSig) {
     platforms = [ordered]@{
       "windows-x86_64" = [ordered]@{
         signature = $msiSig
-        url       = "https://github.com/TheOwlOps/Boom/releases/download/$Tag/$($msi.Name)"
+        url       = "https://github.com/TheOwlOps/Dias/releases/download/$Tag/$($msi.Name)"
       }
     }
   }
@@ -157,7 +157,7 @@ Step "Publishing GitHub release $Tag"
 $ghOut = gh release view $Tag --json tagName -q .tagName 2>$null
 $releaseExists = ($LASTEXITCODE -eq 0)
 if (-not $releaseExists) {
-  gh release create $Tag --title "Boom Desktop v$Version" --target $sha --generate-notes
+  gh release create $Tag --title "Dias Desktop v$Version" --target $sha --generate-notes
   Ok "Release $Tag created"
 } else {
   Ok "Release $Tag exists; assets will be overwritten (--clobber)"
@@ -175,9 +175,9 @@ if ($latestJson) {
     gh release view desktop-latest --json tagName -q .tagName 2>$null | Out-Null
     $floatExists = ($LASTEXITCODE -eq 0)
     if ($floatExists) { gh release upload desktop-latest $latestJson --clobber }
-    else { gh release create desktop-latest --title "Boom Desktop (latest)" --notes "Floating release hosting latest.json for the Tauri updater." $latestJson }
+    else { gh release create desktop-latest --title "Dias Desktop (latest)" --notes "Floating release hosting latest.json for the Tauri updater." $latestJson }
     Ok "desktop-latest/latest.json refreshed"
   } finally { Pop-Location }
 }
 
-Write-Host "`nDone. Download: https://github.com/TheOwlOps/Boom/releases/tag/$Tag" -ForegroundColor Green
+Write-Host "`nDone. Download: https://github.com/TheOwlOps/Dias/releases/tag/$Tag" -ForegroundColor Green

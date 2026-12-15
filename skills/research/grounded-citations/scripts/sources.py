@@ -25,8 +25,8 @@ an ``[unverified]`` marker rather than silently blended in.
 
 Ledger path resolution (first wins):
   --ledger PATH
-  $BOOM_CITATION_LEDGER
-  $BOOM_HOME/cache/citations/ledger.json
+  $DIAS_CITATION_LEDGER
+  $DIAS_HOME/cache/citations/ledger.json
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _boom_home import get_boom_home
+from _dias_home import get_dias_home
 
 SCHEMA_VERSION = 1
 
@@ -65,10 +65,10 @@ _UNVERIFIED_RE = re.compile(r"\[unverified\]", re.IGNORECASE)
 def resolve_ledger_path(explicit: str | None = None) -> Path:
     if explicit:
         return Path(explicit).expanduser()
-    env = os.environ.get("BOOM_CITATION_LEDGER", "").strip()
+    env = os.environ.get("DIAS_CITATION_LEDGER", "").strip()
     if env:
         return Path(env).expanduser()
-    return get_boom_home() / "cache" / "citations" / "ledger.json"
+    return get_dias_home() / "cache" / "citations" / "ledger.json"
 
 
 def normalize_url(url: str) -> str:

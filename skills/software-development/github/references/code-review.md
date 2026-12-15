@@ -15,10 +15,10 @@ if command -v gh &>/dev/null && gh auth status &>/dev/null; then
 else
   AUTH="git"
   if [ -z "$GITHUB_TOKEN" ]; then
-    if _boom_env="${BOOM_HOME:-$HOME/.boom}/.env"; [ -f "$_boom_env" ] && grep -q "^GITHUB_TOKEN=" "$_boom_env"; then
-      GITHUB_TOKEN=$(grep "^GITHUB_TOKEN=" "$_boom_env" | head -1 | cut -d= -f2 | tr -d '\n\r')
+    if _dias_env="${DIAS_HOME:-$HOME/.dias}/.env"; [ -f "$_dias_env" ] && grep -q "^GITHUB_TOKEN=" "$_dias_env"; then
+      GITHUB_TOKEN=$(grep "^GITHUB_TOKEN=" "$_dias_env" | head -1 | cut -d= -f2 | tr -d '\n\r')
     elif grep -q "github.com" ~/.git-credentials 2>/dev/null; then
-      GITHUB_TOKEN=$(uv run python "${BOOM_HOME:-$HOME/.boom}/skills/github/github-auth/scripts/git-credential-token.py")
+      GITHUB_TOKEN=$(uv run python "${DIAS_HOME:-$HOME/.dias}/skills/github/github-auth/scripts/git-credential-token.py")
     fi
   fi
 fi
@@ -249,7 +249,7 @@ curl -s -X POST \
   -d "{
     \"commit_id\": \"$HEAD_SHA\",
     \"event\": \"COMMENT\",
-    \"body\": \"Code review from Boom Agent\",
+    \"body\": \"Code review from Dias Agent\",
     \"comments\": [
       {\"path\": \"src/auth.py\", \"line\": 45, \"body\": \"Use parameterized queries to prevent SQL injection.\"},
       {\"path\": \"src/models/user.py\", \"line\": 23, \"body\": \"Hash passwords with bcrypt before storing.\"},
@@ -322,7 +322,7 @@ When the user asks you to "review PR #N", "look at this PR", or gives you a PR U
 ### Step 1: Set up environment
 
 ```bash
-source "${BOOM_HOME:-$HOME/.boom}/skills/github/github-auth/scripts/gh-env.sh"
+source "${DIAS_HOME:-$HOME/.dias}/skills/github/github-auth/scripts/gh-env.sh"
 # Or run the inline setup block from the top of this skill
 ```
 
@@ -396,7 +396,7 @@ Collect your findings and submit them as a formal review with inline comments.
 **With gh:**
 ```bash
 # If no issues — approve
-gh pr review $PR_NUMBER --approve --body "Reviewed by Boom Agent. Code looks clean — good test coverage, no security concerns."
+gh pr review $PR_NUMBER --approve --body "Reviewed by Dias Agent. Code looks clean — good test coverage, no security concerns."
 
 # If issues found — request changes with inline comments
 gh pr review $PR_NUMBER --request-changes --body "Found a few issues — see inline comments."
@@ -415,7 +415,7 @@ curl -s -X POST \
   -d "{
     \"commit_id\": \"$HEAD_SHA\",
     \"event\": \"REQUEST_CHANGES\",
-    \"body\": \"## Boom Agent Review\n\nFound 2 issues, 1 suggestion. See inline comments.\",
+    \"body\": \"## Dias Agent Review\n\nFound 2 issues, 1 suggestion. See inline comments.\",
     \"comments\": [
       {\"path\": \"src/auth.py\", \"line\": 45, \"body\": \"🔴 **Critical:** User input passed directly to SQL query — use parameterized queries.\"},
       {\"path\": \"src/models.py\", \"line\": 23, \"body\": \"⚠️ **Warning:** Password stored without hashing.\"},
@@ -449,7 +449,7 @@ gh pr comment $PR_NUMBER --body "$(cat <<'EOF'
 - Good error handling in the middleware layer
 
 ---
-*Reviewed by Boom Agent*
+*Reviewed by Dias Agent*
 EOF
 )"
 ```

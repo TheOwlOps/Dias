@@ -1,4 +1,4 @@
-// Boom WhatsApp Node bridge — HTTP server (BBP v1, Baileys).
+// Dias WhatsApp Node bridge — HTTP server (BBP v1, Baileys).
 //
 // Surface:
 //   GET  /bbp/v1/hello          -> hello (unauthenticated, no PII)
@@ -23,9 +23,9 @@
 //     leaked. The QR asset's unguessable session id is its own
 //     credential and it expires with the QR (≤120s).
 //   * the token is printed to stdout once, after listen, as
-//     BOOM_BRIDGE_TOKEN=<64 hex> (§9.2 generalized name for new
+//     DIAS_BRIDGE_TOKEN=<64 hex> (§9.2 generalized name for new
 //     bridges), and written (0600, atomic) to
-//     $BOOM_HOME/whatsapp_personal/bbp-endpoint.json together with
+//     $DIAS_HOME/whatsapp_personal/bbp-endpoint.json together with
 //     the port + instance id; bridge-instance.json sits beside it.
 //   * request bodies capped; message content never logged.
 
@@ -383,7 +383,7 @@ export async function startBridge(
   const actualPort = addr && typeof addr === "object" ? addr.port : config.port;
   // The supervisor captures exactly this line from stdout (§9.2
   // generalized token name for new bridges).
-  console.log(`BOOM_BRIDGE_TOKEN=${bridgeToken}`);
+  console.log(`DIAS_BRIDGE_TOKEN=${bridgeToken}`);
   log(`WhatsApp Node bridge listening on http://127.0.0.1:${actualPort}`);
 
   // BBP endpoint file (§9.2 mechanism 2): a supervisor that did not

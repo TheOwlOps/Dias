@@ -2,12 +2,12 @@
   "dependencies": {
     "playwright-core": "^1.64.1"
   },
-  "description": "Boom browser-automation sidecar: a persistent JSON-RPC-over-stdio process running a per-bot pool of headless Chromium contexts (playwright-core) for the browser_* builtin tools. Spawned and owned by boom-core (braining/boom-core/src/tools/browser.rs); not a user-facing entry point.",
+  "description": "Dias browser-automation sidecar: a persistent JSON-RPC-over-stdio process running a per-bot pool of headless Chromium contexts (playwright-core) for the browser_* builtin tools. Spawned and owned by dias-core (braining/dias-core/src/tools/browser.rs); not a user-facing entry point.",
   "engines": {
     "node": ">=18"
   },
   "main": "server.mjs",
-  "name": "boom-browser-sidecar",
+  "name": "dias-browser-sidecar",
   "private": true,
   "scripts": {
     "start": "node server.mjs",

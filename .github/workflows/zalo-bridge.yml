@@ -5,8 +5,8 @@ name: Zalo Bridge Binary
 # file and injected into a Node binary, so no Node and no Python is
 # needed on the target machine) and publishes them to the separate
 # `zalo-node-bridge-v1` GitHub release — NOT the desktop release.
-# The Boom desktop app lazy-downloads the matching binary from that
-# release on first use ($BOOM_HOME/bin/), so the installers stay the
+# The Dias desktop app lazy-downloads the matching binary from that
+# release on first use ($DIAS_HOME/bin/), so the installers stay the
 # same size.
 
 on:
@@ -70,9 +70,9 @@ jobs:
           BIN="dist/${{ matrix.asset }}"
           echo "Testing $BIN"
           PORT=17899
-          BOOM_HOME="$RUNNER_TEMP/sea-smoke-home" \
-          BOOM_ZALO_BRIDGE_PORT=$PORT \
-          BOOM_ZALO_AUTOLOGIN=0 \
+          DIAS_HOME="$RUNNER_TEMP/sea-smoke-home" \
+          DIAS_ZALO_BRIDGE_PORT=$PORT \
+          DIAS_ZALO_AUTOLOGIN=0 \
           "$BIN" > smoke.log 2>&1 &
           PID=$!
           for i in $(seq 1 30); do
@@ -124,7 +124,7 @@ jobs:
           else
             gh release create "$RELEASE_TAG" \
               --title "Zalo Node Bridge v1 (standalone binaries)" \
-              --notes "Standalone Zalo Personal bridge executables (Node SEA build of channels/zalo-node, zca-js). No Node or Python required. The Boom desktop app lazy-downloads the matching binary from this release on first use and verifies its SHA256. Not part of the desktop installer releases."
+              --notes "Standalone Zalo Personal bridge executables (Node SEA build of channels/zalo-node, zca-js). No Node or Python required. The Dias desktop app lazy-downloads the matching binary from this release on first use and verifies its SHA256. Not part of the desktop installer releases."
           fi
           gh release upload "$RELEASE_TAG" dist-artifacts/* --clobber
           echo "Published: https://github.com/${{ github.repository }}/releases/tag/$RELEASE_TAG"

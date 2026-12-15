@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { Reactions } from "zca-js";
 
-process.env.BOOM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "boom-zalo-mock-"));
+process.env.DIAS_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "dias-zalo-mock-"));
 
 const { loadConfig } = await import("../src/util.js");
 const { BridgeState } = await import("../src/state.js");
@@ -136,8 +136,8 @@ test("update-profile sends the nested { profile: { name, dob, gender } } payload
   const actions = makeActions({
     updateProfile: async (payload) => { got = payload; return ""; },
   });
-  await actions.get("update-profile").run({ name: "Boom", dob: "1990-01-02", gender: 1 });
-  assert.deepEqual(got, { profile: { name: "Boom", dob: "1990-01-02", gender: 1 } });
+  await actions.get("update-profile").run({ name: "Dias", dob: "1990-01-02", gender: 1 });
+  assert.deepEqual(got, { profile: { name: "Dias", dob: "1990-01-02", gender: 1 } });
 });
 
 test("send-bank-card sends { binBank, numAccBank, nameAccBank } plus thread/type", async () => {
@@ -145,7 +145,7 @@ test("send-bank-card sends { binBank, numAccBank, nameAccBank } plus thread/type
   const actions = makeActions({
     sendBankCard: async (...args) => { got = args; return ""; },
   });
-  // Legacy Boom-side names (code/number/name) must still be accepted.
+  // Legacy Dias-side names (code/number/name) must still be accepted.
   await actions.get("send-bank-card").run({
     threadId: "123", thread_type: "user",
     code: "970422", number: "0123456789", name: "NGUYEN VAN A",
@@ -244,9 +244,9 @@ test("update-quick-message calls with (payload, numericItemId) as two args", asy
 });
 
 // Raw file confinement (dispatcher-level, mock api): file-taking raw
-// methods must resolve paths through safePath ($BOOM_HOME) before
+// methods must resolve paths through safePath ($DIAS_HOME) before
 // dispatch — an outside path is a 400 and the api is never called.
-test("raw uploadAttachment rejects a path outside $BOOM_HOME and never calls the api", async () => {
+test("raw uploadAttachment rejects a path outside $DIAS_HOME and never calls the api", async () => {
   let called = false;
   const actions = makeActions({
     uploadAttachment: async () => { called = true; return []; },
@@ -256,15 +256,15 @@ test("raw uploadAttachment rejects a path outside $BOOM_HOME and never calls the
     (e) => {
       assert.ok(e instanceof HttpError);
       assert.equal(e.status, 400);
-      assert.match(e.message, /outside \$BOOM_HOME/);
+      assert.match(e.message, /outside \$DIAS_HOME/);
       return true;
     },
   );
   assert.equal(called, false);
 });
 
-test("raw uploadAttachment confines a real file inside $BOOM_HOME to its resolved path", async () => {
-  const file = path.join(process.env.BOOM_HOME, "upload.txt");
+test("raw uploadAttachment confines a real file inside $DIAS_HOME to its resolved path", async () => {
+  const file = path.join(process.env.DIAS_HOME, "upload.txt");
   fs.writeFileSync(file, "hello");
   let got = null;
   const actions = makeActions({
@@ -274,7 +274,7 @@ test("raw uploadAttachment confines a real file inside $BOOM_HOME to its resolve
   assert.deepEqual(got[0], [path.resolve(file)]);
 });
 
-test("raw sendMessage rejects attachments outside $BOOM_HOME and never calls the api", async () => {
+test("raw sendMessage rejects attachments outside $DIAS_HOME and never calls the api", async () => {
   let called = false;
   const actions = makeActions({
     sendMessage: async () => { called = true; return {}; },
@@ -293,7 +293,7 @@ test("raw sendMessage rejects attachments outside $BOOM_HOME and never calls the
   assert.equal(called, false);
 });
 
-test("raw changeAccountAvatar rejects a path outside $BOOM_HOME and never calls the api", async () => {
+test("raw changeAccountAvatar rejects a path outside $DIAS_HOME and never calls the api", async () => {
   let called = false;
   const actions = makeActions({
     changeAccountAvatar: async () => { called = true; return ""; },
@@ -316,12 +316,12 @@ async function assertRawConfined(actions, params) {
   await assert.rejects(actions.get("raw").run(params), (e) => {
     assert.ok(e instanceof HttpError);
     assert.equal(e.status, 400);
-    assert.match(e.message, /outside \$BOOM_HOME/);
+    assert.match(e.message, /outside \$DIAS_HOME/);
     return true;
   });
 }
 
-test("raw uploadAttachment SCALAR string outside $BOOM_HOME is rejected, mock not called", async () => {
+test("raw uploadAttachment SCALAR string outside $DIAS_HOME is rejected, mock not called", async () => {
   let called = false;
   const actions = makeActions({
     uploadAttachment: async () => { called = true; return []; },
@@ -333,8 +333,8 @@ test("raw uploadAttachment SCALAR string outside $BOOM_HOME is rejected, mock no
   assert.equal(called, false);
 });
 
-test("raw uploadAttachment SCALAR string inside $BOOM_HOME reaches the mock resolved", async () => {
-  const file = path.join(process.env.BOOM_HOME, "scalar.txt");
+test("raw uploadAttachment SCALAR string inside $DIAS_HOME reaches the mock resolved", async () => {
+  const file = path.join(process.env.DIAS_HOME, "scalar.txt");
   fs.writeFileSync(file, "hello");
   let got = null;
   const actions = makeActions({
@@ -348,7 +348,7 @@ test("raw uploadAttachment SCALAR string inside $BOOM_HOME reaches the mock reso
   assert.equal(got[1], "123");
 });
 
-test("raw sendMessage SCALAR attachments string outside $BOOM_HOME is rejected", async () => {
+test("raw sendMessage SCALAR attachments string outside $DIAS_HOME is rejected", async () => {
   let called = false;
   const actions = makeActions({
     sendMessage: async () => { called = true; return {}; },
@@ -360,7 +360,7 @@ test("raw sendMessage SCALAR attachments string outside $BOOM_HOME is rejected",
   assert.equal(called, false);
 });
 
-test("raw changeGroupAvatar outside $BOOM_HOME is rejected, mock not called", async () => {
+test("raw changeGroupAvatar outside $DIAS_HOME is rejected, mock not called", async () => {
   let called = false;
   const actions = makeActions({
     changeGroupAvatar: async () => { called = true; return ""; },
@@ -372,7 +372,7 @@ test("raw changeGroupAvatar outside $BOOM_HOME is rejected, mock not called", as
   assert.equal(called, false);
 });
 
-test("raw uploadProductPhoto with file outside $BOOM_HOME is rejected, mock not called", async () => {
+test("raw uploadProductPhoto with file outside $DIAS_HOME is rejected, mock not called", async () => {
   let called = false;
   const actions = makeActions({
     uploadProductPhoto: async () => { called = true; return {}; },
@@ -384,7 +384,7 @@ test("raw uploadProductPhoto with file outside $BOOM_HOME is rejected, mock not 
   assert.equal(called, false);
 });
 
-test("raw createGroup with avatarSource outside $BOOM_HOME is rejected, mock not called", async () => {
+test("raw createGroup with avatarSource outside $DIAS_HOME is rejected, mock not called", async () => {
   let called = false;
   const actions = makeActions({
     createGroup: async () => { called = true; return {}; },
@@ -396,7 +396,7 @@ test("raw createGroup with avatarSource outside $BOOM_HOME is rejected, mock not
   assert.equal(called, false);
 });
 
-test("raw addQuickMessage with media outside $BOOM_HOME is rejected, mock not called", async () => {
+test("raw addQuickMessage with media outside $DIAS_HOME is rejected, mock not called", async () => {
   let called = false;
   const actions = makeActions({
     addQuickMessage: async () => { called = true; return {}; },
@@ -408,7 +408,7 @@ test("raw addQuickMessage with media outside $BOOM_HOME is rejected, mock not ca
   assert.equal(called, false);
 });
 
-test("raw createProductCatalog with files outside $BOOM_HOME is rejected, mock not called", async () => {
+test("raw createProductCatalog with files outside $DIAS_HOME is rejected, mock not called", async () => {
   let called = false;
   const actions = makeActions({
     createProductCatalog: async () => { called = true; return {}; },

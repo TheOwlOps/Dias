@@ -1,5 +1,5 @@
 #!/bin/sh
-# Boom self-host — one-command setup.
+# Dias self-host — one-command setup.
 #
 #   sh deploy/install.sh
 #
@@ -26,12 +26,12 @@ echo "Using: $ENGINE"
 $ENGINE -f deploy/docker-compose.yml up -d --build
 
 echo ""
-echo "Boom is starting. Check health with:"
+echo "Dias is starting. Check health with:"
 echo "  curl http://127.0.0.1:18081/api/health"
 echo ""
 echo "The owner API token (needed by API clients) is written inside"
 echo "the data volume at .api_token on first start:"
-echo "  $ENGINE -f deploy/docker-compose.yml exec boom cat /data/.api_token"
+echo "  $ENGINE -f deploy/docker-compose.yml exec dias cat /data/.api_token"
 echo ""
 echo "Next steps (same as a local install): connect the desktop app"
 echo "to http://127.0.0.1:18081, or drive the API directly; configure"

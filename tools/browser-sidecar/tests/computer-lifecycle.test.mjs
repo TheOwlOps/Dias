@@ -7,13 +7,13 @@
 //       and purging again (or purging a nonexistent bot) still
 //       succeeds;
 //   (b) restart-restore — a bot opens page A, the sidecar process is
-//       SIGKILLed, a new sidecar starts with the same BOOM_HOME, and
+//       SIGKILLed, a new sidecar starts with the same DIAS_HOME, and
 //       a bare `snapshot` (no open) restores page A (seeded from the
 //       persisted last_url in profile.json) with its storage state.
 //
 // Run directly: node tests/computer-lifecycle.test.mjs (also wired
 // into `npm test`). Needs a Chromium in the Playwright cache (or
-// BOOM_CHROMIUM_PATH). If none can launch, the test SKIPS loudly
+// DIAS_CHROMIUM_PATH). If none can launch, the test SKIPS loudly
 // (banner + exit 0) instead of passing vacuously.
 
 import { spawn } from "node:child_process";
@@ -47,11 +47,11 @@ const pageServer = http.createServer((req, res) => {
   const q = new URLSearchParams(location.search);
   const v = q.get("set");
   if (v) {
-    document.cookie = "boom_state=" + v + "; path=/";
-    try { localStorage.setItem("boom_state", v); } catch (e) {}
+    document.cookie = "dias_state=" + v + "; path=/";
+    try { localStorage.setItem("dias_state", v); } catch (e) {}
   }
   let ls = "";
-  try { ls = localStorage.getItem("boom_state") || ""; } catch (e) {}
+  try { ls = localStorage.getItem("dias_state") || ""; } catch (e) {}
   document.getElementById("state").textContent =
     "STATE cookie=[" + document.cookie + "] ls=[" + ls + "]";
 </script></body>`);
@@ -60,12 +60,12 @@ await new Promise((r) => pageServer.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${pageServer.address().port}`;
 
 // --- sidecar process harness ---------------------------------------------------
-function startSidecar(boomHome, extraEnv = {}) {
+function startSidecar(diasHome, extraEnv = {}) {
   const env = { ...process.env };
   // The test page is loopback-only; the sandbox egress proxy must not
   // get involved, so the child runs with a proxy-free environment.
   for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) delete env[k];
-  Object.assign(env, { BOOM_HOME: boomHome, ...extraEnv });
+  Object.assign(env, { DIAS_HOME: diasHome, ...extraEnv });
   // detached: the child leads its own process group, so the restart
   // scenario can SIGKILL the whole group (sidecar + its Chromium
   // shards) exactly like a hard host kill would strand them.
@@ -144,8 +144,8 @@ async function waitForFile(p, ms = 15_000) {
 
 // --- (a) purge -------------------------------------------------------------------
 async function testPurge() {
-  const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-purge-test-"));
-  const sc = startSidecar(boomHome);
+  const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-purge-test-"));
+  const sc = startSidecar(diasHome);
   try {
     let snap;
     try {
@@ -164,7 +164,7 @@ async function testPurge() {
 
     // Wait until the debounced save has landed the profile on disk,
     // so profile_removed is deterministic.
-    const profileDirPath = path.join(boomHome, "bots", "purgbot", "browser");
+    const profileDirPath = path.join(diasHome, "bots", "purgbot", "browser");
     const statePath = path.join(profileDirPath, "storage-state.json");
     if (!(await waitForFile(statePath))) {
       fail(`purgbot never saved ${statePath}`);
@@ -211,16 +211,16 @@ async function testPurge() {
 
 // --- (b) restart-restore -----------------------------------------------------------
 async function testRestartRestore() {
-  const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-restart-test-"));
+  const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-restart-test-"));
   const env = {
-    BOOM_BROWSER_HOT_IDLE_MS: "600000",
-    BOOM_BROWSER_WARM_IDLE_MS: "1200000",
+    DIAS_BROWSER_HOT_IDLE_MS: "600000",
+    DIAS_BROWSER_WARM_IDLE_MS: "1200000",
   };
   const urlA = `${base}/page-a?set=alpha`;
   const urlB = `${base}/page-b`;
-  const profileJson = path.join(boomHome, "bots", "restbot", "browser", "profile.json");
+  const profileJson = path.join(diasHome, "bots", "restbot", "browser", "profile.json");
 
-  const first = startSidecar(boomHome, env);
+  const first = startSidecar(diasHome, env);
   try {
     let snap;
     try {
@@ -260,7 +260,7 @@ async function testRestartRestore() {
     await sleep(700);
   }
 
-  const second = startSidecar(boomHome, env);
+  const second = startSidecar(diasHome, env);
   try {
     // No open: a bare snapshot must rehydrate the bot at page B with
     // its storage state intact.

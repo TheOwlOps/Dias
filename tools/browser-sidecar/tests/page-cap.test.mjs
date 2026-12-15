@@ -4,7 +4,7 @@
 // a local popup-chain fixture (every page links target=_blank to
 // the next, so each click adopts a popup and grows the return
 // stack). Proves:
-//   A. with BOOM_BROWSER_MAX_PAGES=3, a 4th page in the chain
+//   A. with DIAS_BROWSER_MAX_PAGES=3, a 4th page in the chain
 //      closes the OLDEST stack page: tabs_open/pages_open stay at
 //      the cap, the working page is never the victim, and
 //      tab_close still walks back through the surviving stack;
@@ -14,7 +14,7 @@
 //      last URL.
 //
 // Run with `npm test` in tools/browser-sidecar. Needs a Chromium in
-// the Playwright cache (or BOOM_CHROMIUM_PATH). If none can launch,
+// the Playwright cache (or DIAS_CHROMIUM_PATH). If none can launch,
 // the test SKIPS loudly (banner + exit 0) instead of passing
 // vacuously.
 
@@ -59,10 +59,10 @@ const base = `http://127.0.0.1:${pageServer.address().port}`;
 
 // --- sidecar harness ----------------------------------------------------------
 function startSidecar(extraEnv) {
-  const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-pagecap-test-"));
+  const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-pagecap-test-"));
   const env = { ...process.env };
   for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) delete env[k];
-  Object.assign(env, { BOOM_HOME: boomHome, ...extraEnv });
+  Object.assign(env, { DIAS_HOME: diasHome, ...extraEnv });
   const child = spawn(process.execPath, [SIDECAR], { env, stdio: ["pipe", "pipe", "pipe"] });
   child.stderr.on("data", () => {});
   let nextId = 0;
@@ -107,7 +107,7 @@ function startSidecar(extraEnv) {
     try {
       child.kill("SIGKILL");
     } catch {}
-    fs.rmSync(boomHome, { recursive: true, force: true });
+    fs.rmSync(diasHome, { recursive: true, force: true });
   };
   return { rpc, stop };
 }
@@ -124,14 +124,14 @@ try {
   console.log("[page cap]");
   {
     const { rpc, stop } = startSidecar({
-      BOOM_BROWSER_MAX_PAGES: "3",
-      BOOM_BROWSER_HOT_IDLE_MS: "600000",
-      BOOM_BROWSER_WARM_IDLE_MS: "1200000",
+      DIAS_BROWSER_MAX_PAGES: "3",
+      DIAS_BROWSER_HOT_IDLE_MS: "600000",
+      DIAS_BROWSER_WARM_IDLE_MS: "1200000",
       // The scenario under test is adoption/capping, not the RSS
       // watchdog (watchdog.test.mjs owns that): a 3-page shard can
       // legitimately exceed the stock 600MB allowance on a small
       // host and be recycled mid-scenario.
-      BOOM_BROWSER_SHARD_RSS_CAP_MB: "4096",
+      DIAS_BROWSER_SHARD_RSS_CAP_MB: "4096",
     });
     try {
       const bot = "capbot";
@@ -181,14 +181,14 @@ try {
   console.log("[warm reclaim]");
   if (!skip) {
     const { rpc, stop } = startSidecar({
-      BOOM_BROWSER_HOT_IDLE_MS: "250",
-      BOOM_BROWSER_WARM_IDLE_MS: "1200000",
-      BOOM_BROWSER_SWEEP_MS: "50",
+      DIAS_BROWSER_HOT_IDLE_MS: "250",
+      DIAS_BROWSER_WARM_IDLE_MS: "1200000",
+      DIAS_BROWSER_SWEEP_MS: "50",
       // Same scoping as part A: keep the RSS watchdog out of the
       // tier-cooling scenario (a 3-page shard can exceed the stock
       // 600MB allowance and be recycled to cold before it can cool
       // to warm — observed on the 8GB test VM).
-      BOOM_BROWSER_SHARD_RSS_CAP_MB: "4096",
+      DIAS_BROWSER_SHARD_RSS_CAP_MB: "4096",
     });
     try {
       const bot = "warmbot";

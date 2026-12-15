@@ -3,16 +3,16 @@ import assert from "node:assert/strict";
 import { DisconnectReason } from "@whiskeysockets/baileys";
 import { classifyClose } from "../dist/classify.js";
 
-/** Build a Boom-shaped error like Baileys produces on disconnect. */
-const boomLike = (statusCode) => {
+/** Build a Dias-shaped error like Baileys produces on disconnect. */
+const diasLike = (statusCode) => {
   const err = new Error(`synthetic disconnect ${statusCode}`);
   err.output = { statusCode };
-  err.isBoom = true;
+  err.isDias = true;
   return err;
 };
 
 test("401 loggedOut → logged_out verdict, state considered dead", () => {
-  const c = classifyClose(boomLike(DisconnectReason.loggedOut));
+  const c = classifyClose(diasLike(DisconnectReason.loggedOut));
   assert.equal(DisconnectReason.loggedOut, 401);
   assert.equal(c.verdict, "logged_out");
   assert.equal(c.statusCode, 401);
@@ -21,21 +21,21 @@ test("401 loggedOut → logged_out verdict, state considered dead", () => {
 });
 
 test("515 restartRequired → restart verdict, state kept", () => {
-  const c = classifyClose(boomLike(DisconnectReason.restartRequired));
+  const c = classifyClose(diasLike(DisconnectReason.restartRequired));
   assert.equal(DisconnectReason.restartRequired, 515);
   assert.equal(c.verdict, "restart");
   assert.equal(c.stateDead, false);
 });
 
 test("408 timedOut → reconnect verdict", () => {
-  const c = classifyClose(boomLike(DisconnectReason.timedOut));
+  const c = classifyClose(diasLike(DisconnectReason.timedOut));
   assert.equal(c.verdict, "reconnect");
   assert.equal(c.statusCode, 408);
   assert.equal(c.stateDead, false);
 });
 
 test("428 connectionClosed → reconnect verdict", () => {
-  const c = classifyClose(boomLike(DisconnectReason.connectionClosed));
+  const c = classifyClose(diasLike(DisconnectReason.connectionClosed));
   assert.equal(c.verdict, "reconnect");
   assert.equal(c.statusCode, 428);
   assert.equal(c.stateDead, false);
@@ -49,7 +49,7 @@ test("error without a status code → reconnect (transient assumption)", () => {
 });
 
 test("500 badSession is NOT classified logged_out (only 401 kills state)", () => {
-  const c = classifyClose(boomLike(DisconnectReason.badSession));
+  const c = classifyClose(diasLike(DisconnectReason.badSession));
   assert.notEqual(c.verdict, "logged_out");
   assert.equal(c.stateDead, false);
 });

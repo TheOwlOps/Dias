@@ -1,7 +1,7 @@
 // Bridge state: connection status, inbound queues, SSE subscribers,
-// and the bridge-local access lists (the Boom equivalent of zaloclaw's
+// and the bridge-local access lists (the Dias equivalent of zaloclaw's
 // OpenClaw-level block/allow actions — enforced locally on inbound
-// messages, persisted under $BOOM_HOME/zalo_personal/access.json).
+// messages, persisted under $DIAS_HOME/zalo_personal/access.json).
 import fs from "node:fs";
 import path from "node:path";
 import { BoundedQueue, readJson, saveJson0600, ensureDir, REACTIONS } from "./util.js";

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Boom research eval runner.
+Dias research eval runner.
 
-Runs research/lookup test cases against a running Boom backend
+Runs research/lookup test cases against a running Dias backend
 (POST /api/chat, SSE) and scores each answer mechanically:
 
 - must_contain_any: list of groups; each group is a list of

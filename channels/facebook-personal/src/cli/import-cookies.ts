@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Boom Facebook Personal — import a web session (the RELIABLE login).
+// Dias Facebook Personal — import a web session (the RELIABLE login).
 //
 // Why this exists: password login through the unofficial chat client
 // is dead — Facebook's current login flow rejects it with a misleading
@@ -17,7 +17,7 @@
 //
 // The cookies are validated by actually logging in with them, then
 // saved in ws3-fca appState format to the usual session path
-// ($FB_APPSTATE_PATH | $BOOM_HOME/facebook_personal/appstate.json),
+// ($FB_APPSTATE_PATH | $DIAS_HOME/facebook_personal/appstate.json),
 // mode 0600. Cookie values are never printed or logged.
 //
 // Status is a single JSON line on STDOUT (written via

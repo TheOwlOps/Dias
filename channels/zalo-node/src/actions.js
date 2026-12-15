@@ -25,7 +25,7 @@ export class HttpError extends Error {
     status;
     /** Original Zalo error code (ZaloApiError.code) when the failure
      *  came from Zalo — surfaced to callers as the body's `code` field
-     *  so Boom can tell rate limits / dead sessions apart. */
+     *  so Dias can tell rate limits / dead sessions apart. */
     code;
     constructor(status, message, code) {
         super(message);
@@ -188,13 +188,13 @@ export function createActions(ctx) {
             throw new HttpError(400, "threadId is required");
         return id;
     };
-    /** Resolve a send attachment: local path inside $BOOM_HOME, or an
+    /** Resolve a send attachment: local path inside $DIAS_HOME, or an
      *  http(s) URL downloaded into the bridge tmp dir (size-capped). */
     async function resolveAttachment(p, allowedExts) {
         if (p.filePath || p.file_path) {
             const f = safePath(ctx.config, p.filePath || p.file_path, allowedExts);
             if (!f) {
-                throw new HttpError(400, "file_path invalid or outside $BOOM_HOME");
+                throw new HttpError(400, "file_path invalid or outside $DIAS_HOME");
             }
             return { file: f, cleanup: false };
         }
@@ -292,8 +292,8 @@ export function createActions(ctx) {
         const { text, mentions } = buildMentions(msg, p.mentions);
         return a.sendMessage({ msg: text, styles, mentions }, threadId, tt.type);
     });
-    defSend("send-image", "Send an image (filePath inside $BOOM_HOME or url)", (p) => sendWithAttachment(p, IMG_EXTS));
-    defSend("send-file", "Send a file (filePath inside $BOOM_HOME or url)", (p) => sendWithAttachment(p, FILE_EXTS));
+    defSend("send-image", "Send an image (filePath inside $DIAS_HOME or url)", (p) => sendWithAttachment(p, IMG_EXTS));
+    defSend("send-file", "Send a file (filePath inside $DIAS_HOME or url)", (p) => sendWithAttachment(p, FILE_EXTS));
     defSend("send-video", "Send a video by URL", async (p) => {
         const a = api();
         const tt = ttOf(p);
@@ -322,7 +322,7 @@ export function createActions(ctx) {
             // hosted URL it returns.
             const file = safePath(ctx.config, voiceUrl, VOICE_EXTS);
             if (!file) {
-                throw new HttpError(400, "file_path invalid or outside $BOOM_HOME");
+                throw new HttpError(400, "file_path invalid or outside $DIAS_HOME");
             }
             const uploaded = await call(a, ["uploadAttachment"], [file], threadId, tt.type);
             const first = Array.isArray(uploaded) ? uploaded[0] : uploaded;
@@ -467,7 +467,7 @@ export function createActions(ctx) {
     // only getSentFriendRequest + getFriendRequestStatus exist), so
     // the old catalogue entry — which could only ever answer 501 —
     // was removed rather than advertising a capability that does not
-    // exist. A repo-wide grep found no Boom caller of that name.
+    // exist. A repo-wide grep found no Dias caller of that name.
     // ---------------------------------------------------------------
     def("friends", "List friends (optional name query)", async (p) => {
         const a = api();
@@ -1177,7 +1177,7 @@ export function createActions(ctx) {
         }
     });
     // ---------------------------------------------------------------
-    // Channel control (Boom-local equivalents of zaloclaw's 4)
+    // Channel control (Dias-local equivalents of zaloclaw's 4)
     // ---------------------------------------------------------------
     def("stop-channel", "Stop the Zalo listener (bridge stays up)", async () => {
         await ctx.zalo.stop();
@@ -1193,7 +1193,7 @@ export function createActions(ctx) {
         return { restarted: true, status: ctx.state.status };
     });
     def("self-update", "Not applicable outside OpenClaw", async () => {
-        throw new HttpError(501, "self-update is an OpenClaw plugin concept; update Boom/the bridge instead");
+        throw new HttpError(501, "self-update is an OpenClaw plugin concept; update Dias/the bridge instead");
     });
     // ---------------------------------------------------------------
     // Lookups (bridge conveniences, parity with the Python bridge)
@@ -1221,7 +1221,7 @@ export function createActions(ctx) {
     });
     /**
      * Confine the file arguments of the file-taking `raw` methods to
-     * $BOOM_HOME (via safePath, the same guard every named file action
+     * $DIAS_HOME (via safePath, the same guard every named file action
      * uses), substituting the resolved absolute paths back into the
      * args. Matched case-insensitively on the method name. Any path
      * safePath rejects aborts the call with a 400 BEFORE dispatch.
@@ -1239,7 +1239,7 @@ export function createActions(ctx) {
                 return v;
             const resolved = safePath(ctx.config, v);
             if (!resolved) {
-                throw new HttpError(400, "raw: file path invalid or outside $BOOM_HOME");
+                throw new HttpError(400, "raw: file path invalid or outside $DIAS_HOME");
             }
             return resolved;
         };

@@ -1,14 +1,14 @@
-# 🧪 Boom Full-Pipeline Integration Test — Notes
+# 🧪 Dias Full-Pipeline Integration Test — Notes
 
 <img alt="Status: historical" src="https://img.shields.io/badge/status-historical-9e9e9e" />
 
 > [!CAUTION]
-> **Historical record.** This document describes Boom's earlier Python implementation, which has been replaced by the Rust core in `braining/boom-core`. It is kept for the record and does not describe the current system. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
+> **Historical record.** This document describes Dias's earlier Python implementation, which has been replaced by the Rust core in `braining/dias-core`. It is kept for the record and does not describe the current system. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
 
 Record of a Python-era integration test run (`test_integration.py`, 39/39 passing) and the two suspected bugs it investigated. Kept as the record of that run.
 
 Test run: `python3 test_integration.py` → **39/39 PASS, 0 FAIL**.
-Repo NOT modified (read-only at /tmp/boom_git).
+Repo NOT modified (read-only at /tmp/dias_git).
 
 
 ---
@@ -80,4 +80,4 @@ Scanned all 159 tools in `env._tools` after `AgentEnvironment.__init__`:
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

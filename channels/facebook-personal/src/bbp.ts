@@ -15,7 +15,7 @@
 // (all diagnostics go to stderr via console.error).
 //
 // Wire shapes satisfy the Rust serde model in
-// braining/boom-core/src/server/channels/model.rs exactly, mirroring
+// braining/dias-core/src/server/channels/model.rs exactly, mirroring
 // channels/zalo-node/src/bbp.ts:
 //   * EventEnvelope — optional fields OMITTED when absent; `data`
 //     omitted when null.
@@ -1131,7 +1131,7 @@ export class BbpSurface {
 
     // Path-sourced media: image segments whose media is a local
     // path are sent via fb_send_image (which enforces the
-    // BOOM_HOME confinement rule). Non-image path media has no
+    // DIAS_HOME confinement rule). Non-image path media has no
     // confined send path in this bridge, so it is refused with
     // 3002 rather than sent unchecked.
     const pathMedia: Array<{ kind: string; path: string }> = [];

@@ -2,11 +2,11 @@
 name: sec-secrets-supply-chain
 description: "Keep secrets out of code and dependencies trustworthy."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [security, secrets, supply-chain, dependencies, sbom, slsa]
     related_skills: [sec-llm-agent-security, sec-hardening, security-audit]
 ---
@@ -75,7 +75,7 @@ hygiene and dependency/build integrity.
   on workflow-file changes, pinned third-party actions by SHA.
 - Sign release artifacts; clients verify before running. An
   unsigned auto-updater is a remote code execution feature
-  (see A08) — Boom's update channel included.
+  (see A08) — Dias's update channel included.
 
 ### AI/agent supply chain (cross-reference)
 

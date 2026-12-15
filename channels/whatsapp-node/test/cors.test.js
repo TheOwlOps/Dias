@@ -1,12 +1,12 @@
-// CORS tests for the Boom WhatsApp Node bridge.
+// CORS tests for the Dias WhatsApp Node bridge.
 // Mirrors channels/zalo-node/test/cors.test.js: the desktop webview and
 // the web dev server are cross-origin to the bridge — without reflected
 // CORS headers the browser blocks every fetch. In particular Tauri v2
 // on Windows (WebView2) serves the app from `http://tauri.localhost`
 // (plain http), which the allowlist must reflect — the core backend's
-// origin check (braining/boom-core/src/server/auth.rs) accepts the same
+// origin check (braining/dias-core/src/server/auth.rs) accepts the same
 // host. No WhatsApp account is needed: /bbp/v1/hello is unauthenticated
-// and BOOM_WHATSAPP_AUTOLOGIN=0 keeps the manager from dialing out.
+// and DIAS_WHATSAPP_AUTOLOGIN=0 keeps the manager from dialing out.
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -15,8 +15,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-process.env.BOOM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "boom-wa-cors-"));
-process.env.BOOM_WHATSAPP_AUTOLOGIN = "0";
+process.env.DIAS_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "dias-wa-cors-"));
+process.env.DIAS_WHATSAPP_AUTOLOGIN = "0";
 
 const { startBridge } = await import("../server.js");
 

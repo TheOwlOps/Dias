@@ -144,7 +144,7 @@ const sock = makeWASocket({
   printQRInTerminal: false,
   markOnlineOnConnect: false,
   syncFullHistory: false,
-  browser: ["Boom Spike (Baileys session-restore)", "Chrome", "1.0.0"],
+  browser: ["Dias Spike (Baileys session-restore)", "Chrome", "1.0.0"],
   logger: pino({ level: "warn" }),
 });
 

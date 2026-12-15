@@ -2,11 +2,11 @@
 name: youtube-content
 description: "YouTube transcripts to summaries, threads, blogs."
 version: 1.0.0
-author: Teknium (teknium1), Boom Agent
+author: Teknium (teknium1), Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [YouTube, Video, Transcripts, Media]
     related_skills: []
 ---
@@ -21,12 +21,12 @@ Extract transcripts from YouTube videos and convert them into useful formats.
 
 ## Setup
 
-Use `terminal` with the Python from a PM-prepared Boom source checkout. The
+Use `terminal` with the Python from a PM-prepared Dias source checkout. The
 `youtube` extra declares the helper's dependency; do not install packages into
-Boom with raw pip or project-discovering `uv run`.
+Dias with raw pip or project-discovering `uv run`.
 
 From that checkout, first follow the isolated development-home setup in
-[Package Management](https://boom-agent.nousresearch.com/docs/reference/package-management#developer-workflow),
+[Package Management](https://dias-agent.nousresearch.com/docs/reference/package-management#developer-workflow),
 then prepare the extra and reactivate before running the helper:
 
 ```bash

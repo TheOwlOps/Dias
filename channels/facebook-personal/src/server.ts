@@ -1,21 +1,21 @@
 #!/usr/bin/env node
-// Boom Facebook Personal bridge — MCP stdio server.
+// Dias Facebook Personal bridge — MCP stdio server.
 //
-// Lets Boom drive a PERSONAL Facebook account (the Zalo Personal
+// Lets Dias drive a PERSONAL Facebook account (the Zalo Personal
 // pattern): a standalone process holds the account session and exposes
-// Messenger actions as MCP tools. Boom's built-in MCP client spawns
-// this server over stdio (see $BOOM_HOME/mcp.json) and the tools show
+// Messenger actions as MCP tools. Dias's built-in MCP client spawns
+// this server over stdio (see $DIAS_HOME/mcp.json) and the tools show
 // up for bots as `mcp_<server>_<tool>`.
 //
-// Protocol: newline-delimited JSON-RPC, the subset Boom's MCP client
+// Protocol: newline-delimited JSON-RPC, the subset Dias's MCP client
 // uses — initialize / ping / tools/list / tools/call — mirroring the
-// framing of Boom's own boom-mcp server. stdout carries ONLY protocol
+// framing of Dias's own dias-mcp server. stdout carries ONLY protocol
 // frames; everything else goes to stderr.
 //
 // Auth: NO password ever reaches this process. Log in once via the
 // browser flow (login-browser) or by importing web cookies
 // (import-cookies); the session (appState cookies) is saved to
-//   $FB_APPSTATE_PATH | $BOOM_HOME/facebook_personal/appstate.json
+//   $FB_APPSTATE_PATH | $DIAS_HOME/facebook_personal/appstate.json
 // with mode 0600, and this server reuses it. If Facebook invalidates
 // the session, tools report it and the login must be run again.
 //
@@ -77,7 +77,7 @@ async function handle(msg: JsonRpcMessage): Promise<void> {
           ? requested
           : PROTOCOL_VERSIONS[0],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "boom-facebook-personal", version: pkg.version },
+        serverInfo: { name: "dias-facebook-personal", version: pkg.version },
       });
     } else if (method === "ping") {
       result(id, {});

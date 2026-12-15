@@ -1,16 +1,16 @@
-# 🔍 SELF-REVIEW: Boom evaluates its own codebase with its own modules
+# 🔍 SELF-REVIEW: Dias evaluates its own codebase with its own modules
 
 <img alt="Status: historical" src="https://img.shields.io/badge/status-historical-9e9e9e" />
 
 > [!CAUTION]
-> **Historical record.** This document describes Boom's earlier Python implementation, which has been replaced by the Rust core in `braining/boom-core`. It is kept for the record and does not describe the current system. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
+> **Historical record.** This document describes Dias's earlier Python implementation, which has been replaced by the Rust core in `braining/dias-core`. It is kept for the record and does not describe the current system. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
 
-Record of a self-review run carried out on 2026-10-16 against Boom's Python-era codebase, using that codebase's own modules. Kept as the record of that run.
+Record of a self-review run carried out on 2026-10-16 against Dias's Python-era codebase, using that codebase's own modules. Kept as the record of that run.
 
 > [!NOTE]
 > **Run date:** 2026-10-16 ~02:30 +07
-> **Repo:** `TheOwlOps/Boom`, branch `main` — `git pull` run, status "Already up to date" (read-only, no repo changes, no push)
-> **Worker:** subagent "conversation with Boom"
+> **Repo:** `TheOwlOps/Dias`, branch `main` — `git pull` run, status "Already up to date" (read-only, no repo changes, no push)
+> **Worker:** subagent "conversation with Dias"
 
 
 ---
@@ -41,14 +41,14 @@ So the worker ran the **real CoT pipeline** (per-step `_step_prompt` constructio
 
 ## 1. Plan from TaskPlanner — 100% real output
 
-Input task: **"What is Boom missing to become the strongest harness?"**
+Input task: **"What is Dias missing to become the strongest harness?"**
 
 `TaskPlanner.plan()` classified task_type = `feature` (keyword heuristic) and returned:
 
 ```markdown
 # Execution plan
 
-**Task:** What is Boom missing to become the strongest harness?
+**Task:** What is Dias missing to become the strongest harness?
 **Type:** New feature
 **Estimated steps:** 5
 
@@ -84,9 +84,9 @@ Run all related tests, re-scan the code, clean up leftovers, then conclude.
 
 ### The worker's commentary on this output (not module output)
 
-This plan contains **no information specific to Boom or to the question "what's missing"** — it's a fixed template for the `feature` type. The worker verified further:
+This plan contains **no information specific to Dias or to the question "what's missing"** — it's a fixed template for the `feature` type. The worker verified further:
 
-- `plan("Add dark mode to the web UI")` → step titles **100% identical** to the Boom task's plan.
+- `plan("Add dark mode to the web UI")` → step titles **100% identical** to the Dias task's plan.
 - `plan("Fix crash when sending a Telegram sticker")` → the `bugfix` template, equally fixed.
 - `_suggest_files()` returned `[]` for this task because no keyword in the description matched the suggestion list (`tool/channel/cron/memory/skill/gateway/web/autonomous/test`).
 
@@ -96,14 +96,14 @@ This plan contains **no information specific to Boom or to the question "what's 
 
 ## 2. The three biggest weaknesses — from the ChainOfThought pipeline (transparent stub per section 0)
 
-`ChainOfThought.think("What are Boom's biggest current weaknesses? List the 3 biggest.", max_steps=5)` ran for real; the 5 intermediate reasoning steps and the synthesized answer (extracted via the module's literal `Đáp án:` regex — Vietnamese for "Answer:") follow:
+`ChainOfThought.think("What are Dias's biggest current weaknesses? List the 3 biggest.", max_steps=5)` ran for real; the 5 intermediate reasoning steps and the synthesized answer (extracted via the module's literal `Đáp án:` regex — Vietnamese for "Answer:") follow:
 
 **Answer (extracted from the CoT summary):**
 > 1) Heuristic TaskPlanner that never analyzes the real codebase; 2) Complexity concentrated in god-functions/branch-heavy spots (environment._init_tools 787 lines/CC18, gateway do_GET CC30, react._run_live_turn CC29); 3) CodeReviewer dead_code ~40% false positive at module scope (doesn't track variables used in child functions, doesn't count arg defaults) + scattered print() logging.
 
 **The 5 intermediate reasoning steps (verbatim from the stub, each grounded in measured evidence):**
 1. *Evidence from CodeReviewer (actually run on 5 core files): 58 issues. Highlights: environment._init_tools is 787 lines, CC=18; gateway do_GET CC=30, 88 lines; react._run_live_turn CC=29, 104 lines; brain._heuristic_plan CC=28; 5 dead config constants in gateway/api.py (MAX_BODY_BYTES, ALLOWED_ORIGINS, CHAT_STRATEGIES, KNOWN_CHANNELS, CHANNEL_CREDENTIAL_HINT — 0 references repo-wide).*
-2. *TaskPlanner verification: plan('What is Boom missing...') and plan('Add dark mode to the web UI') give byte-identical step titles. The module doesn't read the repo; file-hints are empty because no keyword matches. → Weakness 1: task analysis is not codebase-aware.*
+2. *TaskPlanner verification: plan('What is Dias missing...') and plan('Add dark mode to the web UI') give byte-identical step titles. The module doesn't read the repo; file-hints are empty because no keyword matches. → Weakness 1: task analysis is not codebase-aware.*
 3. *dead_code rule verification: brain.py 15/15 warnings are false positives (every variable is used inside function bodies — the module-scope rule doesn't track cross-scope); longterm.SUMMARIZE_AFTER_DAYS used at line 274; react.HYDRATE_MESSAGES used as an arg default at line 91; api.VERSION/DEFAULT_PORT imported elsewhere. → Weakness 3: the self-review tool lacks reliability in this rule.*
 4. *Weakness 2 is clear from the numbers: all tool-registration logic is packed into ONE 787-line function (_init_tools) — every new tool (131→139 tools) must touch it, a merge/conflict risk and hard to unit-test. Likewise do_GET (CC30) packs the entire gateway API's HTTP routing. This is an architecture bottleneck, not just style.*
 5. *Ranked by impact: (1) Codebase-blind planner — every automated plan is generic and misdirected from step one; (2) Concentrated god-functions — one breakage takes out the whole tools/gateway stack; (3) Noisy reviewer — automating review on a high-false-positive base will miss real bugs or cause alert fatigue.*
@@ -168,4 +168,4 @@ Evidence: issues #7, #8, #10. `MAX_BODY_BYTES`, `ALLOWED_ORIGINS`, `CHAT_STRATEG
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

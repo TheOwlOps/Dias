@@ -49,10 +49,10 @@ await new Promise((r) => pageServer.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${pageServer.address().port}`;
 
 function startSidecar() {
-  const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-shotcap-test-"));
+  const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-shotcap-test-"));
   const env = { ...process.env };
   for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) delete env[k];
-  Object.assign(env, { BOOM_HOME: boomHome, BOOM_BROWSER_SHARD_RSS_CAP_MB: "4096" });
+  Object.assign(env, { DIAS_HOME: diasHome, DIAS_BROWSER_SHARD_RSS_CAP_MB: "4096" });
   const child = spawn(process.execPath, [SIDECAR], { env, stdio: ["pipe", "pipe", "pipe"] });
   child.stderr.on("data", () => {});
   let nextId = 0;
@@ -89,7 +89,7 @@ function startSidecar() {
     try { child.stdin.end(); } catch {}
     await sleep(400);
     try { child.kill("SIGKILL"); } catch {}
-    fs.rmSync(boomHome, { recursive: true, force: true });
+    fs.rmSync(diasHome, { recursive: true, force: true });
   };
   return { rpc, stop };
 }

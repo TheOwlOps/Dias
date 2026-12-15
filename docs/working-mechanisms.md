@@ -1,8 +1,8 @@
-# ⚙️ Cơ chế làm việc của bot Boom (Working Mechanisms)
+# ⚙️ Cơ chế làm việc của bot Dias (Working Mechanisms)
 
 <img alt="Area: core" src="https://img.shields.io/badge/area-core-orange" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
-Tài liệu này mô tả **lớp kỷ luật vận hành** của bot Boom: cách bot
+Tài liệu này mô tả **lớp kỷ luật vận hành** của bot Dias: cách bot
 ủy quyền, ghi nhớ, tự kiểm chứng và
 giữ việc dài hạn — và, từ đợt group (2026-10-23), cách nhiều bot làm việc như
 một đội trong group chat. Đây không phải danh sách tool (xem `docs/TOOLS.md`)
@@ -69,8 +69,8 @@ bằng một **hợp đồng kết quả** dạng JSON, cho cả đường đồ
   tồn tại → `verified: true`, không tồn tại → `false`. Claim là URL, con số
   hay văn xuôi → `verified: null` (chưa kiểm) — theo thiết kế, một giá trị
   tính toán ra **không bao giờ** bị gắn cờ sai oan. Đường dẫn tương đối được
-  phân giải lần lượt theo: thư mục gốc của file tools (`$BOOM_TOOL_ROOT` hoặc
-  cwd của tiến trình — đúng nơi bot con vừa ghi), `$BOOM_HOME`, cwd. Bằng
+  phân giải lần lượt theo: thư mục gốc của file tools (`$DIAS_TOOL_ROOT` hoặc
+  cwd của tiến trình — đúng nơi bot con vừa ghi), `$DIAS_HOME`, cwd. Bằng
   chứng sai chỉ bị *gắn cờ*, không làm bot con thất bại.
 - Job nền: `subagent_result` / `subagent_status` phơi cùng hợp đồng dưới
   trường `report` (bên cạnh các trường text thô cũ giữ để tương thích).
@@ -79,7 +79,7 @@ bằng một **hợp đồng kết quả** dạng JSON, cho cả đường đồ
 
 Job nền trước đây chỉ sống trong bộ nhớ: server restart là job đang chạy mất
 dấu và kết quả đã xong cũng biến mất. Nay JobStore ghi xuống
-`$BOOM_HOME/subjobs.json` (ghi khi tạo job / khi job kết thúc / khi boot đánh
+`$DIAS_HOME/subjobs.json` (ghi khi tạo job / khi job kết thúc / khi boot đánh
 dấu, luôn dưới mutex của store, qua file tạm + rename để crash giữa chừng
 không xé file):
 
@@ -93,12 +93,12 @@ không xé file):
 
 ### Nằm ở đâu trong code
 
-- `braining/boom-core/src/harness/subagent.rs` — `subagent_system_prompt()`
+- `braining/dias-core/src/harness/subagent.rs` — `subagent_system_prompt()`
   (luật báo cáo + kỷ luật bằng chứng), `build_subagent_report()` (điểm lắp ráp
   duy nhất cho cả hai đường chạy), `extract_raw_report()`,
   `check_evidence_claim_in()`; cùng file này giữ JobStore và đường ghi
   `subjobs.json`.
-- `braining/boom-core/src/harness/react.rs` — luồng chạy bot con, gắn
+- `braining/dias-core/src/harness/react.rs` — luồng chạy bot con, gắn
   `deliverable` vào prompt con, đường nền `spawn_subagent_background`.
 - Trần an toàn: evidence ≤ 10 mục / 300 ký tự mỗi mục, errors ≤ 10 / 500 ký tự,
   summary cắt 2.000 ký tự như trước.
@@ -151,9 +151,9 @@ như đã làm trên trang được chỉ định.
 
 ### Nằm ở đâu trong code
 
-- `braining/boom-core/src/tools/memory.rs` — `memory_prompt_block_at()` là
+- `braining/dias-core/src/tools/memory.rs` — `memory_prompt_block_at()` là
   formatter duy nhất của khối fact (tối đa 30 fact, trần 2.400 ký tự).
-- `braining/boom-core/src/server/routes/bots.rs` — `build_history_block()` là
+- `braining/dias-core/src/server/routes/bots.rs` — `build_history_block()` là
   formatter duy nhất của khối lịch sử; cả ba đường gọi đều hưởng nhãn:
   `routes/chat.rs` (`POST /api/chat`), `run_bot_message_turn` (lượt bot +
   cron), `server/channel_runner.rs` (kênh tự trả lời).
@@ -181,7 +181,7 @@ người chọn — nhãn chỉ giúp việc chọn đó có căn cứ.
 
 ### Nó làm gì
 
-Plan (`update_plan`, lưu `$BOOM_HOME/plans.json` theo session) trước đây có
+Plan (`update_plan`, lưu `$DIAS_HOME/plans.json` theo session) trước đây có
 hai lỗ hổng đã xác minh trong bản rà soát: trạng thái từng bước do chính model
 tự khai, và plan **không bao giờ được nạp lại vào lượt sau** — `load_plan` chỉ
 có đúng một nơi đọc là route hiển thị cho người xem. Cơ chế này đóng cả
@@ -210,9 +210,9 @@ hai:
 
 ### Nằm ở đâu trong code
 
-- `braining/boom-core/src/tools/plan.rs` (kho plan + đọc plan đang mở theo
+- `braining/dias-core/src/tools/plan.rs` (kho plan + đọc plan đang mở theo
   session, kèm `plan_tests.rs`).
-- `braining/boom-core/src/harness/react.rs` (cổng trong vòng lặp).
+- `braining/dias-core/src/harness/react.rs` (cổng trong vòng lặp).
 - Điểm lắp ráp ngữ cảnh đầu lượt trong `server/routes/` (`chat.rs`,
   `bots.rs`) và `server/channel_runner.rs` — cùng khu vực với khối trí nhớ
   và khối lịch sử ở mục 2.
@@ -231,7 +231,7 @@ thành sự thật đã kiểm chứng.
 
 ### Nó làm gì
 
-Nền cron đã có từ trước: job bền trong `$BOOM_HOME/crons.json`
+Nền cron đã có từ trước: job bền trong `$DIAS_HOME/crons.json`
 (lịch `every_minutes` hoặc `daily_at` "HH:MM"), claim-before-fire, run trễ gộp
 một lần, bắn qua đúng đường lượt bot (`run_bot_message_turn`) trên session
 riêng `cron_<job_id>`. Bản kế hoạch cũ ghi job "chỉ là một prompt tĩnh" — điều
@@ -256,9 +256,9 @@ riêng `cron_<job_id>`. Bản kế hoạch cũ ghi job "chỉ là một prompt t
 
 ### Nằm ở đâu trong code
 
-- `braining/boom-core/src/tools/cron.rs` (định nghĩa job, outcome, rào chắn,
+- `braining/dias-core/src/tools/cron.rs` (định nghĩa job, outcome, rào chắn,
   kiểm `deliver_to`; kèm `cron_tests.rs`).
-- `braining/boom-core/src/server/cron.rs` (scheduler tick 30s, `fire()` là điểm
+- `braining/dias-core/src/server/cron.rs` (scheduler tick 30s, `fire()` là điểm
   ghi outcome).
 
 ### Giới hạn thật
@@ -279,22 +279,22 @@ Bản kế hoạch cũ dự kiến brief *theo workspace/project* (`BRIEF.md` tr
 mục làm việc của phiên). **Bản đã ship khác hẳn:** brief là **theo bot** —
 mỗi bot có một `BRIEF.md` thường trực của riêng nó:
 
-- File sống tại `$BOOM_HOME/bots/<bot_id>/BRIEF.md` (tên thư mục khớp cách
+- File sống tại `$DIAS_HOME/bots/<bot_id>/BRIEF.md` (tên thư mục khớp cách
   sanitize id của browser sidecar, nên brief ở chung thư mục trên đĩa của
   bot). `resolve_bot_context` tiêm nội dung brief vào ngữ cảnh đầu mỗi lượt,
   sau khối trí nhớ, dưới header "Brief thường trực của bot này (BRIEF.md)";
   trần tiêm 4.000 ký tự kèm dấu hiệu cắt rõ ràng khi file dài hơn. File vắng
   mặt hoặc rỗng → không tiêm gì.
 - Vì file tools bị gốc hoá ở thư mục làm việc của tiến trình và không với tới
-  `$BOOM_HOME`, bot tự duy trì brief qua tool riêng **`bot_brief`** (`get` /
+  `$DIAS_HOME`, bot tự duy trì brief qua tool riêng **`bot_brief`** (`get` /
   `set`; `set` rỗng là xoá; nội dung quá dài bị từ chối), đăng ký trong nhóm
   tool memory.
 
 ### Nằm ở đâu trong code
 
-- `braining/boom-core/src/tools/brief.rs` (+ `brief_tests.rs`) — đường dẫn,
+- `braining/dias-core/src/tools/brief.rs` (+ `brief_tests.rs`) — đường dẫn,
   trần ký tự, khối tiêm, tool `bot_brief`.
-- `braining/boom-core/src/server/routes/chat.rs` — điểm nối vào
+- `braining/dias-core/src/server/routes/chat.rs` — điểm nối vào
   `resolve_bot_context`.
 
 ### Giới hạn thật
@@ -315,7 +315,7 @@ Trước chương trình này core không có khái niệm goal/objective; thứ
 là tổ hợp thủ công user tự ghép (cron nhắc việc + fact + plan trong phiên).
 Kho goal bền theo bot gồm:
 
-- Goal sống tại `$BOOM_HOME/goals.json`, theo bot: `{id, title, detail,
+- Goal sống tại `$DIAS_HOME/goals.json`, theo bot: `{id, title, detail,
   status: active | done | dropped, steps: [{text, done}], progress notes có
   timestamp, created_at, updated_at}`. **Mỗi bot tối đa một goal `active` ở
   v1:** `goal_set` từ chối khi đã có goal đang active và lỗi nêu rõ cách xử
@@ -333,8 +333,8 @@ Kho goal bền theo bot gồm:
 
 ### Nằm ở đâu trong code
 
-- `braining/boom-core/src/tools/goals.rs` (kho + ba tool).
-- `braining/boom-core/src/server/routes/chat.rs` (điểm nối tiêm vào
+- `braining/dias-core/src/tools/goals.rs` (kho + ba tool).
+- `braining/dias-core/src/server/routes/chat.rs` (điểm nối tiêm vào
   `resolve_bot_context`).
 
 ### Giới hạn thật
@@ -350,7 +350,7 @@ việc user/cron khơi lên, chưa có pass hệ thống nào tự mở lại go
 
 ### Hạt giống đã có thật (ship từ trước chương trình)
 
-- `learn_from_conversation` (`braining/boom-core/src/tools/skills.rs`): model tự
+- `learn_from_conversation` (`braining/dias-core/src/tools/skills.rs`): model tự
   chưng cất một workflow vừa làm thành draft skill, qua đúng pipeline của
   skill ngoài — validate, quét bảo mật (mẫu nguy hiểm chặn cứng), staging,
   **người duyệt** mới kích hoạt.
@@ -370,7 +370,7 @@ nén thành công, dùng chung cho cả đường nén tay và đường auto-co
   thái project, know-how) dưới dạng mảng JSON trần gồm các chuỗi ngắn tự chứa
   nghĩa. Phân tích kết quả phòng thủ: chỉ nhận mảng JSON ngoài cùng, trả lời
   rác → 0 fact, không bao giờ ghi văn xuôi dở dang thành fact.
-- Ghi qua `add_extracted_facts_at` (`braining/boom-core/src/tools/memory.rs`):
+- Ghi qua `add_extracted_facts_at` (`braining/dias-core/src/tools/memory.rs`):
   dedupe với fact đã lưu bằng khoá token đã gập dấu (khớp đúng) và độ tương
   tự Jaccard ≥ 0,75 (gần-trùng), dedupe cả trong cùng batch, **trần 5 fact mỗi
   lần nén**, ứng viên quá dài bị bỏ nguyên cả câu.
@@ -386,7 +386,7 @@ nén thành công, dùng chung cho cả đường nén tay và đường auto-co
 Sau mỗi lượt agent, tầng wiring tính một bản digest bằng chứng gọn từ
 trajectory của lượt (tool đã dùng kèm số lần, file đã chạm, URL đã fetch, lỗi
 đã gặp, số subagent, tiến độ plan đọc từ kho plan) và lưu bền theo session
-(`$BOOM_HOME/turn_digests/<session>.json`, vòng 20 bản gần nhất mỗi session;
+(`$DIAS_HOME/turn_digests/<session>.json`, vòng 20 bản gần nhất mỗi session;
 ghi lỗi là best-effort, không làm hỏng lượt; lượt chat nhanh không có
 trajectory thì không ghi). Đây là *consumer lập trình đầu tiên* của
 trajectory — hạt giống cho digest, **không** đồng nhất với digest định kỳ
@@ -421,7 +421,7 @@ thật còn mở tính tới cuối đợt 1. Chi tiết tích hợp đợt 1 n�
 ### 8.1 Routing/điều phối — backend là chuẩn
 
 Điểm vào duy nhất là `dispatch_group_message`
-(`braining/boom-core/src/server/routes/bot_groups.rs`, gọi từ
+(`braining/dias-core/src/server/routes/bot_groups.rs`, gọi từ
 `POST /api/bot-groups/{id}/message`). Ba nhánh, theo thứ tự xét:
 
 1. **Gửi-as-bot (có `from_bot_id`):** fan-out — mọi thành viên *ngoại trừ*
@@ -444,7 +444,7 @@ Sau lượt trả lời đầu, lượt của bot còn có thể phát sinh thê
 hoặc bot được mention giao việc một mức cho đồng đội; chief uỷ quyền rồi tổng
 hợp) — phần này phụ thuộc nội dung bot trả lời, không dự đoán trước được.
 
-Phía client, lib thuần `boom-desktop/src/lib/groupAudience.ts` mirror đúng ba
+Phía client, lib thuần `dias-desktop/src/lib/groupAudience.ts` mirror đúng ba
 nhánh trên (cùng hàm tìm mention với đường gửi) để hiện **audience hint** trên
 composer: tin sắp tới sẽ tới tay ai *trước tiên*. Hint được wire vào
 `GroupChatView`, kèm cảnh báo khi mention bị bỏ
@@ -455,7 +455,7 @@ tiếng về sau.
 ### 8.2 DM handoff bot↔bot
 
 Bot trong nhóm giao việc riêng cho nhau qua DM thay vì nói hết giữa nhóm:
-`braining/boom-core/src/groups/dm.rs` giữ ngữ cảnh DM kèm **trần độ sâu
+`braining/dias-core/src/groups/dm.rs` giữ ngữ cảnh DM kèm **trần độ sâu
 `MAX_DM_DEPTH = 3`** — chuỗi giao việc lồng nhau tới trần thì dừng, không đệ
 quy vô hạn — và timeout cho lượt của bot nhận (60s; hết giờ DM được đánh dấu
 `timeout`). Trạng thái DM có bốn giá trị: `pending` / `replied` / `timeout` /
@@ -527,7 +527,7 @@ liệu có cấu trúc, không suy từ chuỗi trình bày (chuỗi này đổi
 - **Plan/thought/narration của lượt group chưa bền qua reload.** Phía
   component đã có đủ (PlanCard có trạng thái `blocked`, Thoughts có
   narration), nhưng phía dữ liệu chưa: kiểu `GroupMessage` trong
-  `boom-desktop/src/lib/botGroups.ts` chưa có field `plan`/`narration`, nên
+  `dias-desktop/src/lib/botGroups.ts` chưa có field `plan`/`narration`, nên
   tải lại trang là plan và narration của các lượt cũ mất. Đây là nợ đợt 2
   đang làm (nhóm nợ GCV-1…GCV-9 của đợt 1), chưa đóng trong đợt 1.
 - **Sidebar preview vẫn tải full history.** `getGroupPreview`
@@ -578,4 +578,4 @@ liệu có cấu trúc, không suy từ chuỗi trình bày (chuỗi này đổi
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

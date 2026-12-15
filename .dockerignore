@@ -17,17 +17,17 @@ docker-compose.yml
 target
 **/node_modules
 **/dist
-boom-desktop/build
-boom-desktop/release
-boom-desktop/.staging-*
-boom-desktop/src-tauri/binaries
+dias-desktop/build
+dias-desktop/release
+dias-desktop/.staging-*
+dias-desktop/src-tauri/binaries
 
 # Secrets & local operator state — never bake these into an image
 .env
 .env.*
 !.env.example
-.boom
-.boom-*
+.dias
+.dias-*
 *.db
 *.db-wal
 *.db-shm
@@ -43,4 +43,4 @@ playwright-report/
 
 # Nested checkouts and worktrees, if any live inside this tree
 .worktrees
-boom-worktrees
+dias-worktrees

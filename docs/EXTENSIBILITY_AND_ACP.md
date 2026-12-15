@@ -1,18 +1,18 @@
-# 🔌 Boom Extensibility: Plugin Architecture & Agent Client Protocol (ACP)
+# 🔌 Dias Extensibility: Plugin Architecture & Agent Client Protocol (ACP)
 
 <img alt="Status: design spec" src="https://img.shields.io/badge/status-design%20spec-7c3aed" />
 
 > [!NOTE]
-> **Design specification.** This document records the design of Boom's plugin extensibility and Agent Client Protocol (ACP) support as designed for the original stack. The Python `register(ctx)` contract in the body is that original design and is not the current extension interface; the current implementation lives in the Rust core in `braining/boom-core`. For current extension documentation see [Plugins](PLUGINS.md) and [Skills](SKILLS.md).
+> **Design specification.** This document records the design of Dias's plugin extensibility and Agent Client Protocol (ACP) support as designed for the original stack. The Python `register(ctx)` contract in the body is that original design and is not the current extension interface; the current implementation lives in the Rust core in `braining/dias-core`. For current extension documentation see [Plugins](PLUGINS.md) and [Skills](SKILLS.md).
 
 
 ---
 
 ## 1. Plugin Core Philosophy: "Plugins Never Touch Core"
 
-Boom strictly enforces structural decoupling:
+Dias strictly enforces structural decoupling:
 - A plugin must never modify core runtime files (`run_agent.py`, `cli.py`, `gateway/run.py`).
-- Plugins reside in isolated directories (`plugins/<name>/`, `~/.boom/plugins/`, or `./.boom/plugins/`).
+- Plugins reside in isolated directories (`plugins/<name>/`, `~/.dias/plugins/`, or `./.dias/plugins/`).
 - All integrations occur through a well-defined `PluginContext` (`ctx`) interface exposed during discovery.
 
 ---
@@ -50,10 +50,10 @@ def register(ctx) -> None:
 
 ## 3. Host Process Isolation (`plugins.isolation: host`)
 
-For untrusted or resource-heavy plugins, Boom provides process-level isolation:
+For untrusted or resource-heavy plugins, Dias provides process-level isolation:
 - **`in_process` (Default)**: Plugins are imported directly into the main Python runtime.
 - **`host` Mode**: Non-bundled plugins run inside an isolated subprocess (`plugin_host_child.py`).
-- **Framed JSON Wire Protocol**: Communication between Boom Core and the Plugin Host occurs over a dedicated pipe/socket.
+- **Framed JSON Wire Protocol**: Communication between Dias Core and the Plugin Host occurs over a dedicated pipe/socket.
 - **Crash Immunity**: A crash or segfault in a plugin process does not destabilize the core agent loop.
 
 ---
@@ -92,4 +92,4 @@ The `acp_adapter/` module exposes the agent via the open Agent Client Protocol, 
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

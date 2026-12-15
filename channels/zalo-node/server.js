@@ -1,6 +1,6 @@
-// Boom Zalo Node bridge — HTTP server.
+// Dias Zalo Node bridge — HTTP server.
 //
-// This bridge (Node + zca-js) replaced the old Python bridge; the Boom
+// This bridge (Node + zca-js) replaced the old Python bridge; the Dias
 // desktop (lib/zaloPersonal.ts + the Tauri launcher) talks to this
 // exact contract, so the frontend needs no changes:
 //
@@ -34,10 +34,10 @@
 //   * every request's Host header must be this bridge's own loopback
 //     address (anti DNS-rebinding);
 //   * every POST needs the per-boot X-Bridge-Token (printed to stdout
-//     as BOOM_ZALO_BRIDGE_TOKEN=<hex> for the launcher to capture)
+//     as DIAS_ZALO_BRIDGE_TOKEN=<hex> for the launcher to capture)
 //     and Content-Type: application/json; every GET except the
 //     pre-auth bootstrap routes /status and /qr needs it too;
-//   * per-boot instance_id written (0600) to $BOOM_HOME/.zalo_bridge_id
+//   * per-boot instance_id written (0600) to $DIAS_HOME/.zalo_bridge_id
 //     — the desktop only adopts a listener whose id matches;
 //   * request bodies capped; message content never logged.
 import http from "node:http";
@@ -82,7 +82,7 @@ function errJson(res, msg, code, zaloCode) {
 }
 /** CORS allowlist: the Tauri webview origins + local dev origins.
  *  Deliberately NOT `*` — the bridge holds a live Zalo session, so only
- *  origins Boom itself can produce are reflected. Host guard + POST
+ *  origins Dias itself can produce are reflected. Host guard + POST
  *  token remain the primary auth; CORS only lets the browser read the
  *  response / pass preflight. */
 function isAllowedCorsOrigin(origin) {
@@ -91,7 +91,7 @@ function isAllowedCorsOrigin(origin) {
     }
     // Tauri v2 WebView2 on Windows serves the app from
     // `http://tauri.localhost` (plain http — the core backend's origin
-    // check in braining/boom-core/src/server/auth.rs accepts the same
+    // check in braining/dias-core/src/server/auth.rs accepts the same
     // host); https + optional port kept for parity. The host part is
     // anchored, so lookalikes (`tauri.localhost.evil.com`) never match.
     if (/^https?:\/\/tauri\.localhost(?::\d+)?$/.test(origin)) {
@@ -309,7 +309,7 @@ export async function startBridge(overrides = {}) {
         "/qr-lookup-image": async (b) => {
             const file = safePath(config, b.file_path, [".png"]);
             if (!file) {
-                throw new HttpError(400, "file_path invalid or outside $BOOM_HOME (PNG only)");
+                throw new HttpError(400, "file_path invalid or outside $DIAS_HOME (PNG only)");
             }
             needConnected();
             let payload = null;
@@ -375,9 +375,9 @@ export async function startBridge(overrides = {}) {
                 // Auth before routing/state access — except /status and /qr,
                 // which stay unauthenticated ON PURPOSE: they are the pre-auth
                 // bootstrap surface. The Tauri launcher's bridge-adoption probe
-                // (boom-desktop/src-tauri/src/lib.rs `fetch_loopback_json(port,
+                // (dias-desktop/src-tauri/src/lib.rs `fetch_loopback_json(port,
                 // "/status")`) and the desktop client's status/QR helpers
-                // (boom-desktop/src/lib/zaloPersonal.ts `fetchJson`/
+                // (dias-desktop/src/lib/zaloPersonal.ts `fetchJson`/
                 // `getZaloPersonalQR`) send no token, and an adopted bridge's
                 // per-boot token is unknowable to the launcher. Every
                 // data-bearing/side-effecting GET (/messages, /events,
@@ -602,7 +602,7 @@ export async function startBridge(overrides = {}) {
     const addr = server.address();
     const actualPort = addr && typeof addr === "object" ? addr.port : config.port;
     // The launcher captures exactly this line from stdout.
-    console.log(`BOOM_ZALO_BRIDGE_TOKEN=${bridgeToken}`);
+    console.log(`DIAS_ZALO_BRIDGE_TOKEN=${bridgeToken}`);
     log(`Zalo Node bridge listening on http://127.0.0.1:${actualPort}`);
     // BBP endpoint file (design §9.2 mechanism 2): lets a supervisor
     // that did not spawn this process — including an ADOPTED bridge —

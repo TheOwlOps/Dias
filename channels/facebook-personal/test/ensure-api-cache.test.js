@@ -26,7 +26,7 @@ test("fb_status re-reads the session after a failure (no sticky rejection)", asy
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "fb-bridge-cache-"));
   const session = path.join(home, "appstate.json");
   const child = spawn(process.execPath, [SERVER], {
-    env: { ...process.env, BOOM_HOME: home, FB_APPSTATE_PATH: session },
+    env: { ...process.env, DIAS_HOME: home, FB_APPSTATE_PATH: session },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const pending = new Map();

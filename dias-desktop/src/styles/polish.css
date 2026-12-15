@@ -1,0 +1,255 @@
+/* ------------------------------------------------------------------
+ * polish.css — fine-detail polish for the Dias desktop UI.
+ *
+ * Strictly monochrome (black / white / grays), resolved through the
+ * existing theme vars (--bg, --text, --muted, --border, --accent),
+ * so it tracks both [data-theme="dark"] and [data-theme="light"].
+ *
+ * Sections:
+ *   1. Scrollbars   (theme-aware refinement over effects.css §8)
+ *   2. Text selection
+ *   3. Tooltip base (rendered by components/Tooltip.tsx)
+ *   4. Avatar fallback (DiasiAvatar error state)
+ *   5. Light-theme parity overrides for §§1–4
+ *
+ * Imported globally by src/main.tsx. (An older note here said
+ * "imported by components/ChatView.tsx"; that is stale — ChatView
+ * imports effects.css, main.tsx imports this file.) Where effects.css
+ * is also loaded, these scrollbar rules are the later, token-based
+ * redeclaration of the same properties.
+ *
+ * Light theme mechanism (project-wide, verified in tokens/theme.css
+ * and styles/teamchat.css): the token ramp flips under
+ * [data-theme="light"] on <html> (document.documentElement.dataset.
+ * theme). Section 5 keys off that same attribute — never a `.light`
+ * class, which has no CSS consumer anywhere in the app.
+ * ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------
+ * 1. SCROLLBARS — thin, monochrome, theme-aware.
+ *
+ * effects.css §8 already sets a global thin scrollbar, but hardcodes
+ * dark-theme thumb colors. These rules redeclare the same properties
+ * with theme vars so the thumb reads correctly on both themes.
+ * ------------------------------------------------------------------ */
+
+* {
+  scrollbar-width: thin;                              /* Firefox */
+  scrollbar-color: var(--muted) transparent;          /* Firefox */
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;                      /* slim the visible thumb */
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted) 80%, transparent);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ------------------------------------------------------------------
+ * 2. TEXT SELECTION — monochrome, uses the accent var.
+ * ------------------------------------------------------------------ */
+
+/* Selection (P1.11): inverted — white 85% wash, black text. */
+::selection {
+  background: rgba(255, 255, 255, 0.85);
+  color: #000;
+}
+
+/* Firefox twin: without this, Firefox falls back to its default
+   (non-monochrome) selection highlight. */
+::-moz-selection {
+  background: rgba(255, 255, 255, 0.85);
+  color: #000;
+}
+
+/* ------------------------------------------------------------------
+ * 3. TOOLTIP base — rendered by components/Tooltip.tsx.
+ *
+ * Pure CSS: .tip-bubble shows on hover / keyboard focus. The wrapper
+ * (.tip-wrap) must stay inline so it never disturbs surrounding
+ * layout (header icon buttons, sidebar rows, ...).
+ * ------------------------------------------------------------------ */
+
+.tip-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tip-bubble {
+  position: absolute;
+  z-index: 60;
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: 260px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 500;
+  /* Tooltip surface is the popover step (P1.3). */
+  background: var(--surface-3);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  /* Tokenized shadow (was a hard-coded 25% black): --bg is the near-black
+     canvas in the dark default, so this renders as the same 25% dark
+     shadow. §5 re-derives it from --text under the light theme, where
+     --bg itself is near-white and could not cast a visible shadow. */
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--bg) 25%, transparent);
+  opacity: 0;
+  transition: opacity var(--motion-enter-sm), transform var(--motion-enter-sm);
+}
+
+/* Position variants (anchored to .tip-wrap) */
+.tip-top .tip-bubble    { bottom: calc(100% + 6px); left: 50%; transform-origin: bottom center; }
+.tip-bottom .tip-bubble { top: calc(100% + 6px); left: 50%; transform-origin: top center; }
+.tip-left .tip-bubble   { right: calc(100% + 6px); top: 50%; transform-origin: right center; }
+.tip-right .tip-bubble  { left: calc(100% + 6px); top: 50%; transform-origin: left center; }
+
+/* Horizontal centering for top/bottom; vertical for left/right. */
+.tip-top .tip-bubble,
+.tip-bottom .tip-bubble { transform: translateX(-50%); }
+.tip-left .tip-bubble,
+.tip-right .tip-bubble  { transform: translateY(-50%); }
+
+/* Show on hover or keyboard focus (accessible). */
+.tip-wrap:hover .tip-bubble,
+.tip-wrap:focus-visible .tip-bubble,
+.tip-wrap:focus-within .tip-bubble {
+  opacity: 1;
+  transition-delay: 350ms;  /* don't flash while sweeping past */
+}
+
+.tip-top:hover .tip-bubble,
+.tip-top:focus-visible .tip-bubble,
+.tip-top:focus-within .tip-bubble,
+.tip-bottom:hover .tip-bubble,
+.tip-bottom:focus-visible .tip-bubble,
+.tip-bottom:focus-within .tip-bubble { transform: translateX(-50%); }
+
+.tip-left:hover .tip-bubble,
+.tip-left:focus-visible .tip-bubble,
+.tip-left:focus-within .tip-bubble,
+.tip-right:hover .tip-bubble,
+.tip-right:focus-visible .tip-bubble,
+.tip-right:focus-within .tip-bubble { transform: translateY(-50%); }
+
+/* ------------------------------------------------------------------
+ * 4. AVATAR FALLBACK — DiasiAvatar error state (monogram disc).
+ * ------------------------------------------------------------------ */
+
+.avatar-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font-display, system-ui, sans-serif);
+  font-weight: 600;
+  user-select: none;
+}
+
+/* ------------------------------------------------------------------
+ * 5. LIGHT-THEME PARITY — [data-theme="light"] on <html>.
+ *
+ * The base rules above already flip with the token ramp, so nothing
+ * here is white-on-white today. What the ramp alone does NOT fix:
+ *
+ * - Scrollbar thumb strength. Base WebKit thumb is --muted at 45%.
+ *   On dark surfaces that reads clearly; composited over the light
+ *   ramp's near-white --bg / white --surface it washes out to a
+ *   barely-there light gray, further slimmed by the 2px transparent
+ *   content-box border. Light needs a stronger mix (and a stronger
+ *   hover/active progression), plus a darker opaque Firefox color.
+ * - Tooltip shadow. The tokenized base shadow derives from --bg,
+ *   which is near-white in this theme — invisible. Re-derive it from
+ *   --text (near-black here) at the same 25% strength.
+ * - Selection / tooltip text. Re-asserted against --surface (pure
+ *   white in this theme) instead of --bg (off-white) for maximum
+ *   contrast on the near-black --accent.
+ * - Avatar fallback disc. --surface-2 (a pale gray in this ramp) sitting
+ *   on white --surface panels has almost no edge; a hairline inset
+ *   ring in --border defines it without changing the fill.
+ *
+ * Every color below resolves through the allowed tokens
+ * (--bg / --surface / --surface-2 / --border / --text / --muted /
+ * --accent) or a color-mix of them. Dark mode is untouched: none of
+ * these selectors match without data-theme="light".
+ * ------------------------------------------------------------------ */
+
+[data-theme="light"] * {
+  /* Firefox: opaque, darker than the dark-theme muted so the thumb
+     stays visible on white panels. */
+  scrollbar-color: color-mix(in srgb, var(--muted) 80%, var(--text)) transparent;
+}
+
+[data-theme="light"] *::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+[data-theme="light"] *::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted) 75%, transparent);
+  border: 2px solid transparent;                      /* keep the slim content-box thumb */
+  background-clip: content-box;
+}
+
+[data-theme="light"] *::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text) 55%, transparent);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+[data-theme="light"] *::-webkit-scrollbar-thumb:active {
+  background: color-mix(in srgb, var(--text) 75%, transparent);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+[data-theme="light"] *::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+[data-theme="light"] ::selection {
+  background: rgba(0, 0, 0, 0.85);
+  color: #fff;
+}
+
+[data-theme="light"] ::-moz-selection {
+  background: rgba(0, 0, 0, 0.85);
+  color: #fff;
+}
+
+[data-theme="light"] .tip-bubble {
+  color: var(--text);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--text) 25%, transparent);
+}
+
+[data-theme="light"] .avatar-fallback {
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+/* Respect reduced motion for the tooltip fade too. */
+@media (prefers-reduced-motion: reduce) {
+  .tip-bubble { transition: none; }
+}

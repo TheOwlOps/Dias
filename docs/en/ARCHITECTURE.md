@@ -1,8 +1,8 @@
-# 🏗️ Boom Architecture
+# 🏗️ Dias Architecture
 
 > 🌐 [Tiếng Việt](../vi/ARCHITECTURE.md) · **English** · [中文](../zh/ARCHITECTURE.md)
 
-How Boom is put together — from the repository layout down to a single chat turn. Written for contributors and anyone who wants to understand where a bot's work actually runs.
+How Dias is put together — from the repository layout down to a single chat turn. Written for contributors and anyone who wants to understand where a bot's work actually runs.
 
 <img alt="Area: core" src="https://img.shields.io/badge/area-core-orange" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -11,16 +11,16 @@ How Boom is put together — from the repository layout down to a single chat tu
 ## 📁 Repository Layout
 
 ```text
-Boom/
-├── boom-desktop/                  # Tauri 2 + React + TypeScript desktop app
+Dias/
+├── dias-desktop/                  # Tauri 2 + React + TypeScript desktop app
 │   ├── src/                       # React UI (chat, sidebar, settings, panels)
 │   ├── src-tauri/                 # Rust shell: window, updater, core boot
 │   └── public/                    # Mascot videos, sounds, icons, locale files
-├── boom-mobile/                   # Mobile client
+├── dias-mobile/                   # Mobile client
 │   ├── index.html                 # PWA at the root
 │   └── android/                   # Kotlin + Jetpack Compose (native Android)
 ├── braining/
-│   ├── boom-core/                 # The engine — pure Rust, runs in-process
+│   ├── dias-core/                 # The engine — pure Rust, runs in-process
 │   │   └── src/
 │   │       ├── harness/           # Agent loop, sub-agents, council runs
 │   │       ├── providers/         # LLM clients and OAuth sign-in flows
@@ -40,7 +40,7 @@ Boom/
 │   ├── facebook-personal/         # Facebook personal-account bridge
 │   ├── whatsapp-node/             # WhatsApp bridge (Node)
 │   └── zalo-node/                 # Zalo Personal bridge (Node, zca-js)
-├── plugins/boom-mcp/              # MCP plugin host
+├── plugins/dias-mcp/              # MCP plugin host
 ├── skills/                        # 61 bundled skills (SKILL.md playbooks)
 ├── assets/logo/                   # Brand assets
 ├── evals/                         # Capability and browser evaluations
@@ -87,22 +87,22 @@ Real API implementations behind a `ChannelAdapter` trait:
 - **Slack / WhatsApp / LINE / Zalo OA** — real verify + send; webhooks for inbound
 - **Zalo Personal** — separate Node bridge (`channels/zalo-node/`, zca-js), QR login, shipped bundled with the desktop installer
 
-Channel tokens live in `$BOOM_HOME/channels/<id>.json` (0600).
+Channel tokens live in `$DIAS_HOME/channels/<id>.json` (0600).
 
 ### Layer 2 — Server (`server/`)
 
-[Axum](https://github.com/tokio-rs/axum) HTTP API bound to `127.0.0.1` only. The port comes from `BOOM_API_PORT` and defaults to `18080`:
+[Axum](https://github.com/tokio-rs/axum) HTTP API bound to `127.0.0.1` only. The port comes from `DIAS_API_PORT` and defaults to `18080`:
 
 - `POST /api/chat` — one turn (JSON or SSE stream)
 - `GET/POST /api/bots` — bot CRUD
 - `POST /api/bot-groups/*` — multi-agent groups
 - `GET/POST /api/connectors/*` — OAuth flows & token management
 - `POST /api/tools/run` — direct tool execution
-- Auth: per-install token (`$BOOM_HOME/.api_token`, 0600), sent as `Authorization: Bearer …`; `/api/health` stays public so the shell can detect the backend.
+- Auth: per-install token (`$DIAS_HOME/.api_token`, 0600), sent as `Authorization: Bearer …`; `/api/health` stays public so the shell can detect the backend.
 
 ### Layer 3 — Harness (`harness/`)
 
-One execution path for every turn: the agent loop in `harness/react/` runs a Thought → Action → Observation cycle — the model proposes tool calls, Boom executes them under the safety policy, and the observations feed the next round. Two scaling mechanisms sit on top of the same loop:
+One execution path for every turn: the agent loop in `harness/react/` runs a Thought → Action → Observation cycle — the model proposes tool calls, Dias executes them under the safety policy, and the observations feed the next round. Two scaling mechanisms sit on top of the same loop:
 
 | Mechanism | Module | How it works |
 |-----------|--------|--------------|
@@ -130,7 +130,7 @@ Supporting pieces in the same module: a loop guard that detects stalled progress
 
 ## 🗄️ Storage (`storage/`)
 
-SQLite (`$BOOM_HOME/boom.db`), with secret-bearing files at mode 0600:
+SQLite (`$DIAS_HOME/dias.db`), with secret-bearing files at mode 0600:
 
 | Table | Purpose |
 |-------|---------|
@@ -147,7 +147,7 @@ SQLite (`$BOOM_HOME/boom.db`), with secret-bearing files at mode 0600:
 ## 🔐 Security Model
 
 - **Per-install API token** — every `/api/*` call needs `Authorization: Bearer …`
-- **Localhost only** — the API binds `127.0.0.1`; there is no Boom cloud
+- **Localhost only** — the API binds `127.0.0.1`; there is no Dias cloud
 - **CORS allowlist** — only the Tauri shell origins and local dev origins
 - **Secrets** — held in the secret store (OS keychain first, encrypted-file fallback); never logged, never returned by APIs, never shown to the model
 - **Secret shield** — credentials are kept out of model output (`security/secret_shield.rs`)
@@ -164,11 +164,11 @@ SQLite (`$BOOM_HOME/boom.db`), with secret-bearing files at mode 0600:
 | Artifact | Built by | Output |
 |----------|----------|--------|
 | Desktop | `.github/workflows/desktop.yml` (Tauri) | `.msi` / `.dmg` / `.AppImage` + updater signatures |
-| Android | `.github/workflows/mobile.yml` (Gradle) | Debug APK from `boom-mobile/android` |
+| Android | `.github/workflows/mobile.yml` (Gradle) | Debug APK from `dias-mobile/android` |
 | Zalo bridge | `.github/workflows/zalo-bridge.yml` (Node SEA) | Per-OS binary, bundled into the desktop installer |
 
 Auto-update: Tauri updater with signed `latest.json`. The latest release is **v0.4.2**.
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">English home</a> · <a href="../README.md">Documentation index</a> · <a href="../../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">English home</a> · <a href="../README.md">Documentation index</a> · <a href="../../README.md">Dias README</a></sub></p>

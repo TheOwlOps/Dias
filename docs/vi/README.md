@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="../../assets/logo/boomi-logo.png" alt="Boom" width="112" />
+  <img src="../../assets/logo/diasi-logo.png" alt="Dias" width="112" />
 </p>
 
-<h1 align="center">Boom</h1>
+<h1 align="center">Dias</h1>
 
 <p align="center">
   <strong>Đội bot AI của riêng bạn — mỗi bot có máy tính, trí nhớ và kỹ năng riêng — tất cả trong một ứng dụng desktop.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheOwlOps/Boom/releases/tag/v0.4.2"><img alt="Bản phát hành" src="https://img.shields.io/badge/release-v0.4.2-2ea44f" /></a>
+  <a href="https://github.com/TheOwlOps/Dias/releases/tag/v0.4.2"><img alt="Bản phát hành" src="https://img.shields.io/badge/release-v0.4.2-2ea44f" /></a>
   <img alt="Giấy phép" src="https://img.shields.io/badge/license-MIT-blue" />
   <img alt="Lõi Rust" src="https://img.shields.io/badge/core-Rust-orange" />
   <img alt="Tauri" src="https://img.shields.io/badge/desktop-Tauri%202-24c8db" />
@@ -18,20 +18,20 @@
 </p>
 
 <p align="center">
-  <img src="../boom-computer.png" alt="Một bot Boom đang làm việc trên máy tính của nó" width="640" />
+  <img src="../dias-computer.png" alt="Một bot Dias đang làm việc trên máy tính của nó" width="640" />
 </p>
 
-## Boom là gì?
+## Dias là gì?
 
-Boom là ứng dụng desktop mã nguồn mở chạy một **đội bot AI** ngay trên máy của
+Dias là ứng dụng desktop mã nguồn mở chạy một **đội bot AI** ngay trên máy của
 bạn. Mỗi bot là một nhân viên bền bỉ: nó giữ trí nhớ, tập tin, hồ sơ trình
 duyệt, kỹ năng và lịch làm việc riêng — đồng thời có thể nhắn tin cho các bot
 khác, làm việc trong group chat và chạy routine khi bạn vắng mặt. Bạn mang
-theo nhà cung cấp mô hình của mình; Boom lo phần máy tính, công cụ và kỷ luật
+theo nhà cung cấp mô hình của mình; Dias lo phần máy tính, công cụ và kỷ luật
 làm việc.
 
 Mọi thứ chạy cục bộ. Lõi là một engine Rust nằm trong ứng dụng desktop — không
-có đám mây Boom, và dữ liệu của bot ở lại trong thư mục nhà của bạn.
+có đám mây Dias, và dữ liệu của bot ở lại trong thư mục nhà của bạn.
 
 ## Điểm nổi bật
 
@@ -51,15 +51,15 @@ có đám mây Boom, và dữ liệu của bot ở lại trong thư mục nhà c
 ### Cài bản phát hành
 
 Tải bản mới nhất từ
-[**Releases**](https://github.com/TheOwlOps/Boom/releases/tag/v0.4.2)
+[**Releases**](https://github.com/TheOwlOps/Dias/releases/tag/v0.4.2)
 (bản cài Windows; bản macOS và Linux được tạo bởi cùng pipeline).
-Mở Boom, thêm nhà cung cấp mô hình trong **Settings**, và tạo bot đầu tiên.
+Mở Dias, thêm nhà cung cấp mô hình trong **Settings**, và tạo bot đầu tiên.
 
 ### Build từ mã nguồn
 
 ```bash
-git clone https://github.com/TheOwlOps/Boom.git
-cd Boom/boom-desktop
+git clone https://github.com/TheOwlOps/Dias.git
+cd Dias/dias-desktop
 npm ci
 npm run tauri dev     # phát triển
 npm run tauri build   # đóng gói production
@@ -70,7 +70,7 @@ hệ điều hành của bạn — xem [BUILD.md](../BUILD.md).
 
 ## Bên trong
 
-- **Lõi Rust, chạy trong tiến trình** — engine agent (`braining/boom-core`) chạy
+- **Lõi Rust, chạy trong tiến trình** — engine agent (`braining/dias-core`) chạy
   bên trong ứng dụng desktop Tauri. Không sidecar Python, không server riêng
   phải trông nom.
 - **Một trình duyệt, nhiều hồ sơ** — một Chromium bền vững duy nhất điều khiển
@@ -92,7 +92,7 @@ Bắt đầu tại [mục lục tài liệu](../README.md). Các trang hay dùng
 - [Tham chiếu công cụ](../TOOLS.md) — bộ công cụ tích hợp
 - [Kênh chat](../channels.md) — kết nối bot tới các nền tảng chat
 - [Kỹ năng](../SKILLS.md) — dạy bot khả năng mới
-- [Plugin & MCP](../PLUGINS.md) — mở rộng Boom
+- [Plugin & MCP](../PLUGINS.md) — mở rộng Dias
 
 Tài liệu cũng có bản [English](../en/README.md) và [中文](../zh/README.md).
 
@@ -100,7 +100,7 @@ Tài liệu cũng có bản [English](../en/README.md) và [中文](../zh/README
 
 Issue và pull request luôn được chào đón — xem
 [CONTRIBUTING.md](../CONTRIBUTING.md). Hãy giữ thay đổi gọn, và chạy bộ test
-(`cargo test -p boom-core`, `npm test` trong `boom-desktop`) trước khi mở PR.
+(`cargo test -p dias-core`, `npm test` trong `dias-desktop`) trước khi mở PR.
 
 ## Giấy phép
 

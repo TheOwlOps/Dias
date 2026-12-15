@@ -1,19 +1,19 @@
-# 🧰 Boom 技术栈
+# 🧰 Dias 技术栈
 
 > 🌐 [Tiếng Việt](../vi/TECH_STACK.md) · [English](../en/TECH_STACK.md) · **中文**
 
-Boom 的全部技术，按组件划分。没有装饰性条目——每一项都在真实执行链路上。
+Dias 的全部技术，按组件划分。没有装饰性条目——每一项都在真实执行链路上。
 
 <img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 ---
 
-## <img src="../../assets/logo/boomi-icon.png" alt="Boom" width="28" /> 核心 —— `braining/boom-core`（Rust）
+## <img src="../../assets/logo/diasi-icon.png" alt="Dias" width="28" /> 核心 —— `braining/dias-core`（Rust）
 
 | Crate | 版本 | 用途 |
 |---|---|---|
 | [tokio](https://tokio.rs) | 1.x（full） | 异步运行时——服务端、harness、渠道轮询 |
-| [axum](https://github.com/tokio-rs/axum) | 0.8 | HTTP 服务端（`127.0.0.1`，端口 `BOOM_API_PORT`，默认 18080） |
+| [axum](https://github.com/tokio-rs/axum) | 0.8 | HTTP 服务端（`127.0.0.1`，端口 `DIAS_API_PORT`，默认 18080） |
 | [tower](https://github.com/tower-rs/tower) / tower-http | 0.5 / 0.6 | 中间件：CORS、请求体限制 |
 | [reqwest](https://github.com/seanmonstar/reqwest) | 0.12 | HTTP 客户端——**纯 Rust TLS**（`rustls-tls-native-roots`，无需 OpenSSL），支持系统代理 |
 | [rusqlite](https://github.com/rusqlite/rusqlite) | 0.40（bundled） | SQLite 静态编译——零系统依赖 |
@@ -31,7 +31,7 @@ Boom 的全部技术，按组件划分。没有装饰性条目——每一项都
 
 ---
 
-## 🖥️ 桌面端 —— `boom-desktop/`
+## 🖥️ 桌面端 —— `dias-desktop/`
 
 ### 外壳（Rust，`src-tauri/`）
 
@@ -54,11 +54,11 @@ Boom 的全部技术，按组件划分。没有装饰性条目——每一项都
 | [react-markdown](https://github.com/remarkjs/react-markdown) + remark-gfm | 10.x | 聊天 Markdown 渲染 |
 | [mermaid](https://mermaid.js.org) | 12.x | 聊天内图表渲染 |
 
-**设计语言：** Grok 式深色——背景 `#000000`、面板 `#0e0e0e`、浮层 `#1a1a1a`、文字 `#f5f5f5`；色彩只留给 Bot 头像、品牌 Logo 和 Boomi 猫头鹰吉祥物。界面语言包位于 `public/locales/`：8 种语言 × 1865 个键，嵌套 JSON。
+**设计语言：** Grok 式深色——背景 `#000000`、面板 `#0e0e0e`、浮层 `#1a1a1a`、文字 `#f5f5f5`；色彩只留给 Bot 头像、品牌 Logo 和 Diasi 猫头鹰吉祥物。界面语言包位于 `public/locales/`：8 种语言 × 1865 个键，嵌套 JSON。
 
 ---
 
-## 📱 移动端 —— `boom-mobile/`
+## 📱 移动端 —— `dias-mobile/`
 
 | 技术 | 用途 |
 |---|---|
@@ -95,7 +95,7 @@ Boom 的全部技术，按组件划分。没有装饰性条目——每一项都
 | **Custom** | API Key + Base URL（OpenAI 兼容） |
 
 > [!NOTE]
-> 可用模型以各供应商的实时列表为准（Boom 会动态发现模型），本文不锁定具体型号清单。
+> 可用模型以各供应商的实时列表为准（Dias 会动态发现模型），本文不锁定具体型号清单。
 
 ---
 
@@ -150,9 +150,9 @@ Google 系连接器支持**一键登录**（内置共享 OAuth 客户端，也�
 |---|---|
 | GitHub Actions | CI（`ci.yml`）、桌面构建（`desktop.yml`）、安卓（`mobile.yml`）、Zalo 桥接（`zalo-bridge.yml`） |
 | `devbox.json` | 可复现的开发环境（Node 22、Rust） |
-| `cargo test -p boom-core` | Rust 核心测试套件 |
-| `npm test` + `npm run typecheck` | 桌面端测试与 TypeScript 检查（在 `boom-desktop/` 中运行） |
+| `cargo test -p dias-core` | Rust 核心测试套件 |
+| `npm test` + `npm run typecheck` | 桌面端测试与 TypeScript 检查（在 `dias-desktop/` 中运行） |
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">中文主页</a> · <a href="../README.md">文档索引</a> · <a href="../../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">中文主页</a> · <a href="../README.md">文档索引</a> · <a href="../../README.md">Dias README</a></sub></p>

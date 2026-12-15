@@ -2,11 +2,11 @@
 name: sec-hardening
 description: "Harden Linux, containers and cloud services by checklist."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [security, hardening, cis, linux, containers, cloud]
     related_skills: [sec-secrets-supply-chain, sec-recon-attack-surface, sec-incident-response]
 ---

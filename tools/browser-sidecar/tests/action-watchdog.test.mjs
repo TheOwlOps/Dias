@@ -4,23 +4,23 @@
 // fixture page.
 //   T1. A genuinely hung element lookup (renderer frozen by an
 //       infinite-loop click handler) is cut by the resolveRef
-//       watchdog (BOOM_BROWSER_RESOLVE_TIMEOUT_MS, 1500ms here)
+//       watchdog (DIAS_BROWSER_RESOLVE_TIMEOUT_MS, 1500ms here)
 //       with ACTION_TIMEOUT + next-step guidance — well before the
 //       75s outer CALL_TIMEOUT.
-//   T2. The Enter keystroke watchdog (BOOM_BROWSER_KEY_PRESS_
+//   T2. The Enter keystroke watchdog (DIAS_BROWSER_KEY_PRESS_
 //       TIMEOUT_MS=1) fires on a type+submit: the fill is kept and
 //       the result carries submit_error naming ACTION_TIMEOUT.
-//   T3. The screenshot watchdog (BOOM_BROWSER_SCREENSHOT_TIMEOUT_
+//   T3. The screenshot watchdog (DIAS_BROWSER_SCREENSHOT_TIMEOUT_
 //       MS=1) fails a capture with ACTION_TIMEOUT.
-//   T4. The batch `type` total deadline (BOOM_BROWSER_BATCH_TYPE_
+//   T4. The batch `type` total deadline (DIAS_BROWSER_BATCH_TYPE_
 //       TIMEOUT_MS=1) stops the batch after the first field and
 //       returns the filled fields as a partial result.
-//   T5. The dialog accept watchdog (BOOM_BROWSER_DIALOG_TIMEOUT_
+//   T5. The dialog accept watchdog (DIAS_BROWSER_DIALOG_TIMEOUT_
 //       MS=1) fails a dialog resolve with OP_TIMEOUT.
 //   T6. The queue-wait deadline (Q4 F2): a call queued behind a
 //       wedged call is dropped at dequeue with QUEUE_TIMEOUT —
 //       never run — when it waited longer than
-//       BOOM_BROWSER_QUEUE_WAIT_TIMEOUT_MS (1000ms here).
+//       DIAS_BROWSER_QUEUE_WAIT_TIMEOUT_MS (1000ms here).
 //   T8. The no-change ladder (Q4 F4): clicking the no-op button
 //       1x notes nothing_changed, 2x escalates the note, 3x is
 //       refused with REPEATED_NO_CHANGE — and an interleaved
@@ -62,7 +62,7 @@
 //       exactly 2 attempts (~2x the deadline); a frozen CLICK is
 //       never retried (single dispatch, ~1x the deadline).
 // Run with `npm test` in tools/browser-sidecar. Needs a Chromium in
-// the Playwright cache (or BOOM_CHROMIUM_PATH). If none can launch,
+// the Playwright cache (or DIAS_CHROMIUM_PATH). If none can launch,
 // the test SKIPS loudly instead of passing vacuously.
 
 import { spawn } from "node:child_process";
@@ -183,10 +183,10 @@ await new Promise((r) => pageServer.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${pageServer.address().port}`;
 
 function startSidecar(extraEnv) {
-  const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-action-watchdog-test-"));
+  const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-action-watchdog-test-"));
   const env = { ...process.env };
   for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) delete env[k];
-  Object.assign(env, { BOOM_HOME: boomHome, BOOM_BROWSER_SHUTDOWN_TIMEOUT_MS: "2000" }, extraEnv);
+  Object.assign(env, { DIAS_HOME: diasHome, DIAS_BROWSER_SHUTDOWN_TIMEOUT_MS: "2000" }, extraEnv);
   const child = spawn(process.execPath, [SIDECAR], { env, stdio: ["pipe", "pipe", "inherit"] });
   let nextId = 0;
   const pending = new Map();
@@ -256,7 +256,7 @@ function skipNoChromium(res) {
 
 try {
   // --- Instance 1: real hang, resolve watchdog at 1500ms ---------------
-  const s1 = startSidecar({ BOOM_BROWSER_RESOLVE_TIMEOUT_MS: "1500" });
+  const s1 = startSidecar({ DIAS_BROWSER_RESOLVE_TIMEOUT_MS: "1500" });
   const warm = await s1.rpc("status", {});
   if (warm.error) fail(`warmup status should succeed, got: ${JSON.stringify(warm.error)}`);
   ok("sidecar 1 booted (warmup status answered)");
@@ -314,10 +314,10 @@ try {
 
   // --- Instance 2: 1ms overrides for press/screenshot/batch/dialog ---
   const s2 = startSidecar({
-    BOOM_BROWSER_KEY_PRESS_TIMEOUT_MS: "1",
-    BOOM_BROWSER_SCREENSHOT_TIMEOUT_MS: "1",
-    BOOM_BROWSER_BATCH_TYPE_TIMEOUT_MS: "1",
-    BOOM_BROWSER_DIALOG_TIMEOUT_MS: "1",
+    DIAS_BROWSER_KEY_PRESS_TIMEOUT_MS: "1",
+    DIAS_BROWSER_SCREENSHOT_TIMEOUT_MS: "1",
+    DIAS_BROWSER_BATCH_TYPE_TIMEOUT_MS: "1",
+    DIAS_BROWSER_DIALOG_TIMEOUT_MS: "1",
   });
   const warm2 = await s2.rpc("status", {});
   if (warm2.error) fail(`warmup status (sidecar 2) should succeed, got: ${JSON.stringify(warm2.error)}`);
@@ -422,8 +422,8 @@ try {
   // dropped at dequeue with QUEUE_TIMEOUT — and the marker page
   // must show zero hits, proving it never ran.
   const s3 = startSidecar({
-    BOOM_BROWSER_CALL_TIMEOUT_MS: "3000",
-    BOOM_BROWSER_QUEUE_WAIT_TIMEOUT_MS: "1000",
+    DIAS_BROWSER_CALL_TIMEOUT_MS: "3000",
+    DIAS_BROWSER_QUEUE_WAIT_TIMEOUT_MS: "1000",
   });
   const warm3 = await s3.rpc("status", {});
   if (warm3.error) fail(`warmup status (sidecar 3) should succeed, got: ${JSON.stringify(warm3.error)}`);
@@ -793,7 +793,7 @@ try {
   // ends (~2200ms) and succeeds inside its own 1500ms budget.
   // RPC ids are deterministic here: status=1, open=2, click=3,
   // snapshot=4 — the retried result must keep correlation browser-rpc-4.
-  const s6 = startSidecar({ BOOM_BROWSER_SNAPSHOT_TIMEOUT_MS: "1500" });
+  const s6 = startSidecar({ DIAS_BROWSER_SNAPSHOT_TIMEOUT_MS: "1500" });
   const warm6 = await s6.rpc("status", {});
   if (warm6.error) fail(`warmup status (sidecar 6) should succeed, got: ${JSON.stringify(warm6.error)}`);
   const open6 = await s6.rpc("open", { bot_id: "wd6", url: `${base}/freeze-once` });
@@ -828,9 +828,9 @@ try {
   // RPC ids deterministic: status=1, open=2, snapshot=3, click=4
   // (bot wd7a), open=5, snapshot=6, click=7, snapshot=8 (bot wd7b).
   const s7 = startSidecar({
-    BOOM_BROWSER_SNAPSHOT_TIMEOUT_MS: "1500",
-    BOOM_BROWSER_ACTION_TIMEOUT_MS: "1500",
-    BOOM_BROWSER_RESOLVE_TIMEOUT_MS: "1500",
+    DIAS_BROWSER_SNAPSHOT_TIMEOUT_MS: "1500",
+    DIAS_BROWSER_ACTION_TIMEOUT_MS: "1500",
+    DIAS_BROWSER_RESOLVE_TIMEOUT_MS: "1500",
   });
   const warm7 = await s7.rpc("status", {});
   if (warm7.error) fail(`warmup status (sidecar 7) should succeed, got: ${JSON.stringify(warm7.error)}`);

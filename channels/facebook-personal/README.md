@@ -1,13 +1,13 @@
-# Boom Facebook Personal Bridge
+# Dias Facebook Personal Bridge
 
-A **lightweight** bridge that lets Boom drive a **personal Facebook
+A **lightweight** bridge that lets Dias drive a **personal Facebook
 account** — the same pattern as the Zalo Personal bridge
 (`channels/zalo-node/`): a standalone process holds the account's
-session and exposes actions; Boom itself never sees the password.
+session and exposes actions; Dias itself never sees the password.
 (Build output is `dist/server.js`; sources live in `src/`.)
 
 ```
-Facebook (web/MQTT)  <-->  dist/server.js (ws3-fca)  <-->  Boom core (MCP stdio)
+Facebook (web/MQTT)  <-->  dist/server.js (ws3-fca)  <-->  Dias core (MCP stdio)
 ```
 
 The bridge is TypeScript (`src/`), compiled with `npm run build`
@@ -18,9 +18,9 @@ dead against current Facebook (see Setup), so the file and its
 
 ## Why an MCP server
 
-Boom already ships an MCP client: any stdio MCP server listed in
-`$BOOM_HOME/mcp.json` becomes tools the bots can call
-(`mcp_<server>_<tool>`). This bridge is exactly that — no Boom core
+Dias already ships an MCP client: any stdio MCP server listed in
+`$DIAS_HOME/mcp.json` becomes tools the bots can call
+(`mcp_<server>_<tool>`). This bridge is exactly that — no Dias core
 changes needed. The bridge is Node because the only maintained
 personal-account Facebook clients live in the JS ecosystem; the
 Python equivalent (`fbchat`) is unmaintained.
@@ -36,7 +36,7 @@ refactor of the FCA client that is still maintained (npm 3.5.2, May
 `listenMqtt`, thread/user/group calls), and needs Node ≥ 22.
 `src/lib.ts`
 is the single seam to the library, so swapping forks later is a
-one-file change. Boom's core stays Rust; the bridge is a separate,
+one-file change. Dias's core stays Rust; the bridge is a separate,
 optional process that is NOT bundled with the desktop app.
 
 ## Setup
@@ -50,7 +50,7 @@ npm run build   # tsc: src/ -> dist/
 #    Log in once in a real browser (approve the two-step check on your
 #    own device), export the facebook.com cookies (the export MUST
 #    include the httpOnly cookies c_user and xs), then:
-BOOM_HOME=~/.boom node dist/cli/import-cookies.js cookies.json
+DIAS_HOME=~/.dias node dist/cli/import-cookies.js cookies.json
 #    -> {"status":"connected","user_id":"..."} (session saved, mode 0600)
 #    (or use the automated browser flow: node dist/cli/login-browser.js)
 #
@@ -61,19 +61,19 @@ BOOM_HOME=~/.boom node dist/cli/import-cookies.js cookies.json
 #    The old login.js password helper was removed in the TypeScript
 #    rewrite for exactly this reason.
 
-# 2) Register the bridge in Boom's MCP config ($BOOM_HOME/mcp.json):
-BOOM_HOME=~/.boom npm run register
+# 2) Register the bridge in Dias's MCP config ($DIAS_HOME/mcp.json):
+DIAS_HOME=~/.dias npm run register
 #    -> {"status":"registered","server":"facebook-personal",...}
 #    (register-mcp merges the entry in place, pointing at
 #    dist/server.js; other servers in mcp.json are preserved and the
 #    file keeps mode 0600)
 ```
 
-Then restart Boom (or refresh the MCP servers) and the tools appear
+Then restart Dias (or refresh the MCP servers) and the tools appear
 as `mcp_facebook-personal_fb_*`, available to bots whose
 `allowed_tools` include them.
 
-Session file: `$BOOM_HOME/facebook_personal/appstate.json`
+Session file: `$DIAS_HOME/facebook_personal/appstate.json`
 (override with `FB_APPSTATE_PATH`). If Facebook expires the session,
 tools say so — log in on the web again and rerun `import-cookies`.
 After a successful login the bridge writes the library-refreshed
@@ -84,13 +84,13 @@ next to it as `inbox.json`.
 ## BBP v1 surface (additive)
 
 Beside the MCP stdio server, the same process serves the BBP v1
-channel protocol (`bridge.json`, `src/bbp.ts`) — the surface Boom's
+channel protocol (`bridge.json`, `src/bbp.ts`) — the surface Dias's
 core consumes to treat Facebook Personal as a real channel. It
 shares the MCP server's session singleton (one login, one MQTT
 listener) and never writes to stdout (the MCP transport).
 
 * Binds 127.0.0.1 port **17892** by default (§10.3; override with
-  `BOOM_FACEBOOK_BRIDGE_PORT` — `0` means ephemeral, used by tests)
+  `DIAS_FACEBOOK_BRIDGE_PORT` — `0` means ephemeral, used by tests)
   and announces the actual bound `{port, instance_id, token}` in
   `bbp-endpoint.json` (mode 0600) next to the session files at boot.
 * `GET /bbp/v1/hello` (unauthenticated, no account PII),
@@ -122,7 +122,7 @@ listener) and never writes to stdout (the MCP transport).
 | `fb_thread_info` | Thread details: members, nicknames, admins (single id, or batch via `thread_ids`, max 10) |
 | `fb_history` | Thread history: messages with reactions/mentions/quoted originals, plus `type: "event"` rows |
 | `fb_send_message` | Send text, sticker, link, big emoji or location (mentions, quote-reply supported) |
-| `fb_send_image` | Send an image file (path must be inside BOOM_HOME) |
+| `fb_send_image` | Send an image file (path must be inside DIAS_HOME) |
 | `fb_poll_messages` | Drain inbound events: messages, reactions, unsends, thread events, read receipts, typing |
 | `fb_friends` | Friend list as the chat API exposes it |
 | `fb_friend_requests` | Incoming friend requests (list only — accepting is not exposed) |

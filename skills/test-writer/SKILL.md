@@ -2,11 +2,11 @@
 name: test-writer
 description: "Generate pytest tests from AST: analyze functions, infer sample values, generate happy path + edge cases (None, empty, boundary)."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [testing, pytest, test-generation, ast]
     related_skills: [code-review, security-audit]
 ---

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Boom Facebook Personal — register this bridge with Boom.
+// Dias Facebook Personal — register this bridge with Dias.
 //
-// Merges one entry ("facebook-personal") into $BOOM_HOME/mcp.json so
-// Boom's MCP client spawns the bridge server over stdio and the fb_*
+// Merges one entry ("facebook-personal") into $DIAS_HOME/mcp.json so
+// Dias's MCP client spawns the bridge server over stdio and the fb_*
 // tools become available to bots as mcp_facebook-personal_fb_*.
 // Idempotent: re-running refreshes the entry in place; other servers
 // and settings in mcp.json are preserved, and the file keeps mode
@@ -10,10 +10,10 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import { boomHome } from "../config";
+import { diasHome } from "../config";
 
 function main(): void {
-  const home = boomHome();
+  const home = diasHome();
   const file = path.join(home, "mcp.json");
   let data: { mcpServers: Record<string, unknown> } = { mcpServers: {} };
   if (fs.existsSync(file)) {
@@ -33,7 +33,7 @@ function main(): void {
   data.mcpServers["facebook-personal"] = {
     command: "node",
     args: [path.join(__dirname, "..", "server.js")],
-    env: { BOOM_HOME: home },
+    env: { DIAS_HOME: home },
     disabled: false,
   };
   fs.mkdirSync(home, { recursive: true });

@@ -2,11 +2,11 @@
 name: motion-template-card
 description: "Animated stat and quote card template for videos."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [motion, template, hyperframes, stat-card]
     related_skills: [video-creator, motion-design]
 ---

@@ -4,7 +4,7 @@
 // beside the legacy routes and changes no legacy behaviour).
 //
 // The wire shapes here must satisfy the Rust serde model in
-// braining/boom-core/src/server/channels/model.rs exactly:
+// braining/dias-core/src/server/channels/model.rs exactly:
 //   * EventEnvelope — optional fields OMITTED when absent (Rust uses
 //     skip_serializing_if); `data` omitted when null.
 //   * ChannelMessage / MessageSegment — adjacently-shaped segment
@@ -847,7 +847,7 @@ export class BbpSurface {
         const content = Array.isArray(params.content) ? params.content : [];
         const text = plainText(content);
         // Path-sourced media: image/file segments whose media is a Path
-        // under $BOOM_HOME (safePath-checked) are ALSO sent via the
+        // under $DIAS_HOME (safePath-checked) are ALSO sent via the
         // send-image/send-file actions, with the derived text of the
         // remaining segments as caption.
         const pathMedia = [];
@@ -858,7 +858,7 @@ export class BbpSurface {
                 typeof seg.media.path === "string") {
                 const safe = safePath(config, seg.media.path);
                 if (!safe) {
-                    return this.#failed(echo, 3002, "media path is outside $BOOM_HOME");
+                    return this.#failed(echo, 3002, "media path is outside $DIAS_HOME");
                 }
                 pathMedia.push({ kind: seg.type, path: safe });
             }

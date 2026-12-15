@@ -11,7 +11,7 @@
 //      and the MCP inbox (fb_poll_messages / drainInbox) neither
 //      advance nor starve each other.
 //
-//   2. Subprocess: dist/server.js spawned exactly like Boom spawns
+//   2. Subprocess: dist/server.js spawned exactly like Dias spawns
 //      it (stdio MCP) — verifies the bootstrap starts the BBP
 //      listener in the SAME process, writes bbp-endpoint.json
 //      (0600), keeps stdout purely JSON-RPC, and answers MCP and
@@ -30,7 +30,7 @@ const { spawn } = require("node:child_process");
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "fb-bbp-"));
 const APPSTATE = path.join(HOME, "appstate.json");
-process.env.BOOM_HOME = HOME;
+process.env.DIAS_HOME = HOME;
 process.env.FB_APPSTATE_PATH = APPSTATE;
 
 const session = require("../dist/session.js");
@@ -987,7 +987,7 @@ test("bridge.json capabilities deep-equal the in-code constant (+ manifest shape
 
 test("bridge.json deep-equals the core builtin manifest on EVERY field", () => {
   // The expected value is builtin_facebook_personal() from
-  // braining/boom-core/src/server/channels/model.rs (core @b47a1c9),
+  // braining/dias-core/src/server/channels/model.rs (core @b47a1c9),
   // transcribed field by field. Rust serializes Option::None as an
   // ABSENT key (skip_serializing_if) — so runtime has no `entry`,
   // transport has no `default_port`, and there is no top-level
@@ -1030,21 +1030,21 @@ test("bridge.json deep-equals the core builtin manifest on EVERY field", () => {
 
 test("BBP port defaults to 17892; env overrides (0 = ephemeral)", () => {
   const { bbpPort } = require("../dist/config.js");
-  const savedA = process.env.BOOM_FACEBOOK_BRIDGE_PORT;
+  const savedA = process.env.DIAS_FACEBOOK_BRIDGE_PORT;
   const savedB = process.env.FB_BBP_PORT;
   try {
-    delete process.env.BOOM_FACEBOOK_BRIDGE_PORT;
+    delete process.env.DIAS_FACEBOOK_BRIDGE_PORT;
     delete process.env.FB_BBP_PORT;
     assert.equal(bbpPort(), 17892);
-    process.env.BOOM_FACEBOOK_BRIDGE_PORT = "0";
+    process.env.DIAS_FACEBOOK_BRIDGE_PORT = "0";
     assert.equal(bbpPort(), 0);
-    process.env.BOOM_FACEBOOK_BRIDGE_PORT = "17900";
+    process.env.DIAS_FACEBOOK_BRIDGE_PORT = "17900";
     assert.equal(bbpPort(), 17900);
-    process.env.BOOM_FACEBOOK_BRIDGE_PORT = "not-a-port";
+    process.env.DIAS_FACEBOOK_BRIDGE_PORT = "not-a-port";
     assert.equal(bbpPort(), 17892, "invalid override falls back to the default");
   } finally {
-    if (savedA === undefined) delete process.env.BOOM_FACEBOOK_BRIDGE_PORT;
-    else process.env.BOOM_FACEBOOK_BRIDGE_PORT = savedA;
+    if (savedA === undefined) delete process.env.DIAS_FACEBOOK_BRIDGE_PORT;
+    else process.env.DIAS_FACEBOOK_BRIDGE_PORT = savedA;
     if (savedB === undefined) delete process.env.FB_BBP_PORT;
     else process.env.FB_BBP_PORT = savedB;
   }
@@ -1165,9 +1165,9 @@ test("bootstrap: dist/server.js serves MCP (stdio) and BBP (HTTP) in one process
   const child = spawn(process.execPath, [path.join(__dirname, "..", "dist", "server.js")], {
     env: {
       ...process.env,
-      BOOM_HOME: home,
+      DIAS_HOME: home,
       FB_APPSTATE_PATH: path.join(home, "appstate.json"),
-      BOOM_FACEBOOK_BRIDGE_PORT: "0",
+      DIAS_FACEBOOK_BRIDGE_PORT: "0",
     },
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -1220,7 +1220,7 @@ test("bootstrap: dist/server.js serves MCP (stdio) and BBP (HTTP) in one process
   try {
     // MCP works as before (existing behaviour untouched).
     const init = await rpc("initialize", { protocolVersion: "2024-11-05" });
-    assert.equal(init.result.serverInfo.name, "boom-facebook-personal");
+    assert.equal(init.result.serverInfo.name, "dias-facebook-personal");
     const list = await rpc("tools/list", {});
     assert.equal(list.result.tools.length, 28);
 

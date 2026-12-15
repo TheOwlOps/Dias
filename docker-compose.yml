@@ -1,5 +1,5 @@
-# Boom — optional Docker mode (Option A). Native desktop stays the
-# default; this stack is for running boom-core-server + the browser
+# Dias — optional Docker mode (Option A). Native desktop stays the
+# default; this stack is for running dias-core-server + the browser
 # sidecar as one always-on unit. Guide: docs/docker-deploy.md.
 #
 #   podman compose up -d --build      # or: docker compose up -d --build
@@ -14,12 +14,12 @@
 #     That restricts who can reach the API; it has nothing to do with
 #     the bots' outbound browsing.
 services:
-  boom:
+  dias:
     build:
       context: .
       dockerfile: Dockerfile
-    image: boom:local
-    container_name: boom
+    image: dias:local
+    container_name: dias
     restart: unless-stopped
     ports:
       # Host loopback 18080 -> container relay 18082 -> core 127.0.0.1:18080.
@@ -32,13 +32,13 @@ services:
       # port itself becomes network-visible. Loopback is the safe default.
       - "127.0.0.1:18080:18082"
     volumes:
-      # ALL of Boom's state lives here: settings, bots, and each bot's
+      # ALL of Dias's state lives here: settings, bots, and each bot's
       # browser profile (its "computer"). Backing up this volume backs
       # up everything; it survives image rebuilds and container recreation.
-      - boom-home:/data
+      - dias-home:/data
     # Optional operator overrides (provider keys are NOT read from env —
-    # they live in Boom's own settings storage inside the volume; .env is
-    # only for things like BOOM_API_PORT or a proxy). Copy .env.example
+    # they live in Dias's own settings storage inside the volume; .env is
+    # only for things like DIAS_API_PORT or a proxy). Copy .env.example
     # to .env if you need it; the file is gitignored.
     # NOTE: `required: false` is Docker Compose v2 / `podman compose`
     # syntax. The Python `podman-compose` does not know that key — with
@@ -47,8 +47,8 @@ services:
       - path: .env
         required: false
     environment:
-      BOOM_HOME: /data
-      BOOM_API_PORT: "18080"
+      DIAS_HOME: /data
+      DIAS_API_PORT: "18080"
     # Chromium crashes with the default 64MB /dev/shm; 1GB is the figure
     # every Chromium-in-container deployment ends up at. (The sidecar
     # also passes --disable-dev-shm-usage; this is belt and braces.)
@@ -69,4 +69,4 @@ services:
       start_period: 40s
 
 volumes:
-  boom-home:
+  dias-home:

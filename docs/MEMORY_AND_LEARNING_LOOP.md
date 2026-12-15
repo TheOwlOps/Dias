@@ -1,16 +1,16 @@
-# 🧠 Boom Memory & The Closed Learning Loop Specification
+# 🧠 Dias Memory & The Closed Learning Loop Specification
 
 <img alt="Status: design spec" src="https://img.shields.io/badge/status-design%20spec-7c3aed" />
 
 > [!NOTE]
-> **Design specification.** This document records the design of Boom's memory tiers and closed learning loop — per-bot memory, lessons, and skill evolution. The current implementation lives in the Rust core in `braining/boom-core` (notably `braining/boom-core/src/tools/memory.rs` and `braining/boom-core/src/tools/lessons.rs`); file paths and module names in the body refer to the original design stack.
+> **Design specification.** This document records the design of Dias's memory tiers and closed learning loop — per-bot memory, lessons, and skill evolution. The current implementation lives in the Rust core in `braining/dias-core` (notably `braining/dias-core/src/tools/memory.rs` and `braining/dias-core/src/tools/lessons.rs`); file paths and module names in the body refer to the original design stack.
 
 
 ---
 
 ## 1. The Tri-Tier Memory Architecture
 
-Boom implements a structured memory architecture designed for persistence, precision, and low token overhead across sessions:
+Dias implements a structured memory architecture designed for persistence, precision, and low token overhead across sessions:
 
 ```
 +-----------------------------------------------------------------------------------+
@@ -54,7 +54,7 @@ To prevent hundreds of skills from polluting the context window:
 
 ## 3. The Autonomous Self-Learning Loop (Reflexion)
 
-Boom is not a static agent; it improves its own knowledge base through a closed learning loop:
+Dias is not a static agent; it improves its own knowledge base through a closed learning loop:
 
 ```
 Task Execution (User Request -> Reasoning -> Tool Calling)
@@ -90,4 +90,4 @@ Task Execution (User Request -> Reasoning -> Tool Calling)
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

@@ -1,7 +1,7 @@
-# WhatsApp Personal bridge for Boom
+# WhatsApp Personal bridge for Dias
 
 A Node + TypeScript bridge that connects a **personal WhatsApp
-account** to Boom over the BBP v1 protocol (`/bbp/v1/hello`,
+account** to Dias over the BBP v1 protocol (`/bbp/v1/hello`,
 `/bbp/v1/events` SSE + drain, `/bbp/v1/actions`), mirroring the Zalo
 Personal bridge (`channels/zalo-node/`) as the reference
 implementation. It uses [Baileys](https://github.com/WhiskeySockets/Baileys)
@@ -10,7 +10,7 @@ WhatsApp-Web-style client.
 
 `bridge.json` is the machine-readable manifest (id
 `whatsapp-personal`, default port **17891**, state dir
-`$BOOM_HOME/whatsapp_personal`). Its capabilities mirror the Rust
+`$DIAS_HOME/whatsapp_personal`). Its capabilities mirror the Rust
 core's `whatsapp_personal_capabilities()` exactly and are pinned to
 the in-code constants by a drift-guard test.
 
@@ -87,7 +87,7 @@ auth; anything else → backoff reconnect (5 s → 15 s → 30 s → 60 s).
 * Every route except `GET /bbp/v1/hello` and the QR asset requires
   the per-boot `X-Bridge-Token`, checked **before routing** (unknown
   paths get 401, not 404). The token is printed once on stdout as
-  `BOOM_BRIDGE_TOKEN=<64 hex>` and written to
+  `DIAS_BRIDGE_TOKEN=<64 hex>` and written to
   `<stateDir>/bbp-endpoint.json` (0600, atomic) with the port and
   instance id; `bridge-instance.json` sits beside it.
 * `GET /status` (token-gated): `status`, `login_state`, `connected`,
@@ -103,10 +103,10 @@ auth; anything else → backoff reconnect (5 s → 15 s → 30 s → 60 s).
 
 | Env | Default | Meaning |
 |---|---|---|
-| `BOOM_HOME` | `~/.boom` | Boom home; state lives in `$BOOM_HOME/whatsapp_personal` (dir 0700) |
-| `BOOM_WHATSAPP_BRIDGE_PORT` | `17891` | Listen port (`0` = ephemeral, for tests) |
-| `BOOM_WHATSAPP_AUTOLOGIN` | on (`0` disables) | Reconnect a registered saved session on boot |
-| `BOOM_WHATSAPP_FETCH_LATEST_VERSION` | off (`1` enables) | Fetch the latest WA version at socket creation instead of the pinned one |
+| `DIAS_HOME` | `~/.dias` | Dias home; state lives in `$DIAS_HOME/whatsapp_personal` (dir 0700) |
+| `DIAS_WHATSAPP_BRIDGE_PORT` | `17891` | Listen port (`0` = ephemeral, for tests) |
+| `DIAS_WHATSAPP_AUTOLOGIN` | on (`0` disables) | Reconnect a registered saved session on boot |
+| `DIAS_WHATSAPP_FETCH_LATEST_VERSION` | off (`1` enables) | Fetch the latest WA version at socket creation instead of the pinned one |
 | `HTTPS_PROXY` / `https_proxy` | — | When set, the socket uses an `HttpsProxyAgent` (fetch + WebSocket) |
 
 The WhatsApp Web version is **pinned** (`[2, 3000, 1043857760]`,

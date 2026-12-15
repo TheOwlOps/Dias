@@ -1,0 +1,79 @@
+/*
+ * Sonner toast overrides (P3.2) — Dias design tokens only.
+ *
+ * Mounted via <Toaster> in App.tsx with richColors={false} closeButton={false};
+ * everything visual is forced back onto the token palette here: surface-2
+ * background, 1px border, 10px radius, text / text-2, and per-type icon
+ * colors. NO backdrop-filter anywhere (WebKitGTK cost + house rule).
+ *
+ * The two-attribute selectors outrank Sonner's own single-attribute rules,
+ * and the --normal-*/--success-* variables are set as well because Sonner
+ * reads them for its internal parts (loader, action button, description).
+ */
+
+[data-sonner-toaster] {
+  --normal-bg: var(--surface-2);
+  --normal-border: var(--border);
+  --normal-text: var(--text);
+  --success-bg: var(--surface-2);
+  --success-border: var(--border);
+  --success-text: var(--text);
+  --error-bg: var(--surface-2);
+  --error-border: var(--border);
+  --error-text: var(--text);
+  --warning-bg: var(--surface-2);
+  --warning-border: var(--border);
+  --warning-text: var(--text);
+  --info-bg: var(--surface-2);
+  --info-border: var(--border);
+  --info-text: var(--text);
+  font-family: inherit;
+}
+
+[data-sonner-toaster] [data-sonner-toast] {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 10px;
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-description] {
+  color: var(--text-2);
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-type="error"] [data-icon] {
+  color: var(--danger);
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-type="success"] [data-icon] {
+  color: var(--success);
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-type="warning"] [data-icon] {
+  color: var(--warning);
+}
+
+/*
+ * Saved-tick icon swap (P3.2, settings save buttons): the incoming Check
+ * crossfades in over 140ms ease-out from scale(0.93). The backlog's blur(2px)
+ * exception applies ONLY to this tiny icon swap — it is applied to the
+ * incoming icon's first frames here via the keyframe (kept off the exiting
+ * icon, which unmounts immediately). WebKitGTK: blur on a 16px icon for
+ * 140ms is cheap, but this specific effect is still GTK-unverified.
+ */
+@keyframes dias-tick-in {
+  from {
+    opacity: 0;
+    transform: scale(0.93);
+    filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0);
+  }
+}
+
+.dias-tick-icon {
+  animation: dias-tick-in 140ms ease-out;
+}

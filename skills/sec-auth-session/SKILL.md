@@ -2,11 +2,11 @@
 name: sec-auth-session
 description: "Design and audit authentication, sessions, JWT and OAuth."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [security, authentication, session, jwt, oauth, passwords]
     related_skills: [sec-api-security, sec-crypto-pitfalls, sec-web-vulns]
 ---

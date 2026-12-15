@@ -1,6 +1,6 @@
-# 🎓 Skills Catalog — Boom
+# 🎓 Skills Catalog — Dias
 
-Boom's agent skills live in `skills/` — each skill is a directory containing a `SKILL.md` (frontmatter `name` + `description`, then detailed instructions). A bot discovers skills with the `list_skills` tool, reads one with `view_skill`, and installs more with `install_skill` / `install_skill_pack`.
+Dias's agent skills live in `skills/` — each skill is a directory containing a `SKILL.md` (frontmatter `name` + `description`, then detailed instructions). A bot discovers skills with the `list_skills` tool, reads one with `view_skill`, and installs more with `install_skill` / `install_skill_pack`.
 
 <img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -29,11 +29,11 @@ Boom's agent skills live in `skills/` — each skill is a directory containing a
 
 | Skill | Description |
 |---|---|
-| `software-development/boom-agent-skill-authoring` | Author in-repo SKILL.md files: frontmatter and structure. |
+| `software-development/dias-agent-skill-authoring` | Author in-repo SKILL.md files: frontmatter and structure. |
 | `software-development/codebase-inspection` | Inspect codebases w/ pygount: LOC, languages, ratios. |
 | `software-development/dogfood` | Exploratory QA of web apps: find bugs, evidence, reports. |
 | `software-development/github` | GitHub via gh CLI: PRs, issues, reviews, repos, auth. |
-| `software-development/inspecting-boom-desktop-dom` | Read the live Boom desktop DOM/CSS over CDP. |
+| `software-development/inspecting-dias-desktop-dom` | Read the live Dias desktop DOM/CSS over CDP. |
 | `software-development/node-inspect-debugger` | Debug Node.js via --inspect + Chrome DevTools Protocol CLI. |
 | `software-development/python-debugpy` | Debug Python: pdb REPL + debugpy remote (DAP). |
 | `software-development/requesting-code-review` | Pre-commit review: security scan, quality gates, auto-fix. |
@@ -46,7 +46,7 @@ Standalone companions at the top level:
 
 | Skill | Description |
 |---|---|
-| `code-review` | Statically review Python code: complexity, dead code, bare except, print, TODO. Wraps Boom's codereview.py. |
+| `code-review` | Statically review Python code: complexity, dead code, bare except, print, TODO. Wraps Dias's codereview.py. |
 | `test-writer` | Generate pytest tests from AST: analyze functions, infer sample values, generate happy path + edge cases (None, empty, boundary). |
 | `git-workflow` | Git workflow helper: smart_commit() auto-generates commit messages from diffs, branch_status() shows branch state, pr_checklist() checks before creating a PR. |
 
@@ -157,10 +157,10 @@ Twelve focused `sec-*` packs plus the general audit skill:
 | `learn_from_conversation` | Extract durable learnings from a conversation and store them |
 | `skill_teach_from_session` | Teach a skill by demonstration from an existing session |
 
-These tools live in `braining/boom-core/src/tools/skills.rs` (plus `teach.rs`); per-bot custom skills installed from an arbitrary source are stored and reviewed through `braining/boom-core/src/tools/bot_skills.rs` and the `/api/bots/{id}/custom-skills` routes, and a per-bot custom skill starts disabled until the owner enables it for that bot.
+These tools live in `braining/dias-core/src/tools/skills.rs` (plus `teach.rs`); per-bot custom skills installed from an arbitrary source are stored and reviewed through `braining/dias-core/src/tools/bot_skills.rs` and the `/api/bots/{id}/custom-skills` routes, and a per-bot custom skill starts disabled until the owner enables it for that bot.
 
 > [!TIP]
-> `GET /api/skills` on a running core returns the live merged list (shipped `skills/` plus `$BOOM_HOME/skills`, user installs winning on name conflicts) — see [API.md](API.md).
+> `GET /api/skills` on a running core returns the live merged list (shipped `skills/` plus `$DIAS_HOME/skills`, user installs winning on name conflicts) — see [API.md](API.md).
 
 ---
 
@@ -170,4 +170,4 @@ An earlier `skills-archived/` folder no longer exists in the tree — nothing in
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Boom capability eval runner.
+Dias capability eval runner.
 
 Breadth battery across planning, files, shell/code, memory, skills,
 MCP, groups/bot-to-bot, routines and robustness — scored
@@ -23,9 +23,9 @@ turn ("session" key, default "main") so memory cases can plant in
 one session and ask in a brand-new one.
 
 Bot file tools are jailed to the bot's machine workspace:
-$BOOM_HOME/bots/<bot_id>/machine/workspace (see
-braining/boom-core/src/tools/fs.rs). The runner seeds and verifies
-files there directly; --home must point at the server's BOOM_HOME.
+$DIAS_HOME/bots/<bot_id>/machine/workspace (see
+braining/dias-core/src/tools/fs.rs). The runner seeds and verifies
+files there directly; --home must point at the server's DIAS_HOME.
 
 Case schema (cases.json): each case is
   { id, area, type: "checked"|"judged", timeout_s, notes,
@@ -103,7 +103,7 @@ not already answering) and {workspace} (the acting bot's workspace
 absolute path).
 
 Usage:
-    python3 run_eval.py --home ~/boom-eval-home [--port 18091]
+    python3 run_eval.py --home ~/dias-eval-home [--port 18091]
                         [--run-name NAME] [--only area_substr]
                         [--cases id1,id2] [--keep-bots]
                         [--fixture-port 18766] [--base URL]
@@ -715,10 +715,10 @@ def summarize(results):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=18091,
-                    help="Boom server port (base = http://127.0.0.1:<port>)")
+                    help="Dias server port (base = http://127.0.0.1:<port>)")
     ap.add_argument("--base", default=None, help="override server base URL")
-    ap.add_argument("--home", default=os.environ.get("BOOM_HOME"),
-                    help="the server's BOOM_HOME (for seeding/verifying "
+    ap.add_argument("--home", default=os.environ.get("DIAS_HOME"),
+                    help="the server's DIAS_HOME (for seeding/verifying "
                          "bot workspace files)")
     ap.add_argument("--cases", default=os.path.join(HERE, "cases.json"))
     ap.add_argument("--run-name", default=time.strftime("run-%Y%m%d-%H%M%S"))
@@ -731,7 +731,7 @@ def main():
     args = ap.parse_args()
 
     if not args.home:
-        raise SystemExit("--home (the server's BOOM_HOME) is required")
+        raise SystemExit("--home (the server's DIAS_HOME) is required")
     home = os.path.abspath(os.path.expanduser(args.home))
     base = args.base or f"http://127.0.0.1:{args.port}"
     fixture_base = f"http://127.0.0.1:{args.fixture_port}"

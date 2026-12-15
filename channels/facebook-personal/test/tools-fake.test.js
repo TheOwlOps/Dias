@@ -16,7 +16,7 @@ const path = require("node:path");
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "fb-bridge-fake-"));
 const APPSTATE = path.join(HOME, "appstate.json");
-process.env.BOOM_HOME = HOME;
+process.env.DIAS_HOME = HOME;
 process.env.FB_APPSTATE_PATH = APPSTATE;
 
 const session = require("../dist/session.js");
@@ -430,7 +430,7 @@ test("inbox persists to disk and is reloaded by a fresh process", async () => {
     process.stdout.write(JSON.stringify(out.messages.map(m => m.message_id + ":" + m.type)));
   `;
   const stdout = execFileSync(process.execPath, ["-e", script], {
-    env: { ...process.env, BOOM_HOME: HOME, FB_APPSTATE_PATH: APPSTATE },
+    env: { ...process.env, DIAS_HOME: HOME, FB_APPSTATE_PATH: APPSTATE },
     encoding: "utf8",
   });
   assert.match(stdout, /persist-1:message/);

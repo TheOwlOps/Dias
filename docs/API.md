@@ -1,11 +1,11 @@
-# 🔌 API Reference — Boom Core Server
+# 🔌 API Reference — Dias Core Server
 
-The HTTP API served by Boom's Rust core: the Axum server in `braining/boom-core/src/server/` (route table in `server/mod.rs`, authentication in `server/auth.rs`). This is the API the desktop app, the mobile client, and scripts talk to.
+The HTTP API served by Dias's Rust core: the Axum server in `braining/dias-core/src/server/` (route table in `server/mod.rs`, authentication in `server/auth.rs`). This is the API the desktop app, the mobile client, and scripts talk to.
 
 <img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 > [!IMPORTANT]
-> **Token authentication is required.** Every `/api/*` route that is not explicitly exempt (see [Authentication](#authentication)) requires the per-install token — `Authorization: Bearer <token>` or `X-Boom-Token: <token>`. The token is a random 256-bit secret generated once per install and stored at `$BOOM_HOME/.api_token` with file mode `0600`. A loopback bind alone is not authentication, and no `Origin` value bypasses the token check.
+> **Token authentication is required.** Every `/api/*` route that is not explicitly exempt (see [Authentication](#authentication)) requires the per-install token — `Authorization: Bearer <token>` or `X-Dias-Token: <token>`. The token is a random 256-bit secret generated once per install and stored at `$DIAS_HOME/.api_token` with file mode `0600`. A loopback bind alone is not authentication, and no `Origin` value bypasses the token check.
 
 ---
 
@@ -18,8 +18,8 @@ http://127.0.0.1:18080
 | Setting | Value |
 |---|---|
 | Bind address | `127.0.0.1` only — never exposed to the external network by the server itself |
-| Port | `BOOM_API_PORT` environment variable, default `18080` (`server::resolve_port`) |
-| Implementation | Axum server in `braining/boom-core/src/server/`; binary `boom-core-server`, also embedded in-process by the desktop app |
+| Port | `DIAS_API_PORT` environment variable, default `18080` (`server::resolve_port`) |
+| Implementation | Axum server in `braining/dias-core/src/server/`; binary `dias-core-server`, also embedded in-process by the desktop app |
 | Request body cap | 12 MiB global cap (`MAX_BODY_BYTES`); JSON bodies must be a JSON object |
 | Content-Type | JSON endpoints require `Content-Type: application/json`; a non-JSON content type, or a non-empty body with no content type, is rejected with `415` |
 
@@ -40,10 +40,10 @@ Send the token on every non-exempt request, in either header form:
 
 ```bash
 curl http://127.0.0.1:18080/api/tools \
-  -H "Authorization: Bearer $(cat "$BOOM_HOME/.api_token")"
+  -H "Authorization: Bearer $(cat "$DIAS_HOME/.api_token")"
 # or:
 curl http://127.0.0.1:18080/api/tools \
-  -H "X-Boom-Token: $(cat "$BOOM_HOME/.api_token")"
+  -H "X-Dias-Token: $(cat "$DIAS_HOME/.api_token")"
 ```
 
 Rules, as implemented in `server/auth.rs`:
@@ -64,13 +64,13 @@ Rules, as implemented in `server/auth.rs`:
 | `POST /api/routines/webhook/{token}` | The per-job secret in the path is the credential (hashed, constant-time compared in the handler) |
 
 > [!WARNING]
-> Anyone holding the token controls the bots on that install. Treat `$BOOM_HOME/.api_token` like a password: keep the `0600` mode, and do not paste it into issues, logs, or chat.
+> Anyone holding the token controls the bots on that install. Treat `$DIAS_HOME/.api_token` like a password: keep the `0600` mode, and do not paste it into issues, logs, or chat.
 
 ---
 
 ## Endpoint overview
 
-The routes below are the stable core surface. The full route table lives in `braining/boom-core/src/server/mod.rs` — that file is the source of truth, and this document follows it.
+The routes below are the stable core surface. The full route table lives in `braining/dias-core/src/server/mod.rs` — that file is the source of truth, and this document follows it.
 
 | # | Method | Path | Description |
 |---|---|---|---|
@@ -100,7 +100,7 @@ Beyond the core surface, the same router serves these families (paths verified a
 | Skills | `/api/skills/marketplace`, `/api/skills/install`, `/api/skills/install-pack`, `/api/skills/registry`, `/api/skills/staging`, `/api/skills/{name}/readme` |
 | Knowledge and pages | `/api/knowledge`, `/api/knowledge/ingest`, `DELETE /api/knowledge/{id}`, `/api/pages`, `GET`/`DELETE /api/pages/{slug}` |
 | Channels | `/api/channels`, `/api/channels/{id}/connect`, `/api/channels/{id}/disconnect`, `/api/channels/{id}/test`, `/api/channels/{id}/binding`, `/api/channels/login-flows` |
-| MCP | `/api/mcp/servers`, `/api/mcp/catalog`, `/api/mcp/install`, `/api/mcp/validate`, `/api/mcp/oauth/url`, `/api/mcp/boom-server` |
+| MCP | `/api/mcp/servers`, `/api/mcp/catalog`, `/api/mcp/install`, `/api/mcp/validate`, `/api/mcp/oauth/url`, `/api/mcp/dias-server` |
 | Connectors and OAuth | `/api/connectors`, `/api/connectors/{id}/connect`, `/api/connectors/{id}/token`, `/api/connectors/{id}/oauth/url`, `/api/oauth/{provider}/status` |
 | Marketplace | `GET /api/marketplace`, `/api/marketplace/install`, `/api/marketplace/installed`, `/api/marketplace/uninstall`, `/api/bot-templates` |
 | Approvals and tickets | `/api/approvals`, `/api/approvals/decide`, `/api/approvals/auto-review`, `/api/tickets`, `/api/tickets/{id}/requeue`, `/api/tasks`, `/api/admission/decisions` |
@@ -120,7 +120,7 @@ Auth-exempt. `tools_count` and `skills_count` are counted live from the running 
 | Field | Type | Description |
 |---|---|---|
 | `status` | string | Always `"ok"` |
-| `version` | string | Core crate version (`CARGO_PKG_VERSION` of `boom-core`) |
+| `version` | string | Core crate version (`CARGO_PKG_VERSION` of `dias-core`) |
 | `configured` | boolean | Whether a harness model is configured |
 | `model` | string | Model name, or `"unconfigured"` when no provider is configured |
 | `uptime_sec` | integer | Seconds since server start |
@@ -161,7 +161,7 @@ Auth-exempt.
 | Field | Type | Description |
 |---|---|---|
 | `version` | string | Core crate version |
-| `data_dir` | string | Data directory (`$BOOM_HOME`, default `~/.boom`) — shown in Settings → About |
+| `data_dir` | string | Data directory (`$DIAS_HOME`, default `~/.dias`) — shown in Settings → About |
 
 ```bash
 curl http://127.0.0.1:18080/api/version
@@ -278,7 +278,7 @@ See [TOOLS.md](TOOLS.md) for how the registry is organised.
 
 ## 8. GET /api/skills — List skills
 
-Lists installed skills, merged across the shipped `skills/` directory and `$BOOM_HOME/skills` (user installs win on name conflicts), read fresh on every call.
+Lists installed skills, merged across the shipped `skills/` directory and `$DIAS_HOME/skills` (user installs win on name conflicts), read fresh on every call.
 
 **Response 200:**
 
@@ -361,7 +361,7 @@ data: {"session_id": "session_1729041000", "strategy": "react", "errors": {}}
 
 ## 10. POST /api/tools/run — Run one tool
 
-Runs one tool from the registry. The call goes through the same permission-broker evaluation a bot turn gets, with the filesystem/shell root pinned to a dedicated sandbox workspace for this route (`$BOOM_HOME/bots/api_tools_run/machine/workspace`), so a trial run cannot read the core stores.
+Runs one tool from the registry. The call goes through the same permission-broker evaluation a bot turn gets, with the filesystem/shell root pinned to a dedicated sandbox workspace for this route (`$DIAS_HOME/bots/api_tools_run/machine/workspace`), so a trial run cannot read the core stores.
 
 **Request body** — `application/json`:
 
@@ -384,7 +384,7 @@ Runs one tool from the registry. The call goes through the same permission-broke
 curl -X POST http://127.0.0.1:18080/api/tools/run \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $TOKEN" \
-  -d '{"tool": "web_search", "args": {"query": "Boom AI"}}'
+  -d '{"tool": "web_search", "args": {"query": "Dias AI"}}'
 ```
 
 A tool disabled via the Marketplace is refused before it runs: `403 "tool is disabled: <name>"`.
@@ -415,4 +415,4 @@ All errors return JSON of shape `{"error": "<message>"}`, never HTML:
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

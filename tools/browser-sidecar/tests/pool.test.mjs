@@ -4,12 +4,12 @@
 // in a cookie + localStorage. Proves, end to end:
 //   1. per-bot isolation — bot B does not see bot A's state;
 //   2. cooling to cold persists storage-state.json into the bot's
-//      on-disk profile ($BOOM_HOME/bots/<id>/browser/);
+//      on-disk profile ($DIAS_HOME/bots/<id>/browser/);
 //   3. reopening the bot restores its cookie/localStorage (logins
 //      survive eviction).
 //
 // Run with `npm test` in tools/browser-sidecar. Needs a Chromium in
-// the Playwright cache (or BOOM_CHROMIUM_PATH). If none can launch,
+// the Playwright cache (or DIAS_CHROMIUM_PATH). If none can launch,
 // the test SKIPS loudly (banner + exit 0) instead of passing vacuously.
 
 import { spawn } from "node:child_process";
@@ -40,11 +40,11 @@ const pageServer = http.createServer((req, res) => {
   const q = new URLSearchParams(location.search);
   const v = q.get("set");
   if (v) {
-    document.cookie = "boom_state=" + v + "; path=/";
-    try { localStorage.setItem("boom_state", v); } catch (e) {}
+    document.cookie = "dias_state=" + v + "; path=/";
+    try { localStorage.setItem("dias_state", v); } catch (e) {}
   }
   let ls = "";
-  try { ls = localStorage.getItem("boom_state") || ""; } catch (e) {}
+  try { ls = localStorage.getItem("dias_state") || ""; } catch (e) {}
   document.getElementById("state").textContent =
     "STATE cookie=[" + document.cookie + "] ls=[" + ls + "]";
 </script></body>`);
@@ -53,18 +53,18 @@ await new Promise((r) => pageServer.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${pageServer.address().port}`;
 
 // --- sidecar process --------------------------------------------------------
-const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-pool-test-"));
+const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-pool-test-"));
 const env = { ...process.env };
 // The test page is loopback-only; the sandbox egress proxy must not
 // get involved, so the child runs with a proxy-free environment.
 for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) delete env[k];
 Object.assign(env, {
-  BOOM_HOME: boomHome,
-  BOOM_BROWSER_HOT_CAP: "1",
-  BOOM_BROWSER_WARM_CAP: "3",
-  BOOM_BROWSER_HOT_IDLE_MS: "250",
-  BOOM_BROWSER_WARM_IDLE_MS: "450",
-  BOOM_BROWSER_SWEEP_MS: "50",
+  DIAS_HOME: diasHome,
+  DIAS_BROWSER_HOT_CAP: "1",
+  DIAS_BROWSER_WARM_CAP: "3",
+  DIAS_BROWSER_HOT_IDLE_MS: "250",
+  DIAS_BROWSER_WARM_IDLE_MS: "450",
+  DIAS_BROWSER_SWEEP_MS: "50",
 });
 const child = spawn(process.execPath, [SIDECAR], { env, stdio: ["pipe", "pipe", "pipe"] });
 
@@ -160,7 +160,7 @@ try {
   ok("bot B opened the same page and does NOT see bot A's state");
 
   // 3. Idle timeouts cool A all the way to cold; its state lands on disk.
-  const statePath = path.join(boomHome, "bots", "bota", "browser", "storage-state.json");
+  const statePath = path.join(diasHome, "bots", "bota", "browser", "storage-state.json");
   let aCold = false;
   // Same order as RPC_TIMEOUT_MS: cooling rides the serialized queue
   // behind sweep+watchdog steps whose /proc scan slows down exactly

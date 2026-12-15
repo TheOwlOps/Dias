@@ -108,7 +108,7 @@ classification only):
 
 ## Live re-run (this run, checkerfix-20261022)
 
-Server: boom-core-server on home4 :18083, antigravity →
+Server: dias-core-server on home4 :18083, antigravity →
 gemini-3.8-flash-tiered (same provider/model as baseline). Binary
 note: the from-worktree rebuild was stuck for hours behind a
 machine-wide cargo lock convoy (≈20 workers; hardlinked

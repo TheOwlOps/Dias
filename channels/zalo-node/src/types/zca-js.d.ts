@@ -127,7 +127,7 @@ declare module "zca-js" {
   /**
    * Credentials accepted by `Zalo.login`. `cookie` is a tough-cookie
    * serialized jar at runtime; the bridge stores/loads it as opaque
-   * JSON under $BOOM_HOME (mode 0600), so it stays `unknown` here
+   * JSON under $DIAS_HOME (mode 0600), so it stays `unknown` here
    * rather than pulling tough-cookie's types into the bridge.
    */
   export interface ZaloCredentials {

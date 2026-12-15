@@ -2,11 +2,11 @@
 name: sec-incident-response
 description: "Handle security incidents: contain, investigate, recover."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [security, incident-response, forensics, soc, detection]
     related_skills: [sec-hardening, sec-llm-agent-security, sec-threat-modeling]
 ---

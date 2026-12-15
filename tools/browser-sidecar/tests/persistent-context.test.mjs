@@ -23,7 +23,7 @@
 //      migrated state (isolation is not weakened by migration).
 //
 // Run with `npm test` in tools/browser-sidecar. Needs a Chromium in
-// the Playwright cache (or BOOM_CHROMIUM_PATH). If none can launch,
+// the Playwright cache (or DIAS_CHROMIUM_PATH). If none can launch,
 // the test SKIPS loudly (banner + exit 0) instead of passing
 // vacuously.
 
@@ -51,7 +51,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // /idb?set=<v>  — writes <v> into IndexedDB ONLY (plus a session
 //                 cookie of the same value), then displays both.
 // /idb          — displays the IndexedDB value + session cookie.
-// /state        — displays document.cookie + localStorage boom_ls.
+// /state        — displays document.cookie + localStorage dias_ls.
 const pageServer = http.createServer((req, res) => {
   res.writeHead(200, { "content-type": "text/html" });
   const u = new URL(req.url, "http://127.0.0.1");
@@ -64,12 +64,12 @@ const pageServer = http.createServer((req, res) => {
     document.getElementById("state").textContent =
       "STATE idb=[" + (idbVal || "") + "] cookie=[" + document.cookie + "]";
   }
-  const openReq = indexedDB.open("boom-persist", 1);
+  const openReq = indexedDB.open("dias-persist", 1);
   openReq.onupgradeneeded = () => openReq.result.createObjectStore("kv");
   openReq.onsuccess = () => {
     const db = openReq.result;
     if (v) {
-      document.cookie = "boom_sess=" + v + "; path=/";
+      document.cookie = "dias_sess=" + v + "; path=/";
       const tx = db.transaction("kv", "readwrite");
       tx.objectStore("kv").put(v, "tok");
       tx.oncomplete = () => render(v);
@@ -88,7 +88,7 @@ const pageServer = http.createServer((req, res) => {
 <div id="state">STATE pending</div>
 <script>
   let ls = "";
-  try { ls = localStorage.getItem("boom_ls") || ""; } catch (e) {}
+  try { ls = localStorage.getItem("dias_ls") || ""; } catch (e) {}
   document.getElementById("state").textContent =
     "STATE cookie=[" + document.cookie + "] ls=[" + ls + "]";
 </script></body>`);
@@ -97,13 +97,13 @@ await new Promise((r) => pageServer.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${pageServer.address().port}`;
 
 // --- sidecar process harness (same shape as computer-lifecycle) -------------
-function startSidecar(boomHome, extraEnv = {}) {
+function startSidecar(diasHome, extraEnv = {}) {
   const env = { ...process.env };
   for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) delete env[k];
   Object.assign(env, {
-    BOOM_HOME: boomHome,
-    BOOM_BROWSER_HOT_IDLE_MS: "600000",
-    BOOM_BROWSER_WARM_IDLE_MS: "1200000",
+    DIAS_HOME: diasHome,
+    DIAS_BROWSER_HOT_IDLE_MS: "600000",
+    DIAS_BROWSER_WARM_IDLE_MS: "1200000",
     ...extraEnv,
   });
   // detached: the child leads its own process group, so the restart
@@ -188,9 +188,9 @@ async function snapshotUntil(rpc, botId, needle, timeoutMs = 12_000) {
 
 // --- A. IndexedDB + session cookie survive a full sidecar restart ------------
 async function testRestartSurvival() {
-  const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-persist-test-"));
+  const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-persist-test-"));
   const TOKEN = "idb-token-7f3a";
-  const first = startSidecar(boomHome);
+  const first = startSidecar(diasHome);
   try {
     let snap;
     try {
@@ -203,7 +203,7 @@ async function testRestartSurvival() {
     if (!snap.text.includes(`idb=[${TOKEN}]`)) {
       fail(`the IndexedDB write never landed, got: ${snap.text}`);
     }
-    if (!snap.text.includes(`boom_sess=${TOKEN}`)) {
+    if (!snap.text.includes(`dias_sess=${TOKEN}`)) {
       fail(`the session cookie was not set, got: ${snap.text}`);
     }
     // Leave the bot on the READ page (no ?set=): after the restart
@@ -219,7 +219,7 @@ async function testRestartSurvival() {
     // The derived snapshot must be on disk carrying the session
     // cookie as a session cookie (expires -1) — it is the restore
     // source for the cookie leg after the kill.
-    const statePath = path.join(boomHome, "bots", "idbbot", "browser", "storage-state.json");
+    const statePath = path.join(diasHome, "bots", "idbbot", "browser", "storage-state.json");
     const deadline = Date.now() + 15_000;
     let snapState = null;
     while (Date.now() < deadline) {
@@ -231,11 +231,11 @@ async function testRestartSurvival() {
       }
     }
     if (!snapState) fail(`derived snapshot ${statePath} never landed`);
-    const sess = (snapState.cookies || []).find((c) => c.name === "boom_sess");
+    const sess = (snapState.cookies || []).find((c) => c.name === "dias_sess");
     if (!sess || !(sess.expires <= 0)) {
-      fail(`derived snapshot should carry boom_sess as a session cookie, got: ${JSON.stringify(sess)}`);
+      fail(`derived snapshot should carry dias_sess as a session cookie, got: ${JSON.stringify(sess)}`);
     }
-    if (!fs.existsSync(path.join(boomHome, "bots", "idbbot", "browser", "profile"))) {
+    if (!fs.existsSync(path.join(diasHome, "bots", "idbbot", "browser", "profile"))) {
       fail("the persistent profile dir was not created");
     }
     ok("derived snapshot carries the session cookie; profile dir exists on disk");
@@ -245,7 +245,7 @@ async function testRestartSurvival() {
     await sleep(700);
   }
 
-  const second = startSidecar(boomHome);
+  const second = startSidecar(diasHome);
   try {
     // A bare snapshot rehydrates at the persisted last URL (/idb).
     const snap = await snapshotUntil(second.rpc, "idbbot", `idb=[${TOKEN}]`);
@@ -255,7 +255,7 @@ async function testRestartSurvival() {
       );
     }
     ok("IndexedDB-only token survived a full sidecar process restart");
-    if (!snap.text.includes(`boom_sess=${TOKEN}`)) {
+    if (!snap.text.includes(`dias_sess=${TOKEN}`)) {
       fail(`session cookie should be restored after restart, got: ${snap.text}`);
     }
     ok("session cookie restored after restart (derived-snapshot re-add)");
@@ -267,14 +267,14 @@ async function testRestartSurvival() {
 
 // --- B. legacy storage-state migration ---------------------------------------
 async function testLegacyMigration() {
-  const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-migrate-test-"));
+  const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-migrate-test-"));
   // Craft the pre-migration profile by hand: ONLY storage-state.json.
-  const browserDir = path.join(boomHome, "bots", "legacybot", "browser");
+  const browserDir = path.join(diasHome, "bots", "legacybot", "browser");
   fs.mkdirSync(browserDir, { recursive: true });
   const legacy = {
     cookies: [
       {
-        name: "boom_legacy",
+        name: "dias_legacy",
         value: "fromstate",
         domain: "127.0.0.1",
         path: "/",
@@ -287,13 +287,13 @@ async function testLegacyMigration() {
     origins: [
       {
         origin: base,
-        localStorage: [{ name: "boom_ls", value: "fromstate" }],
+        localStorage: [{ name: "dias_ls", value: "fromstate" }],
       },
     ],
   };
   fs.writeFileSync(path.join(browserDir, "storage-state.json"), JSON.stringify(legacy));
 
-  const sc = startSidecar(boomHome);
+  const sc = startSidecar(diasHome);
   try {
     let snap;
     try {
@@ -302,7 +302,7 @@ async function testLegacyMigration() {
       if (skipIfNoChromium(e)) return false;
       throw e;
     }
-    if (!snap.text.includes("boom_legacy=fromstate")) {
+    if (!snap.text.includes("dias_legacy=fromstate")) {
       fail(`migrated cookie missing on the origin page, got: ${snap.text}`);
     }
     if (!snap.text.includes("ls=[fromstate]")) {

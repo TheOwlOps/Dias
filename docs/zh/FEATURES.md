@@ -1,8 +1,8 @@
-# ✨ Boom 功能
+# ✨ Dias 功能
 
 > 🌐 [Tiếng Việt](../vi/FEATURES.md) · [English](../en/FEATURES.md) · **中文**
 
-Boom 的全部能力，按领域整理——从单个机器人到整支团队协作。
+Dias 的全部能力，按领域整理——从单个机器人到整支团队协作。
 
 <img alt="Area: desktop" src="https://img.shields.io/badge/area-desktop-24c8db" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -32,7 +32,7 @@ Boom 的全部能力，按领域整理——从单个机器人到整支团队协
 - 每组 2–6 个 Bot，设一个 **👑 Chief-of-Staff** 负责分派与汇总
 - **[HANDOFF:@name]** 标签让 Bot 相互交接任务
 - **机器人私信** —— 机器人之间可一对一发消息协作（带每日上限与秘密防护）
-- **共享工作区**（`$BOOM_HOME/workspace/`），`shared_write` / `shared_read` 工具（10 MiB 上限）
+- **共享工作区**（`$DIAS_HOME/workspace/`），`shared_write` / `shared_read` 工具（10 MiB 上限）
 - 群聊 UI，消息标注发言 Bot
 
 ---
@@ -126,7 +126,7 @@ Token：系统钥匙串 → AES-256-GCM 加密文件。不打日志、不经 API
 - **模型 pill** —— 位于聊天顶栏右侧（供应商图标 + 模型名），点击即可在已配置的模型间切换
 - **Composer** —— 只保留 **+** 按钮：添加文件/文件夹、选择模型与思考强度
 - **Bot 面板** —— 内联编辑系统提示词、查看活动、管理 Primary 位置
-- **Boomi 吉祥物** —— 毛茸茸的猫头鹰机器人，有 idle/thinking/happy/talking/waving/sleeping 视频
+- **Diasi 吉祥物** —— 毛茸茸的猫头鹰机器人，有 idle/thinking/happy/talking/waving/sleeping 视频
 - **多语言界面** —— 8 种语言 × 1865 个键，嵌套 JSON 语言包
 - **自动更新** —— Tauri 签名更新器，后台检查
 
@@ -145,4 +145,4 @@ Token：系统钥匙串 → AES-256-GCM 加密文件。不打日志、不经 API
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">中文主页</a> · <a href="../README.md">文档索引</a> · <a href="../../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">中文主页</a> · <a href="../README.md">文档索引</a> · <a href="../../README.md">Dias README</a></sub></p>

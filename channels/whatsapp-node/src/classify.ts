@@ -3,7 +3,7 @@ import { DisconnectReason } from "@whiskeysockets/baileys";
 /**
  * Close-reason classifier — ported verbatim from the P2 spike
  * (channels/whatsapp-node/spike/src/classify.ts, where it was proven
- * against synthetic Boom errors):
+ * against synthetic Dias errors):
  *
  *   logged_out → the saved auth state is DEAD. Never retry with it;
  *                the bridge marks the session logged_out and goes
@@ -31,7 +31,7 @@ const NAME_BY_CODE = new Map<number, string>(
     .map(([name, v]) => [v as number, name]),
 );
 
-/** Extract the numeric WA status code from a Boom/disconnect error, if any. */
+/** Extract the numeric WA status code from a Dias/disconnect error, if any. */
 export function statusCodeOf(error: unknown): number | undefined {
   if (error && typeof error === "object") {
     const e = error as { output?: { statusCode?: unknown }; statusCode?: unknown };

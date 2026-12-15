@@ -91,7 +91,7 @@ handshake against WhatsApp is item 1's (unproven-here) problem.
 `timedOut` and 428 `connectionClosed` → `reconnect`; error without a status
 code → `reconnect` (transient assumption); 500 `badSession` is **not**
 classified `logged_out` (only 401 kills state). Tests use synthetic
-Boom-shaped errors carrying the real `DisconnectReason` codes — a live 401
+Dias-shaped errors carrying the real `DisconnectReason` codes — a live 401
 from WhatsApp's servers was not observed (no live session was ever
 established on this VM), so the unit tests are the evidence for this item.
 No classifier fix was needed; `classify.ts` is unchanged from the original

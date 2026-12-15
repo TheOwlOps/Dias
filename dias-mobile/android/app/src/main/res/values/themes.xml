@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Activity/window theme. The Compose UI itself is styled by
+         com.theowlops.dias.core.ui.theme.DiasTheme; this XML theme only styles
+         the window chrome (status/navigation bars) to match. Bar colors use
+         the desktop bg token (#000000). -->
+    <style name="Theme.Dias" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <!-- Launch theme (MainActivity only): SplashScreen compat — black
+         ground + the Diasi foreground mark centred, mirroring the PWA
+         launch overlay; hands over to Theme.Dias once the first frame is
+         ready. Splash duration itself is platform-driven; the custom exit
+         (fade + slight forward zoom, 280ms) is set in MainActivity. -->
+    <style name="Theme.Dias.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#000000</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="postSplashScreenTheme">@style/Theme.Dias</item>
+    </style>
+</resources>

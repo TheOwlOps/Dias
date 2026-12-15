@@ -2,11 +2,11 @@
 name: security-audit
 description: "Security audit of Python code: hardcoded secrets, dangerous functions (eval/exec/os.system), SQL injection, missing input validation."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [security, audit, secrets, injection, sast]
     related_skills: [code-review, test-writer]
 ---
@@ -15,10 +15,10 @@ metadata:
 
 Static security audit for Python code, combining:
 
-1. **Boom's `agent/src/security/secretscan.py`** (loaded read-only from the repo):
+1. **Dias's `agent/src/security/secretscan.py`** (loaded read-only from the repo):
    scans for hardcoded secrets — AWS keys, GitHub tokens, Telegram bot tokens,
    PEM private keys, directly-assigned password/api_key/api_secret.
-2. **Boom's `agent/src/security/sanitize.py`**: detects string literals
+2. **Dias's `agent/src/security/sanitize.py`**: detects string literals
    containing prompt injection patterns (useful when auditing agent code).
 3. **Hand-written AST checks**: dangerous functions, SQL string concatenation, missing input validation.
 
@@ -99,8 +99,8 @@ No findings reported when: reading from `os.environ.get(...)`, placeholders
 
 ## Configuration
 
-Environment variable `BOOM_REPO`: path to the Boom repo containing
-`agent/src/security/secretscan.py` and `sanitize.py` (default: `/tmp/boom_git`).
+Environment variable `DIAS_REPO`: path to the Dias repo containing
+`agent/src/security/secretscan.py` and `sanitize.py` (default: `/tmp/dias_git`).
 
 ## Pitfalls
 

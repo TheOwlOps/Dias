@@ -9,8 +9,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-process.env.BOOM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "boom-zalo-deny-"));
-process.env.BOOM_ZALO_AUTOLOGIN = "0";
+process.env.DIAS_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "dias-zalo-deny-"));
+process.env.DIAS_ZALO_AUTOLOGIN = "0";
 
 const { startBridge } = await import("../server.js");
 

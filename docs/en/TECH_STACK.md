@@ -1,19 +1,19 @@
-# 🧰 Boom Tech Stack
+# 🧰 Dias Tech Stack
 
 > 🌐 [Tiếng Việt](../vi/TECH_STACK.md) · **English** · [中文](../zh/TECH_STACK.md)
 
-Every technology in Boom, component by component — for contributors who want to know which stack a change belongs to before they start.
+Every technology in Dias, component by component — for contributors who want to know which stack a change belongs to before they start.
 
 <img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 ---
 
-## <img src="../../assets/logo/boomi-icon.png" alt="Boom" width="28" /> Core — `braining/boom-core` (Rust)
+## <img src="../../assets/logo/diasi-icon.png" alt="Dias" width="28" /> Core — `braining/dias-core` (Rust)
 
 | Crate | Version | Purpose |
 |-------|---------|---------|
 | [tokio](https://tokio.rs) | 1.x (full) | Async runtime — server, harness, channel polling |
-| [axum](https://github.com/tokio-rs/axum) | 0.8 | HTTP server (`127.0.0.1`, port `BOOM_API_PORT`, default 18080) |
+| [axum](https://github.com/tokio-rs/axum) | 0.8 | HTTP server (`127.0.0.1`, port `DIAS_API_PORT`, default 18080) |
 | [tower](https://github.com/tower-rs/tower) / tower-http | 0.5 / 0.6 | Middleware: CORS, body limits |
 | [reqwest](https://github.com/seanmonstar/reqwest) | 0.12 | HTTP client — **pure-Rust TLS** (`rustls-tls-native-roots`, no OpenSSL), honours `HTTP(S)_PROXY` |
 | [rusqlite](https://github.com/rusqlite/rusqlite) | 0.40 (bundled) | SQLite, amalgamation — zero system deps |
@@ -29,13 +29,13 @@ Every technology in Boom, component by component — for contributors who want t
 > [!TIP]
 > **Why Rust?** One in-process engine with no runtime to install, memory-safe concurrency for the agent loops, and SQLite/TLS with no system dependencies — the desktop app installs with zero friction.
 
-The workspace also contains `braining/cli/` (command-line entry point), `braining/gateway/`, `braining/perf/` (search, chunker, hasher, text utilities), and `plugins/boom-mcp/` (the MCP plugin host).
+The workspace also contains `braining/cli/` (command-line entry point), `braining/gateway/`, `braining/perf/` (search, chunker, hasher, text utilities), and `plugins/dias-mcp/` (the MCP plugin host).
 
 ---
 
-## 🖥️ Desktop — `boom-desktop`
+## 🖥️ Desktop — `dias-desktop`
 
-### Shell (Rust, `boom-desktop/src-tauri/`)
+### Shell (Rust, `dias-desktop/src-tauri/`)
 
 | Crate | Version | Purpose |
 |-------|---------|---------|
@@ -43,7 +43,7 @@ The workspace also contains `braining/cli/` (command-line entry point), `brainin
 | tauri-plugin-updater | 2.x | Signed auto-updates via `latest.json` |
 | tauri-plugin-process / opener / log / deep-link | 2.x | Process control, open URLs, logging, deep links |
 
-### UI (TypeScript, `boom-desktop/src/`)
+### UI (TypeScript, `dias-desktop/src/`)
 
 | Package | Version | Purpose |
 |---------|---------|---------|
@@ -55,16 +55,16 @@ The workspace also contains `braining/cli/` (command-line entry point), `brainin
 | [lucide-react](https://lucide.dev) | 0.400 | Icons (monochrome set) |
 | [react-markdown](https://github.com/remarkjs/react-markdown) + remark-gfm | 10.x / 4.x | Chat markdown rendering |
 
-**Design language:** dark theme on near-black surfaces (`--bg: #000000`, panels `#0e0e0e`, raised surfaces `#1a1a1a`), colour reserved for bot avatars, brand logos, and the Boomi owl mascot. Interface copy ships as nested JSON in `boom-desktop/public/locales/` — **8 languages × 1,865 keys**.
+**Design language:** dark theme on near-black surfaces (`--bg: #000000`, panels `#0e0e0e`, raised surfaces `#1a1a1a`), colour reserved for bot avatars, brand logos, and the Diasi owl mascot. Interface copy ships as nested JSON in `dias-desktop/public/locales/` — **8 languages × 1,865 keys**.
 
 ---
 
-## 📱 Mobile — `boom-mobile/`
+## 📱 Mobile — `dias-mobile/`
 
 | Technology | Purpose |
 |------------|---------|
-| PWA (`index.html`, `manifest.json`, `sw.js`) | Installable web client at the root of `boom-mobile/` |
-| [Kotlin](https://kotlinlang.org) 2.0 | Language for the native app in `boom-mobile/android/` |
+| PWA (`index.html`, `manifest.json`, `sw.js`) | Installable web client at the root of `dias-mobile/` |
+| [Kotlin](https://kotlinlang.org) 2.0 | Language for the native app in `dias-mobile/android/` |
 | [Jetpack Compose](https://developer.android.com/jetpack/compose) | Declarative UI |
 | [Gradle](https://gradle.org) | Build (`assembleDebug` → APK; compileSdk 34, JDK 17) |
 
@@ -84,7 +84,7 @@ The Zalo and Facebook Personal bridges ship **bundled in the desktop installer**
 
 ## 🤖 LLM Providers
 
-Boom talks to providers through `braining/boom-core/src/providers/`. Model lists are discovered from each provider at runtime, so new models appear without a Boom update.
+Dias talks to providers through `braining/dias-core/src/providers/`. Model lists are discovered from each provider at runtime, so new models appear without a Dias update.
 
 | Provider | Auth |
 |----------|------|
@@ -149,9 +149,9 @@ Google connectors support **one-click login** via a built-in shared OAuth client
 |------|---------|
 | GitHub Actions | CI (`ci.yml`), desktop builds (`desktop.yml`), Android (`mobile.yml`), releases (`release.yml`), Zalo bridge (`zalo-bridge.yml`) |
 | `devbox.json` | Reproducible dev env (Node 22, Rust) |
-| `cargo test -p boom-core` | Rust test suite for the core |
-| `npm test` + `npm run typecheck` | Desktop UI tests and TypeScript check (run inside `boom-desktop/`) |
+| `cargo test -p dias-core` | Rust test suite for the core |
+| `npm test` + `npm run typecheck` | Desktop UI tests and TypeScript check (run inside `dias-desktop/`) |
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">English home</a> · <a href="../README.md">Documentation index</a> · <a href="../../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">English home</a> · <a href="../README.md">Documentation index</a> · <a href="../../README.md">Dias README</a></sub></p>

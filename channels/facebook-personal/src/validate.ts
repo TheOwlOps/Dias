@@ -76,19 +76,19 @@ export function optStrArray(
 /// own Messenger attachment ceiling is ~25 MB).
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
-/// Media paths must live inside BOOM_HOME when it is set (same rule
+/// Media paths must live inside DIAS_HOME when it is set (same rule
 /// as the Zalo bridge) so a bot cannot exfiltrate arbitrary files.
 /// The path is resolved through symlinks BEFORE the prefix check —
 /// the pre-TS version compared the unresolved path, so a symlink
-/// inside BOOM_HOME could point anywhere on disk and pass.
+/// inside DIAS_HOME could point anywhere on disk and pass.
 export function checkedFile(filePath: string): string {
   if (!fs.existsSync(filePath)) throw new Error(`file not found: ${filePath}`);
   const resolved = fs.realpathSync(path.resolve(filePath));
-  const home = process.env.BOOM_HOME;
+  const home = process.env.DIAS_HOME;
   if (home) {
     const homeReal = fs.realpathSync(path.resolve(home));
     if (!resolved.startsWith(homeReal + path.sep)) {
-      throw new Error("file_path must resolve inside BOOM_HOME");
+      throw new Error("file_path must resolve inside DIAS_HOME");
     }
   }
   const size = fs.statSync(resolved).size;

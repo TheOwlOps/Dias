@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Regression test for the EPIPE crash (investigated 2026-11-22,
 // anomaly-investigation.md §1): when the reader of the sidecar's
-// stdout goes away WITHOUT closing stdin — boom-core aborting its
+// stdout goes away WITHOUT closing stdin — dias-core aborting its
 // stdout reader when it drops a sidecar generation, or a test
 // harness process exiting outright — Node ignores SIGPIPE, so the
 // next send() surfaces as an 'error' event (EPIPE) on
@@ -31,8 +31,8 @@ function fail(msg) {
   process.exit(1);
 }
 
-const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-epipe-test-"));
-const env = { ...process.env, BOOM_HOME: boomHome };
+const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-epipe-test-"));
+const env = { ...process.env, DIAS_HOME: diasHome };
 for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) delete env[k];
 
 const child = spawn(process.execPath, [SIDECAR], { env, stdio: ["pipe", "pipe", "pipe"] });

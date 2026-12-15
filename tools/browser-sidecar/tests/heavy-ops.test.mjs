@@ -85,8 +85,8 @@ function assertEq(actual, expected, what) {
 
 // --- (c) shard_cap RPC ---------------------------------------------------
 {
-  const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-heavy-ops-test-"));
-  const env = { ...process.env, BOOM_HOME: boomHome };
+  const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-heavy-ops-test-"));
+  const env = { ...process.env, DIAS_HOME: diasHome };
   for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) delete env[k];
   const child = spawn(process.execPath, [SIDECAR], { env, stdio: ["pipe", "pipe", "inherit"] });
   let nextId = 0;

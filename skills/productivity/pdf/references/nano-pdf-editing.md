@@ -6,7 +6,7 @@ Edit PDFs using natural-language instructions. Point it at a page and describe w
 ## Prerequisites
 
 ```bash
-# Install with uv (recommended — already available in Boom)
+# Install with uv (recommended — already available in Dias)
 uv pip install nano-pdf
 
 # Or with pip

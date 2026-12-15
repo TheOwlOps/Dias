@@ -1,24 +1,24 @@
-# Boom self-host — one service, one volume.
+# Dias self-host — one service, one volume.
 #
 #   docker compose -f deploy/docker-compose.yml up -d --build
 #
 # The API ends up on http://127.0.0.1:18081 of the HOST (loopback
 # only — see the ports comment). All state lives in the named
-# volume `boom-data` (BOOM_HOME): bots, credentials, routines,
-# browser profiles. Back up the volume and you have backed up Boom.
+# volume `dias-data` (DIAS_HOME): bots, credentials, routines,
+# browser profiles. Back up the volume and you have backed up Dias.
 services:
-  boom:
+  dias:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    image: boom-core-server:local
-    container_name: boom
+    image: dias-core-server:local
+    container_name: dias
     restart: unless-stopped
     environment:
       # Add your provider configuration AFTER first start through
       # the API/desktop like a local install; secrets belong in the
       # volume's stores, not in this file.
-      BOOM_HOME: /data
+      DIAS_HOME: /data
     ports:
       # Host loopback only: the desktop app (or curl) on THIS host
       # can reach the server; the LAN cannot. To expose it further,
@@ -26,7 +26,7 @@ services:
       # read the Exposure section of README.md first.
       - "127.0.0.1:18081:18081"
     volumes:
-      - boom-data:/data
+      - dias-data:/data
 
 volumes:
-  boom-data:
+  dias-data:

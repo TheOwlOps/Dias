@@ -62,11 +62,11 @@ const httpServer = http.createServer((req, res) => {
 await new Promise((r) => httpServer.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${httpServer.address().port}`;
 
-const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-actions-test-"));
+const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-actions-test-"));
 const env = { ...process.env };
 for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"]) delete env[k];
-env.BOOM_HOME = boomHome;
-env.BOOM_BROWSER_SIDECAR_IDLE_MS = "0";
+env.DIAS_HOME = diasHome;
+env.DIAS_BROWSER_SIDECAR_IDLE_MS = "0";
 
 const child = spawn(process.execPath, [serverPath], { env, stdio: ["pipe", "pipe", "pipe"] });
 let buf = "";
@@ -176,7 +176,7 @@ try {
   console.log("[upload]");
   {
     const bot = "fx-act-upload";
-    const filePath = path.join(boomHome, "doc.txt");
+    const filePath = path.join(diasHome, "doc.txt");
     fs.writeFileSync(filePath, "quarterly numbers");
     let s = await rpc("open", { url: `${base}/upload.html`, bot_id: bot });
     const fileRef = (s.elements || []).find((e) => e.type === "file")?.ref;
@@ -186,7 +186,7 @@ try {
     check("upload lands and the page's change handler fires", (res.text || "").includes("selected: doc.txt") && res.uploaded && res.uploaded.file === "doc.txt", res.text);
     const bad = await rpc("upload", { ref: textRef, path: filePath, bot_id: bot }).catch((e) => e);
     check("upload into a text input → BAD_TARGET", bad && bad.data && bad.data.code === "BAD_TARGET", bad);
-    const missing = await rpc("upload", { ref: fileRef, path: path.join(boomHome, "nope.txt"), bot_id: bot }).catch((e) => e);
+    const missing = await rpc("upload", { ref: fileRef, path: path.join(diasHome, "nope.txt"), bot_id: bot }).catch((e) => e);
     check("missing file → FILE_NOT_FOUND", missing && missing.data && missing.data.code === "FILE_NOT_FOUND", missing);
     await rpc("close", { bot_id: bot });
   }
@@ -225,7 +225,7 @@ try {
   } catch {}
   child.kill("SIGKILL");
   httpServer.close();
-  fs.rmSync(boomHome, { recursive: true, force: true });
+  fs.rmSync(diasHome, { recursive: true, force: true });
 }
 
 if (failures > 0) {

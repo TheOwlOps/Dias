@@ -555,7 +555,7 @@ export class WhatsAppManager {
         printQRInTerminal: false,
         markOnlineOnConnect: false,
         syncFullHistory: false,
-        browser: ["Boom WhatsApp Bridge", "Chrome", "1.0.0"],
+        browser: ["Dias WhatsApp Bridge", "Chrome", "1.0.0"],
         logger: pino({ level: "silent" }),
         getMessage: async () => undefined,
       });

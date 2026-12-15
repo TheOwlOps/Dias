@@ -32,7 +32,7 @@
 //      (status) — repeated failure neither hangs nor wedges.
 //
 // Fault injection is the sidecar's test-only env hook
-// BOOM_BROWSER_TEST_SCREENCAST (default off). Timing lines count
+// DIAS_BROWSER_TEST_SCREENCAST (default off). Timing lines count
 // SUCCESSFUL attaches only, exactly as in fastlane-attach.test.mjs.
 //
 // Needs a Chromium in the Playwright cache; SKIPs loudly when none
@@ -86,17 +86,17 @@ function skipIfNoChromium(e) {
 }
 
 async function startServer(extraEnv) {
-  const boomHome = fs.mkdtempSync(path.join(os.tmpdir(), "boom-attach-reject-"));
+  const diasHome = fs.mkdtempSync(path.join(os.tmpdir(), "dias-attach-reject-"));
   const env = { ...process.env };
   for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) delete env[k];
   Object.assign(env, {
-    BOOM_HOME: boomHome,
-    BOOM_BROWSER_TIMING: "1",
-    BOOM_BROWSER_HOT_CAP: "4",
-    BOOM_BROWSER_WARM_CAP: "6",
-    BOOM_BROWSER_HOT_IDLE_MS: "60000",
-    BOOM_BROWSER_WARM_IDLE_MS: "120000",
-    BOOM_BROWSER_SWEEP_MS: "5000",
+    DIAS_HOME: diasHome,
+    DIAS_BROWSER_TIMING: "1",
+    DIAS_BROWSER_HOT_CAP: "4",
+    DIAS_BROWSER_WARM_CAP: "6",
+    DIAS_BROWSER_HOT_IDLE_MS: "60000",
+    DIAS_BROWSER_WARM_IDLE_MS: "120000",
+    DIAS_BROWSER_SWEEP_MS: "5000",
   }, extraEnv);
   const child = spawn(process.execPath, [SIDECAR], { env, stdio: ["pipe", "pipe", "pipe"] });
   let nextId = 0;
@@ -163,7 +163,7 @@ const errText = (e) => JSON.stringify(e);
 try {
   // ---- (a) fail-once: first attach rejects (shared), fallback retries once ----
   {
-    const s = await startServer({ BOOM_BROWSER_TEST_SCREENCAST: "fail-once" });
+    const s = await startServer({ DIAS_BROWSER_TEST_SCREENCAST: "fail-once" });
     try {
       try {
         await s.rpc("open", { bot_id: BOT, url: `${base}/dash` });
@@ -208,8 +208,8 @@ try {
   // ---- (b) hang-once: the startScreencast deadline releases the shared attach ----
   {
     const s = await startServer({
-      BOOM_BROWSER_TEST_SCREENCAST: "hang-once",
-      BOOM_BROWSER_SCREENCAST_DEADLINE_MS: "800",
+      DIAS_BROWSER_TEST_SCREENCAST: "hang-once",
+      DIAS_BROWSER_SCREENCAST_DEADLINE_MS: "800",
     });
     try {
       await s.rpc("open", { bot_id: BOT, url: `${base}/dash` });
@@ -244,7 +244,7 @@ try {
 
   // ---- (c) fail (always): rejection reaches every waiter; no wedge ----
   {
-    const s = await startServer({ BOOM_BROWSER_TEST_SCREENCAST: "fail" });
+    const s = await startServer({ DIAS_BROWSER_TEST_SCREENCAST: "fail" });
     try {
       await s.rpc("open", { bot_id: BOT, url: `${base}/dash` });
       ok("[fail] bot is hot on /dash");

@@ -1,11 +1,11 @@
-# 🏗️ Boom — System Architecture
+# 🏗️ Dias — System Architecture
 
 <img alt="Status: historical" src="https://img.shields.io/badge/status-historical-9e9e9e" />
 
 > [!CAUTION]
-> **Historical record.** This document describes Boom's earlier Python implementation, which has been replaced by the Rust core in `braining/boom-core`. It is kept for the record and does not describe the current system. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
+> **Historical record.** This document describes Dias's earlier Python implementation, which has been replaced by the Rust core in `braining/dias-core`. It is kept for the record and does not describe the current system. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
 
-A high-level view of Boom's earlier Python-era architecture, following one message from entry to exit. For the current Rust system, see [Architecture (EN)](en/ARCHITECTURE.md).
+A high-level view of Dias's earlier Python-era architecture, following one message from entry to exit. For the current Rust system, see [Architecture (EN)](en/ARCHITECTURE.md).
 
 
 ---
@@ -85,7 +85,7 @@ Beyond the 5 main layers:
 - **Skills**: `skills/` (80 skills) + `extensibility/skill_loader.py` (cache, search-ranking, versioning) — see SKILLS.md.
 - **Plugins**: `plugins/` (manifest/lifecycle/sandbox v2) + `install_skill`/`list_skills`/`view_skill` tools.
 - **Extended channels**: `gateway/channels/` for 8 channels; broadcast sends bulk messages with delay + dry_run.
-- **Entry points**: `boom.py` → `agent/src/cli.py` (CLI + `boom setup` wizard), `gateway/api.py` (REST :18080), desktop app (`boom-desktop/`).
+- **Entry points**: `dias.py` → `agent/src/cli.py` (CLI + `dias setup` wizard), `gateway/api.py` (REST :18080), desktop app (`dias-desktop/`).
 - **Reproducible env**: `devbox.json` (Python 3.12, Node 22, tesseract) is the recommended way to run; `Dockerfile` + `docker-compose.yml` for deploy; `flake.nix` + `nix/` for Nix.
 - **DeepSearch/DeepThink**: `agent/src/research/deepsearch.py` (search→fetch→entities→new-query loop, ≤5 hops), `crossref.py` (claim cross-checking), `deepthink.py` (multi-perspective analysis, source reliability) — used via the `research/*` skills and the `research_brief` tool.
 - **Heavy orchestration**: `orchestration/dynamic.py` — spawn/retire agents by context (Coder, Data Scientist, Researcher, Visual Analyst, Financial Modeler, Validator).
@@ -123,4 +123,4 @@ Every dangerous tool passes multiple gates: `security/guardrail.py` + `approval.
 
 ---
 
-<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Boom README</a></sub></p>
+<p align="center"><sub>📚 <a href="README.md">Documentation index</a> · <a href="../README.md">Dias README</a></sub></p>

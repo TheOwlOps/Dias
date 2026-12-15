@@ -2,11 +2,11 @@
 name: sec-threat-modeling
 description: "Model threats with STRIDE for any system or feature."
 version: 1.0.0
-author: Boom Agent
+author: Dias Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
-  boom:
+  dias:
     tags: [security, threat-modeling, stride, design]
     related_skills: [sec-web-vulns, sec-llm-agent-security, sec-pentest-methodology]
 ---

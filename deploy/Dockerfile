@@ -1,16 +1,16 @@
-# Boom core server — self-host image.
+# Dias core server — self-host image.
 #
-# Builds ONLY the headless server (`boom-core-server`): the unit a
+# Builds ONLY the headless server (`dias-core-server`): the unit a
 # 24/7 self-host actually runs (channels, routines, API). The Tauri
 # desktop app is a separate, local install and is not in this image.
 #
 # Layout inside the image (paths the server resolves at runtime):
-#   /opt/boom/boom-core-server          the binary
-#   /opt/boom/skills/                   bundled skills (default_skills_dir:
+#   /opt/dias/dias-core-server          the binary
+#   /opt/dias/skills/                   bundled skills (default_skills_dir:
 #                                       cwd `skills/` or next to the exe)
-#   /opt/boom/tools/browser-sidecar/    the browser sidecar, resolved
+#   /opt/dias/tools/browser-sidecar/    the browser sidecar, resolved
 #                                       next to the executable
-#   /data                               BOOM_HOME (volume: all state,
+#   /data                               DIAS_HOME (volume: all state,
 #                                       credentials, bot profiles)
 #
 # The server binds 127.0.0.1 BY DESIGN (loopback-only posture). The
@@ -23,7 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends pkg-config \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
-RUN cargo build --release -p boom-core --bin boom-core-server -j 2
+RUN cargo build --release -p dias-core --bin dias-core-server -j 2
 
 FROM node:20-bookworm-slim AS sidecar
 WORKDIR /sidecar
@@ -35,18 +35,18 @@ FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates nodejs chromium socat tini fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
-RUN useradd --create-home --shell /usr/sbin/nologin boom
-WORKDIR /opt/boom
-COPY --from=build /src/target/release/boom-core-server ./boom-core-server
+RUN useradd --create-home --shell /usr/sbin/nologin dias
+WORKDIR /opt/dias
+COPY --from=build /src/target/release/dias-core-server ./dias-core-server
 COPY skills ./skills
 COPY --from=sidecar /sidecar ./tools/browser-sidecar
 COPY deploy/entrypoint.sh ./entrypoint.sh
-RUN chmod +x ./entrypoint.sh && mkdir -p /data && chown -R boom:boom /data /opt/boom
+RUN chmod +x ./entrypoint.sh && mkdir -p /data && chown -R dias:dias /data /opt/dias
 
-ENV BOOM_HOME=/data \
-    BOOM_API_PORT=18080 \
-    BOOM_CHROMIUM_PATH=/usr/bin/chromium
+ENV DIAS_HOME=/data \
+    DIAS_API_PORT=18080 \
+    DIAS_CHROMIUM_PATH=/usr/bin/chromium
 VOLUME /data
 EXPOSE 18081
-USER boom
-ENTRYPOINT ["/usr/bin/tini", "--", "/opt/boom/entrypoint.sh"]
+USER dias
+ENTRYPOINT ["/usr/bin/tini", "--", "/opt/dias/entrypoint.sh"]

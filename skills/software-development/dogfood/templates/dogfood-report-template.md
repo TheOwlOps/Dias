@@ -3,7 +3,7 @@
 **Target:** {target_url}
 **Date:** {date}
 **Scope:** {scope_description}
-**Tester:** Boom Agent (automated exploratory QA)
+**Tester:** Dias Agent (automated exploratory QA)
 
 ---
 

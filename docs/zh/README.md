@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="../../assets/logo/boomi-logo.png" alt="Boom" width="112" />
+  <img src="../../assets/logo/diasi-logo.png" alt="Dias" width="112" />
 </p>
 
-<h1 align="center">Boom</h1>
+<h1 align="center">Dias</h1>
 
 <p align="center">
   <strong>属于你自己的 AI 机器人团队——每个机器人都有自己的电脑、记忆和技能——全部装在一个桌面应用里。</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheOwlOps/Boom/releases/tag/v0.4.2"><img alt="版本" src="https://img.shields.io/badge/release-v0.4.2-2ea44f" /></a>
+  <a href="https://github.com/TheOwlOps/Dias/releases/tag/v0.4.2"><img alt="版本" src="https://img.shields.io/badge/release-v0.4.2-2ea44f" /></a>
   <img alt="许可证" src="https://img.shields.io/badge/license-MIT-blue" />
   <img alt="Rust 核心" src="https://img.shields.io/badge/core-Rust-orange" />
   <img alt="Tauri" src="https://img.shields.io/badge/desktop-Tauri%202-24c8db" />
@@ -18,17 +18,17 @@
 </p>
 
 <p align="center">
-  <img src="../boom-computer.png" alt="一个 Boom 机器人正在它的电脑上工作" width="640" />
+  <img src="../dias-computer.png" alt="一个 Dias 机器人正在它的电脑上工作" width="640" />
 </p>
 
-## Boom 是什么？
+## Dias 是什么？
 
-Boom 是一个开源桌面应用，在你自己的机器上运行一支 **AI 机器人团队**。
+Dias 是一个开源桌面应用，在你自己的机器上运行一支 **AI 机器人团队**。
 每个机器人都是持久的工作者：它保有自己的记忆、文件、浏览器配置、技能和
 日程——还能给其他机器人发消息、在群聊里协作、在你离开时运行例行任务。
-模型供应商由你提供；Boom 提供电脑、工具和工作纪律。
+模型供应商由你提供；Dias 提供电脑、工具和工作纪律。
 
-一切都在本地运行。核心是桌面应用内的 Rust 引擎——没有 Boom 云，你的机器人
+一切都在本地运行。核心是桌面应用内的 Rust 引擎——没有 Dias 云，你的机器人
 数据始终留在你的主目录里。
 
 ## 亮点
@@ -48,15 +48,15 @@ Boom 是一个开源桌面应用，在你自己的机器上运行一支 **AI 机
 
 ### 安装发行版
 
-从 [**Releases**](https://github.com/TheOwlOps/Boom/releases/tag/v0.4.2)
+从 [**Releases**](https://github.com/TheOwlOps/Dias/releases/tag/v0.4.2)
 下载最新构建（Windows 安装包；macOS 与 Linux 构建由同一流水线生成）。
-打开 Boom，在 **Settings** 中添加模型供应商，然后创建你的第一个机器人。
+打开 Dias，在 **Settings** 中添加模型供应商，然后创建你的第一个机器人。
 
 ### 从源码构建
 
 ```bash
-git clone https://github.com/TheOwlOps/Boom.git
-cd Boom/boom-desktop
+git clone https://github.com/TheOwlOps/Dias.git
+cd Dias/dias-desktop
 npm ci
 npm run tauri dev     # 开发
 npm run tauri build   # 生产打包
@@ -67,7 +67,7 @@ npm run tauri build   # 生产打包
 
 ## 内部机制
 
-- **Rust 核心，进程内运行** —— agent 引擎（`braining/boom-core`）运行在 Tauri
+- **Rust 核心，进程内运行** —— agent 引擎（`braining/dias-core`）运行在 Tauri
   桌面应用内部。没有 Python sidecar，也没有需要单独照看的服务器。
 - **一个浏览器，多个配置** —— 单个持久 Chromium 驱动所有机器人的网页工作，
   每个机器人有独立的配置和会话。
@@ -86,7 +86,7 @@ npm run tauri build   # 生产打包
 - [工具参考](../TOOLS.md) —— 内置工具集
 - [频道](../channels.md) —— 把机器人连接到聊天平台
 - [技能](../SKILLS.md) —— 教机器人新能力
-- [插件与 MCP](../PLUGINS.md) —— 扩展 Boom
+- [插件与 MCP](../PLUGINS.md) —— 扩展 Dias
 
 文档另有 [English](../en/README.md) 与 [Tiếng Việt](../vi/README.md) 版本。
 
@@ -94,7 +94,7 @@ npm run tauri build   # 生产打包
 
 欢迎提交 issue 和 pull request——见
 [CONTRIBUTING.md](../CONTRIBUTING.md)。请保持改动聚焦，并在开 PR 前运行测试套件
-（`cargo test -p boom-core`，以及 `boom-desktop` 中的 `npm test`）。
+（`cargo test -p dias-core`，以及 `dias-desktop` 中的 `npm test`）。
 
 ## 许可证
 

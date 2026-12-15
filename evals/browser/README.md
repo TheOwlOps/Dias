@@ -1,6 +1,6 @@
-# Boom browser-action eval
+# Dias browser-action eval
 
-A benchmark of **24 cases** that grade how well a Boom bot turns
+A benchmark of **24 cases** that grade how well a Dias bot turns
 natural-language requests into real browser operations — the
 loop the Bot Browser feature lives on:
 
@@ -93,7 +93,7 @@ EvalA, session isolation for EvalB).
 
 Prerequisites:
 
-- A Boom backend running against a home whose **active provider
+- A Dias backend running against a home whose **active provider
   is actually live** (connected and not disabled by the
   provider). The suite sends real bot turns; if the provider is
   dead, every case fails at the LLM call before the browser is
@@ -101,19 +101,19 @@ Prerequisites:
   score. Expect ~30s per case, ~10 min for the full suite.
 - The backend's **API token**: every `/api/*` route requires
   `Authorization: Bearer <token>`. The runner reads the token
-  from `BOOM_API_TOKEN`, else from `$BOOM_HOME/.api_token`
-  (default home `~/.boom`), and sends it on backend calls only —
+  from `DIAS_API_TOKEN`, else from `$DIAS_HOME/.api_token`
+  (default home `~/.dias`), and sends it on backend calls only —
   never to the fixture server. Run the runner with the same
-  `BOOM_HOME` as the backend (or set `BOOM_API_TOKEN`).
+  `DIAS_HOME` as the backend (or set `DIAS_API_TOKEN`).
 
 ```bash
 # terminal 1 — the backend under test (example: test home, port 18081)
-BOOM_HOME=~/workspace/boomtest-home2 BOOM_API_PORT=18081 \
-  cargo run -p boom-core --bin boom-core-server   # or the built binary
+DIAS_HOME=~/workspace/diastest-home2 DIAS_API_PORT=18081 \
+  cargo run -p dias-core --bin dias-core-server   # or the built binary
 
 # terminal 2 — the suite (spawns the fixture server itself)
 cd evals/browser
-BOOM_HOME=~/workspace/boomtest-home2 \
+DIAS_HOME=~/workspace/diastest-home2 \
   python3 run_eval.py --run-name baseline-YYYYMMDD
 python3 run_eval.py --only prefs          # one case/category
 python3 run_eval.py --limit 5             # first N cases

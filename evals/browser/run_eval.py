@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Boom browser-action eval runner.
+Dias browser-action eval runner.
 
-Runs natural-language browser tasks against a running Boom backend
+Runs natural-language browser tasks against a running Dias backend
 (one bot turn at a time via POST /api/bots/{id}/message, cowork mode)
 and scores them MECHANICALLY — no model judging:
 
@@ -49,7 +49,7 @@ remember_fact — and the premise failed 4/4 attempts (the model
 narrated agreement and never called the tool; the bot's memory
 stayed at 0 facts), so cases 23/24 could never test the memory
 core at all. There is no POST route for bot memory (the owner API
-is GET + DELETE only), so the plant writes $BOOM_HOME/bot_memory.json
+is GET + DELETE only), so the plant writes $DIAS_HOME/bot_memory.json
 directly, replicating the exact store mechanism remember_fact uses
 (tools/memory.rs::add_fact_at: same file, same {id, text,
 created_at} shape, exact-text dedupe, appended in order) — the
@@ -74,7 +74,7 @@ the stored list) — the conflict the scored turn must resolve.
 The runner spawns the fixture server itself (unless one is already
 answering on the fixture port — its served chain code must then
 match this run's, so stale fixtures fail loudly instead of silently
-scoring against the wrong code) and assumes the Boom backend is
+scoring against the wrong code) and assumes the Dias backend is
 already running. EvalA / EvalB bots are resolved by name and
 created when missing. Fixture state is reset before every case.
 
@@ -114,16 +114,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def load_api_token():
-    """The Boom backend requires `Authorization: Bearer <token>`
+    """The Dias backend requires `Authorization: Bearer <token>`
     on every /api/* route; the token lives in
-    $BOOM_HOME/.api_token (BOOM_API_TOKEN overrides it). Without
+    $DIAS_HOME/.api_token (DIAS_API_TOKEN overrides it). Without
     one, every backend call answers 401 — the fixture server is
     a different origin and never receives the header."""
-    tok = os.environ.get("BOOM_API_TOKEN", "").strip()
+    tok = os.environ.get("DIAS_API_TOKEN", "").strip()
     if tok:
         return tok
-    home = os.environ.get("BOOM_HOME") or os.path.join(
-        os.path.expanduser("~"), ".boom")
+    home = os.environ.get("DIAS_HOME") or os.path.join(
+        os.path.expanduser("~"), ".dias")
     try:
         with open(os.path.join(home, ".api_token"), encoding="utf-8") as f:
             return f.read().strip()
@@ -203,7 +203,7 @@ def substitute(obj, chain_code):
 
 
 # ---------------------------------------------------------------------
-# Boom side
+# Dias side
 # ---------------------------------------------------------------------
 
 def resolve_bots(base):
@@ -258,13 +258,13 @@ def run_turn(base, bot_id, case_id, text, timeout, run_tag=""):
 _PLANT_COUNTER = [0]
 
 
-def boom_home_dir():
-    return os.environ.get("BOOM_HOME") or os.path.join(
-        os.path.expanduser("~"), ".boom")
+def dias_home_dir():
+    return os.environ.get("DIAS_HOME") or os.path.join(
+        os.path.expanduser("~"), ".dias")
 
 
 def plant_fact_via_store(bot_id, text, created_at):
-    """Plant one fact into $BOOM_HOME/bot_memory.json, replicating
+    """Plant one fact into $DIAS_HOME/bot_memory.json, replicating
     tools/memory.rs::add_fact_at (the write path remember_fact
     funnels into): same file, same {id, text, created_at} record,
     exact-text dedupe (an identical stored fact is returned as-is),
@@ -274,7 +274,7 @@ def plant_fact_via_store(bot_id, text, created_at):
     The write is atomic (temp file + os.replace) and happens while
     no bot turn is running, so it cannot race the server's own
     load->mutate->save cycle. Returns the stored fact dict."""
-    home = boom_home_dir()
+    home = dias_home_dir()
     path = os.path.join(home, "bot_memory.json")
     data = {}
     if os.path.exists(path):
@@ -454,8 +454,8 @@ def main():
     chain_code = args.chain_code or f"MANGO-{random.randint(100, 999)}"
     print(f"chain code for this run: {chain_code}")
     if not API_TOKEN:
-        print("WARNING: no API token found (BOOM_API_TOKEN / "
-              "$BOOM_HOME/.api_token) — backend calls will fail "
+        print("WARNING: no API token found (DIAS_API_TOKEN / "
+              "$DIAS_HOME/.api_token) — backend calls will fail "
               "with 401 unauthorized")
 
     fixture_base = f"http://127.0.0.1:{args.fixture_port}"

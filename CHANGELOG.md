@@ -1,7 +1,7 @@
 # CHANGELOG — Overnight session 2026-10-16
 
 **Time:** 01:36 → ~07:00 (+07), 2026-10-16
-**Repo:** TheOwlOps/Boom, branch `main`
+**Repo:** TheOwlOps/Dias, branch `main`
 **Result:** 26 commits, **~1,400+ assertions PASS**, 0 fail.
 
 ---
@@ -74,8 +74,8 @@ Each package has SSRF / SQLi / path-traversal protection.
 ### Real bugs fixed
 - `a2d1a20`: `build_environment()` doesn't exist in `api.py` → use `AgentEnvironment()`.
 
-### "Conversation with Boom"
-Used Boom's own modules (planner, reasoning) for self-evaluation — details in `docs/SELF_REVIEW.md`.
+### "Conversation with Dias"
+Used Dias's own modules (planner, reasoning) for self-evaluation — details in `docs/SELF_REVIEW.md`.
 
 ---
 
@@ -104,7 +104,7 @@ Used Boom's own modules (planner, reasoning) for self-evaluation — details in 
 
 ## Deploy notes
 
-1. `gateway/api.py:487` still binds `127.0.0.1` — use `gateway/bind_config.py` (`BOOM_HOST`/`BOOM_PORT`/`BOOM_CORS_ORIGINS`) when LAN/mobile access is needed.
+1. `gateway/api.py:487` still binds `127.0.0.1` — use `gateway/bind_config.py` (`DIAS_HOST`/`DIAS_PORT`/`DIAS_CORS_ORIGINS`) when LAN/mobile access is needed.
 2. `benchmarks/bench_tools.py` runs standalone: `python3 benchmarks/bench_tools.py`.
 3. `deadcode.py` is the new analyzer; it hasn't replaced the old `dead_code` rule in `codereview.py` yet — can be wired later.
 4. `gateway/routes/websocket.py` exports `ROUTES = []` intentionally: the gateway currently has no public WebSocket endpoints (only internal channel adapters).

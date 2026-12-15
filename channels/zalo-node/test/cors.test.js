@@ -1,4 +1,4 @@
-// CORS tests for the Boom Zalo Node bridge.
+// CORS tests for the Dias Zalo Node bridge.
 // The desktop webview (tauri://localhost) and the web dev server
 // (http://127.0.0.1:5173) are cross-origin to the bridge at
 // http://127.0.0.1:<port> — without reflected CORS headers the browser
@@ -11,8 +11,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-process.env.BOOM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "boom-zalo-cors-"));
-process.env.BOOM_ZALO_AUTOLOGIN = "0";
+process.env.DIAS_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "dias-zalo-cors-"));
+process.env.DIAS_ZALO_AUTOLOGIN = "0";
 
 const { startBridge } = await import("../server.js");
 
@@ -145,7 +145,7 @@ test("error response also carries CORS for allowlisted origin", async () => {
 // Tauri v2 on Windows serves the app from `http://tauri.localhost` (plain
 // http, no port) — NOT `tauri://localhost` (macOS/Linux) and NOT
 // `https://tauri.localhost`. The core backend's own origin check accepts
-// it (braining/boom-core/src/server/auth.rs); the bridge must too, or every
+// it (braining/dias-core/src/server/auth.rs); the bridge must too, or every
 // webview fetch is CORS-blocked on Windows and the connect panel reports
 // "offline" / spins on "Starting…" while the bridge is up (owner report
 // 2026-11-06, v0.4.0).

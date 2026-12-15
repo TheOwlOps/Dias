@@ -1,17 +1,17 @@
 #!/usr/bin/env node
-// Boom browser-automation sidecar — Bot Browser v2 (pool).
+// Dias browser-automation sidecar — Bot Browser v2 (pool).
 //
 // A persistent JSON-RPC 2.0 process over stdio (one JSON object per
 // line, the hand-rolled style of channels/facebook-personal/server.js)
-// spawned lazily by boom-core's browser tools
-// (braining/boom-core/src/tools/browser.rs), which own its lifecycle:
+// spawned lazily by dias-core's browser tools
+// (braining/dias-core/src/tools/browser.rs), which own its lifecycle:
 // the sidecar exits when stdin closes.
 //
 // v1 of this sidecar drove ONE browser with ONE page shared by every
 // caller. v2 is a per-bot pool built on one rule from the Bot Browser
-// v2 design (~/workspace/analysis/boom/bot-browser-v2-design.md):
+// v2 design (~/workspace/analysis/dias/bot-browser-v2-design.md):
 // OWNERSHIP IS PERMANENT, LIVENESS IS RENTED. Every bot owns a profile
-// on disk at $BOOM_HOME/bots/<bot_id>/browser/; live Chromium
+// on disk at $DIAS_HOME/bots/<bot_id>/browser/; live Chromium
 // resources are pooled and released when the bot goes idle — closing
 // or evicting a bot never loses its logins, because the profile on
 // disk IS the bot's browser state.
@@ -20,13 +20,13 @@
 //   * one Chromium process per live bot, launched by Playwright as a
 //     PERSISTENT context (chromium.launchPersistentContext) whose
 //     user-data-dir is the bot's own on-disk profile:
-//     $BOOM_HOME/bots/<bot_id>/browser/profile/. Status reports each
+//     $DIAS_HOME/bots/<bot_id>/browser/profile/. Status reports each
 //     bot's process as its "shard" (shards / shard_details), so the
 //     wire shape is unchanged from the shared-process pool era.
 //   * tiers: hot = has an open page, warm = context alive, page
 //     closed, cold = nothing live, profile on disk only. A periodic
-//     sweep cools idle bots (hot -> warm after BOOM_BROWSER_HOT_IDLE_MS,
-//     warm -> cold after BOOM_BROWSER_WARM_IDLE_MS), and `open`
+//     sweep cools idle bots (hot -> warm after DIAS_BROWSER_HOT_IDLE_MS,
+//     warm -> cold after DIAS_BROWSER_WARM_IDLE_MS), and `open`
 //     enforces the caps by cooling/evicting the LRU *other* bot — the
 //     requester is most-recently-used by definition, never its own
 //     victim. Caps default from total RAM (<=9GB: hot 2 / warm 6;
@@ -40,7 +40,7 @@
 //   * storage-state.json — a storageState() SNAPSHOT of the live
 //     context, still written at the same triggers (debounced saves,
 //     tier-downs, shutdown). It is no longer the source of truth;
-//     it exists so (a) boom-core's awareness reader can report the
+//     it exists so (a) dias-core's awareness reader can report the
 //     bot's saved-session sites from disk, and (b) SESSION cookies
 //     (no expiry) survive a browser close: Chromium drops them when
 //     the process exits even with a persistent profile, so every
@@ -165,31 +165,31 @@
 //                                         one (see passwordProbeRecords).
 //
 // Downloads are intercepted per context: each event re-reads
-// $BOOM_HOME/browser-permissions.json. Policy mirrors boom-core's
+// $DIAS_HOME/browser-permissions.json. Policy mirrors dias-core's
 // contract in tools/browser.rs: a missing file or missing "download"
 // key allows the download, "download":"deny" cancels it, and a file
 // that exists but is not valid JSON denies gated actions rather
 // than silently allowing. Allowed downloads save into
-// $BOOM_HOME/bots/<bot_id>/downloads/ subject to quotas
-// (BOOM_BROWSER_DOWNLOAD_MAX_FILE_MB / _MAX_TOTAL_MB / _MAX_FILES).
+// $DIAS_HOME/bots/<bot_id>/downloads/ subject to quotas
+// (DIAS_BROWSER_DOWNLOAD_MAX_FILE_MB / _MAX_TOTAL_MB / _MAX_FILES).
 // Outcomes — saved, denied, failed, quota_exceeded — are recorded
 // and surfaced as `downloads` in `status`.
 //
 // Requests still serialize on one queue, but every call has a
-// deadline (BOOM_BROWSER_CALL_TIMEOUT_MS): a wedged call fails with
+// deadline (DIAS_BROWSER_CALL_TIMEOUT_MS): a wedged call fails with
 // CALL_TIMEOUT, its bot is recycled, and the queue moves on. Inside
 // that outer deadline, each action phase has its own watchdog
-// (BOOM_BROWSER_ACTION_TIMEOUT_MS for click/type dispatch, ..._SNAPSHOT_
+// (DIAS_BROWSER_ACTION_TIMEOUT_MS for click/type dispatch, ..._SNAPSHOT_
 // _MS for the whole snapshot, ..._KEY_PRESS_MS for Enter, ..._RESOLVE_
 // _MS for element lookup, ..._LAUNCH_MS for Chromium launch — see the
 // Q4 block at the constants): a hung phase fails fast with
 // ACTION_TIMEOUT instead of burning the whole 75s.
-// Shutdown is deadline-bounded (BOOM_BROWSER_SHUTDOWN_TIMEOUT_MS)
+// Shutdown is deadline-bounded (DIAS_BROWSER_SHUTDOWN_TIMEOUT_MS)
 // and force-kills shard roots, so a wedged call cannot hang exit.
 //
 // Shard launch note: Chromium sandbox flags (--no-sandbox /
 // --disable-setuid-sandbox) are only added when running as root or
-// when BOOM_BROWSER_NO_SANDBOX=1 — on a normal desktop account the
+// when DIAS_BROWSER_NO_SANDBOX=1 — on a normal desktop account the
 // Chromium sandbox stays ON.
 //
 // Memory watchdog: Playwright's launch does not expose the browser
@@ -204,11 +204,11 @@
 // reclaims idle memory, but a pathological page or slow Chromium
 // growth inside a long-lived process is only bounded by actually
 // measuring it: a bot process over its RSS cap
-// (BOOM_BROWSER_SHARD_RSS_CAP_MB, default 600 PER HOSTED BOT — a
+// (DIAS_BROWSER_SHARD_RSS_CAP_MB, default 600 PER HOSTED BOT — a
 // "shard" serving N bots may use N times that; with one bot per
 // process N is 1), a pool over its budget
-// (BOOM_BROWSER_POOL_RSS_BUDGET_MB, default 25% of RAM,
-// floor 800MB), or a process older than BOOM_BROWSER_SHARD_MAX_AGE_MS
+// (DIAS_BROWSER_POOL_RSS_BUDGET_MB, default 25% of RAM,
+// floor 800MB), or a process older than DIAS_BROWSER_SHARD_MAX_AGE_MS
 // (default 2h) with no hot bots gets RECYCLED — bot state saved
 // first, process tree killed, entry dropped; bots reopen lazily
 // from profile + last URL, so a recycle is invisible except a page
@@ -218,14 +218,14 @@
 // age, bots), the pool RSS + budget, and the recycle counters.
 //
 // Snapshot refs (e1, e2, ...) are assigned per snapshot and the live
-// element handles are stored page-side on window.__boomRefs, so a ref
+// element handles are stored page-side on window.__diasRefs, so a ref
 // stays valid until the next snapshot or navigation — per bot, since
 // each bot has its own page. Takeover D3 additionally binds refs to
 // the bot's perception epoch server-side (see perceptionGen): a
 // hold set or release invalidates all previously issued refs with
 // STALE_PERCEPTION until a fresh snapshot is taken.
 //
-// SSRF guard (A3-N28): boom-core validates the URL handed to
+// SSRF guard (A3-N28): dias-core validates the URL handed to
 // `open` (and the final URL the sidecar reports) with
 // ssrf_check_url, but Chromium follows redirects internally, so a
 // chain that hops through a private address and exits back to a
@@ -308,7 +308,7 @@
 // was created WITH a proxy, the hostname DNS check is skipped (the
 // proxy resolves names — a Node-side lookup would measure the wrong
 // resolver), but the literal-IP check still applies. Entry-URL
-// exemption (one-shot, LOOPBACK ONLY): boom-core's browser_open
+// exemption (one-shot, LOOPBACK ONLY): dias-core's browser_open
 // policy allows a loopback initial target and refuses every other
 // private target, so the goto sites record a LOOPBACK entry URL
 // (RPC `open`, and the rehydration URL in botPageForRead when it
@@ -442,16 +442,16 @@ const MAX_TEXT_CHARS = 8000;
 const MAX_ELEMENTS = 200;
 const MAX_BATCH_FIELDS = 12;
 const MAX_SNAPSHOT_OPTIONS = 20;
-const NAV_TIMEOUT_MS = envInt("BOOM_BROWSER_NAV_TIMEOUT_MS", 60_000);
+const NAV_TIMEOUT_MS = envInt("DIAS_BROWSER_NAV_TIMEOUT_MS", 60_000);
 const SAVE_DEBOUNCE_MS = 2_000;
 const MAX_BOT_ID_CHARS = 128;
 const MAX_TRACKED_URLS = 512;
-// Per-call deadline: boom-core's RPC timeout is 90s; the longest
+// Per-call deadline: dias-core's RPC timeout is 90s; the longest
 // legitimate call is open() (NAV_TIMEOUT_MS 60s + settle + snapshot);
 // 75s clears that with headroom and fails a wedged call before core
 // gives up.
-const CALL_TIMEOUT_MS = envInt("BOOM_BROWSER_CALL_TIMEOUT_MS", 75_000);
-const OP_TIMEOUT_MS = envInt("BOOM_BROWSER_OP_TIMEOUT_MS", 15_000);
+const CALL_TIMEOUT_MS = envInt("DIAS_BROWSER_CALL_TIMEOUT_MS", 75_000);
+const OP_TIMEOUT_MS = envInt("DIAS_BROWSER_OP_TIMEOUT_MS", 15_000);
 // Q4 action watchdogs: per-action deadlines INSIDE the 75s outer
 // CALL_TIMEOUT. The outer deadline is a blunt instrument — a hung
 // click used to burn the whole 75s before the model heard anything.
@@ -491,27 +491,27 @@ const OP_TIMEOUT_MS = envInt("BOOM_BROWSER_OP_TIMEOUT_MS", 15_000);
 //     scroll itself): scrolling is a viewport move, normally
 //     sub-second; like resolveRef it is a cheap phase that must not
 //     wait out the outer deadline on a wedged renderer.
-const ACTION_TIMEOUT_MS = envInt("BOOM_BROWSER_ACTION_TIMEOUT_MS", 30_000);
-const SNAPSHOT_TIMEOUT_MS = envInt("BOOM_BROWSER_SNAPSHOT_TIMEOUT_MS", 30_000);
-const SCREENSHOT_TIMEOUT_MS = envInt("BOOM_BROWSER_SCREENSHOT_TIMEOUT_MS", 30_000);
-const KEY_PRESS_TIMEOUT_MS = envInt("BOOM_BROWSER_KEY_PRESS_TIMEOUT_MS", 5_000);
-const DIALOG_OP_TIMEOUT_MS = envInt("BOOM_BROWSER_DIALOG_TIMEOUT_MS", 10_000);
-const TAB_CLOSE_TIMEOUT_MS = envInt("BOOM_BROWSER_TAB_CLOSE_TIMEOUT_MS", 10_000);
-const RESOLVE_TIMEOUT_MS = envInt("BOOM_BROWSER_RESOLVE_TIMEOUT_MS", 10_000);
+const ACTION_TIMEOUT_MS = envInt("DIAS_BROWSER_ACTION_TIMEOUT_MS", 30_000);
+const SNAPSHOT_TIMEOUT_MS = envInt("DIAS_BROWSER_SNAPSHOT_TIMEOUT_MS", 30_000);
+const SCREENSHOT_TIMEOUT_MS = envInt("DIAS_BROWSER_SCREENSHOT_TIMEOUT_MS", 30_000);
+const KEY_PRESS_TIMEOUT_MS = envInt("DIAS_BROWSER_KEY_PRESS_TIMEOUT_MS", 5_000);
+const DIALOG_OP_TIMEOUT_MS = envInt("DIAS_BROWSER_DIALOG_TIMEOUT_MS", 10_000);
+const TAB_CLOSE_TIMEOUT_MS = envInt("DIAS_BROWSER_TAB_CLOSE_TIMEOUT_MS", 10_000);
+const RESOLVE_TIMEOUT_MS = envInt("DIAS_BROWSER_RESOLVE_TIMEOUT_MS", 10_000);
 // Phase-2 (§4.5): sub-deadlines for the small in-page reads and CDP
 // sends that previously had NO bound of their own and could hold a
 // call until the 75s outer deadline on a wedged renderer. Each is
 // far below the deadline of the phase that contains it (settle cap
 // 4s, action 30s, call 75s), so healthy behaviour is unchanged.
-const EVAL_TIMEOUT_MS = envInt("BOOM_BROWSER_EVAL_TIMEOUT_MS", 5_000);
-const SETTLE_EVAL_TIMEOUT_MS = envInt("BOOM_BROWSER_SETTLE_EVAL_TIMEOUT_MS", 2_000);
-const CDP_SEND_TIMEOUT_MS = envInt("BOOM_BROWSER_CDP_SEND_TIMEOUT_MS", 5_000);
+const EVAL_TIMEOUT_MS = envInt("DIAS_BROWSER_EVAL_TIMEOUT_MS", 5_000);
+const SETTLE_EVAL_TIMEOUT_MS = envInt("DIAS_BROWSER_SETTLE_EVAL_TIMEOUT_MS", 2_000);
+const CDP_SEND_TIMEOUT_MS = envInt("DIAS_BROWSER_CDP_SEND_TIMEOUT_MS", 5_000);
 // Total budget for ONE classify_refs call: the per-ref reads share
 // this envelope instead of each getting a fresh unbounded wait.
-const CLASSIFY_REFS_TIMEOUT_MS = envInt("BOOM_BROWSER_CLASSIFY_REFS_TIMEOUT_MS", 30_000);
-const LAUNCH_TIMEOUT_MS = envInt("BOOM_BROWSER_LAUNCH_TIMEOUT_MS", 60_000);
-const BATCH_TYPE_DEADLINE_MS = envInt("BOOM_BROWSER_BATCH_TYPE_TIMEOUT_MS", 60_000);
-const SCROLL_TIMEOUT_MS = envInt("BOOM_BROWSER_SCROLL_TIMEOUT_MS", 10_000);
+const CLASSIFY_REFS_TIMEOUT_MS = envInt("DIAS_BROWSER_CLASSIFY_REFS_TIMEOUT_MS", 30_000);
+const LAUNCH_TIMEOUT_MS = envInt("DIAS_BROWSER_LAUNCH_TIMEOUT_MS", 60_000);
+const BATCH_TYPE_DEADLINE_MS = envInt("DIAS_BROWSER_BATCH_TYPE_TIMEOUT_MS", 60_000);
+const SCROLL_TIMEOUT_MS = envInt("DIAS_BROWSER_SCROLL_TIMEOUT_MS", 10_000);
 // Q4 (A-GAP-2): how long a queued RPC may WAIT before it starts.
 // Core's RPC timeout is 90s from send; a call that has already
 // waited 60s has at most ~30s of run budget left — one action
@@ -520,7 +520,7 @@ const SCROLL_TIMEOUT_MS = envInt("BOOM_BROWSER_SCROLL_TIMEOUT_MS", 10_000);
 // told it timed out. Such a call is dropped at dequeue time with
 // QUEUE_TIMEOUT (distinct from CALL_TIMEOUT: "never ran" vs "ran
 // but wedged") and never executes its handler.
-const QUEUE_WAIT_TIMEOUT_MS = envInt("BOOM_BROWSER_QUEUE_WAIT_TIMEOUT_MS", 60_000);
+const QUEUE_WAIT_TIMEOUT_MS = envInt("DIAS_BROWSER_QUEUE_WAIT_TIMEOUT_MS", 60_000);
 // Q4 (B-G8): the action-layer repeat ladder. The loop guard
 // (harness/loop_guard.rs) watches the model's whole turn in shadow
 // and is NOT touched here; this is the watchdog at the ACTION
@@ -533,13 +533,13 @@ const REPEAT_REFUSE_AFTER = 2;
 // sends (SSRF_SEND_DEADLINE_MS). A send Chromium never answers
 // must fail the attach — and release the shared attach promise —
 // instead of holding it until some unrelated stop path clears it.
-const SCREENCAST_START_DEADLINE_MS = envInt("BOOM_BROWSER_SCREENCAST_DEADLINE_MS", 3_000);
-const SHUTDOWN_TIMEOUT_MS = envInt("BOOM_BROWSER_SHUTDOWN_TIMEOUT_MS", 5_000);
+const SCREENCAST_START_DEADLINE_MS = envInt("DIAS_BROWSER_SCREENCAST_DEADLINE_MS", 3_000);
+const SHUTDOWN_TIMEOUT_MS = envInt("DIAS_BROWSER_SHUTDOWN_TIMEOUT_MS", 5_000);
 // Download quotas: 25MB aligns with the project's other attachment caps.
-const DOWNLOAD_MAX_FILE_BYTES = envInt("BOOM_BROWSER_DOWNLOAD_MAX_FILE_MB", 25) * 2 ** 20;
-const DOWNLOAD_MAX_TOTAL_BYTES = envInt("BOOM_BROWSER_DOWNLOAD_MAX_TOTAL_MB", 250) * 2 ** 20;
-const DOWNLOAD_MAX_FILES = envInt("BOOM_BROWSER_DOWNLOAD_MAX_FILES", 50);
-const DOWNLOAD_SAVE_TIMEOUT_MS = envInt("BOOM_BROWSER_DOWNLOAD_SAVE_TIMEOUT_MS", 120_000);
+const DOWNLOAD_MAX_FILE_BYTES = envInt("DIAS_BROWSER_DOWNLOAD_MAX_FILE_MB", 25) * 2 ** 20;
+const DOWNLOAD_MAX_TOTAL_BYTES = envInt("DIAS_BROWSER_DOWNLOAD_MAX_TOTAL_MB", 250) * 2 ** 20;
+const DOWNLOAD_MAX_FILES = envInt("DIAS_BROWSER_DOWNLOAD_MAX_FILES", 50);
+const DOWNLOAD_SAVE_TIMEOUT_MS = envInt("DIAS_BROWSER_DOWNLOAD_SAVE_TIMEOUT_MS", 120_000);
 
 function envInt(name, fallback) {
   const n = Number.parseInt(process.env[name] ?? "", 10);
@@ -547,14 +547,14 @@ function envInt(name, fallback) {
 }
 
 // ---------------------------------------------------------------------------
-// Opt-in stage timing (BOOM_BROWSER_TIMING=1): one stderr line per
+// Opt-in stage timing (DIAS_BROWSER_TIMING=1): one stderr line per
 // measured stage of the open/view chain (`[timing] <stage> <ms>ms
 // <detail>`), plus one line per RPC with its queue wait and run
 // time. Default OFF and stderr-only — stdout is the RPC channel and
 // timings must never land on it. Used to attribute cold-start
 // latency to a stage before optimizing it (WS-A, 2026-10-30).
 // ---------------------------------------------------------------------------
-const TIMING = process.env.BOOM_BROWSER_TIMING === "1";
+const TIMING = process.env.DIAS_BROWSER_TIMING === "1";
 function tlog(stage, startedAt, detail = "") {
   if (!TIMING) return;
   const ms = performance.now() - startedAt;
@@ -575,33 +575,33 @@ function deriveCaps() {
     hot = 4;
     warm = 12;
   }
-  hot = envInt("BOOM_BROWSER_HOT_CAP", hot);
-  warm = envInt("BOOM_BROWSER_WARM_CAP", warm);
+  hot = envInt("DIAS_BROWSER_HOT_CAP", hot);
+  warm = envInt("DIAS_BROWSER_WARM_CAP", warm);
   if (warm < hot) warm = hot;
   return { hot, warm };
 }
 const CAPS = deriveCaps();
-const HOT_IDLE_MS = envInt("BOOM_BROWSER_HOT_IDLE_MS", 2 * 60_000);
-const WARM_IDLE_MS = envInt("BOOM_BROWSER_WARM_IDLE_MS", 5 * 60_000);
-const SWEEP_MS = envInt("BOOM_BROWSER_SWEEP_MS", 20_000);
+const HOT_IDLE_MS = envInt("DIAS_BROWSER_HOT_IDLE_MS", 2 * 60_000);
+const WARM_IDLE_MS = envInt("DIAS_BROWSER_WARM_IDLE_MS", 5 * 60_000);
+const SWEEP_MS = envInt("DIAS_BROWSER_SWEEP_MS", 20_000);
 
 // Watchdog knobs. The recycle decisions themselves are pure
 // functions (planRecycle below) over per-sweep measurements.
-const SHARD_RSS_CAP_MB = envInt("BOOM_BROWSER_SHARD_RSS_CAP_MB", 600);
+const SHARD_RSS_CAP_MB = envInt("DIAS_BROWSER_SHARD_RSS_CAP_MB", 600);
 // Part B: global cap on concurrent heavy operations (snapshot /
 // screenshot — whole-page reads and image captures) across ALL
 // bots. TEMPORARY value (4): to be chốt (finalised) by the
 // multi-bot meeting drill, not by argument.
-const HEAVY_OPS_CAP = envInt("BOOM_BROWSER_HEAVY_OPS", 4);
+const HEAVY_OPS_CAP = envInt("DIAS_BROWSER_HEAVY_OPS", 4);
 const heavySemaphore = new HeavySemaphore(HEAVY_OPS_CAP);
 // Per-bot RSS cap overrides for meeting shards, set via the
 // internal `shard_cap` RPC (bot_id -> cap MB). Absent = default.
 const shardCapOverrides = new Map();
 const POOL_RSS_BUDGET_MB = envInt(
-  "BOOM_BROWSER_POOL_RSS_BUDGET_MB",
+  "DIAS_BROWSER_POOL_RSS_BUDGET_MB",
   Math.max(800, Math.floor((os.totalmem() / 2 ** 20) * 0.25))
 );
-const SHARD_MAX_AGE_MS = envInt("BOOM_BROWSER_SHARD_MAX_AGE_MS", 2 * 60 * 60_000);
+const SHARD_MAX_AGE_MS = envInt("DIAS_BROWSER_SHARD_MAX_AGE_MS", 2 * 60 * 60_000);
 // Per-bot cap on simultaneously open pages (working page + adopted
 // popups on the return stack). Until now the stack was uncapped: a
 // site spawning popups (or a bot led through a popup chain) could
@@ -609,7 +609,7 @@ const SHARD_MAX_AGE_MS = envInt("BOOM_BROWSER_SHARD_MAX_AGE_MS", 2 * 60 * 60_000
 // context went cold or hit the RSS watchdog. 8 is generous headroom
 // over the deepest legitimate flow seen (working page + OAuth/SSO
 // popup + one nested hop); the operator can retune it per host.
-const MAX_PAGES_PER_BOT = envInt("BOOM_BROWSER_MAX_PAGES", 8);
+const MAX_PAGES_PER_BOT = envInt("DIAS_BROWSER_MAX_PAGES", 8);
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -756,7 +756,7 @@ let sharedRelay = null;
 // Loopback destinations must NEVER go through the egress proxy: the
 // proxy cannot reach the user's own loopback services and answers
 // with an empty response (net::ERR_EMPTY_RESPONSE), which silently
-// breaks the bot-instructed loopback navigation boom-core allows.
+// breaks the bot-instructed loopback navigation dias-core allows.
 // Bypassing the proxy for loopback literals does not widen the SSRF
 // surface — the CDP guard still classifies every request; LAN,
 // link-local and metadata addresses are NOT bypassed. NEVER add
@@ -775,17 +775,17 @@ function loopbackProxyBypass() {
 function getProxyOption() {
   if (!proxyOptPromise) {
     proxyOptPromise = (async () => {
-      // Boom core hands the sidecar a ready-to-use proxy in
-      // BOOM_EGRESS_PROXY: either the upstream URL (no credentials)
+      // Dias core hands the sidecar a ready-to-use proxy in
+      // DIAS_EGRESS_PROXY: either the upstream URL (no credentials)
       // or the core's own credential-free local CONNECT relay
       // (when the upstream needs preemptive auth). It always wins
       // over the raw env vars — it is the same egress, resolved by
-      // the core from env AND from Boom's own settings file, which
+      // the core from env AND from Dias's own settings file, which
       // a GUI-launched app has no shell env to inherit from.
-      const boomEgress = (process.env.BOOM_EGRESS_PROXY || "").trim();
-      if (boomEgress) {
+      const diasEgress = (process.env.DIAS_EGRESS_PROXY || "").trim();
+      if (diasEgress) {
         try {
-          const u = new URL(boomEgress);
+          const u = new URL(diasEgress);
           return { server: `${u.protocol}//${u.host}`, bypass: loopbackProxyBypass() };
         } catch {
           // fall through to the env path below
@@ -817,7 +817,7 @@ function getProxyOption() {
 
 // ---------------------------------------------------------------------------
 // Chromium executable resolution:
-//   1. $BOOM_CHROMIUM_PATH
+//   1. $DIAS_CHROMIUM_PATH
 //   2. Playwright browser cache (~/.cache/ms-playwright on Linux,
 //      ~/Library/Caches/ms-playwright on macOS,
 //      %LOCALAPPDATA%\ms-playwright on Windows) — headless-shell builds
@@ -909,7 +909,7 @@ function systemChromeCandidates() {
 }
 
 function findChromium() {
-  const envPath = process.env.BOOM_CHROMIUM_PATH;
+  const envPath = process.env.DIAS_CHROMIUM_PATH;
   if (envPath && fs.existsSync(envPath)) return envPath;
   const cache = playwrightCacheDir();
   let entries = [];
@@ -944,12 +944,12 @@ function findChromium() {
 }
 
 // ---------------------------------------------------------------------------
-// Per-bot profiles on disk. BOOM_HOME resolution matches the Rust
-// side's boom_home_dir(): $BOOM_HOME, else ~/.boom.
+// Per-bot profiles on disk. DIAS_HOME resolution matches the Rust
+// side's dias_home_dir(): $DIAS_HOME, else ~/.dias.
 // ---------------------------------------------------------------------------
-function boomHome() {
-  const h = (process.env.BOOM_HOME || "").trim();
-  return h || path.join(os.homedir(), ".boom");
+function diasHome() {
+  const h = (process.env.DIAS_HOME || "").trim();
+  return h || path.join(os.homedir(), ".dias");
 }
 
 // Bot ids are model-supplied free text; they must never become a path
@@ -971,11 +971,11 @@ function botDir(botId) {
   // its cleaned form) — so a crafted id like "a/b" can never collide
   // with the literal safe id "a_b-<hash of a/b>" and inherit its profile.
   // Pre-fix sanitised profiles under bots/<cleaned>-<hash>/ are orphaned
-  // by this move (affected bots log in once more); real Boom bot ids are
+  // by this move (affected bots log in once more); real Dias bot ids are
   // filename-safe and unaffected.
   return verbatim
-    ? path.join(boomHome(), "bots", name)
-    : path.join(boomHome(), "bots", ".sanitized", name);
+    ? path.join(diasHome(), "bots", name)
+    : path.join(diasHome(), "bots", ".sanitized", name);
 }
 
 function profileDir(botId) {
@@ -1061,7 +1061,7 @@ const helpRequests = new Map(); // botId -> { reason, since_ms }
 const lastHelpResolutions = new Map(); // botId -> { outcome, reason, at_ms }
 // Takeover D3 — perception generation (hand-back freshness).
 // Snapshot refs are plain per-snapshot indices ("e1", "e2", …)
-// into the page-side window.__boomRefs table, which every new
+// into the page-side window.__diasRefs table, which every new
 // snapshot overwrites wholesale: the SAME ref string is re-issued
 // by the next snapshot, so a ref carries nothing a handler could
 // bind a generation to. The closest equivalent invalidation for
@@ -1106,7 +1106,7 @@ function assertFreshPerception(botId) {
 // snapshot records, per ref, WHERE the element lives (its Playwright
 // Frame — main frame or an iframe) and WHAT it is: a fingerprint of
 // {tag, type, role, label, name, href} captured at snapshot time.
-// window.__boomRefs (per frame) remains the fast path, but pages
+// window.__diasRefs (per frame) remains the fast path, but pages
 // re-render constantly: frameworks rebuild nodes wholesale, and the
 // stored node goes detached. When that happens resolveRef
 // RE-GROUNDS: it searches the ref's own frame for a live element
@@ -1131,7 +1131,7 @@ const snapBaseline = new Map();
 // default_value}, page }. A JS dialog (alert/confirm/prompt) BLOCKS
 // the page's JS until handled; Playwright's no-listener default
 // silently dismisses it (confirm -> false), which made whole site
-// flows uncompletable and invisible. Boom instead HOLDS the dialog,
+// flows uncompletable and invisible. Dias instead HOLDS the dialog,
 // surfaces it in the action result, and lets the model resolve it
 // with the `dialog` RPC.
 const pendingDialogs = new Map();
@@ -1761,7 +1761,7 @@ async function launchBotContext(botId) {
       -32001,
       "CHROMIUM_NOT_FOUND",
       "could not launch a Chromium/Chrome executable " +
-        `(looked at BOOM_CHROMIUM_PATH, the Playwright cache at ${playwrightCacheDir()}, ` +
+        `(looked at DIAS_CHROMIUM_PATH, the Playwright cache at ${playwrightCacheDir()}, ` +
         "and system Chrome/Chromium installs)"
     );
   }
@@ -1773,19 +1773,19 @@ async function launchBotContext(botId) {
   // dropped only where Chromium cannot run with it (root) or the
   // operator explicitly opted in.
   const runningAsRoot = typeof process.getuid === "function" && process.getuid() === 0;
-  const sandboxDisabled = process.env.BOOM_BROWSER_NO_SANDBOX === "1" || runningAsRoot;
+  const sandboxDisabled = process.env.DIAS_BROWSER_NO_SANDBOX === "1" || runningAsRoot;
   if (sandboxDisabled) {
     console.error(
-      `browser: Chromium sandbox disabled (${runningAsRoot ? "running as root — root cannot run Chromium's sandbox" : "BOOM_BROWSER_NO_SANDBOX=1 explicit opt-in"})`
+      `browser: Chromium sandbox disabled (${runningAsRoot ? "running as root — root cannot run Chromium's sandbox" : "DIAS_BROWSER_NO_SANDBOX=1 explicit opt-in"})`
     );
   }
   const proxyOpt = await getProxyOption();
   // Cert validation stays ON by default; it is relaxed only when a
   // proxy is in play (the sandbox egress proxy TLS-intercepts with a
   // private CA — the documented environment pattern) or the operator
-  // explicitly opted in via BOOM_BROWSER_IGNORE_HTTPS_ERRORS=1.
+  // explicitly opted in via DIAS_BROWSER_IGNORE_HTTPS_ERRORS=1.
   const ignoreHTTPSErrors =
-    process.env.BOOM_BROWSER_IGNORE_HTTPS_ERRORS === "1" || Boolean(proxyOpt && proxyOpt.server);
+    process.env.DIAS_BROWSER_IGNORE_HTTPS_ERRORS === "1" || Boolean(proxyOpt && proxyOpt.server);
   const opts = {
     executablePath,
     headless: true,
@@ -1897,7 +1897,7 @@ function lruVictim(exceptBotId, { hotOnly = false } = {}) {
 // profile (user-data-dir) and needs no saving at all. What
 // saveBotState still writes is the DERIVED storage-state.json
 // snapshot (cookies + localStorage), for the two consumers named in
-// the header: session-cookie restore at launch, and boom-core's
+// the header: session-cookie restore at launch, and dias-core's
 // disk-truth awareness reader. Saves are best-effort: a failed save
 // must never fail the call that triggered it.
 // ---------------------------------------------------------------------------
@@ -1925,7 +1925,7 @@ async function saveBotState(botId) {
   try {
     const dir = profileDir(botId);
     // storage-state.json is login state (cookies + localStorage) —
-    // same 0600 treatment as the rest of Boom's secrets-bearing
+    // same 0600 treatment as the rest of Dias's secrets-bearing
     // state; chmod is best-effort (no-op-ish on Windows).
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     try { fs.chmodSync(dir, 0o700); } catch {}
@@ -2232,13 +2232,13 @@ async function createCdpSession(botId, b, page) {
 // hanging until a stop/close path happens to clear it.
 //
 // Test-only fault injection (default OFF; read once at process
-// start): BOOM_BROWSER_TEST_SCREENCAST=fail rejects every send,
+// start): DIAS_BROWSER_TEST_SCREENCAST=fail rejects every send,
 // =fail-once rejects only the first send of the process, and
 // =hang-once makes the first send never settle (the deadline must
 // fire). It exists so tests/fastlane-attach-reject.test.mjs can
 // drive the shared-rejection and deadline paths deterministically
 // against a real Chromium; production runs never set it.
-const TEST_SCREENCAST_MODE = process.env.BOOM_BROWSER_TEST_SCREENCAST || "";
+const TEST_SCREENCAST_MODE = process.env.DIAS_BROWSER_TEST_SCREENCAST || "";
 let testScreencastSendSeen = false;
 function startScreencastSend(session) {
   if (TEST_SCREENCAST_MODE === "fail" ||
@@ -2325,10 +2325,10 @@ function assertNotHeld(botId) {
 // ---------------------------------------------------------------------------
 // Downloads. The permission file is re-read for EVERY event (an admin
 // flipping a setting takes effect on the next download, no restart):
-//   $BOOM_HOME/browser-permissions.json
+//   $DIAS_HOME/browser-permissions.json
 //   {"visit": "allow|ask|deny", "submit": ..., "download": ...,
 //    "fill_login": ...}
-// Only "download" is consulted here. This mirrors boom-core's
+// Only "download" is consulted here. This mirrors dias-core's
 // contract in tools/browser.rs (a missing file or key allows the
 // action; a file that is not valid JSON denies gated actions rather
 // than silently allowing). One deliberate divergence: a file that
@@ -2340,7 +2340,7 @@ function downloadPolicy() {
   let raw;
   try {
     raw = fs.readFileSync(
-      path.join(boomHome(), "browser-permissions.json"),
+      path.join(diasHome(), "browser-permissions.json"),
       "utf8"
     );
   } catch (e) {
@@ -2524,8 +2524,8 @@ function findLoginFieldsInPage() {
 // ---------------------------------------------------------------------------
 // SSRF navigation guard (A3-N28) — the header comment above carries
 // the full policy, scope decision, exemption rationale and the
-// remaining-residual wording. The BlockList below mirrors boom-core's
-// blocked_nets() / ip_is_blocked() (braining/boom-core/src/tools/mod.rs)
+// remaining-residual wording. The BlockList below mirrors dias-core's
+// blocked_nets() / ip_is_blocked() (braining/dias-core/src/tools/mod.rs)
 // range for range; keep the two in sync.
 // ---------------------------------------------------------------------------
 const SSRF_BLOCK_LIST = (() => {
@@ -2560,7 +2560,7 @@ function ssrfIpIsBlocked(ip) {
 // syntactic (WHATWG URL parsing normalizes exotic IPv4 spellings
 // and IPv6 forms first): NO DNS resolution, so a name that merely
 // resolves to a loopback address is NOT loopback here. This mirrors
-// boom-core's `browser_url_is_loopback` and is the ONLY class of
+// dias-core's `browser_url_is_loopback` and is the ONLY class of
 // entry URL the one-shot entry exemption below may cover — the
 // loopback policy for bot-instructed `browser_open` (core:
 // `ssrf_check_browser_open_url`). Every non-loopback private
@@ -3432,7 +3432,7 @@ async function gotoWithSsrfGuard(entry, url, gotoOptions) {
   // ssrfIsLoopbackUrl): a non-loopback entry URL gets no exemption
   // and its first hop goes through the normal guard decision, so a
   // direct RPC open to a private/LAN/metadata address is refused
-  // by this layer too — not just by boom-core. Public entry URLs
+  // by this layer too — not just by dias-core. Public entry URLs
   // need no exemption (the decision passes them); loopback is the
   // one class core deliberately allows at open that the guard
   // decision would otherwise refuse.
@@ -4250,18 +4250,18 @@ function scanColdBots() {
   };
   let dirs = [];
   try {
-    dirs = fs.readdirSync(path.join(boomHome(), "bots"));
+    dirs = fs.readdirSync(path.join(diasHome(), "bots"));
   } catch {
     return out;
   }
   for (const d of dirs) {
     if (d === ".sanitized") continue;
-    checkDir(path.join(boomHome(), "bots"), d);
+    checkDir(path.join(diasHome(), "bots"), d);
   }
   // Sanitised ids live under bots/.sanitized/ (see botDir).
   try {
-    const sub = fs.readdirSync(path.join(boomHome(), "bots", ".sanitized"));
-    for (const d of sub) checkDir(path.join(boomHome(), "bots", ".sanitized"), d);
+    const sub = fs.readdirSync(path.join(diasHome(), "bots", ".sanitized"));
+    for (const d of sub) checkDir(path.join(diasHome(), "bots", ".sanitized"), d);
   } catch {}
   return out;
 }
@@ -4494,7 +4494,7 @@ async function runSweep() {
 
 // ---------------------------------------------------------------------------
 // Snapshot: collect visible interactive elements with stable refs and
-// stash the live handles page-side on window.__boomRefs.
+// stash the live handles page-side on window.__diasRefs.
 // Runs inside the page (serialized by Playwright, which passes ONE
 // argument — hence the single options object).
 // ---------------------------------------------------------------------------
@@ -4508,7 +4508,7 @@ async function runSweep() {
 // takeSnapshot needs (name for the ref fingerprint, in_shadow);
 // refs are assigned from refOffset so the merged cross-frame
 // numbering stays sequential, and the frame's own nodes are stored
-// in that frame's window.__boomRefs under their global ref.
+// in that frame's window.__diasRefs under their global ref.
 function collectInPage({ maxText, maxElements, maxOptions, refOffset, wantText }) {
   const result = {
     title: "",
@@ -4651,7 +4651,7 @@ function collectInPage({ maxText, maxElements, maxOptions, refOffset, wantText }
             .filter((line) => !labelSet.has(line.trim()))
             .join("\n")
         );
-  window.__boomRefs = refs;
+  window.__diasRefs = refs;
   return result;
 }
 
@@ -4784,8 +4784,8 @@ function fetchFingerprintMatchInPage({ fp, ref }) {
       continue;
     }
     if (same(fingerprintOf(el), fp)) {
-      if (!window.__boomRefs) window.__boomRefs = {};
-      window.__boomRefs[ref] = el;
+      if (!window.__diasRefs) window.__diasRefs = {};
+      window.__diasRefs[ref] = el;
       return el;
     }
   }
@@ -5201,7 +5201,7 @@ function sameFingerprint(a, b) {
 
 // Fast-path evaluate failures: a detached / navigated-away node is
 // a NORMAL outcome (the page re-rendered; re-grounding decides what
-// happens next) and is only noted under BOOM_BROWSER_TIMING. A
+// happens next) and is only noted under DIAS_BROWSER_TIMING. A
 // programming error (ReferenceError / TypeError from the in-page
 // code itself) must never be silent again — it is exactly how the
 // broken fast path hid for multiple rounds — so it always logs.
@@ -5249,7 +5249,7 @@ async function resolveRefInner(botId, page, ref) {
   }
   try {
     const handle = await frame.evaluateHandle(
-      (r) => (window.__boomRefs && window.__boomRefs[r]) || null,
+      (r) => (window.__diasRefs && window.__diasRefs[r]) || null,
       ref
     );
     const el = handle.asElement();
@@ -5475,8 +5475,8 @@ const meetingAudioArmed = new WeakSet();
 // the RTCPeerConnection constructor and records remote audio tracks
 // in a per-page registry. Self-contained — Playwright serialises
 // this function into the page, so it may not close over Node scope.
-function boomMeetingAudioInit() {
-  if (window.__boomMeetingAudio) return;
+function diasMeetingAudioInit() {
+  if (window.__diasMeetingAudio) return;
 
   function encodeWav16(samples, sampleRate) {
     const buffer = new ArrayBuffer(44 + samples.length * 2);
@@ -5776,7 +5776,7 @@ function boomMeetingAudioInit() {
       return { chunks, stats };
     },
   };
-  window.__boomMeetingAudio = reg;
+  window.__diasMeetingAudio = reg;
 
   const wrap = (pc) => {
     try {
@@ -5790,12 +5790,12 @@ function boomMeetingAudioInit() {
     return pc;
   };
   const wrapCtor = (orig) => {
-    function BoomWrappedRTCPeerConnection(...args) {
+    function DiasWrappedRTCPeerConnection(...args) {
       return wrap(new orig(...args));
     }
-    BoomWrappedRTCPeerConnection.prototype = orig.prototype;
-    Object.setPrototypeOf(BoomWrappedRTCPeerConnection, orig);
-    return BoomWrappedRTCPeerConnection;
+    DiasWrappedRTCPeerConnection.prototype = orig.prototype;
+    Object.setPrototypeOf(DiasWrappedRTCPeerConnection, orig);
+    return DiasWrappedRTCPeerConnection;
   };
   if (typeof window.RTCPeerConnection === "function") {
     try {
@@ -5822,7 +5822,7 @@ function boomMeetingAudioInit() {
 // the registry the init script installed, and say so honestly when
 // it is not there.
 function meetingAudioStartInPage(chunkSecs) {
-  const reg = window.__boomMeetingAudio;
+  const reg = window.__diasMeetingAudio;
   if (!reg || typeof reg.start !== "function") {
     return {
       state: "failed",
@@ -5839,7 +5839,7 @@ function meetingAudioStartInPage(chunkSecs) {
 }
 
 function meetingAudioPollInPage() {
-  const reg = window.__boomMeetingAudio;
+  const reg = window.__diasMeetingAudio;
   if (!reg || typeof reg.poll !== "function") {
     return {
       chunks: [],
@@ -5859,7 +5859,7 @@ function meetingAudioPollInPage() {
 }
 
 function meetingAudioStopInPage() {
-  const reg = window.__boomMeetingAudio;
+  const reg = window.__diasMeetingAudio;
   if (!reg || typeof reg.stop !== "function") {
     return {
       chunks: [],
@@ -7236,7 +7236,7 @@ const handlers = {
       return { state: "armed", already_armed: true };
     }
     await withDeadline(
-      entry.context.addInitScript(boomMeetingAudioInit),
+      entry.context.addInitScript(diasMeetingAudioInit),
       OP_TIMEOUT_MS,
       "audio_arm addInitScript",
       "OP_TIMEOUT"
@@ -8088,7 +8088,7 @@ function handleLine(line) {
 // snapshot's own 30s watchdog bounds each attempt well below
 // CALL_TIMEOUT.
 // ---------------------------------------------------------------------------
-const RETRY_TIMEOUT_MAX = envInt("BOOM_BROWSER_RETRY_TIMEOUT_MAX", 1);
+const RETRY_TIMEOUT_MAX = envInt("DIAS_BROWSER_RETRY_TIMEOUT_MAX", 1);
 const RETRYABLE_TIMEOUT_METHODS = new Set(["snapshot", "screenshot", "page_html", "status"]);
 const RETRYABLE_TIMEOUT_CODES = new Set(["ACTION_TIMEOUT", "OP_TIMEOUT", "CALL_TIMEOUT"]);
 function isRetryableTimeout(e) {
@@ -8270,12 +8270,12 @@ function enqueueQueuedRequest(req, enqueuedAt, enqueuedAtMs) {
 
 // Legacy pool scratch cleanup: pre-persistent-context sidecars ran
 // their shard processes out of scratch user-data-dirs under
-// $BOOM_HOME/browser-pool*/ (claimed per incarnation). Those dirs
+// $DIAS_HOME/browser-pool*/ (claimed per incarnation). Those dirs
 // hold no bot state (identity always lived in the per-bot profiles),
 // so a leftover from an older sidecar version is removed on sight.
 // The per-bot profiles themselves are never touched here.
 try {
-  const home = boomHome();
+  const home = diasHome();
   for (const name of fs.readdirSync(home)) {
     if (name === "browser-pool" || name.startsWith("browser-pool-")) {
       try {
@@ -8333,7 +8333,7 @@ async function shutdown() {
 }
 rl.on("close", () => { void shutdown(); });
 process.on("SIGTERM", () => { void shutdown(); });
-// The reader (boom-core / a test harness) can go away WITHOUT closing
+// The reader (dias-core / a test harness) can go away WITHOUT closing
 // our stdin: core aborts its stdout reader when it drops a sidecar
 // generation, and a failing test process exits outright. Node ignores
 // SIGPIPE, so the next send() then surfaces as an 'error' event on

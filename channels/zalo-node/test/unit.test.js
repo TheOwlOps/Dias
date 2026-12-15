@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Reactions } from "zca-js";
 
-process.env.BOOM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "boom-zalo-unit-"));
+process.env.DIAS_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "dias-zalo-unit-"));
 
 const {
   REACTIONS,
@@ -114,7 +114,7 @@ test("SendQueue serialises per thread but not across threads", async () => {
   // Same-thread order is submission order even though b was faster.
   assert.deepEqual(order.filter((x) => x !== "c"), ["a", "b"]);
   // A failing job does not poison the thread's chain.
-  await assert.rejects(q.run("t1", async () => { throw new Error("boom"); }));
+  await assert.rejects(q.run("t1", async () => { throw new Error("dias"); }));
   assert.equal(await q.run("t1", job("d", 0)), "d");
 });
 

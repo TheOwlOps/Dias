@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="../../assets/logo/boomi-logo.png" alt="Boom" width="112" />
+  <img src="../../assets/logo/diasi-logo.png" alt="Dias" width="112" />
 </p>
 
-<h1 align="center">Boom</h1>
+<h1 align="center">Dias</h1>
 
 <p align="center">
   <strong>Your own team of AI bots — each with its own computer, memory, and skills — living in one desktop app.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheOwlOps/Boom/releases/tag/v0.4.2"><img alt="Release" src="https://img.shields.io/badge/release-v0.4.2-2ea44f" /></a>
+  <a href="https://github.com/TheOwlOps/Dias/releases/tag/v0.4.2"><img alt="Release" src="https://img.shields.io/badge/release-v0.4.2-2ea44f" /></a>
   <img alt="License" src="https://img.shields.io/badge/license-MIT-blue" />
   <img alt="Rust core" src="https://img.shields.io/badge/core-Rust-orange" />
   <img alt="Tauri" src="https://img.shields.io/badge/desktop-Tauri%202-24c8db" />
@@ -18,19 +18,19 @@
 </p>
 
 <p align="center">
-  <img src="../boom-computer.png" alt="A Boom bot at work on its computer" width="640" />
+  <img src="../dias-computer.png" alt="A Dias bot at work on its computer" width="640" />
 </p>
 
-## What is Boom?
+## What is Dias?
 
-Boom is an open-source desktop app that runs a **roster of AI bots** on your own
+Dias is an open-source desktop app that runs a **roster of AI bots** on your own
 machine. Every bot is a persistent worker: it keeps its own memory, files,
 browser profile, skills, and schedule — and it can message the other bots,
 work in group chats, and run routines while you are away. You bring your own
-model providers; Boom supplies the computers, the tools, and the discipline.
+model providers; Dias supplies the computers, the tools, and the discipline.
 
 Everything runs locally. The core is a Rust engine inside the desktop app —
-there is no Boom cloud, and your bots' data stays in your home folder.
+there is no Dias cloud, and your bots' data stays in your home folder.
 
 ## Highlights
 
@@ -50,15 +50,15 @@ there is no Boom cloud, and your bots' data stays in your home folder.
 ### Install a release
 
 Download the latest build from
-[**Releases**](https://github.com/TheOwlOps/Boom/releases/tag/v0.4.2)
+[**Releases**](https://github.com/TheOwlOps/Dias/releases/tag/v0.4.2)
 (Windows installer; macOS and Linux builds are produced by the same pipeline).
-Open Boom, add a model provider in **Settings**, and create your first bot.
+Open Dias, add a model provider in **Settings**, and create your first bot.
 
 ### Build from source
 
 ```bash
-git clone https://github.com/TheOwlOps/Boom.git
-cd Boom/boom-desktop
+git clone https://github.com/TheOwlOps/Dias.git
+cd Dias/dias-desktop
 npm ci
 npm run tauri dev     # development
 npm run tauri build   # production bundle
@@ -69,7 +69,7 @@ prerequisites — see [BUILD.md](../BUILD.md).
 
 ## Under the hood
 
-- **Rust core, in-process** — the agent engine (`braining/boom-core`) runs inside
+- **Rust core, in-process** — the agent engine (`braining/dias-core`) runs inside
   the Tauri desktop app. No sidecar Python, no separate server to babysit.
 - **One browser, many profiles** — a single persistent Chromium drives every
   bot's web work, with a separate profile and session per bot.
@@ -89,7 +89,7 @@ Start at the [documentation index](../README.md). Popular pages:
 - [Tools reference](../TOOLS.md) — the built-in tool set
 - [Channels](../channels.md) — connecting bots to chat platforms
 - [Skills](../SKILLS.md) — teaching bots new abilities
-- [Plugins & MCP](../PLUGINS.md) — extending Boom
+- [Plugins & MCP](../PLUGINS.md) — extending Dias
 
 Guides are also available in [Tiếng Việt](../vi/README.md) and
 [中文](../zh/README.md).
@@ -98,8 +98,8 @@ Guides are also available in [Tiếng Việt](../vi/README.md) and
 
 Issues and pull requests are welcome — see
 [CONTRIBUTING.md](../CONTRIBUTING.md). Please keep changes focused,
-and run the test suites (`cargo test -p boom-core`, `npm test` in
-`boom-desktop`) before opening a PR.
+and run the test suites (`cargo test -p dias-core`, `npm test` in
+`dias-desktop`) before opening a PR.
 
 ## License
 
