@@ -484,13 +484,31 @@ pub fn normalize_avatar_color(raw: Option<&str>) -> Result<Option<String>, Strin
     }
 }
 
+/// Rogue character ids (the 30-character cast the desktop renders;
+/// keep in sync with boom-desktop's rogue/characters.ts). A new
+/// bot pins its character id as the variant.
+pub const AVATAR_CHARACTERS: &[&str] = &[
+    "daruma-do", "daruma-cham", "daruma-cam", "daruma-bac-ha",
+    "daruma-hong-dau", "daruma-vang", "daruma-tim", "daruma-xanh-duong",
+    "daruma-nau-gau", "daruma-trang-kinh", "daruma-den-meo", "daruma-xanh-la",
+    "daruma-ngoc", "daruma-hong-phan", "daruma-socola", "daruma-xam",
+    "daruma-chanh", "daruma-tim-dam", "daruma-bien-sau", "daruma-ruou",
+    "daruma-tho", "daruma-vang-den", "daruma-mint-dam", "daruma-dat",
+    "thach-sao-dao", "thach-sao-bac-ha", "be-cut", "thach-jelly",
+    "nam-lun", "banh-bao",
+];
+
 /// Normalize a user-supplied avatar variant: `None`/empty → `None`
-/// (hash-derived); unknown → `Err`.
+/// (hash-derived); a Rogue character id or a legacy
+/// `<shape>[.<face>[.<accessory>]]` look; unknown → `Err`.
 pub fn normalize_avatar_variant(raw: Option<&str>) -> Result<Option<String>, String> {
     match raw.map(str::trim) {
         None | Some("") => Ok(None),
         Some(v) => {
             let lower = v.to_lowercase();
+            if AVATAR_CHARACTERS.contains(&lower.as_str()) {
+                return Ok(Some(lower));
+            }
             let mut parts = lower.split('.');
             let shape = parts.next().unwrap_or("");
             let face = parts.next();
@@ -2183,6 +2201,22 @@ mod tests {
         assert!(normalize_avatar_variant(Some("blob.crown")).is_err());
         assert!(normalize_avatar_variant(Some("blob.neutral.tophat")).is_err());
         assert!(normalize_avatar_variant(Some("blob.neutral.crown.extra")).is_err());
+        // Rogue character ids pin verbatim (case-insensitive);
+        // near-miss ids are refused.
+        assert_eq!(AVATAR_CHARACTERS.len(), 30);
+        for id in AVATAR_CHARACTERS {
+            assert_eq!(
+                normalize_avatar_variant(Some(id)),
+                Ok(Some(id.to_string())),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            normalize_avatar_variant(Some("Daruma-Do")),
+            Ok(Some("daruma-do".to_string()))
+        );
+        assert!(normalize_avatar_variant(Some("daruma-do.extra")).is_err());
+        assert!(normalize_avatar_variant(Some("daruma")).is_err());
     }
 
     #[tokio::test]

@@ -36,7 +36,7 @@ function template(overrides: Record<string, unknown>): Record<string, unknown> {
     name: "Template Bot",
     description: "A template.",
     system_prompt: "You are a template.",
-    avatar_variant: "bloub",
+    avatar_variant: "daruma-do",
     avatar_color: "#888888",
     allowed_tools: [],
     skill_names: [],

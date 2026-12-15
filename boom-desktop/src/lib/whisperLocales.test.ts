@@ -225,7 +225,10 @@ describe("whisper locale guard", () => {
     // +3 in the restock wave (botPanel.priceWatches x3: inStock,
     // outOfStock, backInStock).
     // Count re-anchored by measurement at 2098.
-    expect(sets[0].length).toBe(2098);
+    // +51 in the 2026-12-15 desktop update wave (Studio drawer,
+    // desktop control, voice overlay strings).
+    // Count re-anchored by measurement at 2149.
+    expect(sets[0].length).toBe(2149);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

@@ -5,12 +5,9 @@ import type { Bot, BotDraft, BotTemplate } from "../lib/types";
 import { useLanguage } from "../lib/language";
 import {
   BotAvatar,
-  botAccessory,
+  botCharacter,
   botColor,
-  botFace,
   isAvatarVariant,
-  parseAvatarVariant,
-  resolveAvatarLook,
 } from "./BotAvatar";
 
 /**
@@ -18,27 +15,15 @@ import {
  * preview, name / role / instructions fields, a "Suggestions"
  * grid of starter templates, and a full-width black pill submit.
  *
- * There is NO avatar picker: a new bot's look
- * is assigned automatically. Preview seed = saved look (Wave 0
- * item 7): the preview renders the look derived from the typed
- * name's seed, and on submit that exact look is pinned into the
- * draft as an explicit avatar_variant ("<shape>.<face>") +
- * avatar_color, which the server stores verbatim — so the created
- * bot wears the face the user just saw, whatever id the server
- * assigns. Bots that already exist keep deriving from their id
- * hash (their stored variant is null and nothing rewrites it), so
- * no existing face changes. Picking a suggestion fills name /
- * description / instructions and carries the template's bundled
- * look + tools + skills into the draft.
- *
- * Accessories: the same pinning extends
- * to the accessory segment — a manually created bot's draft
- * variant gains ".<accessory>" drawn deterministically from the
- * seed (botAccessory), and the preview renders the draft variant
- * itself, so the accessory on screen is the one the bot will
- * wear. Template variants are still carried verbatim (a bundled
- * look is an identity, accessories included or not). Still no
- * picker: the accessory is assigned, never chosen.
+ * There is NO avatar picker: a new bot's Rogue character
+ * is assigned automatically. Preview seed = saved character:
+ * the preview renders the character derived from the typed
+ * name's seed, and on submit that character's id is pinned into
+ * the draft as avatar_variant + avatar_color, which the server
+ * stores verbatim — so the created bot wears the face the user
+ * just saw, whatever id the server assigns. Picking a suggestion
+ * fills name / description / instructions and carries the
+ * template's bundled look + tools + skills into the draft.
  */
 
 /** The seed the create preview derives its look from. */
@@ -47,15 +32,15 @@ export function createBotPreviewSeed(name: string): string {
 }
 
 /**
- * The avatar fields for a create draft: exactly the look the
- * preview is showing for (name, variant, color).
- *  - a full "<shape>.<face>" variant (every bundled template) is
- *    carried verbatim;
- *  - a bare "<shape>" variant keeps the bundled shape and pins the
- *    face the preview derived for it (a bare shape's face comes
- *    from the seed hash in the renderer);
- *  - no variant (manual creation) pins the seed-derived look.
- * Colour: the explicit colour wins, else the seed-derived colour.
+ * The avatar fields for a create draft: exactly the Rogue
+ * character the preview is showing for (name, variant, color).
+ *  - a stored character id (a template carrying one) is kept;
+ *  - any other variant (legacy template looks) keeps seeding the
+ *    same character the preview derived from it;
+ *  - no variant (manual creation) pins the seed-derived character.
+ * The pinned variant is the character id itself, so the saved bot
+ * wears the face the user just saw, whatever id the server
+ * assigns. Colour: the explicit colour wins, else seed-derived.
  * Exported for tests.
  */
 export function resolveCreateDraftLook(
@@ -64,16 +49,7 @@ export function resolveCreateDraftLook(
   avatarColor: string | null,
 ): { avatar_variant: string; avatar_color: string } {
   const seed = createBotPreviewSeed(name);
-  const parsed = parseAvatarVariant(avatarVariant);
-  let variant: string;
-  if (parsed && typeof avatarVariant === "string" && avatarVariant.includes(".")) {
-    variant = avatarVariant;
-  } else if (parsed) {
-    variant = `${parsed.shape}.${botFace(seed)}.${botAccessory(seed)}`;
-  } else {
-    const look = resolveAvatarLook(seed);
-    variant = `${look.shape}.${look.face}.${botAccessory(seed)}`;
-  }
+  const variant = botCharacter(seed, avatarVariant).id;
   const color =
     avatarColor && /^#[0-9a-fA-F]{6}$/.test(avatarColor) ? avatarColor : botColor(seed);
   return { avatar_variant: variant, avatar_color: color };
@@ -231,8 +207,8 @@ export function CreateBotDialog({
             the name being typed, or the picked template's bundled
             look. On submit this exact look is pinned into the
             draft (resolveCreateDraftLook), so the saved bot wears
-            this face. Alive: at hero size the engine breathes,
-            blinks, follows the pointer and performs idle antics.
+            this face. Alive: at hero size the character breathes,
+            blinks and performs idle antics.
             Not editable. */}
         <div className="mb-4 flex justify-center">
           <BotAvatar

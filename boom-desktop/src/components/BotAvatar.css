@@ -368,29 +368,8 @@
   to { opacity: 0.35; transform: translateX(16%) scaleX(1.05); }
 }
 
-/* The avatar renderer (BloubView) mounted inside the wrapper.
- * A short fade-settle on mount; and while the engine's own
- * thinking dot-morph is on screen, the CSS thought-dot stream
- * stands down (the engine's dots ARE the body — doubling them
- * is noise).
- * The aura (::after) and the FX v5 stage timing still apply. */
-.bloub-svg { display: block; }
-.gw-bloub-in { animation: gw-bloub-in 0.18s ease-out; }
-@keyframes gw-bloub-in {
-  from { opacity: 0; transform: scale(0.94); }
-  to { opacity: 1; transform: scale(1); }
-}
-.gw-bloub-thinking.gw-fx-thinking::before,
-.gw-bloub-thinking.gw-think-2::before,
-.gw-bloub-thinking.gw-think-3::before {
-  background: none;
-  animation: none;
-  opacity: 0;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .gw-avatar .gw-fx-body,
   .gw-avatar::before,
   .gw-avatar::after { animation: none !important; }
-  .gw-bloub-in { animation: none !important; }
 }

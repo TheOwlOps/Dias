@@ -1,29 +1,26 @@
 /** @vitest-environment jsdom */
 /**
- * Accessories — mechanism pins:
+ * Rogue character identity — mechanism pins:
  *
- * - the stored variant gains a third segment, "<shape>.<face>.
- *   <accessory>"; every pre-accessory form resolves to accessory
- *   'none', so an existing bot's look is unchanged by construction;
- * - a NEW bot's accessory is assigned deterministically from the
- *   create seed (botAccessory) and covers the whole catalogue;
- * - the accessory actually renders through BotAvatar (the single
+ * - a stored character id ("daruma-do") is worn verbatim;
+ * - a legacy stored variant ("<shape>.<face>[.<accessory>]") seeds
+ *   one fixed character, identical on every surface;
+ * - no variant: the bot id hash draws, deterministically, and the
+ *   whole 30-character cast is reachable;
+ * - BotAvatar actually renders the character (the single
  *   component the sidebar, chat header, bot panel and group views
- *   all mount), and glasses obey the rest-face gate at the
- *   BloubView level: present on idle (baseFace), absent — byte-
- *   identical to bare — on an expressive state.
+ *   all mount), frozen tiles included.
  */
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  BOT_AVATAR_ACCESSORIES,
-  botAccessory,
+  BOT_CHARACTERS,
+  botCharacter,
+  isAvatarVariant,
   parseAvatarVariant,
-  resolveAvatarLook,
 } from "./BotAvatar";
 import { BotAvatar } from "./BotAvatar";
-import { BloubView } from "./bloub/BloubView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
@@ -48,132 +45,80 @@ function render(node: ReactNode): string {
   return container.innerHTML;
 }
 
-describe("accessory in the stored look", () => {
-  it("pre-accessory variants resolve to 'none' — existing bots unchanged", () => {
-    expect(parseAvatarVariant("blob")).toEqual({
-      shape: "blob",
-      face: "neutral",
-      accessory: "none",
-    });
-    expect(parseAvatarVariant("squircle.attentive")).toEqual({
-      shape: "squircle",
-      face: "attentive",
-      accessory: "none",
-    });
-    // Legacy shape names still map, still bare.
-    expect(parseAvatarVariant("cloud.curious")).toEqual({
-      shape: "blob",
-      face: "curious",
-      accessory: "none",
-    });
-    // Hash-derived looks (no stored variant) are bare too.
-    expect(resolveAvatarLook("bot_1793935942_10144_421068000").accessory).toBe(
-      "none",
-    );
-    expect(
-      resolveAvatarLook("bot_x", "pebble").accessory,
-    ).toBe("none");
+describe("character identity", () => {
+  it("ships the 30-character cast", () => {
+    expect(BOT_CHARACTERS).toHaveLength(30);
+    expect(new Set(BOT_CHARACTERS.map((c) => c.id)).size).toBe(30);
   });
 
-  it("parses the third segment, degrading leniently like the face segment", () => {
-    expect(parseAvatarVariant("blob.neutral.crown")).toEqual({
-      shape: "blob",
-      face: "neutral",
-      accessory: "crown",
-    });
-    expect(parseAvatarVariant("goo.dreamy.shades")?.accessory).toBe("shades");
-    // An accessory name in the FACE segment is just an unknown
-    // face (falls back to neutral, accessory stays 'none'); an
-    // unknown accessory degrades to 'none' rather than nuking the
-    // whole look. Strict validation lives server-side
-    // (normalize_avatar_variant refuses all of these on write).
-    expect(parseAvatarVariant("blob.crown")).toEqual({
-      shape: "blob",
-      face: "neutral",
-      accessory: "none",
-    });
-    expect(parseAvatarVariant("blob.neutral.tophat")?.accessory).toBe("none");
-    expect(parseAvatarVariant("blob.neutral.crown.extra")?.accessory).toBe(
-      "crown",
+  it("a stored character id is worn verbatim, whatever the bot id", () => {
+    expect(botCharacter("bot_a", "daruma-do").id).toBe("daruma-do");
+    expect(botCharacter("bot_b", "be-cut").id).toBe("be-cut");
+    expect(botCharacter("bot_c", "banh-bao").name).toBe("Bánh Bao");
+  });
+
+  it("a legacy variant seeds one fixed character on every surface", () => {
+    const a = botCharacter("bot_a", "squircle.attentive");
+    const b = botCharacter("bot_b", "squircle.attentive");
+    expect(a.id).toBe(b.id);
+    expect(botCharacter("bot_a", "blob.neutral.crown").id).toBe(
+      botCharacter("bot_z", "blob.neutral.crown").id,
     );
   });
 
-  it("botAccessory is deterministic and covers the catalogue", () => {
+  it("no variant: id hash draws deterministically, whole cast reachable", () => {
     const seen = new Set<string>();
-    for (let i = 0; i < 2000; i++) {
-      const seed = `new-bot-${i}`;
-      const a = botAccessory(seed);
-      expect(botAccessory(seed)).toBe(a);
-      seen.add(a);
+    for (let i = 0; i < 3000; i++) {
+      const id = `bot_${i}`;
+      const c = botCharacter(id);
+      expect(botCharacter(id).id).toBe(c.id);
+      seen.add(c.id);
     }
-    expect([...seen].sort()).toEqual([...BOT_AVATAR_ACCESSORIES].sort());
+    expect(seen.size).toBe(30);
+  });
+
+  it("isAvatarVariant accepts character ids and legacy looks only", () => {
+    expect(isAvatarVariant("daruma-do")).toBe(true);
+    expect(isAvatarVariant("thach-sao-dao")).toBe(true);
+    expect(isAvatarVariant("blob.neutral.crown")).toBe(true);
+    expect(isAvatarVariant("daruma")).toBe(false);
+    expect(isAvatarVariant("nope")).toBe(false);
+    expect(isAvatarVariant(null)).toBe(false);
+    // Character ids are not legacy looks.
+    expect(parseAvatarVariant("daruma-do")).toBeNull();
   });
 });
 
-describe("accessory rendering", () => {
-  it("a crown in the variant renders through BotAvatar; a bare variant does not", () => {
-    const crowned = render(
+describe("character rendering", () => {
+  it("renders the pinned character through BotAvatar", () => {
+    const html = render(
       <BotAvatar
         botId="bot_test_1"
-        avatarVariant="blob.neutral.crown"
-        name="Crowned"
+        avatarVariant="daruma-do"
+        name="Daruma bot"
         size={48}
         animated={false}
       />,
     );
-    // Crown gold from accessories.ts.
-    expect(crowned).toContain("#f2b01e");
-    const bare = render(
-      <BotAvatar
-        botId="bot_test_1"
-        avatarVariant="blob.neutral"
-        name="Bare"
-        size={48}
-        animated={false}
-      />,
-    );
-    expect(bare).not.toContain("#f2b01e");
+    expect(html).toContain("<svg");
+    expect(html).toContain('aria-label="Daruma Đỏ"');
   });
 
-  it("glasses render on a rest face and vanish on an expressive state", () => {
-    const idle = render(
-      <BloubView
-        ink="#0a0a0c"
-        size={64}
-        state="idle"
-        accessory="glasses"
-        frozenAt={0.4}
-      />,
+  it("different pinned characters render different faces", () => {
+    const a = render(
+      <BotAvatar botId="bot_1" avatarVariant="daruma-do" name="A" size={48} animated={false} />,
     );
-    // The glasses' dark rims (accessories.ts DARK stroke).
-    expect(idle).toContain('stroke="#17171c"');
-    const expressive = render(
-      <BloubView
-        ink="#0a0a0c"
-        size={64}
-        state="galaxy"
-        accessory="glasses"
-        frozenAt={0.4}
-      />,
+    const b = render(
+      <BotAvatar botId="bot_1" avatarVariant="be-cut" name="B" size={48} animated={false} />,
     );
-    expect(expressive).not.toContain('stroke="#17171c"');
-    // Gated off, the frame is identical to wearing nothing.
-    const bareExpressive = render(
-      <BloubView ink="#0a0a0c" size={64} state="galaxy" frozenAt={0.4} />,
-    );
-    expect(expressive).toBe(bareExpressive);
+    expect(a).not.toBe(b);
+    expect(b).toContain('aria-label="Bé Cụt"');
   });
 
-  it("hat-class accessories ignore the rest-face gate", () => {
-    const expressive = render(
-      <BloubView
-        ink="#0a0a0c"
-        size={64}
-        state="galaxy"
-        accessory="crown"
-        frozenAt={0.4}
-      />,
+  it("a custom emoji still wins over the character", () => {
+    const html = render(
+      <BotAvatar botId="bot_1" name="Emoji" emoji="🚀" size={48} animated={false} />,
     );
-    expect(expressive).toContain("#f2b01e");
+    expect(html).toContain("🚀");
   });
 });
