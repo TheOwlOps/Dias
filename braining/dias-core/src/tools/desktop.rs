@@ -154,7 +154,8 @@ pub(crate) fn check_desktop_permission_at(home: &Path, action: &str) -> Result<(
 }
 
 fn check_desktop_permission(action: &str) -> Result<(), ToolError> {
-    check_desktop_permission_at(&dias_home_dir(), action)
+    check_desktop_permission_at(&dias_home_dir(), action)?;
+    skydive_gate(action)
 }
 
 /// On-demand full-screen PNG capture encoded as base64 for the Live Desktop View API.
@@ -1610,17 +1611,38 @@ impl Tool for DesktopClickElement {
                 "no UI element matches '{query}' — call desktop_ui_tree to list elements"
             ))
         })?;
+        if let Some(kind) = skydive_sensitive_element(&element.name, &element.control_type) {
+            skydive_audit("click_element", &format!("{}: {}", kind, element.name), false);
+            return Err(ToolError::Blocked(format!(
+                "Skydive safety gate: '{}' is a {kind}; pause and ask the owner to review before activating it.",
+                element.name
+            )));
+        }
         let action = opt_str(&args, "action", "click").trim().to_lowercase();
         let (x, y) = element.center;
+        let frame_before = latest_desktop_frame().map(|f| f.seq);
         let clicked = DesktopClick
             .execute(json!({ "x": x, "y": y, "action": action }))
             .await?;
+        // Machine verification: the streamed screen must change.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let frame_after = latest_desktop_frame().map(|f| f.seq);
+        let verified = match (frame_before, frame_after) {
+            (Some(a), Some(b)) => b > a,
+            _ => false,
+        };
+        skydive_audit(
+            "click_element",
+            &format!("{} '{}' verified={verified}", element.id, element.name),
+            true,
+        );
         Ok(json!({
             "ok": true,
             "element_id": element.id,
             "name": element.name,
             "control_type": element.control_type,
             "center": [x, y],
+            "verified_screen_changed": verified,
             "click": clicked,
         }))
     }
@@ -1628,8 +1650,204 @@ impl Tool for DesktopClickElement {
 
 
 #[cfg(test)]
+
+// ---------------------------------------------------------------------------
+// Skydive session policy — capability lives in machine-checkable
+// mechanisms, not in trusting the model. When a Skydive session is
+// active the core enforces, regardless of what the model asks:
+// - teach mode: read-only (no click/drag/type/clipboard writes)
+// - sensitive targets blocked: password fields, and elements whose
+//   name implies send/delete/pay/submit need owner review first
+// - rate limit: at most MAX_ACTIONS_PER_MINUTE desktop actions
+// - every action audited to $DIAS_HOME/skydive-audit.jsonl
+// - post-click verification: the streamed frame must change
+// ---------------------------------------------------------------------------
+
+pub const SKYDIVE_MAX_ACTIONS_PER_MINUTE: usize = 120;
+
+#[derive(Clone, Default)]
+pub struct SkydiveSession {
+    pub active: bool,
+    pub teach: bool,
+    pub bot_id: String,
+    pub started_ms: u64,
+    pub actions: u64,
+    pub blocked: u64,
+}
+
+fn skydive_state() -> &'static Mutex<(SkydiveSession, Vec<u64>)> {
+    static STATE: OnceLock<Mutex<(SkydiveSession, Vec<u64>)>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new((SkydiveSession::default(), Vec::new())))
+}
+
+pub fn skydive_start(bot_id: &str, teach: bool) -> Value {
+    let mut state = skydive_state().lock().unwrap();
+    state.0 = SkydiveSession {
+        active: true,
+        teach,
+        bot_id: bot_id.to_string(),
+        started_ms: now_epoch_millis() as u64,
+        actions: 0,
+        blocked: 0,
+    };
+    state.1.clear();
+    skydive_status_json_locked(&state.0)
+}
+
+pub fn skydive_stop() -> Value {
+    let mut state = skydive_state().lock().unwrap();
+    state.0.active = false;
+    skydive_status_json_locked(&state.0)
+}
+
+pub fn skydive_set_teach(teach: bool) -> Value {
+    let mut state = skydive_state().lock().unwrap();
+    state.0.teach = teach;
+    skydive_status_json_locked(&state.0)
+}
+
+fn skydive_status_json_locked(s: &SkydiveSession) -> Value {
+    json!({
+        "active": s.active,
+        "teach": s.teach,
+        "bot_id": s.bot_id,
+        "started_ms": s.started_ms,
+        "actions": s.actions,
+        "blocked": s.blocked,
+        "max_actions_per_minute": SKYDIVE_MAX_ACTIONS_PER_MINUTE,
+    })
+}
+
+pub fn skydive_status_json() -> Value {
+    let state = skydive_state().lock().unwrap();
+    skydive_status_json_locked(&state.0)
+}
+
+/// Pure policy decision for one desktop action inside a session.
+/// Returns Err(reason) when the machine gate blocks it.
+pub fn skydive_policy_check(
+    session: &SkydiveSession,
+    action: &str,
+    recent_action_ms: &[u64],
+    now_ms: u64,
+) -> Result<(), String> {
+    if !session.active {
+        return Ok(());
+    }
+    let mutating = matches!(action, "click" | "drag" | "type" | "clipboard");
+    if session.teach && mutating {
+        return Err(
+            "Skydive teach mode is read-only: explain and point, do not act.".into(),
+        );
+    }
+    let in_window = recent_action_ms
+        .iter()
+        .filter(|&&t| now_ms.saturating_sub(t) < 60_000)
+        .count();
+    if in_window >= SKYDIVE_MAX_ACTIONS_PER_MINUTE {
+        return Err(format!(
+            "Skydive rate limit: {SKYDIVE_MAX_ACTIONS_PER_MINUTE} desktop actions/minute reached; pause and report progress."
+        ));
+    }
+    Ok(())
+}
+
+/// Elements the model may never activate without owner review:
+/// password fields outright, send/delete/pay/submit by name.
+pub fn skydive_sensitive_element(name: &str, control_type: &str) -> Option<&'static str> {
+    let lower = name.to_lowercase();
+    if control_type.eq_ignore_ascii_case("password")
+        || lower.contains("password")
+        || lower.contains("mật khẩu")
+    {
+        return Some("password field");
+    }
+    const REVIEW_WORDS: &[&str] = &[
+        "send", "gửi", "delete", "xóa", "remove", "pay", "thanh toán",
+        "submit", "confirm payment", "place order", "đặt hàng",
+    ];
+    if REVIEW_WORDS.iter().any(|w| lower.contains(w)) {
+        return Some("send/delete/pay/submit action");
+    }
+    None
+}
+
+fn skydive_audit(action: &str, detail: &str, allowed: bool) {
+    let path = dias_home_dir().join("skydive-audit.jsonl");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let line = json!({
+        "ts_ms": now_epoch_millis() as u64,
+        "action": action,
+        "detail": detail,
+        "allowed": allowed,
+    })
+    .to_string();
+    use std::io::Write as _;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// Gate every desktop action through the Skydive session policy.
+/// Called from check_desktop_permission so no tool can bypass it.
+pub fn skydive_gate(action: &str) -> Result<(), ToolError> {
+    let now = now_epoch_millis() as u64;
+    let mut state = skydive_state().lock().unwrap();
+    if !state.0.active {
+        return Ok(());
+    }
+    match skydive_policy_check(&state.0, action, &state.1, now) {
+        Ok(()) => {
+            state.0.actions += 1;
+            state.1.push(now);
+            let cutoff = now.saturating_sub(60_000);
+            state.1.retain(|&t| t >= cutoff);
+            drop(state);
+            skydive_audit(action, "", true);
+            Ok(())
+        }
+        Err(reason) => {
+            state.0.blocked += 1;
+            drop(state);
+            skydive_audit(action, &reason, false);
+            Err(ToolError::Blocked(reason))
+        }
+    }
+}
+
+
 mod tests {
     use super::*;
+
+    #[test]
+    fn skydive_policy_teach_rate_and_sensitive() {
+        let mut session = SkydiveSession {
+            active: true,
+            teach: true,
+            ..Default::default()
+        };
+        assert!(skydive_policy_check(&session, "click", &[], 0).is_err());
+        assert!(skydive_policy_check(&session, "ui_tree", &[], 0).is_ok());
+        session.teach = false;
+        let recent = vec![1_000u64; SKYDIVE_MAX_ACTIONS_PER_MINUTE];
+        assert!(skydive_policy_check(&session, "click", &recent, 2_000).is_err());
+        assert!(skydive_policy_check(&session, "click", &recent, 120_000).is_ok());
+        session.active = false;
+        assert!(skydive_policy_check(&session, "click", &recent, 2_000).is_ok());
+        assert_eq!(
+            skydive_sensitive_element("Password", "Edit"),
+            Some("password field")
+        );
+        assert!(skydive_sensitive_element("Send message", "Button").is_some());
+        assert!(skydive_sensitive_element("Xóa file", "Button").is_some());
+        assert!(skydive_sensitive_element("Save", "Button").is_none());
+    }
 
     #[test]
     fn element_registry_resolves_by_id_automation_id_and_name() {

@@ -215,6 +215,43 @@ pub async fn desktop_elements() -> Json<Value> {
     }))
 }
 
+/// `POST /api/desktop/skydive/start` — open a Skydive session;
+/// the core policy gate (teach read-only, rate limit, audit) applies
+/// to every desktop action until stop.
+pub async fn skydive_start(Json(body): Json<Value>) -> Json<Value> {
+    let bot_id = body.get("bot_id").and_then(Value::as_str).unwrap_or("");
+    let teach = body.get("teach").and_then(Value::as_bool).unwrap_or(false);
+    Json(json!({
+        "ok": true,
+        "session": crate::tools::desktop::skydive_start(bot_id, teach),
+    }))
+}
+
+/// `POST /api/desktop/skydive/stop` — close the Skydive session.
+pub async fn skydive_stop() -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "session": crate::tools::desktop::skydive_stop(),
+    }))
+}
+
+/// `POST /api/desktop/skydive/teach` — toggle teach (read-only) mode.
+pub async fn skydive_teach(Json(body): Json<Value>) -> Json<Value> {
+    let teach = body.get("teach").and_then(Value::as_bool).unwrap_or(false);
+    Json(json!({
+        "ok": true,
+        "session": crate::tools::desktop::skydive_set_teach(teach),
+    }))
+}
+
+/// `GET /api/desktop/skydive/status` — session + action/blocked counts.
+pub async fn skydive_status() -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "session": crate::tools::desktop::skydive_status_json(),
+    }))
+}
+
 /// `GET /api/cua/status` — probe Cua sandbox server reachability & public config.
 pub async fn cua_status() -> Json<Value> {
     let home = crate::server::state::dias_home_dir();

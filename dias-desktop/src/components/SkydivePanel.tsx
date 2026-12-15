@@ -14,6 +14,10 @@ import {
   desktopStreamUrl,
   getApiToken,
   getDesktopElements,
+  skydiveSetTeach,
+  skydiveStart,
+  skydiveStatus,
+  skydiveStop,
   type DesktopElementInfo,
   postChat,
   setDesktopKillSwitch,
@@ -56,6 +60,7 @@ export function SkydivePanel({
   const [elements, setElements] = useState<DesktopElementInfo[]>([]);
   const [frameSeq, setFrameSeq] = useState(0);
   const [elapsed, setElapsed] = useState(0);
+  const [sessionInfo, setSessionInfo] = useState<{ actions: number; blocked: number }>({ actions: 0, blocked: 0 });
   const [mouseSpeed, setMouseSpeed] = useState(
     () => localStorage.getItem("dias.skydive.mouseSpeed") ?? "balanced",
   );
@@ -130,6 +135,29 @@ export function SkydivePanel({
       () => setElapsed(Math.floor((Date.now() - startedRef.current) / 1000)),
       1000,
     );
+    return () => clearInterval(timer);
+  }, []);
+
+  // Core session: policy gate (teach read-only, rate limit, audit)
+  // applies to every desktop action while the panel is open.
+  useEffect(() => {
+    if (bot) void skydiveStart(bot.id, teach).catch(() => {});
+    return () => {
+      void skydiveStop().catch(() => {});
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bot?.id]);
+
+  useEffect(() => {
+    void skydiveSetTeach(teach).catch(() => {});
+  }, [teach]);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void skydiveStatus()
+        .then((info) => setSessionInfo({ actions: info.actions, blocked: info.blocked }))
+        .catch(() => {});
+    }, 2000);
     return () => clearInterval(timer);
   }, []);
 
@@ -416,7 +444,7 @@ export function SkydivePanel({
             ))}
           <span className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-semibold text-white">
             <span className={`h-2 w-2 rounded-full ${stopped ? "bg-red-400" : "bg-emerald-400"}`} />
-            {stopped ? t("app.skydiveStopped") : `LIVE · ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")} · #${frameSeq}`}
+            {stopped ? t("app.skydiveStopped") : `LIVE · ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")} · #${frameSeq} · ${sessionInfo.actions} actions${sessionInfo.blocked ? ` · ${sessionInfo.blocked} blocked` : ""}`}
           </span>
         </div>
 

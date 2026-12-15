@@ -3006,6 +3006,36 @@ export function getDesktopElements(): Promise<DesktopElementInfo[]> {
   });
 }
 
+export interface SkydiveSessionInfo {
+  active: boolean;
+  teach: boolean;
+  actions: number;
+  blocked: number;
+}
+
+function parseSkydiveSession(v: unknown): SkydiveSessionInfo {
+  const s = isRecord(v) && isRecord(v.session) ? v.session : {};
+  return {
+    active: s.active === true,
+    teach: s.teach === true,
+    actions: typeof s.actions === 'number' ? s.actions : 0,
+    blocked: typeof s.blocked === 'number' ? s.blocked : 0,
+  };
+}
+
+export function skydiveStart(botId: string, teach: boolean): Promise<SkydiveSessionInfo> {
+  return sendJson('POST', '/api/desktop/skydive/start', parseSkydiveSession, { bot_id: botId, teach });
+}
+export function skydiveStop(): Promise<SkydiveSessionInfo> {
+  return sendJson('POST', '/api/desktop/skydive/stop', parseSkydiveSession, {});
+}
+export function skydiveSetTeach(teach: boolean): Promise<SkydiveSessionInfo> {
+  return sendJson('POST', '/api/desktop/skydive/teach', parseSkydiveSession, { teach });
+}
+export function skydiveStatus(): Promise<SkydiveSessionInfo> {
+  return getJson('/api/desktop/skydive/status', parseSkydiveSession);
+}
+
 export function getDesktopStatus(): Promise<DesktopStatus> {
   return getJson('/api/desktop/status', (v) => {
     if (!isRecord(v)) throw new Error('malformed response: /api/desktop/status');

@@ -682,6 +682,22 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/desktop/elements",
             get(routes::long_runs::desktop_elements),
         )
+        .route(
+            "/api/desktop/skydive/start",
+            post(routes::long_runs::skydive_start),
+        )
+        .route(
+            "/api/desktop/skydive/stop",
+            post(routes::long_runs::skydive_stop),
+        )
+        .route(
+            "/api/desktop/skydive/teach",
+            post(routes::long_runs::skydive_teach),
+        )
+        .route(
+            "/api/desktop/skydive/status",
+            get(routes::long_runs::skydive_status),
+        )
         .route("/api/cua/status", get(routes::long_runs::cua_status))
         .route("/api/cua/config", put(routes::long_runs::cua_update_config))
         .route(
