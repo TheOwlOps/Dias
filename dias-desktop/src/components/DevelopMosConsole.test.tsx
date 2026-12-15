@@ -30,7 +30,7 @@ const bot = (id: string, name: string): Bot =>
     allowed_tools: [],
     denied_tools: [],
     channel_bindings: [],
-  }) as Bot;
+  }) as unknown as Bot;
 
 let container: HTMLDivElement;
 let root: Root;

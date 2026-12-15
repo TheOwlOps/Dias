@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { Menu, Wrench } from "lucide-react";
+import { Menu, Rocket, Wrench } from "lucide-react";
 import Sidebar from "./components/Sidebar";
 import BotPanel from "./components/BotPanel";
 import { ChatView, type BotApi } from "./components/ChatView";
@@ -28,6 +28,7 @@ import "./styles/toast.css";
 import { Tooltip } from "./components/Tooltip";
 import BackendStatus from "./components/BackendStatus";
 import { DevelopMosConsole } from "./components/DevelopMosConsole";
+import { SkydivePanel } from "./components/SkydivePanel";
 import WelcomeGate from "./components/WelcomeGate";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { OPEN_SETTINGS_SECTION_KEY } from "./hooks/useSetupWizard";
@@ -187,11 +188,16 @@ function AppContent() {
         e.preventDefault();
         setAppMode((m) => (m === "normal" ? "develop-mos" : "normal"));
       }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        setSkydiveOpen((o) => !o);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [setAppMode]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [skydiveOpen, setSkydiveOpen] = useState(false);
   const [marketplaceOpen, setMarketplaceOpen] = useState(false);
   /** Listing key a dias://marketplace/<key> link (or the web-build
    *  #/marketplace/<key> hash) asked the Marketplace to focus; the
@@ -877,6 +883,18 @@ function AppContent() {
           <Wrench size={13} />
           {t("app.developMos")}
         </button>
+      )}
+      <button
+        type="button"
+        onClick={() => setSkydiveOpen(true)}
+        title={`${t("app.skydive")} (Ctrl+Shift+S)`}
+        className="fixed bottom-4 left-40 z-40 flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs text-[var(--muted)] shadow-[var(--shadow-float)] transition-colors hover:text-sky-300"
+      >
+        <Rocket size={13} />
+        {t("app.skydive")}
+      </button>
+      {skydiveOpen && (
+        <SkydivePanel bots={bots} onClose={() => setSkydiveOpen(false)} />
       )}
 
       {/* Sidebar as overlay drawer on <768px */}
