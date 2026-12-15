@@ -10,8 +10,8 @@
  * admission decisions — each opens in a dialog), Library (results,
  * skills, allowed tools) and Computer (screen, machine folders).
  * Sections are a quiet label above one subtle grouped card.
- * Inline editing lives in Details; a bot's avatar look is NOT
- * editable here — it is the bot's stored identity.
+ * Inline editing lives in Details, including the bot's Rogue
+ * character (the shared CharacterPicker in the hero).
  */
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft, RotateCw, ChevronRight, FileText, Users, Activity, KeyRound, ClipboardList, ListChecks, Newspaper } from "lucide-react";
@@ -47,7 +47,8 @@ import { BotGoalPanel } from "./BotGoalPanel";
 import { BotUsageSection } from "./BotUsageSection";
 import ShareTemplateDialog from "./ShareTemplateDialog";
 import { BrowserViewPanel, type BrowserViewMode } from "./BrowserViewPanel";
-import { BotAvatar } from "./BotAvatar";
+import { BotAvatar, botCharacter } from "./BotAvatar";
+import { CharacterPicker } from "./CharacterPicker";
 import ChannelLogo, { CHANNEL_LABELS } from "./ChannelLogo";
 import { BotCustomSkills } from "./BotSkillInstall";
 import "./BotPanel.css";
@@ -84,12 +85,16 @@ export interface BotEditFields {
   systemPrompt: string;
   providerId: string;
   model: string;
+  /** Rogue character id picked in the edit form, or the bot's
+   *  stored variant when untouched. */
+  avatarVariant: string | null;
 }
 
 /**
  * Build the PUT /api/bots/{id} draft for an edit-save. Fields the panel
- * does not edit (avatar, tools, channel bindings) round-trip from the
- * bot unchanged. Provider/model come from the editor state, which the
+ * does not edit (tools, channel bindings) round-trip from the
+ * bot unchanged. Picking a Rogue character clears a custom emoji
+ * avatar — the character is what shows. Provider/model come from the editor state, which the
  * panel seeds from the bot (`bot.provider_id ?? ""`), so a save that
  * never touched them sends the bot's pinned values back verbatim —
  * sending "" instead would clear the pin (storage treats an empty
@@ -100,8 +105,11 @@ export function buildBotEditDraft(bot: Bot, fields: BotEditFields): BotDraft {
     name: fields.name.trim(),
     description: fields.description.trim(),
     system_prompt: fields.systemPrompt,
-    avatar_emoji: bot.avatar_emoji ?? "",
-    avatar_variant: bot.avatar_variant ?? null,
+    avatar_emoji:
+      fields.avatarVariant && botCharacter(bot.id, fields.avatarVariant).id === fields.avatarVariant
+        ? ""
+        : (bot.avatar_emoji ?? ""),
+    avatar_variant: fields.avatarVariant,
     avatar_color: bot.avatar_color ?? null,
     allowed_tools: bot.allowed_tools ?? [],
     denied_tools: bot.denied_tools ?? [],
@@ -3707,9 +3715,9 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
   const [name, setName] = useState(bot.name);
   const [description, setDescription] = useState(bot.description ?? "");
   const [systemPrompt, setSystemPrompt] = useState(bot.system_prompt ?? "");
-  // No avatar editing here: the picker is gone —
-  // a bot's look is its stored identity, passed through untouched
-  // on save; new bots derive their look from the id hash.
+  // Rogue character editing: seeded from the stored variant;
+  // the picker reports a character id, saved as avatar_variant.
+  const [avatarVariant, setAvatarVariant] = useState<string | null>(bot.avatar_variant ?? null);
   const [providerId, setProviderId] = useState<string>(bot.provider_id ?? "");
   const [model, setModel] = useState<string>(bot.model ?? "");
   const [providers, setProviders] = useState<Array<{ id: string; name: string; models: string[]; saved_model?: string | null }>>([]);
@@ -3737,6 +3745,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
     setSystemPrompt(bot.system_prompt ?? "");
     setProviderId(bot.provider_id ?? "");
     setModel(bot.model ?? "");
+    setAvatarVariant(bot.avatar_variant ?? null);
     setError(null);
     setShareOpen(false);
     setPanelDialog(null);
@@ -3862,6 +3871,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
     setSystemPrompt(bot.system_prompt ?? "");
     setProviderId(bot.provider_id ?? "");
     setModel(bot.model ?? "");
+    setAvatarVariant(bot.avatar_variant ?? null);
     setError(null);
     setEditing(true);
   };
@@ -3880,6 +3890,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
         systemPrompt,
         providerId,
         model,
+        avatarVariant,
       }));
       setEditing(false);
       onBotUpdated(updated);
@@ -3943,9 +3954,10 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
             the hero avatar, in this bot's colour. */}
         <div className="bot-glow bot-glow--sm" aria-hidden="true" />
         <BotAvatar
-          botId={bot.id} avatarVariant={bot.avatar_variant}
+          botId={bot.id}
+          avatarVariant={editing ? avatarVariant : bot.avatar_variant}
           name={bot.name}
-          emoji={bot.avatar_emoji}
+          emoji={editing ? undefined : bot.avatar_emoji}
           size={64}
           status="online"
           color={bot.avatar_color ?? undefined}
@@ -3978,6 +3990,16 @@ export default function BotPanel({ bot, onClose, onBotUpdated, onRosterRefresh, 
           <p className="botpanel-label is-empty">{t("botPanel.addLabel")}</p>
         )}
       </div>
+
+      {editing && (
+        <div className="px-4 pb-3">
+          <CharacterPicker
+            value={botCharacter(bot.id, avatarVariant).id}
+            onPick={setAvatarVariant}
+            columns={6}
+          />
+        </div>
+      )}
 
       <nav className="botpanel-tabs" role="tablist" aria-label={t("bot.title")}>
         {(["details", "library", "computer"] as const).map((id) => (

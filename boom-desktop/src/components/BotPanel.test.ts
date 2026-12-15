@@ -72,6 +72,7 @@ function seedFields(bot: Bot): BotEditFields {
     systemPrompt: bot.system_prompt ?? "",
     providerId: bot.provider_id ?? "",
     model: bot.model ?? "",
+    avatarVariant: bot.avatar_variant ?? null,
   };
 }
 
@@ -99,6 +100,22 @@ describe("BotPanel provider/model round-trip (A2-W1-01)", () => {
     const draft = buildBotEditDraft(bot, seedFields(bot));
     expect(draft.provider_id).toBe("");
     expect(draft.model).toBe("");
+  });
+
+  it("BP-05: picking a Rogue character saves its id and clears a custom emoji", () => {
+    const bot = parseBot({ ...BACKEND_BOT_PINNED, avatar_emoji: "🚀" });
+    const fields = seedFields(bot);
+    fields.avatarVariant = "be-cut";
+    const draft = buildBotEditDraft(bot, fields);
+    expect(draft.avatar_variant).toBe("be-cut");
+    expect(draft.avatar_emoji).toBe("");
+  });
+
+  it("BP-06: an untouched character round-trips the stored variant and emoji", () => {
+    const bot = parseBot({ ...BACKEND_BOT_PINNED, avatar_emoji: "🚀" });
+    const draft = buildBotEditDraft(bot, seedFields(bot));
+    expect(draft.avatar_variant).toBe("blob");
+    expect(draft.avatar_emoji).toBe("🚀");
   });
 
   it("BP-04: a payload without the fields parses them as null", () => {

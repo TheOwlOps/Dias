@@ -62,6 +62,7 @@ export function BotSshHosts({
         systemPrompt: bot.system_prompt ?? "",
         providerId: bot.provider_id ?? "",
         model: bot.model ?? "",
+        avatarVariant: bot.avatar_variant ?? null,
       });
       draft.ssh_host_ids = selected;
       const updated = await updateBot(bot.id, draft);

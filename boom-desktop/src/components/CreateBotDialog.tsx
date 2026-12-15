@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { Dices, Loader2, X } from "lucide-react";
+import { Loader2, X } from "lucide-react";
 import { createBot, listBotTemplates } from "../lib/api";
 import type { Bot, BotDraft, BotTemplate } from "../lib/types";
 import { useLanguage } from "../lib/language";
 import {
-  BOT_CHARACTERS,
   BotAvatar,
   botCharacter,
   botColor,
   isAvatarVariant,
 } from "./BotAvatar";
+import { CharacterPicker } from "./CharacterPicker";
 
 /**
  * CreateBotDialog — the create flow: large centered avatar
@@ -227,52 +227,7 @@ export function CreateBotDialog({
             that character id as the variant; untouched, the
             name-seed draw above stands. */}
         <div className="mb-4">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-[13px] font-semibold text-[var(--text)]">
-              {t("sidebar.pickCharacter")}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                const others = BOT_CHARACTERS.filter((c) => c.id !== previewVariant);
-                setAvatarVariant(others[Math.floor(Math.random() * others.length)].id);
-              }}
-              className="flex items-center gap-1.5 rounded-full border border-[var(--border)] px-2.5 py-1 text-xs text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-            >
-              <Dices size={13} />
-              {t("sidebar.randomCharacter")}
-            </button>
-          </div>
-          <div className="grid grid-cols-10 gap-1" role="radiogroup" aria-label={t("sidebar.pickCharacter")}>
-            {BOT_CHARACTERS.map((c) => {
-              const selected = c.id === previewVariant;
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  aria-label={c.name}
-                  title={c.name}
-                  onClick={() => setAvatarVariant(c.id)}
-                  className={`flex items-center justify-center rounded-xl p-0.5 transition-all hover:bg-[var(--surface-2)] ${
-                    selected
-                      ? "bg-[var(--surface-2)] ring-2 ring-[var(--accent)]"
-                      : "ring-1 ring-transparent"
-                  }`}
-                >
-                  <BotAvatar
-                    botId={c.id}
-                    avatarVariant={c.id}
-                    name={c.name}
-                    size={36}
-                    status="idle"
-                    animated={false}
-                  />
-                </button>
-              );
-            })}
-          </div>
+          <CharacterPicker value={previewVariant} onPick={setAvatarVariant} />
         </div>
 
         {/* Name / role / instructions */}
