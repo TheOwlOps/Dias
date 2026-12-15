@@ -674,6 +674,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/desktop/screenshot",
             post(routes::long_runs::desktop_capture_preview),
         )
+        .route(
+            "/api/desktop/stream",
+            get(routes::long_runs::desktop_stream),
+        )
         .route("/api/cua/status", get(routes::long_runs::cua_status))
         .route("/api/cua/config", put(routes::long_runs::cua_update_config))
         .route(

@@ -660,138 +660,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dias-agents"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "dias-core"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "aho-corasick",
- "async-imap",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "dias-agents",
- "dias-mcp",
- "dias-video",
- "bytes",
- "chrono",
- "dirs 5.0.1",
- "flate2",
- "futures-core",
- "futures-util",
- "getrandom 0.2.17",
- "glob",
- "hmac 0.12.1",
- "ipnet",
- "keyring",
- "lettre",
- "lopdf",
- "md5",
- "quick-xml",
- "regex",
- "reqwest 0.12.28",
- "rusqlite",
- "russh",
- "russh-sftp",
- "rustls 0.23.46",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "serenity",
- "sha1 0.10.7",
- "sha2 0.10.9",
- "shell-words",
- "slack-morphism",
- "tar",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls 0.26.6",
- "tokio-tungstenite 0.30.0",
- "tower",
- "tower-http",
- "uuid",
- "zip",
-]
-
-[[package]]
-name = "dias-mcp"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "dirs 5.0.1",
- "flate2",
- "futures-util",
- "getrandom 0.2.17",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tar",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "zip",
-]
-
-[[package]]
-name = "dias-video"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "dias_cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "crossterm",
- "ratatui",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "dias_desktop"
-version = "0.4.3"
-dependencies = [
- "dias-core",
- "log",
- "reqwest 0.13.5",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tauri",
- "tauri-build",
- "tauri-plugin-deep-link",
- "tauri-plugin-log",
- "tauri-plugin-opener",
- "tauri-plugin-process",
- "tauri-plugin-updater",
- "tokio",
- "windows 0.62.2",
-]
-
-[[package]]
 name = "brotli"
 version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1708,6 +1576,138 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ffdd80ce8ce993de27e9f063a444a4d53ce8e8db4c1f00cc03af5ad5a9867a1e"
 dependencies = [
  "cipher 0.4.4",
+]
+
+[[package]]
+name = "dias-agents"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "dias-core"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "aho-corasick",
+ "async-imap",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "dias-agents",
+ "dias-mcp",
+ "dias-video",
+ "dirs 5.0.1",
+ "flate2",
+ "futures-core",
+ "futures-util",
+ "getrandom 0.2.17",
+ "glob",
+ "hmac 0.12.1",
+ "ipnet",
+ "keyring",
+ "lettre",
+ "lopdf",
+ "md5",
+ "quick-xml",
+ "regex",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "russh",
+ "russh-sftp",
+ "rustls 0.23.46",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "serenity",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "shell-words",
+ "slack-morphism",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls 0.26.6",
+ "tokio-tungstenite 0.30.0",
+ "tower",
+ "tower-http",
+ "uuid",
+ "zip",
+]
+
+[[package]]
+name = "dias-mcp"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "dirs 5.0.1",
+ "flate2",
+ "futures-util",
+ "getrandom 0.2.17",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "zip",
+]
+
+[[package]]
+name = "dias-video"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "dias_cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "crossterm",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "dias_desktop"
+version = "0.4.3"
+dependencies = [
+ "dias-core",
+ "log",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-deep-link",
+ "tauri-plugin-log",
+ "tauri-plugin-opener",
+ "tauri-plugin-process",
+ "tauri-plugin-updater",
+ "tokio",
+ "windows 0.62.2",
 ]
 
 [[package]]

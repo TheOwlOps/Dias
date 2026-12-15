@@ -836,8 +836,10 @@ for ($i = 0; $i -lt $all.Count -and $els.Count -lt $cap; $i++) {
                 ],
             )
             .await?;
-            let parsed: Value = serde_json::from_str(&raw)
+            let mut parsed: Value = serde_json::from_str(&raw)
                 .unwrap_or_else(|_| json!({ "window": null, "count": 0, "elements": [] }));
+            // Addressable element ids for desktop_click_element.
+            register_ui_elements(&mut parsed);
             Ok(parsed)
         }
         #[cfg(not(windows))]
@@ -1328,9 +1330,311 @@ if ([System.Windows.Forms.Clipboard]::ContainsText()) {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Skydive streaming layer: continuous native screen frames + element
+// registry. The bot does not guess pixels from a one-off screenshot:
+// frames stream continuously (deduplicated by content hash) and UI
+// elements are addressed by stable ids from the accessibility tree,
+// resolved to their exact centers at click time.
+// ---------------------------------------------------------------------------
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// One streamed desktop frame (PNG bytes shared, never copied per viewer).
+#[derive(Clone)]
+pub struct DesktopFrame {
+    pub seq: u64,
+    pub ts_ms: u64,
+    pub width: u32,
+    pub height: u32,
+    pub png: Arc<Vec<u8>>,
+}
+
+struct StreamHub {
+    tx: tokio::sync::broadcast::Sender<DesktopFrame>,
+    latest: Mutex<Option<DesktopFrame>>,
+    running: AtomicBool,
+}
+
+fn stream_hub() -> &'static StreamHub {
+    static HUB: OnceLock<StreamHub> = OnceLock::new();
+    HUB.get_or_init(|| {
+        let (tx, _) = tokio::sync::broadcast::channel(8);
+        StreamHub {
+            tx,
+            latest: Mutex::new(None),
+            running: AtomicBool::new(false),
+        }
+    })
+}
+
+/// Subscribe to the live desktop frame stream, starting the capture
+/// loop on first use. The loop captures natively at ~6 fps and only
+/// broadcasts when the screen actually changed (hash dedupe), so an
+/// idle desktop costs one capture per tick and zero downstream work.
+pub fn subscribe_desktop_stream() -> tokio::sync::broadcast::Receiver<DesktopFrame> {
+    let hub = stream_hub();
+    if !hub.running.swap(true, Ordering::SeqCst) {
+        tokio::spawn(async move {
+            let hub = stream_hub();
+            let mut seq: u64 = 0;
+            let mut last_hash: u64 = 0;
+            loop {
+                let tmp = std::env::temp_dir().join(format!(
+                    "dias_desktop_stream_{}.png",
+                    std::process::id()
+                ));
+                match capture_screen_png(&tmp, None).await {
+                    Ok((width, height)) => {
+                        let (width, height) = (width.max(0) as u32, height.max(0) as u32);
+                        if let Ok(bytes) = std::fs::read(&tmp) {
+                            let mut hasher = DefaultHasher::new();
+                            bytes.hash(&mut hasher);
+                            let hash = hasher.finish();
+                            if hash != last_hash {
+                                last_hash = hash;
+                                seq += 1;
+                                let frame = DesktopFrame {
+                                    seq,
+                                    ts_ms: now_epoch_millis() as u64,
+                                    width,
+                                    height,
+                                    png: Arc::new(bytes),
+                                };
+                                *hub.latest.lock().unwrap() = Some(frame.clone());
+                                let _ = hub.tx.send(frame);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        // Capture unavailable (headless/locked): back
+                        // off; subscribers see silence, not errors.
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                }
+                let _ = std::fs::remove_file(&tmp);
+                if hub.tx.receiver_count() == 0 {
+                    hub.running.store(false, Ordering::SeqCst);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(160)).await;
+            }
+        });
+    }
+    hub.tx.subscribe()
+}
+
+/// The most recent streamed frame, if the stream has produced one.
+pub fn latest_desktop_frame() -> Option<DesktopFrame> {
+    stream_hub().latest.lock().unwrap().clone()
+}
+
+/// One addressable UI element from the latest accessibility snapshot.
+#[derive(Clone)]
+pub struct DesktopElement {
+    pub id: String,
+    pub name: String,
+    pub control_type: String,
+    pub automation_id: String,
+    pub center: (i64, i64),
+    pub bounds: [i64; 4],
+}
+
+struct ElementRegistry {
+    elements: Vec<DesktopElement>,
+    captured_ms: u64,
+}
+
+fn element_registry() -> &'static Mutex<ElementRegistry> {
+    static REG: OnceLock<Mutex<ElementRegistry>> = OnceLock::new();
+    REG.get_or_init(|| {
+        Mutex::new(ElementRegistry {
+            elements: Vec::new(),
+            captured_ms: 0,
+        })
+    })
+}
+
+/// Record a UI-tree snapshot as addressable elements (`e1`, `e2`, …)
+/// and return the elements with their ids injected into `tree`.
+pub fn register_ui_elements(tree: &mut Value) -> Vec<DesktopElement> {
+    let mut elements = Vec::new();
+    if let Some(list) = tree.get_mut("elements").and_then(Value::as_array_mut) {
+        for (i, el) in list.iter_mut().enumerate() {
+            let id = format!("e{}", i + 1);
+            let center = el
+                .get("center")
+                .and_then(Value::as_array)
+                .map(|c| {
+                    (
+                        c.first().and_then(Value::as_i64).unwrap_or(0),
+                        c.get(1).and_then(Value::as_i64).unwrap_or(0),
+                    )
+                })
+                .unwrap_or((0, 0));
+            let bounds = el
+                .get("bounds")
+                .and_then(Value::as_array)
+                .map(|b| {
+                    [
+                        b.first().and_then(Value::as_i64).unwrap_or(0),
+                        b.get(1).and_then(Value::as_i64).unwrap_or(0),
+                        b.get(2).and_then(Value::as_i64).unwrap_or(0),
+                        b.get(3).and_then(Value::as_i64).unwrap_or(0),
+                    ]
+                })
+                .unwrap_or([0; 4]);
+            elements.push(DesktopElement {
+                id: id.clone(),
+                name: el.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                control_type: el
+                    .get("control_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                automation_id: el
+                    .get("automation_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                center,
+                bounds,
+            });
+            if let Some(obj) = el.as_object_mut() {
+                obj.insert("element_id".to_string(), json!(id));
+            }
+        }
+    }
+    let mut reg = element_registry().lock().unwrap();
+    reg.elements = elements.clone();
+    reg.captured_ms = now_epoch_millis() as u64;
+    elements
+}
+
+/// Resolve an element by id (`e3`), automation_id, or exact name
+/// (case-insensitive; substring match as a last resort).
+pub fn resolve_desktop_element(query: &str) -> Option<DesktopElement> {
+    let reg = element_registry().lock().unwrap();
+    let q = query.trim();
+    reg.elements
+        .iter()
+        .find(|e| e.id == q || e.automation_id == q)
+        .or_else(|| {
+            reg.elements
+                .iter()
+                .find(|e| e.name.eq_ignore_ascii_case(q))
+        })
+        .or_else(|| {
+            let lower = q.to_lowercase();
+            reg.elements
+                .iter()
+                .find(|e| e.name.to_lowercase().contains(&lower))
+        })
+        .cloned()
+}
+
+/// Age of the current element snapshot in milliseconds.
+pub fn element_registry_age_ms() -> u64 {
+    let reg = element_registry().lock().unwrap();
+    (now_epoch_millis() as u64).saturating_sub(reg.captured_ms)
+}
+
+pub struct DesktopClickElement;
+
+#[async_trait]
+impl Tool for DesktopClickElement {
+    fn name(&self) -> &str {
+        "desktop_click_element"
+    }
+
+    fn description(&self) -> &str {
+        "Click a UI element by its `element_id` (from desktop_ui_tree), automation_id, or exact \
+         name — the exact center is resolved from the live accessibility tree, never guessed \
+         from pixels. Refreshes the element snapshot first when it is stale. Prefer this over \
+         desktop_click whenever the target is a named button, field, or menu item."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "element": {
+                    "type": "string",
+                    "description": "element_id (e.g. 'e3'), automation_id, or element name."
+                },
+                "action": {
+                    "type": "string",
+                    "enum": ["click", "double_click", "right_click", "move"],
+                    "description": "Mouse action (default 'click')."
+                }
+            },
+            "required": ["element"],
+            "additionalProperties": false
+        })
+    }
+
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        check_desktop_permission("click")?;
+        let query = opt_str(&args, "element", "").trim().to_string();
+        if query.is_empty() {
+            return Err(ToolError::InvalidArgs(
+                "missing 'element' (element_id, automation_id, or name)".into(),
+            ));
+        }
+        // Refresh the snapshot when stale so centers are live.
+        if element_registry_age_ms() > 5_000 {
+            let _ = DesktopUiTree.execute(json!({ "limit": 150 })).await;
+        }
+        let element = resolve_desktop_element(&query).ok_or_else(|| {
+            ToolError::InvalidArgs(format!(
+                "no UI element matches '{query}' — call desktop_ui_tree to list elements"
+            ))
+        })?;
+        let action = opt_str(&args, "action", "click").trim().to_lowercase();
+        let (x, y) = element.center;
+        let clicked = DesktopClick
+            .execute(json!({ "x": x, "y": y, "action": action }))
+            .await?;
+        Ok(json!({
+            "ok": true,
+            "element_id": element.id,
+            "name": element.name,
+            "control_type": element.control_type,
+            "center": [x, y],
+            "click": clicked,
+        }))
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn element_registry_resolves_by_id_automation_id_and_name() {
+        let mut tree = json!({
+            "window": { "title": "App", "pid": 1 },
+            "count": 2,
+            "elements": [
+                { "name": "Save", "control_type": "Button", "automation_id": "saveBtn",
+                  "bounds": [100, 200, 80, 32], "center": [140, 216] },
+                { "name": "Search box", "control_type": "Edit", "automation_id": "",
+                  "bounds": [300, 200, 200, 32], "center": [400, 216] }
+            ]
+        });
+        let elements = register_ui_elements(&mut tree);
+        assert_eq!(elements.len(), 2);
+        assert_eq!(tree["elements"][0]["element_id"], "e1");
+        assert_eq!(resolve_desktop_element("e1").unwrap().center, (140, 216));
+        assert_eq!(resolve_desktop_element("saveBtn").unwrap().id, "e1");
+        assert_eq!(resolve_desktop_element("search box").unwrap().id, "e2");
+        assert!(resolve_desktop_element("nope").is_none());
+        assert!(element_registry_age_ms() < 5_000);
+    }
 
     #[test]
     fn desktop_permissions_allow_by_default_and_block_on_deny() {

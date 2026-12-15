@@ -3746,6 +3746,12 @@ export function getBrowserStatus(): Promise<BrowserPoolStatus> {
  * exactly this GET shape (auth-tighten). Callers resolve the token
  * via getApiToken() first.
  */
+/** SSE URL for the Skydive live desktop stream (`event: frame`). */
+export function desktopStreamUrl(token?: string): string {
+  const base = `${API_BASE}/api/desktop/stream`;
+  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+}
+
 export function browserViewUrl(botId: string, token?: string): string {
   const base = `${API_BASE}/api/browser/view?bot_id=${encodeURIComponent(botId)}`;
   return token ? `${base}&token=${encodeURIComponent(token)}` : base;

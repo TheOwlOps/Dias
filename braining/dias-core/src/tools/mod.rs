@@ -409,6 +409,7 @@ impl ToolRegistry {
         reg.register("desktop", desktop::DesktopWindows);
         reg.register("desktop", desktop::DesktopUiTree);
         reg.register("desktop", desktop::DesktopClick);
+        reg.register("desktop", desktop::DesktopClickElement);
         reg.register("desktop", desktop::DesktopDrag);
         reg.register("desktop", desktop::DesktopType);
         reg.register("desktop", desktop::DesktopClipboard);

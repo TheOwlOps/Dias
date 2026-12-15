@@ -21,6 +21,8 @@ vi.mock("../lib/api", () => ({
   setDesktopKillSwitch: (...args: unknown[]) =>
     setDesktopKillSwitch(...(args as [])),
   cancelTurn: (...args: unknown[]) => cancelTurn(...(args as [])),
+  getApiToken: async () => "",
+  desktopStreamUrl: () => "http://localhost/api/desktop/stream",
   captureDesktopPreview: async () => ({
     image_base64: "iVBORw0KGgo=",
     mime: "image/png",
@@ -30,6 +32,35 @@ vi.mock("../lib/api", () => ({
 }));
 
 import { SkydivePanel } from "./SkydivePanel";
+
+/* Fake EventSource feeding one streamed frame. */
+class FakeEventSource {
+  static last: FakeEventSource | null = null;
+  listeners: Record<string, Array<(ev: unknown) => void>> = {};
+  onerror: (() => void) | null = null;
+  constructor(public url: string) {
+    FakeEventSource.last = this;
+    queueMicrotask(() => {
+      for (const fn of this.listeners["frame"] ?? []) {
+        fn({
+          data: JSON.stringify({
+            seq: 1,
+            ts_ms: 1,
+            width: 1920,
+            height: 1080,
+            mime: "image/png",
+            image_base64: "iVBORw0KGgo=",
+          }),
+        });
+      }
+    });
+  }
+  addEventListener(type: string, fn: (ev: unknown) => void) {
+    (this.listeners[type] ??= []).push(fn);
+  }
+  close() {}
+}
+(globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;

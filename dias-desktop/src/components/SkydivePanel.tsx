@@ -11,6 +11,8 @@ import { Mic, OctagonX, Play, Send, X } from "lucide-react";
 import {
   cancelTurn,
   captureDesktopPreview,
+  desktopStreamUrl,
+  getApiToken,
   postChat,
   setDesktopKillSwitch,
   type DesktopPreview,
@@ -20,9 +22,9 @@ import type { Bot } from "../lib/types";
 import { BotAvatar } from "./BotAvatar";
 import { DiasiAvatar } from "./DiasiAvatar";
 
-const PREVIEW_POLL_MS = 800;
+const PREVIEW_POLL_MS = 800; // fallback only; primary path is the SSE stream
 
-const SKYDIVE_INSTRUCTION = `[Skydive session] You are controlling the owner's desktop in real time. Use the desktop_* tools (desktop_screenshot, desktop_windows, desktop_ui_tree, desktop_click, desktop_drag, desktop_type, desktop_clipboard) to carry out the instruction directly on screen, step by step, checking the screen after each action. Work fast and narrate briefly. Pause and ask for review BEFORE sending any message, submitting any form, or deleting anything permanently. If the owner steers you with a follow-up, adjust immediately.
+const SKYDIVE_INSTRUCTION = `[Skydive session] You are controlling the owner's desktop in real time; the screen streams live to the owner. Do NOT guess pixels from screenshots: read the live accessibility tree with desktop_ui_tree (elements carry element_id), then act with desktop_click_element (exact center resolved by the core), desktop_type, desktop_windows, desktop_drag, desktop_clipboard. Re-read the tree after each action to confirm the new state. Work fast and narrate briefly. Pause and ask for review BEFORE sending any message, submitting any form, or deleting anything permanently. If the owner steers you with a follow-up, adjust immediately.
 
 Instruction: `;
 
@@ -53,27 +55,57 @@ export function SkydivePanel({
 
   const bot = bots.find((b) => b.id === botId) ?? bots[0] ?? null;
 
-  // Live screen preview — the "video feed" of the session.
+  // Live screen stream (SSE): frames arrive as the desktop
+  // changes — no screenshot polling. Falls back to preview
+  // polling only if the stream cannot open.
   useEffect(() => {
     let alive = true;
-    const tick = async () => {
-      try {
-        const shot = await captureDesktopPreview();
-        if (alive) {
-          setPreview(shot);
-          setPreviewError(null);
+    let source: EventSource | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    const startPolling = () => {
+      if (pollTimer) return;
+      const tick = async () => {
+        try {
+          const shot = await captureDesktopPreview();
+          if (alive) {
+            setPreview(shot);
+            setPreviewError(null);
+          }
+        } catch (e) {
+          if (alive) setPreviewError(e instanceof Error ? e.message : String(e));
         }
-      } catch (e) {
-        if (alive) {
-          setPreviewError(e instanceof Error ? e.message : String(e));
-        }
-      }
+      };
+      void tick();
+      pollTimer = setInterval(() => void tick(), PREVIEW_POLL_MS);
     };
-    void tick();
-    const timer = setInterval(() => void tick(), PREVIEW_POLL_MS);
+    void (async () => {
+      try {
+        const token = await getApiToken();
+        if (!alive) return;
+        source = new EventSource(desktopStreamUrl(token || undefined));
+        source.addEventListener("frame", (ev) => {
+          try {
+            const frame = JSON.parse((ev as MessageEvent).data) as DesktopPreview;
+            if (alive) {
+              setPreview(frame);
+              setPreviewError(null);
+            }
+          } catch {
+            /* malformed frame: skip, next one follows */
+          }
+        });
+        source.onerror = () => {
+          source?.close();
+          if (alive) startPolling();
+        };
+      } catch {
+        if (alive) startPolling();
+      }
+    })();
     return () => {
       alive = false;
-      clearInterval(timer);
+      source?.close();
+      if (pollTimer) clearInterval(pollTimer);
     };
   }, []);
 

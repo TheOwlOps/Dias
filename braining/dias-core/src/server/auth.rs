@@ -301,7 +301,7 @@ pub(crate) fn query_token_path(path: &str, method: &Method) -> bool {
     if *method != Method::GET {
         return false;
     }
-    if path == "/api/browser/view" {
+    if path == "/api/browser/view" || path == "/api/desktop/stream" {
         return true;
     }
     let segs: Vec<&str> = path.split('/').filter(|x| !x.is_empty()).collect();

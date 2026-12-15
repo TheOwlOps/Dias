@@ -13,6 +13,7 @@
 use axum::{
     extract::{Path, State},
     http::StatusCode,
+    response::{sse::Event, IntoResponse, Response, Sse},
     Json,
 };
 use serde_json::{json, Value};
@@ -170,6 +171,39 @@ pub async fn desktop_capture_preview() -> Result<Json<Value>, ApiError> {
         .await
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "ok": true, "preview": preview })))
+}
+
+/// `GET /api/desktop/stream` — Skydive live screen stream (SSE).
+/// Frames arrive as they change (native capture loop, hash-deduped);
+/// each event carries seq/ts/dimensions + base64 PNG. This replaces
+/// screenshot polling: the owner and the bot watch the same stream.
+pub async fn desktop_stream() -> Response {
+    use base64::Engine as _;
+    let rx = crate::tools::desktop::subscribe_desktop_stream();
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(frame) => {
+                    let event = Event::default().event("frame").data(
+                        json!({
+                            "seq": frame.seq,
+                            "ts_ms": frame.ts_ms,
+                            "width": frame.width,
+                            "height": frame.height,
+                            "mime": "image/png",
+                            "image_base64": base64::engine::general_purpose::STANDARD
+                                .encode(frame.png.as_slice()),
+                        })
+                        .to_string(),
+                    );
+                    return Some((Ok::<Event, axum::Error>(event), rx));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    Sse::new(stream).into_response()
 }
 
 /// `GET /api/cua/status` — probe Cua sandbox server reachability & public config.
