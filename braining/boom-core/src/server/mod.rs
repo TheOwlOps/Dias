@@ -655,6 +655,36 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             post(routes::long_runs::stop_long_run),
         )
         .route(
+            "/api/long-runs/{id}/resume",
+            post(routes::long_runs::resume_long_run),
+        )
+        .route(
+            "/api/desktop/status",
+            get(routes::long_runs::desktop_status),
+        )
+        .route(
+            "/api/desktop/kill-switch",
+            post(routes::long_runs::desktop_set_kill_switch),
+        )
+        .route(
+            "/api/desktop/permissions",
+            put(routes::long_runs::desktop_update_permissions),
+        )
+        .route(
+            "/api/desktop/screenshot",
+            post(routes::long_runs::desktop_capture_preview),
+        )
+        .route("/api/cua/status", get(routes::long_runs::cua_status))
+        .route("/api/cua/config", put(routes::long_runs::cua_update_config))
+        .route(
+            "/api/cua/sandbox/start",
+            post(routes::long_runs::cua_start_sandbox),
+        )
+        .route(
+            "/api/cua/sandbox/stop",
+            post(routes::long_runs::cua_stop_sandbox),
+        )
+        .route(
             "/api/bots/{id}/crons",
             get(bots::get_bot_crons).post(bots::create_bot_cron),
         )
@@ -1147,9 +1177,11 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     // are upgraded to Super exactly once; an owner's OFF is never
     // overridden.
     crate::server::super_agent::migrate_super_agents_at_boot(&state);
-    // Work-until-done boot reconciliation (P2): same verdict for
-    // long runs the previous process left `running`.
-    crate::server::long_runs::reconcile_long_runs();
+    // Work-until-done & background subagent boot recovery: resume
+    // eligible runs/jobs with their remaining budget and persisted plan,
+    // and settle exhausted or over-cap ones to `interrupted`.
+    crate::server::long_runs::resume_or_reconcile_at_boot(&state);
+    crate::server::long_runs::resume_boot_subagents(&state);
     // Bot-to-bot DM boot reconciliation (Primary Bot design §3.5):
     // DM rows the previous process left `pending` past the
     // recipient leash become `timeout`.
@@ -1284,7 +1316,8 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
     crate::server::goal_runner::reconcile_goal_runner();
     // Super Agent boot migration — same gating as serve_on_port.
     crate::server::super_agent::migrate_super_agents_at_boot(&state);
-    crate::server::long_runs::reconcile_long_runs();
+    crate::server::long_runs::resume_or_reconcile_at_boot(&state);
+    crate::server::long_runs::resume_boot_subagents(&state);
     // Bot-to-bot DM boot reconciliation — same gating as serve_on_port.
     routes::bot_groups::reconcile_stale_dms_at_boot(&state);
     crate::tools::meeting::reconcile_on_boot();

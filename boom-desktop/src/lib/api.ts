@@ -2917,13 +2917,19 @@ export function setBotLearning(botId: string, enabled: boolean): Promise<void> {
 
 /** One row of the unified Tasks view (GET /api/tasks). */
 export interface TaskEntry {
-  kind: 'subagent' | 'mcp_task' | 'routine' | 'shell' | 'meeting' | string;
+  kind: 'subagent' | 'mcp_task' | 'routine' | 'shell' | 'meeting' | 'long_run' | 'goal_run' | string;
   id: string;
   title: string;
   bot_id: string | null;
   status: string;
   started_at: number;
   updated_at: number;
+  budget_mins?: number;
+  elapsed_work_secs?: number;
+  remaining_budget_secs?: number;
+  resume_count?: number;
+  auto_resume?: boolean;
+  can_resume?: boolean;
 }
 
 function parseTasks(v: unknown): TaskEntry[] {
@@ -2936,12 +2942,222 @@ function parseTasks(v: unknown): TaskEntry[] {
     status: typeof t.status === 'string' ? t.status : '',
     started_at: typeof t.started_at === 'number' ? t.started_at : 0,
     updated_at: typeof t.updated_at === 'number' ? t.updated_at : 0,
+    budget_mins: typeof t.budget_mins === 'number' ? t.budget_mins : undefined,
+    elapsed_work_secs: typeof t.elapsed_work_secs === 'number' ? t.elapsed_work_secs : undefined,
+    remaining_budget_secs: typeof t.remaining_budget_secs === 'number' ? t.remaining_budget_secs : undefined,
+    resume_count: typeof t.resume_count === 'number' ? t.resume_count : undefined,
+    auto_resume: typeof t.auto_resume === 'boolean' ? t.auto_resume : undefined,
+    can_resume: typeof t.can_resume === 'boolean' ? t.can_resume : undefined,
   }));
 }
 
 /** GET /api/tasks — subagent jobs, MCP tasks, routines, shell jobs and meeting watches in one list. */
 export function getTasks(): Promise<TaskEntry[]> {
   return getJson('/api/tasks', parseTasks);
+}
+
+/** POST /api/long-runs/{id}/resume — manually resume a stopped/interrupted long run. */
+export function resumeLongRun(runId: string, extraMins?: number): Promise<{ ok: boolean }> {
+  return sendJson(
+    'POST',
+    `/api/long-runs/${encodeURIComponent(runId)}/resume`,
+    (v) => ({ ok: isRecord(v) && v.ok === true }),
+    extraMins !== undefined ? { extra_mins: extraMins } : {},
+  );
+}
+
+export interface DesktopStatus {
+  paused: boolean;
+  permissions: Record<string, 'allow' | 'deny'>;
+}
+
+export interface DesktopPreview {
+  image_base64: string;
+  mime: string;
+  width: number;
+  height: number;
+  bytes: number;
+  paused: boolean;
+}
+
+export function getDesktopStatus(): Promise<DesktopStatus> {
+  return getJson('/api/desktop/status', (v) => {
+    if (!isRecord(v)) throw new Error('malformed response: /api/desktop/status');
+    const perms: Record<string, 'allow' | 'deny'> = {};
+    if (isRecord(v.permissions)) {
+      for (const [k, val] of Object.entries(v.permissions)) {
+        perms[k] = val === 'deny' ? 'deny' : 'allow';
+      }
+    }
+    return { paused: v.paused === true, permissions: perms };
+  });
+}
+
+export function setDesktopKillSwitch(paused: boolean): Promise<{ paused: boolean }> {
+  return sendJson(
+    'POST',
+    '/api/desktop/kill-switch',
+    (v) => ({ paused: isRecord(v) && v.paused === true }),
+    { paused },
+  );
+}
+
+export function updateDesktopPermissions(
+  permissions: Record<string, 'allow' | 'deny'>,
+): Promise<Record<string, 'allow' | 'deny'>> {
+  return sendJson(
+    'PUT',
+    '/api/desktop/permissions',
+    (v) => {
+      const perms: Record<string, 'allow' | 'deny'> = {};
+      if (isRecord(v) && isRecord(v.permissions)) {
+        for (const [k, val] of Object.entries(v.permissions)) {
+          perms[k] = val === 'deny' ? 'deny' : 'allow';
+        }
+      }
+      return perms;
+    },
+    { permissions },
+  );
+}
+
+export function captureDesktopPreview(): Promise<DesktopPreview> {
+  return sendJson('POST', '/api/desktop/screenshot', (v) => {
+    if (!isRecord(v) || !isRecord(v.preview)) throw new Error('malformed response: /api/desktop/screenshot');
+    const p = v.preview;
+    return {
+      image_base64: typeof p.image_base64 === 'string' ? p.image_base64 : '',
+      mime: typeof p.mime === 'string' ? p.mime : 'image/png',
+      width: typeof p.width === 'number' ? p.width : 0,
+      height: typeof p.height === 'number' ? p.height : 0,
+      bytes: typeof p.bytes === 'number' ? p.bytes : 0,
+      paused: p.paused === true,
+    };
+  }, {});
+}
+
+export interface CuaStatusInfo {
+  reachable: boolean;
+  docker_available: boolean;
+  config: {
+    endpoint: string;
+    docker_image: string;
+    container_name: string | null;
+    has_api_key: boolean;
+    vnc_url: string | null;
+  };
+}
+
+export function getCuaStatus(): Promise<CuaStatusInfo> {
+  return getJson('/api/cua/status', (v) => {
+    if (!isRecord(v)) throw new Error('malformed response: /api/cua/status');
+    const c = isRecord(v.config) ? v.config : {};
+    return {
+      reachable: v.reachable === true,
+      docker_available: v.docker_available === true,
+      config: {
+        endpoint: typeof c.endpoint === 'string' ? c.endpoint : 'http://127.0.0.1:3211',
+        docker_image: typeof c.docker_image === 'string' ? c.docker_image : 'trycua/cua-xfce:latest',
+        container_name: typeof c.container_name === 'string' ? c.container_name : null,
+        has_api_key: c.has_api_key === true,
+        vnc_url: typeof c.vnc_url === 'string' ? c.vnc_url : null,
+      },
+    };
+  });
+}
+
+export function saveCuaConfig(patch: {
+  endpoint?: string;
+  docker_image?: string;
+  container_name?: string | null;
+  api_key?: string | null;
+  vnc_url?: string | null;
+}): Promise<CuaStatusInfo['config']> {
+  return sendJson(
+    'PUT',
+    '/api/cua/config',
+    (v) => {
+      const c = isRecord(v) && isRecord(v.config) ? v.config : {};
+      return {
+        endpoint: typeof c.endpoint === 'string' ? c.endpoint : 'http://127.0.0.1:3211',
+        docker_image: typeof c.docker_image === 'string' ? c.docker_image : 'trycua/cua-xfce:latest',
+        container_name: typeof c.container_name === 'string' ? c.container_name : null,
+        has_api_key: c.has_api_key === true,
+        vnc_url: typeof c.vnc_url === 'string' ? c.vnc_url : null,
+      };
+    },
+    patch,
+  );
+}
+
+export function startCuaSandbox(dockerImage?: string): Promise<{ ok: boolean; vnc_url: string | null }> {
+  return sendJson(
+    'POST',
+    '/api/cua/sandbox/start',
+    (v) => {
+      const sb = isRecord(v) && isRecord(v.sandbox) ? v.sandbox : null;
+      return {
+        ok: isRecord(v) && v.ok === true,
+        vnc_url: sb && typeof sb.vnc_url === 'string' ? sb.vnc_url : null,
+      };
+    },
+    dockerImage ? { docker_image: dockerImage } : {},
+  );
+}
+
+export function stopCuaSandbox(): Promise<{ ok: boolean }> {
+  return sendJson(
+    'POST',
+    '/api/cua/sandbox/stop',
+    (v) => ({ ok: isRecord(v) && v.ok === true }),
+    {},
+  );
+}
+
+export interface CodeExecResult {
+  language: string;
+  sandbox_used?: string;
+  exit_code: number;
+  success: boolean;
+  duration_ms: number;
+  stdout: string;
+  stderr: string;
+  artifacts: Array<{ path: string; bytes: number }>;
+  error?: string;
+}
+
+/** POST /api/tools/run — invoke `code_exec` directly from the Studio drawer. */
+export function runStudioCode(
+  language: 'python' | 'javascript' | 'shell',
+  code: string,
+  sandbox: 'host' | 'docker' | 'auto' = 'host',
+): Promise<CodeExecResult> {
+  return sendJson(
+    'POST',
+    '/api/tools/run',
+    (v) => {
+      if (!isRecord(v)) throw new Error('malformed response: /api/tools/run');
+      const r = isRecord(v.result) ? v.result : v;
+      const arts = Array.isArray(r.artifacts)
+        ? r.artifacts.filter(isRecord).map((a) => ({
+            path: typeof a.path === 'string' ? a.path : '',
+            bytes: typeof a.bytes === 'number' ? a.bytes : 0,
+          }))
+        : [];
+      return {
+        language: typeof r.language === 'string' ? r.language : language,
+        sandbox_used: typeof r.sandbox_used === 'string' ? r.sandbox_used : undefined,
+        exit_code: typeof r.exit_code === 'number' ? r.exit_code : -1,
+        success: r.success === true,
+        duration_ms: typeof r.duration_ms === 'number' ? r.duration_ms : 0,
+        stdout: typeof r.stdout === 'string' ? r.stdout : '',
+        stderr: typeof r.stderr === 'string' ? r.stderr : '',
+        artifacts: arts,
+        error: typeof r.error === 'string' ? r.error : typeof v.error === 'string' ? v.error : undefined,
+      };
+    },
+    { name: 'code_exec', args: { language, code, sandbox } },
+  );
 }
 
 function parseMcpServerTools(v: unknown): McpServerTool[] {
@@ -5076,4 +5292,26 @@ export function setBotPlanGate(botId: string, enabled: boolean): Promise<{ enabl
     { enabled },
     { auth: true },
   );
+}
+
+/** Video mimes the core's attachment validation accepts. */
+export const VIDEO_ATTACHMENT_MIMES = ["video/mp4", "video/webm", "video/quicktime"];
+
+export function isVideoAttachmentMime(mime: string): boolean {
+  return VIDEO_ATTACHMENT_MIMES.includes(mime);
+}
+
+/** Effective mime for a picked image/video attachment, falling back to file extension. */
+export function effectiveAttachmentMime(file: File): string | null {
+  const type = file.type.trim().toLowerCase();
+  if (type.startsWith("image/") || isVideoAttachmentMime(type)) return type;
+  const name = file.name.toLowerCase();
+  if (name.endsWith(".mp4")) return "video/mp4";
+  if (name.endsWith(".webm")) return "video/webm";
+  if (name.endsWith(".mov")) return "video/quicktime";
+  if (name.endsWith(".png")) return "image/png";
+  if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
+  if (name.endsWith(".webp")) return "image/webp";
+  if (name.endsWith(".gif")) return "image/gif";
+  return null;
 }

@@ -60,3 +60,13 @@ export function applyPlatformDataset(): PlatformId {
   }
   return platform;
 }
+
+/** Open an external http(s) URL in the system browser (Tauri) or a new tab (web dev). */
+export async function openExternal(url: string): Promise<void> {
+  try {
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
+    await openUrl(url);
+  } catch {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}

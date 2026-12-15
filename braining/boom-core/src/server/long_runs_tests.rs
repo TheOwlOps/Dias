@@ -25,6 +25,9 @@ fn run_record(status: &str) -> LongRun {
         ended_at: None,
         report: None,
         blocked_on_challenge: false,
+        elapsed_work_secs: 0,
+        resume_count: 0,
+        auto_resume: true,
     }
 }
 
@@ -159,6 +162,9 @@ fn concurrent_finish_never_loses_completions() {
             ended_at: None,
             report: None,
             blocked_on_challenge: false,
+            elapsed_work_secs: 0,
+            resume_count: 0,
+            auto_resume: true,
         });
     }
     save_store_at(&home, &store).unwrap();
@@ -259,4 +265,115 @@ async fn budget_deadline_counts_only_unparked_time() {
         with_park >= Duration::from_millis(170),
         "parked time leaked into the budget: {with_park:?}"
     );
+}
+
+#[test]
+fn legacy_long_runs_json_loads_with_auto_resume_defaults() {
+    let home = temp_home("legacy-json");
+    let raw = r#"{
+        "runs": [{
+            "id": "lrun_old",
+            "bot_id": "bot_a",
+            "session_id": "botmsg_bot_a",
+            "task": "Old task",
+            "budget_mins": 60,
+            "status": "running",
+            "started_at": 100
+        }]
+    }"#;
+    std::fs::write(home.join("long_runs.json"), raw).unwrap();
+    let loaded = load_store_at(&home);
+    assert_eq!(loaded.runs.len(), 1);
+    let r = &loaded.runs[0];
+    assert_eq!(r.elapsed_work_secs, 0);
+    assert_eq!(r.resume_count, 0);
+    assert!(r.auto_resume);
+    assert_eq!(r.remaining_budget_secs(), 3600);
+    assert!(r.can_auto_resume());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn reconcile_for_resume_splits_eligible_and_exhausted_runs() {
+    let home = temp_home("reconcile-resume");
+    let mut store = LongRunStore::default();
+
+    let mut eligible = run_record("running");
+    eligible.id = "lrun_ok".into();
+    eligible.elapsed_work_secs = 600; // 10 mins used of 90
+
+    let mut over_cap = run_record("running");
+    over_cap.id = "lrun_cap".into();
+    over_cap.resume_count = MAX_RESUMES;
+
+    let mut out_of_budget = run_record("running");
+    out_of_budget.id = "lrun_budget".into();
+    out_of_budget.budget_mins = 60;
+    out_of_budget.elapsed_work_secs = 3570; // 30s left (< MIN_RESUME_BUDGET_SECS)
+
+    let mut disabled = run_record("running");
+    disabled.id = "lrun_off".into();
+    disabled.auto_resume = false;
+
+    store.runs.extend([eligible, over_cap, out_of_budget, disabled]);
+    save_store_at(&home, &store).unwrap();
+
+    let (to_resume, interrupted) = reconcile_for_resume_at(&home);
+    assert_eq!(to_resume.len(), 1);
+    assert_eq!(to_resume[0].id, "lrun_ok");
+    assert_eq!(to_resume[0].status, "pending_resume");
+    assert_eq!(interrupted.len(), 3);
+
+    let reloaded = load_store_at(&home);
+    assert_eq!(reloaded.runs[0].status, "pending_resume");
+    assert_eq!(reloaded.runs[1].status, "interrupted");
+    assert!(reloaded.runs[1].report.as_deref().unwrap_or("").contains("maximum automatic resume limit"));
+    assert_eq!(reloaded.runs[2].status, "interrupted");
+    assert!(reloaded.runs[2].report.as_deref().unwrap_or("").contains("budget was exhausted"));
+    assert_eq!(reloaded.runs[3].status, "interrupted");
+    assert!(reloaded.runs[3].report.as_deref().unwrap_or("").contains("auto-resume was disabled"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn checkpoint_elapsed_advances_monotonically_and_resume_prompt_includes_plan() {
+    let home = temp_home("checkpoint");
+    let mut store = LongRunStore::default();
+    let mut r = run_record("running");
+    r.id = "lrun_cp".into();
+    store.runs.push(r);
+    save_store_at(&home, &store).unwrap();
+
+    checkpoint_elapsed_at(&home, "lrun_cp", 300);
+    checkpoint_elapsed_at(&home, "lrun_cp", 120); // stale write ignored
+    let loaded = load_store_at(&home);
+    assert_eq!(loaded.runs[0].elapsed_work_secs, 300);
+    assert_eq!(loaded.runs[0].remaining_budget_secs(), 90 * 60 - 300);
+
+    let mut resumed = loaded.runs[0].clone();
+    resumed.resume_count = 1;
+    let plan = SessionPlan {
+        steps: vec![
+            PlanStep {
+                text: "Fetch dataset".into(),
+                status: "done".into(),
+                error: None,
+                turn_id: None,
+            },
+            PlanStep {
+                text: "Generate summary report".into(),
+                status: "in_progress".into(),
+                error: None,
+                turn_id: None,
+            },
+        ],
+        updated_at: 10,
+    };
+    let prompt = long_run_resume_prompt(&resumed, Some(&plan));
+    assert!(prompt.contains("resume #1/3"), "prompt={prompt}");
+    assert!(prompt.contains("85 minutes"), "prompt={prompt}");
+    assert!(prompt.contains("1. [done] Fetch dataset"), "prompt={prompt}");
+    assert!(prompt.contains("2. [in_progress] Generate summary report"), "prompt={prompt}");
+    assert!(prompt.contains("do NOT repeat completed steps"), "prompt={prompt}");
+    let _ = std::fs::remove_dir_all(&home);
 }

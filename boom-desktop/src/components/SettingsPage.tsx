@@ -485,7 +485,7 @@ export default function SettingsPage({ section: controlledSection }: { section?:
   const section = controlledSection ?? internalSection;
   const isControlled = controlledSection !== undefined;
 
-  const [theme, setTheme] = useStoredSetting(LS_THEME, "light" as Theme, isTheme);
+  const [theme, setTheme] = useStoredSetting(LS_THEME, "dark" as Theme, isTheme);
   const [fontSize, setFontSize] = useStoredSetting<FontSize>(
     LS_FONT_SIZE,
     "medium",

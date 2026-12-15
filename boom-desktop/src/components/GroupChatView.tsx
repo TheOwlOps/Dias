@@ -16,6 +16,7 @@
  * with `group_read_only` anyway.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { effectiveAttachmentMime, isVideoAttachmentMime } from "../lib/api";
 import {
   AtSign,
   ChevronDown,
@@ -95,7 +96,7 @@ import { HeaderModelPill } from "./ComposerMenu";
 import type { SettingsSection } from "./SettingsModal";
 import type { ThoughtStep } from "../lib/types";
 import { deriveWhisper } from "./statusWhisper";
-import { StatusWhisperLine } from "./StatusWhisper";
+import { StatusWhisperLine } from "./StatusWhisperLine";
 import { useDraft } from "../lib/drafts";
 import {
   QUICK_EMOJIS,
@@ -128,35 +129,6 @@ type Props = {
 };
 
 const MAX_INPUT_PX = 200;
-/** Video mimes the core's attachment validation accepts; the core
- * splits the wire attachment array by mime (images to vision,
- * videos to a stored file for `video_analyze`). */
-const VIDEO_ATTACHMENT_MIMES = ["video/mp4", "video/webm", "video/quicktime"];
-
-function isVideoAttachmentMime(mime: string): boolean {
-  return VIDEO_ATTACHMENT_MIMES.includes(mime);
-}
-
-/**
- * Effective mime for a picked file: trust `File.type` when it is an
- * image or one of the accepted video mimes; otherwise infer from
- * the extension, because some platforms report e.g. `.mov` files
- * with an empty or generic mime. Returns null for anything that is
- * neither an accepted image nor video.
- */
-function effectiveAttachmentMime(file: File): string | null {
-  const type = file.type.trim().toLowerCase();
-  if (type.startsWith("image/") || isVideoAttachmentMime(type)) return type;
-  const name = file.name.toLowerCase();
-  if (name.endsWith(".mp4")) return "video/mp4";
-  if (name.endsWith(".webm")) return "video/webm";
-  if (name.endsWith(".mov")) return "video/quicktime";
-  if (name.endsWith(".png")) return "image/png";
-  if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
-  if (name.endsWith(".webp")) return "image/webp";
-  if (name.endsWith(".gif")) return "image/gif";
-  return null;
-}
 
 
 function uid(): string {

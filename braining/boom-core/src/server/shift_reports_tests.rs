@@ -231,6 +231,9 @@ fn long_run_report_uses_the_settled_plan() {
         ended_at: Some(2_000),
         report: Some("Work-until-done run — done (budget 60 minutes).".to_string()),
         blocked_on_challenge: false,
+        elapsed_work_secs: 0,
+        resume_count: 0,
+        auto_resume: true,
     };
     let plan = SessionPlan {
         steps: vec![

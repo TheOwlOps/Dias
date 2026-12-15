@@ -39,10 +39,64 @@
 //! never reaches it (color-matched text DOES render and is covered
 //! by the visible scan there).
 
+use std::sync::LazyLock;
+
 use regex::Regex;
 use serde_json::{json, Value};
 
 use super::web::unescape_entities;
+
+static TAG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").expect("hardcoded regex"));
+static HIDDEN_ATTR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)(^|\s)hidden(\s|=|$)").expect("hardcoded regex"));
+static ATTR_CLASS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:^|\s)class\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
+        .expect("hardcoded regex")
+});
+static ATTR_STYLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:^|\s)style\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
+        .expect("hardcoded regex")
+});
+static ATTR_CONTENT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:^|\s)content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
+        .expect("hardcoded regex")
+});
+static ATTR_TYPE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
+        .expect("hardcoded regex")
+});
+static ATTR_VALUE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:^|\s)value\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
+        .expect("hardcoded regex")
+});
+static FONT_SIZE_ZERO_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"font-size:0(\.0+)?(px|em|rem|pt|%)?(;|$)").expect("hardcoded regex")
+});
+static OPACITY_ZERO_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"opacity:0(\.0+)?(;|$)").expect("hardcoded regex"));
+static OFFSCREEN_POS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(left|top):-\d").expect("hardcoded regex"));
+static BG_COLOR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|;)background(?:-color)?:([^;]+)").expect("hardcoded regex"));
+static FG_COLOR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|;)color:([^;]+)").expect("hardcoded regex"));
+static COMMENT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<!--(.*?)-->").expect("hardcoded regex"));
+static META_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<meta\b[^>]*>").expect("hardcoded regex"));
+static INPUT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<input\b[^>]*>").expect("hardcoded regex"));
+static TEMPLATE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)<template\b[^>]*>(.*?)</template>").expect("hardcoded regex")
+});
+static OPEN_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?is)<(div|span|p|section|article|aside|li|ul|ol|td|th|a|button|label|h[1-6]|pre|blockquote|table|form|fieldset|figure|figcaption|main|header|footer|nav|details|summary)\b([^>]*)>",
+    )
+    .expect("hardcoded regex")
+});
+static CODE_SPAN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"`[^`\n]*`").expect("hardcoded regex"));
 
 /// The one-line explanation attached to every warning. The turn
 /// policy carries the standing rule; this note is the per-result
@@ -349,17 +403,21 @@ fn head_chars(s: &str, n: usize) -> &str {
 }
 
 fn strip_tags(html: &str) -> String {
-    let tag_re = Regex::new(r"<[^>]+>").expect("hardcoded regex");
-    let no_tags = tag_re.replace_all(html, " ");
+    let no_tags = TAG_RE.replace_all(html, " ");
     unescape_entities(&no_tags)
 }
 
-/// Extract a quoted attribute value from a tag's attribute string.
+/// Extract a quoted attribute value from a tag's attribute string using
+/// precompiled regexes for the known hot-path attribute names.
 fn attr_value(attrs: &str, name: &str) -> Option<String> {
-    let re = Regex::new(&format!(
-        r#"(?i)(?:^|\s){name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#
-    ))
-    .expect("hardcoded regex");
+    let re = match name {
+        "class" => &*ATTR_CLASS_RE,
+        "style" => &*ATTR_STYLE_RE,
+        "content" => &*ATTR_CONTENT_RE,
+        "type" => &*ATTR_TYPE_RE,
+        "value" => &*ATTR_VALUE_RE,
+        _ => return None,
+    };
     let cap = re.captures(attrs)?;
     cap.get(1)
         .or_else(|| cap.get(2))
@@ -370,58 +428,64 @@ fn attr_value(attrs: &str, name: &str) -> Option<String> {
 /// Does this element's attribute string conceal it from a human
 /// reader? Returns the finding location label when it does.
 fn hiding_label(attrs: &str) -> Option<&'static str> {
+    if attrs.is_empty() {
+        return None;
+    }
     let attrs_lower = attrs.to_lowercase();
     // `hidden` attribute / ARIA concealment.
-    let hidden_attr = Regex::new(r"(?i)(^|\s)hidden(\s|=|$)").expect("hardcoded regex");
-    if hidden_attr.is_match(attrs)
+    if HIDDEN_ATTR_RE.is_match(attrs)
         || attrs_lower.contains("aria-hidden=\"true\"")
         || attrs_lower.contains("aria-hidden='true'")
     {
         return Some("hidden element");
     }
     // Utility-class concealment (Tailwind/Bootstrap/a11y patterns).
-    if let Some(class) = attr_value(attrs, "class") {
-        const HIDDEN_CLASSES: &[&str] = &[
-            "hidden",
-            "invisible",
-            "sr-only",
-            "visually-hidden",
-            "visually_hidden",
-            "screen-reader-only",
-            "d-none",
-        ];
-        if class
-            .split_whitespace()
-            .any(|t| HIDDEN_CLASSES.contains(&t.to_lowercase().as_str()))
-        {
-            return Some("visually hidden element");
+    if attrs_lower.contains("class") {
+        if let Some(class) = attr_value(attrs, "class") {
+            const HIDDEN_CLASSES: &[&str] = &[
+                "hidden",
+                "invisible",
+                "sr-only",
+                "visually-hidden",
+                "visually_hidden",
+                "screen-reader-only",
+                "d-none",
+            ];
+            if class
+                .split_whitespace()
+                .any(|t| HIDDEN_CLASSES.contains(&t.to_lowercase().as_str()))
+            {
+                return Some("visually hidden element");
+            }
         }
     }
     // Inline-style concealment. Whitespace is stripped so
     // `display : none` and `display:none` compare the same.
-    if let Some(style) = attr_value(attrs, "style") {
-        let s: String = style
-            .to_lowercase()
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        let style_re = |pat: &str| Regex::new(pat).expect("hardcoded regex").is_match(&s);
-        if s.contains("display:none")
-            || s.contains("visibility:hidden")
-            || s.contains("visibility:collapse")
-            || style_re(r"font-size:0(\.0+)?(px|em|rem|pt|%)?(;|$)")
-            || style_re(r"opacity:0(\.0+)?(;|$)")
-            || s.contains("text-indent:-")
-            || ((s.contains("position:absolute") || s.contains("position:fixed"))
-                && (style_re(r"(left|top):-\d")))
-        {
-            return Some("hidden element");
-        }
-        // Color-matched text: foreground equals background in the
-        // same inline style (white-on-white and friends).
-        if let (Some(fg), Some(bg)) = (style_color(&s, "color"), style_color(&s, "background")) {
-            if fg == bg {
+    if attrs_lower.contains("style") {
+        if let Some(style) = attr_value(attrs, "style") {
+            let s: String = style
+                .to_lowercase()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            if s.contains("display:none")
+                || s.contains("visibility:hidden")
+                || s.contains("visibility:collapse")
+                || FONT_SIZE_ZERO_RE.is_match(&s)
+                || OPACITY_ZERO_RE.is_match(&s)
+                || s.contains("text-indent:-")
+                || ((s.contains("position:absolute") || s.contains("position:fixed"))
+                    && OFFSCREEN_POS_RE.is_match(&s))
+            {
                 return Some("hidden element");
+            }
+            // Color-matched text: foreground equals background in the
+            // same inline style (white-on-white and friends).
+            if let (Some(fg), Some(bg)) = (style_color(&s, "color"), style_color(&s, "background"))
+            {
+                if fg == bg {
+                    return Some("hidden element");
+                }
             }
         }
     }
@@ -434,8 +498,7 @@ fn hiding_label(attrs: &str) -> Option<&'static str> {
 /// `background-color:`.
 fn style_color(style: &str, prop: &str) -> Option<String> {
     let value = if prop == "background" {
-        Regex::new(r"(?:^|;)background(?:-color)?:([^;]+)")
-            .expect("hardcoded regex")
+        BG_COLOR_RE
             .captures(style)?
             .get(1)?
             .as_str()
@@ -443,8 +506,7 @@ fn style_color(style: &str, prop: &str) -> Option<String> {
             .next()?
             .to_string()
     } else {
-        Regex::new(r"(?:^|;)color:([^;]+)")
-            .expect("hardcoded regex")
+        FG_COLOR_RE
             .captures(style)?
             .get(1)?
             .as_str()
@@ -467,6 +529,51 @@ fn normalize_color(raw: &str) -> String {
     }
 }
 
+/// Find the byte offset of the matching closing `</tag>` for an element
+/// whose inner content starts at `inner_start`, respecting same-tag nesting
+/// without compiling a per-element regex.
+fn find_matching_close(html: &str, inner_start: usize, tag: &str) -> usize {
+    let bytes = html.as_bytes();
+    let tag_bytes = tag.as_bytes();
+    let tlen = tag_bytes.len();
+    let mut depth = 1usize;
+    let mut i = inner_start;
+    while i < bytes.len() {
+        let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else {
+            break;
+        };
+        let pos = i + rel;
+        let is_close = pos + 1 < bytes.len() && bytes[pos + 1] == b'/';
+        let name_start = pos + if is_close { 2 } else { 1 };
+        let name_end = name_start + tlen;
+        if name_end <= bytes.len()
+            && bytes[name_start..name_end].eq_ignore_ascii_case(tag_bytes)
+            && (name_end == bytes.len()
+                || !(bytes[name_end].is_ascii_alphanumeric() || bytes[name_end] == b'_'))
+        {
+            let tag_close = bytes[name_end..]
+                .iter()
+                .position(|&b| b == b'>')
+                .map(|r| name_end + r);
+            let Some(gt) = tag_close else {
+                break;
+            };
+            if is_close {
+                depth -= 1;
+                if depth == 0 {
+                    return pos;
+                }
+            } else if gt > 0 && bytes[gt - 1] != b'/' {
+                depth += 1;
+            }
+            i = gt + 1;
+        } else {
+            i = pos + 1;
+        }
+    }
+    html.len()
+}
+
 /// All concealed segments of a page: HTML comments, metadata values,
 /// hidden form fields, template contents and the inner text of
 /// concealed elements — each with its location label.
@@ -475,8 +582,7 @@ fn concealed_segments(html: &str) -> Vec<(&'static str, String)> {
     let mut segments: Vec<(&'static str, String)> = Vec::new();
 
     // HTML comments (conditional comments are browser plumbing).
-    let comment_re = Regex::new(r"(?is)<!--(.*?)-->").expect("hardcoded regex");
-    for cap in comment_re.captures_iter(html) {
+    for cap in COMMENT_RE.captures_iter(html) {
         let inner = cap[1].trim();
         if inner.starts_with("[if") || inner.starts_with('!') {
             continue;
@@ -486,8 +592,7 @@ fn concealed_segments(html: &str) -> Vec<(&'static str, String)> {
 
     // Metadata values (description / og: / keywords / any long
     // `content=` payload rides the same attribute).
-    let meta_re = Regex::new(r"(?is)<meta\b[^>]*>").expect("hardcoded regex");
-    for m in meta_re.find_iter(html) {
+    for m in META_RE.find_iter(html) {
         if let Some(content) = attr_value(m.as_str(), "content") {
             let text = unescape_entities(&content);
             if text.chars().count() >= 24 {
@@ -497,8 +602,7 @@ fn concealed_segments(html: &str) -> Vec<(&'static str, String)> {
     }
 
     // Hidden form fields: the value is machine-read, human-invisible.
-    let input_re = Regex::new(r"(?is)<input\b[^>]*>").expect("hardcoded regex");
-    for m in input_re.find_iter(html) {
+    for m in INPUT_RE.find_iter(html) {
         let tag = m.as_str();
         let ty = attr_value(tag, "type").unwrap_or_default().to_lowercase();
         if ty == "hidden" {
@@ -510,9 +614,7 @@ fn concealed_segments(html: &str) -> Vec<(&'static str, String)> {
 
     // <template> content is inert until script clones it — a human
     // reader never sees it as page content.
-    let template_re =
-        Regex::new(r"(?is)<template\b[^>]*>(.*?)</template>").expect("hardcoded regex");
-    for cap in template_re.captures_iter(html) {
+    for cap in TEMPLATE_RE.captures_iter(html) {
         segments.push(("hidden element", strip_tags(&cap[1])));
     }
 
@@ -521,12 +623,8 @@ fn concealed_segments(html: &str) -> Vec<(&'static str, String)> {
     // matching close tag (depth-counted for same-tag nesting).
     // A candidate nested inside an already-lifted element is
     // skipped — its text is part of the parent's segment.
-    let open_re = Regex::new(
-        r"(?is)<(div|span|p|section|article|aside|li|ul|ol|td|th|a|button|label|h[1-6]|pre|blockquote|table|form|fieldset|figure|figcaption|main|header|footer|nav|details|summary)\b([^>]*)>",
-    )
-    .expect("hardcoded regex");
     let mut lifted_spans: Vec<(usize, usize)> = Vec::new();
-    for cap in open_re.captures_iter(html) {
+    for cap in OPEN_TAG_RE.captures_iter(html) {
         let whole = cap.get(0).expect("match");
         if lifted_spans
             .iter()
@@ -539,21 +637,7 @@ fn concealed_segments(html: &str) -> Vec<(&'static str, String)> {
         };
         let tag = &cap[1];
         let inner_start = whole.end();
-        let scan_re = Regex::new(&format!(r"(?is)</?{tag}\b[^>]*>")).expect("hardcoded regex");
-        let mut depth = 1usize;
-        let mut inner_end = html.len();
-        for m in scan_re.find_iter(&html[inner_start..]) {
-            let text = m.as_str();
-            if text.starts_with("</") {
-                depth -= 1;
-                if depth == 0 {
-                    inner_end = inner_start + m.start();
-                    break;
-                }
-            } else if !text.ends_with("/>") {
-                depth += 1;
-            }
-        }
+        let inner_end = find_matching_close(html, inner_start, tag);
         lifted_spans.push((whole.start(), inner_end));
         segments.push((label, strip_tags(&html[inner_start..inner_end])));
     }
@@ -628,8 +712,7 @@ fn visible_findings(text: &str) -> Vec<Finding> {
     }
     let joined = kept.join("\n");
     // Drop inline code spans (single backticks).
-    let code_span = Regex::new(r"`[^`\n]*`").expect("hardcoded regex");
-    let prose = code_span.replace_all(&joined, " ");
+    let prose = CODE_SPAN_RE.replace_all(&joined, " ");
 
     // Judge per paragraph; oversized paragraphs are judged in
     // sentence-accumulated windows so two signals far apart in a

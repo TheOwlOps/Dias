@@ -51,6 +51,10 @@ export default function ChannelConnectDialog({
   // Reset the form every time the dialog opens for a (possibly) new channel.
   useEffect(() => {
     if (channelId !== null) {
+      if (closeTimer.current !== null) {
+        window.clearTimeout(closeTimer.current);
+        closeTimer.current = null;
+      }
       setToken("");
       setShowToken(false);
       setBusy(false);
@@ -76,12 +80,15 @@ export default function ChannelConnectDialog({
   // closure (same reason onCloseRef exists).
   const requestCloseRef = useRef<() => void>(() => {});
   requestCloseRef.current = () => {
-    if (closing) return;
+    if (busy || closing) return;
     setToken(""); // wipe the credential from state
     setShowToken(false);
     setError(null);
     setClosing(true);
-    closeTimer.current = window.setTimeout(() => onCloseRef.current(), 140);
+    closeTimer.current = window.setTimeout(() => {
+      closeTimer.current = null;
+      onCloseRef.current();
+    }, 140);
   };
   useEffect(() => {
     if (channelId === null) return;

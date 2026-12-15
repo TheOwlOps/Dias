@@ -135,16 +135,18 @@ fn result_from_timeline(
 /// real media.
 async fn download_to_file(url: &str, dest: &Path, cap: u64) -> Result<u64, ToolError> {
     use tokio::io::AsyncWriteExt;
+    static VIDEO_HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(900))
+            .user_agent("Boom/1.0 (video_analyze)")
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .build()
+            .expect("video reqwest client")
+    });
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(900))
-        .user_agent("Boom/1.0 (video_analyze)")
-        .redirect(reqwest::redirect::Policy::limited(5))
-        .build()
-        .map_err(|e| ToolError::Other(format!("http client failed: {e}")))?;
-    let resp = client
+    let resp = VIDEO_HTTP
         .get(url)
         .send()
         .await

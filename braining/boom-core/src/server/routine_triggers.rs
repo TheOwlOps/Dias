@@ -1575,7 +1575,7 @@ pub fn source_stuck_trips(consecutive_errors: u32, first_error_at: Option<i64>, 
 /// rate guard); the state advances in EVERY case — an observed /
 /// ignored / rate-dropped change is consumed, exactly like the
 /// other trigger sources consume their events.
-pub fn evaluate_watch_check(
+pub(crate) fn evaluate_watch_check(
     prev: Option<&WebWatchState>,
     fetched: &crate::tools::scrape::WatchFetch,
     url: &str,

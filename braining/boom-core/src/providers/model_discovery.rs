@@ -52,22 +52,24 @@ pub(crate) fn cache_key(provider_id: &str, base: &str, api_key: &str) -> String 
 }
 
 /// The cached live model list for a provider, when fresh. Entries are
-/// stored under a composite key (see [`cache_key`]); this lookup
-/// accepts the bare provider id and returns its freshest entry.
+/// stored under a composite key (see [`cache_key`]); bare provider ids
+/// resolve against the currently saved `(base_url, api_key)` so
+/// repointing a provider or rotating its key never serves the prior
+/// endpoint's cached list.
 pub fn cached_models(provider_id: &str) -> Option<Vec<String>> {
+    let key = if provider_id.contains('#') {
+        provider_id.to_string()
+    } else {
+        let (api_key, saved_base) = saved_entry(provider_id);
+        cache_key(provider_id, &saved_base, &api_key)
+    };
     let map = cache().lock().ok()?;
-    let prefix = format!("{provider_id}#");
-    let mut best: Option<&(Instant, Vec<String>)> = None;
-    for (k, entry) in map.iter() {
-        if k == provider_id || k.starts_with(&prefix) {
-            if entry.0.elapsed() < CACHE_TTL && !entry.1.is_empty() {
-                if best.map(|b| entry.0 > b.0).unwrap_or(true) {
-                    best = Some(entry);
-                }
-            }
-        }
+    let (at, models) = map.get(&key)?;
+    if at.elapsed() < CACHE_TTL && !models.is_empty() {
+        Some(models.clone())
+    } else {
+        None
     }
-    best.map(|(_, models)| models.clone())
 }
 
 fn store_cache(key: &str, models: &[String]) {

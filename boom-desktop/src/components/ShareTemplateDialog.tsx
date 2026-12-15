@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { openExternal } from "../lib/platform";
 import { Check, Copy, Download, ExternalLink, Loader2, Share2, X } from "lucide-react";
 import { exportBotPackage, publishBotTemplate } from "../lib/api";
 import type { Bot, BotPackageExport, BotTemplate } from "../lib/types";
@@ -24,15 +25,6 @@ import { useLanguage } from "../lib/language";
  * there; the app never pushes to GitHub itself (§3).
  */
 
-/** Open a URL in the system browser (Tauri) or a new tab (web dev). */
-async function openExternal(url: string): Promise<void> {
-  try {
-    const { openUrl } = await import("@tauri-apps/plugin-opener");
-    await openUrl(url);
-  } catch {
-    window.open(url, "_blank", "noopener,noreferrer");
-  }
-}
 
 const CATALOG_REPO = "https://github.com/TheOwlOps/BoomMarketplace";
 
@@ -114,6 +106,10 @@ export default function ShareTemplateDialog({
     setGhVersion("");
     setGhLicense("MIT");
     setPreparing(false);
+    if (closeTimer.current !== null) {
+      window.clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
     setPrepareError(null);
     setExportResult(null);
     setCopied(null);

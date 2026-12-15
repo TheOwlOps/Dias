@@ -29,6 +29,7 @@
  *     row on screen (see lib/mcpSettle for what "settled" means).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { openExternal } from "../lib/platform";
 import { BadgeCheck, Check, ChevronDown, ChevronRight, Eye } from "lucide-react";
 import {
   API_BASE,
@@ -345,14 +346,6 @@ export function McpServers({
 
   /** Open a URL in the system browser (Tauri) or a new tab (web
    *  dev) — the GoogleOAuthConnect pattern. */
-  const openExternal = async (url: string): Promise<void> => {
-    try {
-      const { openUrl } = await import("@tauri-apps/plugin-opener");
-      await openUrl(url);
-    } catch {
-      window.open(url, "_blank", "noopener,noreferrer");
-    }
-  };
 
   /** Connect / Reconnect: ask the backend for the vendor
    *  authorize URL, open it in the browser, and mark the row

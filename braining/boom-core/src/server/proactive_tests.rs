@@ -268,7 +268,7 @@ fn config_defaults_off_cap_five_and_parses() {
     assert!(cfg.enabled);
     assert_eq!(cfg.daily_cap, 9);
     assert!(!bad);
-    let (cfg, bad) = config_from_raw(Some(r#"{"enabled":true}"#));
+    let (cfg, _bad) = config_from_raw(Some(r#"{"enabled":true}"#));
     assert_eq!(cfg.daily_cap, 5, "missing cap falls back to the default");
     let (cfg, bad) = config_from_raw(Some("not json"));
     assert!(!cfg.enabled);

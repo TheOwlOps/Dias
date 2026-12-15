@@ -764,6 +764,9 @@ fn record_denied_payment_accepts_a_running_long_run() {
         ended_at: None,
         report: None,
         blocked_on_challenge: false,
+        elapsed_work_secs: 0,
+        resume_count: 0,
+        auto_resume: true,
     });
     crate::server::long_runs::save_store_at(&home, &lr_store).unwrap();
     let print = fp("pay_invoice", Some("10"), None, None);
@@ -1160,6 +1163,9 @@ fn budget_long_run(
         ended_at,
         report: None,
         blocked_on_challenge: false,
+        elapsed_work_secs: 0,
+        resume_count: 0,
+        auto_resume: true,
     }
 }
 

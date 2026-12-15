@@ -294,6 +294,18 @@ fn restock_survives_a_no_evidence_check_in_between() {
 }
 
 #[test]
+fn extract_stock_handles_negated_in_stock_phrases() {
+    assert_eq!(
+        extract_stock("", "Sản phẩm hiện không còn hàng"),
+        Some(StockStatus::OutOfStock)
+    );
+    assert_eq!(
+        extract_stock("", "Item is currently not in stock"),
+        Some(StockStatus::OutOfStock)
+    );
+}
+
+#[test]
 fn legacy_store_without_stock_fields_still_loads() {
     let home = tmp_home("legacy-store");
     // A store written before restock existed: no `last_stock` on

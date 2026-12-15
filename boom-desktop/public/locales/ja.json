@@ -187,7 +187,16 @@
     "narration_browse": "{object} を開いています…",
     "appFocusUsing": "{name} を使用中",
     "appFocusRemove": "{name} の使用を停止",
-    "appPickerTitle": "接続済みアプリ"
+    "appPickerTitle": "接続済みアプリ",
+    "modeBarLabel": "Response mode",
+    "modes": {
+      "auto": "Auto",
+      "think": "Think",
+      "deepsearch": "DeepSearch",
+      "harvest": "Web Harvest",
+      "x_live": "X Live",
+      "desktop": "Desktop"
+    }
   },
   "tplph": {
     "coder": "src/… で失敗しているテストを直して原因を説明して…",
@@ -1270,7 +1279,9 @@
     "bucketOther": "その他",
     "kindGoalRun": "ゴール実行",
     "kindLongRun": "長時間実行",
-    "kindExternalAgent": "外部エージェント"
+    "kindExternalAgent": "外部エージェント",
+    "resumedBadge": "Resumed #{{count}}",
+    "resumeRun": "Resume"
   },
   "activity": {
     "sectionLabel": "ボットのアクティビティ",
@@ -2346,7 +2357,7 @@
       "title": "価格ウォッチ",
       "empty": "価格ウォッチはまだありません — このボットに商品の価格を見張らせてみましょう。",
       "dropped": "値下がり：{old} → {new}",
-      "dropPct": "\u2212{pct}%",
+      "dropPct": "−{pct}%",
       "markSeen": "既読にする",
       "lastPrice": "最新価格 {price}",
       "target": "目標 {price}",
@@ -2385,6 +2396,56 @@
       "writing": "文章作成とコミュニケーションを手伝ってください。",
       "research": "調査と要約を手伝ってください。",
       "busywork": "リマインダーと定期タスクを手伝ってください。"
+    }
+  },
+  "studio": {
+    "title": "Studio",
+    "language": "Language",
+    "sandbox": "Sandbox",
+    "codeTab": "Code",
+    "previewTab": "Preview",
+    "copy": "Copy",
+    "copied": "Copied",
+    "download": "Download",
+    "run": "Run",
+    "running": "Running...",
+    "editorLabel": "Studio code editor",
+    "sendToChat": "Send to chat",
+    "artifacts": "Artifacts"
+  },
+  "desktopControl": {
+    "title": "Desktop Control",
+    "pausedState": "Desktop control paused",
+    "activeState": "Desktop control active",
+    "hotkeyHint": "Emergency stop: Ctrl+Shift+Esc",
+    "killSwitch": "Kill-Switch",
+    "resume": "Resume",
+    "liveScreen": "Live screen",
+    "autoRefresh": "Auto (3s)",
+    "refresh": "Refresh",
+    "capturing": "Capturing screen...",
+    "noPreview": "No capture yet",
+    "permissionsTitle": "Desktop permissions",
+    "cuaTitle": "Cua Sandbox VM",
+    "cuaConnected": "Connected",
+    "cuaOffline": "Offline",
+    "cuaEndpoint": "Cua server endpoint",
+    "cuaSave": "Save",
+    "cuaStartVm": "Start Docker VM",
+    "cuaStopVm": "Stop VM",
+    "cuaOpenVm": "VM画面を開く (noVNC)"
+  },
+  "voiceMode": {
+    "title": "Voice Mode",
+    "micUnavailable": "Microphone unavailable",
+    "noSpeech": "No speech detected",
+    "autoLoop": "Auto-listen after reply",
+    "bargeInHint": "Tap orb while speaking to interrupt",
+    "phase": {
+      "idle": "Tap to speak",
+      "listening": "Listening...",
+      "processing": "Thinking...",
+      "speaking": "Speaking..."
     }
   }
 }

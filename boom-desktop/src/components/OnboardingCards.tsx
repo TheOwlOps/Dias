@@ -31,37 +31,22 @@ const OPTIONS = [
 export function OnboardingCards({ onPick }: Props) {
   const { t } = useLanguage();
   return (
-    <div className="w-full max-w-[560px]" data-onboarding>
-      <p className="stagger-item text-[15px] font-semibold text-[var(--text)]">
-        {t("onboarding.question")}
-      </p>
-      <div className="mt-3 flex flex-col">
-        {OPTIONS.map(({ key, Icon }, i) => (
-          <button
-            key={key}
-            type="button"
-            className="stagger-item flex w-full items-center gap-3 border-b border-[var(--border-soft)] px-1 py-2.5 text-left transition-colors last:border-b-0 hover:bg-[var(--fill-hover)]"
-            style={{ animationDelay: `${(i + 1) * 40}ms` }}
-            onClick={() =>
-              onPick(key === "other" ? null : t(`onboarding.msg.${key}`))
-            }
-          >
-            <Icon
-              className="h-4 w-4 shrink-0"
-              style={{ color: "var(--bot-graphic, var(--muted))" }}
-              aria-hidden="true"
-            />
-            <span className="flex min-w-0 flex-col">
-              <span className="text-sm font-semibold text-[var(--text)]">
-                {t(`onboarding.opt.${key}.label`)}
-              </span>
-              <span className="text-[13px] leading-[18px] text-[var(--muted)]">
-                {t(`onboarding.opt.${key}.desc`)}
-              </span>
-            </span>
-          </button>
-        ))}
-      </div>
+    <div className="gc-hero-chips" data-onboarding aria-label={t("onboarding.question")}>
+      {OPTIONS.map(({ key, Icon }, i) => (
+        <button
+          key={key}
+          type="button"
+          title={t(`onboarding.opt.${key}.desc`)}
+          className="stagger-item gc-hero-chip"
+          style={{ animationDelay: `${(i + 1) * 35}ms` }}
+          onClick={() =>
+            onPick(key === "other" ? null : t(`onboarding.msg.${key}`))
+          }
+        >
+          <Icon className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
+          <span>{t(`onboarding.opt.${key}.label`)}</span>
+        </button>
+      ))}
     </div>
   );
 }

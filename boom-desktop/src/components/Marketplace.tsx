@@ -53,6 +53,7 @@
  * catalog has loaded (an unknown key just lands on the home view).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { openExternal } from "../lib/platform";
 import { ArrowLeft, Check, Plug, Plus, Search, Share2, Store, X } from "lucide-react";
 import { useLanguage } from "../lib/language";
 import { getBotTemplatePackage, listBotTemplates, useBotTemplate } from "../lib/api";
@@ -66,15 +67,6 @@ import { CommunityInstallDialog } from "./CommunityInstallDialog";
 import { SkeletonCard } from "./Skeleton";
 import { SkillsSection } from "./SkillsSection";
 
-/** Open a URL in the system browser (Tauri) or a new tab (web dev). */
-async function openExternal(url: string): Promise<void> {
-  try {
-    const { openUrl } = await import("@tauri-apps/plugin-opener");
-    await openUrl(url);
-  } catch {
-    window.open(url, "_blank", "noopener,noreferrer");
-  }
-}
 
 type View = { kind: "home" } | { kind: "detail"; key: string };
 

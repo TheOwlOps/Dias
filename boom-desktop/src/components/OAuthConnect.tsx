@@ -45,6 +45,7 @@
  * window.open, not an error swallow.
  */
 import { useEffect, useRef, useState } from "react";
+import { openExternal } from "../lib/platform";
 import { Loader2 } from "lucide-react";
 import { API_BASE, apiAuthHeaders } from "../lib/api";
 import { useLanguage } from "../lib/language";
@@ -218,15 +219,7 @@ export function OAuthConnect({
         return;
       }
 
-      // Open in the system browser via the Tauri opener (window.open
-      // doesn't work reliably inside Tauri's webview); the catch is
-      // the documented window.open fallback, not an error swallow.
-      try {
-        const { openUrl } = await import("@tauri-apps/plugin-opener");
-        await openUrl(url);
-      } catch {
-        window.open(url, "_blank", "noopener");
-      }
+      await openExternal(url);
       if (!isCurrent()) return;
       setPhase("waiting");
 

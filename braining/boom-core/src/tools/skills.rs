@@ -27,7 +27,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -709,12 +708,7 @@ pub struct StagedMeta {
     pub scan_findings: Vec<String>,
 }
 
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+use super::now_secs;
 
 fn is_git_url(source: &str) -> bool {
     let s = source.trim().to_lowercase();

@@ -41,18 +41,25 @@ use std::{collections::BTreeMap, time::Duration};
 ///
 /// Shared by the chat client, model discovery, and the settings probe
 /// so all three resolve the same configured base the same way.
+fn extract_host(url: &str) -> String {
+    url.split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
 pub(crate) fn normalize_base_url(raw: &str) -> String {
     let mut base = raw.trim().trim_end_matches('/').to_string();
     if let Some(stripped) = base.strip_suffix("/chat/completions") {
         base = stripped.trim_end_matches('/').to_string();
     }
-    let host = base
-        .split("://")
-        .nth(1)
-        .unwrap_or(&base)
-        .split('/')
-        .next()
-        .unwrap_or("");
+    let host = extract_host(&base);
     let has_path = base
         .split("://")
         .nth(1)
@@ -60,7 +67,7 @@ pub(crate) fn normalize_base_url(raw: &str) -> String {
         .unwrap_or(false);
     if !has_path
         && matches!(
-            host,
+            host.as_str(),
             "api.openai.com" | "api.x.ai" | "api.deepseek.com"
         )
     {
@@ -72,13 +79,7 @@ pub(crate) fn normalize_base_url(raw: &str) -> String {
 /// Whether the base URL points at OpenAI's own API surface (official
 /// endpoint or an Azure OpenAI resource).
 fn is_openai_host(base_url: &str) -> bool {
-    let host = base_url
-        .split("://")
-        .nth(1)
-        .unwrap_or(base_url)
-        .split('/')
-        .next()
-        .unwrap_or("");
+    let host = extract_host(base_url);
     host == "api.openai.com" || host.ends_with(".openai.azure.com")
 }
 
@@ -126,6 +127,7 @@ pub(crate) fn compat_caps(kind: ProviderKind, base_url: &str, model: &str) -> Co
         max_completion_tokens: (kind == ProviderKind::OpenAI || openai_host) && reasoning_model,
         reasoning_effort: match kind {
             ProviderKind::OpenAI => reasoning_model,
+            ProviderKind::Custom if openai_host => reasoning_model,
             ProviderKind::Xai | ProviderKind::Custom => true,
             _ => false,
         },
@@ -311,7 +313,7 @@ impl OpenAiClient {
 
     /// Parse a non-streaming completion body. `pub(crate)` for unit tests.
     pub(crate) fn parse_response(data: &Value, model: &str) -> Result<ChatResponse, ProviderError> {
-        if data.get("error").is_some() {
+        if data.get("error").is_some_and(|v| !v.is_null()) {
             // The gateway answered 200 with an error envelope: surface
             // its parsed message/type/code, not a raw JSON dump.
             let detail = super::parse_error_envelope(data)
@@ -511,7 +513,7 @@ impl StreamAccumulator for OpenAiStreamAccum {
             Ok(v) => v,
             Err(_) => return, // keep-alive / malformed frames are not fatal
         };
-        if chunk.get("error").is_some() {
+        if chunk.get("error").is_some_and(|v| !v.is_null()) {
             let detail = super::parse_error_envelope(&chunk)
                 .map(|env| format_error_envelope(&env))
                 .unwrap_or_else(|| trunc(&chunk["error"].to_string(), 400));
@@ -562,7 +564,7 @@ impl StreamAccumulator for OpenAiStreamAccum {
                 }
             }
         }
-        if let Some(u) = chunk.get("usage") {
+        if let Some(u) = chunk.get("usage").filter(|u| u.is_object()) {
             self.usage = Some(OpenAiClient::parse_usage(u));
         }
     }
@@ -1201,5 +1203,38 @@ mod tests {
             c.complete(&req).await,
             Err(ProviderError::Http(_))
         ));
+    }
+
+    #[test]
+    fn null_error_and_null_usage_do_not_corrupt_valid_responses() {
+        let ok = serde_json::json!({
+            "error": null,
+            "choices": [{ "message": { "role": "assistant", "content": "hi" }, "finish_reason": "stop" }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 5 }
+        });
+        let resp = OpenAiClient::parse_response(&ok, "gpt-4o").expect("null error is not an error");
+        assert_eq!(resp.content, "hi");
+
+        let mut acc = OpenAiStreamAccum::new();
+        let events = feed_all(
+            &mut acc,
+            &[
+                r#"{"error":null,"choices":[{"delta":{"content":"ok"}}],"usage":null}"#,
+                r#"{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":4}}"#,
+                r#"{"choices":[],"usage":null}"#,
+            ],
+        );
+        assert!(!acc.queue.has_failed());
+        let done = events
+            .iter()
+            .filter_map(|e| serde_json::from_str::<serde_json::Value>(e).ok())
+            .find(|v| v["type"] == "done")
+            .expect("done event");
+        assert_eq!(done["usage"]["input_tokens"], 12);
+
+        // Custom kind pointing at OpenAI host must still gate reasoning_effort off for gpt-4o.
+        let caps = compat_caps(ProviderKind::Custom, "https://API.OPENAI.COM:443/v1", "gpt-4o");
+        assert!(!caps.reasoning_effort);
+        assert!(caps.prompt_cache_key);
     }
 }

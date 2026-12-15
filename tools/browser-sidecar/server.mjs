@@ -6050,6 +6050,9 @@ const handlers = {
         b.page.evaluate(() => ({
           width: document.documentElement ? document.documentElement.scrollWidth : 0,
           height: document.documentElement ? document.documentElement.scrollHeight : 0,
+          viewport_width: window.innerWidth || 0,
+          viewport_height: window.innerHeight || 0,
+          title: document.title || "",
         })),
         EVAL_TIMEOUT_MS,
         "screenshot dimensions evaluate",
@@ -6084,20 +6087,73 @@ const handlers = {
     // that started before the user took control must not deliver
     // page content after it.
     assertNotHeld(botId);
+    // A screenshot is fresh perception of the page, so mark the
+    // bot's current perception epoch and clear transient error streaks
+    // (mirroring snapshot) so coordinate actions can follow it.
+    perceptionIssuedGen.set(botId, currentPerceptionGen(botId));
+    repeatResetErrors(botId);
     b.usedAt = Date.now();
+    const outWidth = fullPage
+      ? dims && dims.width
+        ? dims.width
+        : null
+      : dims && dims.viewport_width
+        ? dims.viewport_width
+        : null;
+    const outHeight = fullPage
+      ? truncated
+        ? MAX_FULLPAGE_HEIGHT_PX
+        : dims && dims.height
+          ? dims.height
+          : null
+      : dims && dims.viewport_height
+        ? dims.viewport_height
+        : null;
     return {
       image_base64: buf.toString("base64"),
       bytes: buf.length,
       format,
-      width: dims && dims.width ? dims.width : null,
-      height: truncated
-        ? MAX_FULLPAGE_HEIGHT_PX
-        : dims && dims.height
-          ? dims.height
-          : null,
+      width: outWidth,
+      height: outHeight,
+      viewport_width: dims && dims.viewport_width ? dims.viewport_width : null,
+      viewport_height: dims && dims.viewport_height ? dims.viewport_height : null,
+      title: dims && typeof dims.title === "string" ? dims.title : "",
       url: b.page.url(),
       full_page: fullPage,
       truncated: Boolean(truncated),
+    };
+  },
+
+  async page_html(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    assertNoPendingDialog(botId);
+    const b = await botPageForRead(botId);
+    const maxBytes = Math.min(
+      Math.max(Number(params && params.max_bytes) || 2_000_000, 16_384),
+      4_000_000
+    );
+    const res = await withDeadline(
+      b.page.evaluate((cap) => {
+        const raw = document.documentElement ? document.documentElement.outerHTML : "";
+        const truncated = raw.length > cap;
+        return {
+          html: truncated ? raw.slice(0, cap) : raw,
+          truncated,
+          title: document.title || "",
+        };
+      }, maxBytes),
+      EVAL_TIMEOUT_MS,
+      "page_html evaluate",
+      "OP_TIMEOUT"
+    );
+    assertNotHeld(botId);
+    b.usedAt = Date.now();
+    return {
+      html: res && typeof res.html === "string" ? res.html : "",
+      truncated: Boolean(res && res.truncated),
+      title: res && typeof res.title === "string" ? res.title : "",
+      url: b.page.url(),
     };
   },
 
@@ -6161,6 +6217,152 @@ const handlers = {
     const snap = await takeSnapshot(botId, b.page);
     if (regrounded) snap.regrounded = [params && params.ref];
     if (retried) snap.retried = true;
+    const change = computeChange(before, snap);
+    if (change) snap.change = applyChangeLadder(botId, key, change);
+    scheduleSave(botId);
+    return snap;
+  },
+
+  // Coordinate-based click fallback for canvas, WebGL, cross-origin
+  // iframes, and custom widgets absent from DOM snapshot refs.
+  // Enforces the same one-driver barrier, perception freshness, dialog
+  // guard, popup adoption, and repeat ladder as `click`.
+  async click_at(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    assertFreshPerception(botId);
+    assertNoPendingDialog(botId);
+    const x = Number(params && params.x);
+    const y = Number(params && params.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > 10000 || y > 10000) {
+      throw invalidParams(
+        `click_at needs finite viewport coordinates x, y in 0..10000, got (${JSON.stringify(params && params.x)}, ${JSON.stringify(params && params.y)})`
+      );
+    }
+    const button =
+      params && params.button !== undefined && params.button !== null
+        ? String(params.button)
+        : "left";
+    if (!["left", "right", "middle"].includes(button)) {
+      throw invalidParams(
+        `click_at button must be "left", "right" or "middle", got ${JSON.stringify(button)}`
+      );
+    }
+    const rawCount =
+      params && params.click_count !== undefined && params.click_count !== null
+        ? Number(params.click_count)
+        : 1;
+    if (!Number.isInteger(rawCount) || rawCount < 1 || rawCount > 2) {
+      throw invalidParams(
+        `click_at click_count must be 1 or 2, got ${JSON.stringify(params && params.click_count)}`
+      );
+    }
+    const b = await botPageForRead(botId);
+    const before = snapBaseline.get(botId) || null;
+    const key = `click_at|${safeUrl(b.page) || ""}|${Math.round(x)},${Math.round(y)}|${button}|${rawCount}`;
+    repeatCheck(botId, key);
+    const pagesBefore = b.context.pages().length;
+    let outcome;
+    try {
+      outcome = await withDeadline(
+        awaitActionOrDialog(
+          botId,
+          b.page.mouse.click(x, y, { button, clickCount: rawCount })
+        ),
+        ACTION_TIMEOUT_MS,
+        "click_at action",
+        "ACTION_TIMEOUT"
+      );
+    } catch (e) {
+      throw repeatTrackError(botId, key, actionError("click_at", e));
+    }
+    if (outcome.dialog) {
+      b.usedAt = Date.now();
+      const stub = dialogStubSnapshot(botId, b.page);
+      stub.clicked_at = { x, y, button, click_count: rawCount };
+      const repeatNoteText = dialogRepeatNote(botId, b.page, outcome.dialog);
+      if (repeatNoteText) stub.repeat_note = repeatNoteText;
+      return stub;
+    }
+    await waitForPopupAdoption(botId, b.context, pagesBefore);
+    await settle(botId, b.page);
+    b.usedAt = Date.now();
+    const snap = await takeSnapshot(botId, b.page);
+    snap.clicked_at = { x, y, button, click_count: rawCount };
+    const change = computeChange(before, snap);
+    if (change) snap.change = applyChangeLadder(botId, key, change);
+    scheduleSave(botId);
+    return snap;
+  },
+
+  // Coordinate-based pointer drag (sliders, kanban cards, canvas draw,
+  // map pan) under the same safety barriers as `click_at`.
+  async drag(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    assertFreshPerception(botId);
+    assertNoPendingDialog(botId);
+    const fromX = Number(params && params.from_x);
+    const fromY = Number(params && params.from_y);
+    const toX = Number(params && params.to_x);
+    const toY = Number(params && params.to_y);
+    const okCoord = (v) => Number.isFinite(v) && v >= 0 && v <= 10000;
+    if (!okCoord(fromX) || !okCoord(fromY) || !okCoord(toX) || !okCoord(toY)) {
+      throw invalidParams(
+        "drag needs finite coordinates from_x, from_y, to_x, to_y in 0..10000"
+      );
+    }
+    const rawSteps =
+      params && params.steps !== undefined && params.steps !== null
+        ? Number(params.steps)
+        : 10;
+    const steps = Number.isFinite(rawSteps)
+      ? Math.min(50, Math.max(1, Math.round(rawSteps)))
+      : 10;
+    const b = await botPageForRead(botId);
+    const before = snapBaseline.get(botId) || null;
+    const key = `drag|${safeUrl(b.page) || ""}|${Math.round(fromX)},${Math.round(fromY)}->${Math.round(toX)},${Math.round(toY)}`;
+    repeatCheck(botId, key);
+    const pagesBefore = b.context.pages().length;
+    let outcome;
+    let pressed = false;
+    try {
+      const action = (async () => {
+        await b.page.mouse.move(fromX, fromY);
+        await b.page.mouse.down();
+        pressed = true;
+        await b.page.mouse.move(toX, toY, { steps });
+        await b.page.mouse.up();
+        pressed = false;
+      })();
+      outcome = await withDeadline(
+        awaitActionOrDialog(botId, action),
+        ACTION_TIMEOUT_MS,
+        "drag action",
+        "ACTION_TIMEOUT"
+      );
+    } catch (e) {
+      if (pressed) {
+        await b.page.mouse.up().catch(() => {});
+      }
+      throw repeatTrackError(botId, key, actionError("drag", e));
+    }
+    if (outcome.dialog) {
+      if (pressed) {
+        await b.page.mouse.up().catch(() => {});
+      }
+      b.usedAt = Date.now();
+      const stub = dialogStubSnapshot(botId, b.page);
+      stub.dragged = { from_x: fromX, from_y: fromY, to_x: toX, to_y: toY };
+      const repeatNoteText = dialogRepeatNote(botId, b.page, outcome.dialog);
+      if (repeatNoteText) stub.repeat_note = repeatNoteText;
+      return stub;
+    }
+    await waitForPopupAdoption(botId, b.context, pagesBefore);
+    await settle(botId, b.page);
+    b.usedAt = Date.now();
+    const snap = await takeSnapshot(botId, b.page);
+    snap.dragged = { from_x: fromX, from_y: fromY, to_x: toX, to_y: toY };
     const change = computeChange(before, snap);
     if (change) snap.change = applyChangeLadder(botId, key, change);
     scheduleSave(botId);
@@ -7691,7 +7893,7 @@ function queuedViewVeto(botId) {
 // purge, warmup's context creation, sweep/save/teardown) blocks
 // the fast lane: the call simply takes the normal queued path.
 const FAST_LANE_SAFE_LABELS = new Set([
-  "open", "snapshot", "click", "type", "scroll", "key", "fill_login", "input",
+  "open", "snapshot", "screenshot", "page_html", "click", "click_at", "drag", "type", "scroll", "key", "fill_login", "input",
   "view_start", "view_stop", "status", "control_set", "help_set",
   // "save" only snapshots storage state (no page/context teardown);
   // "sweep" never cools a bot that is being viewed (see runSweep),
@@ -7887,7 +8089,7 @@ function handleLine(line) {
 // CALL_TIMEOUT.
 // ---------------------------------------------------------------------------
 const RETRY_TIMEOUT_MAX = envInt("BOOM_BROWSER_RETRY_TIMEOUT_MAX", 1);
-const RETRYABLE_TIMEOUT_METHODS = new Set(["snapshot", "status"]);
+const RETRYABLE_TIMEOUT_METHODS = new Set(["snapshot", "screenshot", "page_html", "status"]);
 const RETRYABLE_TIMEOUT_CODES = new Set(["ACTION_TIMEOUT", "OP_TIMEOUT", "CALL_TIMEOUT"]);
 function isRetryableTimeout(e) {
   return e instanceof RpcError && RETRYABLE_TIMEOUT_CODES.has(e.dataCode);

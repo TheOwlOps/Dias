@@ -528,6 +528,127 @@ pub(crate) fn html_to_markdown(html: &str, base_url: &str, only_main: bool) -> S
     md.trim().to_string()
 }
 
+fn selector_matches_elem(tag: &str, attrs: &[(String, String)], raw: &str) -> bool {
+    let sel = raw.trim().to_lowercase();
+    if sel.is_empty() {
+        return false;
+    }
+    if let Some(id_want) = sel.strip_prefix('#') {
+        return attr(attrs, "id")
+            .map(|v| v.trim().eq_ignore_ascii_case(id_want))
+            .unwrap_or(false);
+    }
+    if let Some(cls_want) = sel.strip_prefix('.') {
+        return attr(attrs, "class")
+            .map(|v| v.split_whitespace().any(|c| c.eq_ignore_ascii_case(cls_want)))
+            .unwrap_or(false);
+    }
+    if let Some((t, cls_want)) = sel.split_once('.') {
+        return tag.eq_ignore_ascii_case(t)
+            && attr(attrs, "class")
+                .map(|v| v.split_whitespace().any(|c| c.eq_ignore_ascii_case(cls_want)))
+                .unwrap_or(false);
+    }
+    if let Some((t, id_want)) = sel.split_once('#') {
+        return tag.eq_ignore_ascii_case(t)
+            && attr(attrs, "id")
+                .map(|v| v.trim().eq_ignore_ascii_case(id_want))
+                .unwrap_or(false);
+    }
+    tag.eq_ignore_ascii_case(&sel)
+}
+
+fn prune_excluded_nodes(nodes: Vec<Node>, exclude: &[String]) -> Vec<Node> {
+    if exclude.is_empty() {
+        return nodes;
+    }
+    let mut out = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        match node {
+            Node::Elem {
+                tag,
+                attrs,
+                children,
+            } => {
+                if exclude
+                    .iter()
+                    .any(|sel| selector_matches_elem(&tag, &attrs, sel))
+                {
+                    continue;
+                }
+                out.push(Node::Elem {
+                    tag,
+                    attrs,
+                    children: prune_excluded_nodes(children, exclude),
+                });
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn collect_included_nodes(nodes: &[Node], include: &[String], out: &mut Vec<Node>) {
+    for node in nodes {
+        if let Node::Elem {
+            tag,
+            attrs,
+            children,
+        } = node
+        {
+            if include
+                .iter()
+                .any(|sel| selector_matches_elem(tag, attrs, sel))
+            {
+                out.push(node.clone());
+            } else {
+                collect_included_nodes(children, include, out);
+            }
+        }
+    }
+}
+
+/// HTML -> Markdown with optional `include_tags` / `exclude_tags` selectors
+/// (`tag`, `.class`, `#id`, `tag.class`, `tag#id`). Falls back to the unfiltered
+/// tree when `include_tags` matches nothing so callers never silently get empty
+/// output from an overly tight selector.
+pub(crate) fn html_to_markdown_filtered(
+    html: &str,
+    base_url: &str,
+    only_main: bool,
+    include_tags: &[String],
+    exclude_tags: &[String],
+) -> String {
+    if include_tags.is_empty() && exclude_tags.is_empty() {
+        return html_to_markdown(html, base_url, only_main);
+    }
+    let region: &str = if only_main && include_tags.is_empty() {
+        main_region(html)
+    } else {
+        html
+    };
+    let tree = parse_html(region);
+    let mut roots: Vec<Node> = if include_tags.is_empty() {
+        node_children(&tree).to_vec()
+    } else {
+        let mut matched = Vec::new();
+        collect_included_nodes(node_children(&tree), include_tags, &mut matched);
+        if matched.is_empty() {
+            node_children(&tree).to_vec()
+        } else {
+            matched
+        }
+    };
+    roots = prune_excluded_nodes(roots, exclude_tags);
+    let ctx = RenderCtx { base: base_url };
+    let blocks = render_blocks(&roots, &ctx, 0);
+    let mut md = blocks.join("\n\n");
+    while md.contains("\n\n\n") {
+        md = md.replace("\n\n\n", "\n\n");
+    }
+    md.trim().to_string()
+}
+
 /// Page metadata: (title, description) from the raw HTML head.
 pub(crate) fn page_metadata(html: &str) -> (String, String) {
     let title_re = Regex::new(r"(?is)<title[^>]*>(.*?)</title>").expect("hardcoded regex");

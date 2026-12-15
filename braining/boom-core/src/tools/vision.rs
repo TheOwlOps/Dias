@@ -50,18 +50,21 @@ pub(crate) fn detect_image_mime(bytes: &[u8], hint_ext: Option<&str>) -> Option<
     }
 }
 
+static VISION_HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .user_agent("Boom/1.0 (analyze_image)")
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+        .expect("vision reqwest client")
+});
+
 /// Load image bytes from a local path or an http(s) URL. Returns the
 /// bytes plus an extension hint for MIME detection.
 async fn load_image(source: &str) -> Result<(Vec<u8>, Option<String>), ToolError> {
     if source.starts_with("http://") || source.starts_with("https://") {
         ssrf_check_url(source).await?;
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .user_agent("Boom/1.0 (analyze_image)")
-            .redirect(reqwest::redirect::Policy::limited(5))
-            .build()
-            .map_err(|e| ToolError::Other(format!("http client failed: {e}")))?;
-        let resp = client
+        let resp = VISION_HTTP
             .get(source)
             .send()
             .await
@@ -102,6 +105,41 @@ async fn load_image(source: &str) -> Result<(Vec<u8>, Option<String>), ToolError
     }
 }
 
+/// Send raw image bytes to the turn's vision model and return its text
+/// analysis. Shared by `analyze_image` and `browser_screenshot` so both
+/// fail identically when the active model lacks vision support.
+pub(crate) async fn analyze_image_bytes(
+    bytes: &[u8],
+    mime: &str,
+    question: &str,
+) -> Result<String, ToolError> {
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(ToolError::InvalidArgs(format!(
+            "image is too large ({} bytes, max {MAX_IMAGE_BYTES})",
+            bytes.len()
+        )));
+    }
+    let msg = Message {
+        role: "user".to_string(),
+        content: question.to_string(),
+        tool_calls: None,
+        tool_call_id: None,
+        cache_boundary: None,
+        images: vec![MessageImage {
+            mime: mime.to_string(),
+            data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        }],
+    };
+    complete_with_messages(&[msg]).await.ok_or_else(|| {
+        ToolError::Other(
+            "vision analysis could not run: either this turn has no wired LLM, or the current \
+             model/provider rejected the image (it may not support vision). Switch the \
+             provider/model to a vision-capable one and try again."
+                .to_string(),
+        )
+    })
+}
+
 pub struct AnalyzeImage;
 
 #[async_trait]
@@ -132,36 +170,12 @@ impl Tool for AnalyzeImage {
         let source = req_str(&args, "source")?;
         let question = opt_str(&args, "question", DEFAULT_QUESTION);
         let (bytes, ext) = load_image(source.trim()).await?;
-        if bytes.len() > MAX_IMAGE_BYTES {
-            return Err(ToolError::InvalidArgs(format!(
-                "image is too large ({} bytes, max {MAX_IMAGE_BYTES})",
-                bytes.len()
-            )));
-        }
         let mime = detect_image_mime(&bytes, ext.as_deref()).ok_or_else(|| {
             ToolError::InvalidArgs(
                 "source is not a supported image (png, jpeg, webp or gif)".to_string(),
             )
         })?;
-        let msg = Message {
-            role: "user".to_string(),
-            content: question.to_string(),
-            tool_calls: None,
-            tool_call_id: None,
-            cache_boundary: None,
-            images: vec![MessageImage {
-                mime: mime.to_string(),
-                data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
-            }],
-        };
-        let analysis = complete_with_messages(&[msg]).await.ok_or_else(|| {
-            ToolError::Other(
-                "analyze_image could not run: either this turn has no wired LLM, or the current \
-                 model/provider rejected the image (it may not support vision). Switch the \
-                 provider/model to a vision-capable one and try again."
-                    .to_string(),
-            )
-        })?;
+        let analysis = analyze_image_bytes(&bytes, mime, question).await?;
         Ok(json!({
             "ok": true,
             "source": source,

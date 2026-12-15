@@ -1315,19 +1315,15 @@ fn assemble_child_env(
 /// probe entirely (and, for a modern hint, the legacy handshake).
 pub(crate) type EraHint = Option<(McpEra, Value)>;
 
-/// Spawn the server process and run the MCP handshake.
-/// Bare `node`/`npx`/`npm` commands are transparently rewritten to the
-/// bundled portable runtime when installed (see [`node_runtime`]).
-async fn spawn_server(cfg: &McpServerConfig) -> Result<StdioServer, McpError> {
-    spawn_server_with_hint(cfg, None).await
-}
-
-/// [`spawn_server`] with an era-cache hint. Without a hint the
-/// connection opens with the modern-era discover probe (the
-/// versioning spec's stdio backward-compatibility rule): a modern
-/// answer fixes the era as modern and NO `initialize` is sent; any
-/// non-modern outcome falls back to the legacy handshake, whose
-/// wire behavior is then exactly what it has always been.
+/// Spawn the server process and run the MCP handshake with an optional
+/// era-cache hint. Bare `node`/`npx`/`npm` commands are transparently
+/// rewritten to the bundled portable runtime when installed (see
+/// [`node_runtime`]). Without a hint the connection opens with the
+/// modern-era discover probe (the versioning spec's stdio
+/// backward-compatibility rule): a modern answer fixes the era as modern
+/// and NO `initialize` is sent; any non-modern outcome falls back to the
+/// legacy handshake, whose wire behavior is then exactly what it has
+/// always been.
 async fn spawn_server_with_hint(
     cfg: &McpServerConfig,
     era_hint: EraHint,

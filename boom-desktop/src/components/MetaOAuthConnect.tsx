@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { openExternal } from "../lib/platform";
 import { ExternalLink, Facebook, Loader2 } from "lucide-react";
 import {
   API_BASE,
@@ -18,15 +19,6 @@ const btnCls =
 const inputCls =
   "w-full rounded border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--muted)] focus:outline-none";
 
-/** Open a URL in the system browser (Tauri) or a new tab (web dev). */
-async function openExternal(url: string): Promise<void> {
-  try {
-    const { openUrl } = await import("@tauri-apps/plugin-opener");
-    await openUrl(url);
-  } catch {
-    window.open(url, "_blank", "noopener,noreferrer");
-  }
-}
 
 const POLL_MS = 2000;
 const POLL_TIMEOUT_MS = 5 * 60 * 1000;

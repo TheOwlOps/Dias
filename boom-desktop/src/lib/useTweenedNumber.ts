@@ -44,7 +44,9 @@ export function useTweenedNumber(target: number, durationMs = 300): number {
     }
     const start = performance.now();
     const tick = (now: number) => {
-      const p = Math.min(1, (now - start) / durationMs);
+      // rAF frame timestamps can precede performance.now() taken in the same
+      // commit; clamp to [0, 1] so the cubic ease never overshoots negative.
+      const p = Math.max(0, Math.min(1, (now - start) / durationMs));
       const eased = 1 - Math.pow(1 - p, 3);
       const v = from + (target - from) * eased;
       displayRef.current = v;
@@ -53,6 +55,7 @@ export function useTweenedNumber(target: number, durationMs = 300): number {
     };
     rafRef.current = requestAnimationFrame(tick);
     timerRef.current = window.setTimeout(() => {
+      cancelAnimationFrame(rafRef.current);
       displayRef.current = target;
       setDisplay(target);
     }, durationMs + 60);

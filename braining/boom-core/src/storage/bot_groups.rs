@@ -811,7 +811,7 @@ impl<'a> BotGroupStore<'a> {
 
     /// Column list shared by every `bot_dms` SELECT — must stay in
     /// the exact order [`Self::dm_from_row`] reads.
-    const DM_COLUMNS: &str = "id, group_id, from_bot_id, from_bot_name, to_bot_id, to_bot_name, \
+    const DM_COLUMNS: &'static str = "id, group_id, from_bot_id, from_bot_name, to_bot_id, to_bot_name, \
         task, context, status, reply, depth, reply_to_msg_id, created_at, ack_text, ack_at, \
         block_class, block_origin";
 

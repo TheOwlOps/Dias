@@ -278,7 +278,7 @@ struct EndpointFile {
 
 /// A resolved bridge program, in the Tauri launcher's order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum BridgeProgram {
+pub(crate) enum BridgeProgram {
     /// Standalone SEA binary (sibling of the current exe, or the
     /// provisioned `$BOOM_HOME/bin/` copy).
     Binary(PathBuf),

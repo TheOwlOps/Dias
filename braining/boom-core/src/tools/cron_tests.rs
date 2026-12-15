@@ -2117,7 +2117,7 @@ fn parse_location_trigger_rejects_each_invalid_field() {
         "radius_m": 200,
         "on": "arrive",
     });
-    let mut with = |patch: serde_json::Value| {
+    let with = |patch: serde_json::Value| {
         let mut v = base.clone();
         for (k, val) in patch.as_object().unwrap() {
             v[k] = val.clone();

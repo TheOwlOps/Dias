@@ -9,9 +9,9 @@
  * that owns the work (chat tools, the bot's Routines panel).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RefreshCw, X } from "lucide-react";
+import { Play, RefreshCw, X } from "lucide-react";
 import { useLanguage } from "../lib/language";
-import { getTasks, type TaskEntry } from "../lib/api";
+import { getTasks, resumeLongRun, type TaskEntry } from "../lib/api";
 import {
   TASK_BUCKET_KEYS,
   TASK_BUCKET_ORDER,
@@ -40,6 +40,7 @@ export function TasksPanel({ onClose, bots }: Props) {
   const { t } = useLanguage();
   const [tasks, setTasks] = useState<TaskEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [resumingId, setResumingId] = useState<string | null>(null);
   // Exit motion (house pattern, cf. ConnectionsDialog): play the
   // fade/pop-out pair first, then report the close upward.
   const [closing, setClosing] = useState(false);
@@ -166,7 +167,52 @@ export function TasksPanel({ onClose, bots }: Props) {
                     <span className="text-xs text-[var(--muted)]">
                       {botName(task.bot_id) && <>{botName(task.bot_id)} · </>}
                       {task.started_at > 0 && new Date(task.started_at * 1000).toLocaleString()}
+                      {task.kind === "long_run" && (task.resume_count ?? 0) > 0 && (
+                        <> · {t("tasks.resumedBadge", { count: task.resume_count ?? 0 })}</>
+                      )}
                     </span>
+                    {task.kind === "long_run" && typeof task.budget_mins === "number" && (
+                      <div className="mt-1 flex items-center gap-2">
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--surface-2)]">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent)] transition-all"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.round(
+                                  ((task.elapsed_work_secs ?? 0) /
+                                    Math.max(1, task.budget_mins * 60)) *
+                                    100,
+                                ),
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                        <span className="text-[11px] tabular-nums text-[var(--muted)]">
+                          {Math.floor((task.elapsed_work_secs ?? 0) / 60)}/{task.budget_mins}m
+                        </span>
+                        {task.can_resume && (
+                          <button
+                            type="button"
+                            disabled={resumingId === task.id}
+                            onClick={async () => {
+                              setResumingId(task.id);
+                              try {
+                                await resumeLongRun(task.id);
+                                await load();
+                              } catch (e) {
+                                setError(e instanceof Error ? e.message : String(e));
+                              } finally {
+                                setResumingId(null);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text)] hover:bg-[var(--surface-2)] disabled:opacity-50"
+                          >
+                            <Play size={11} aria-hidden="true" /> {t("tasks.resumeRun")}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}

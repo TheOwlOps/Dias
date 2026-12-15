@@ -1,0 +1,1457 @@
+//! Native OS-level Desktop Computer Use (`desktop_*` toolset).
+//!
+//! Unlike `browser_*` (which drives only the bot's own Chromium profile),
+//! these seven tools let a bot see and control the local operating system's
+//! native desktop windows (IDE, spreadsheets, terminals, native apps):
+//! - `desktop_screenshot`: DPI-aware screen/region capture + optional Vision analysis
+//! - `desktop_windows`: list visible windows (Win32 `EnumWindows`), or focus / minimize / maximize
+//! - `desktop_ui_tree`: read Windows UI Automation accessibility tree (`name`, `control_type`, `center`)
+//! - `desktop_click`: DPI-aware move, click, double-click, right-click, or scroll at `(x, y)`
+//! - `desktop_drag`: smooth DPI-aware pointer drag from `(from_x, from_y)` to `(to_x, to_y)`
+//! - `desktop_type`: type Unicode text or send OS hotkeys (`Ctrl+C`, `Alt+Tab`, `Enter`, ...)
+//! - `desktop_clipboard`: read (secret-shield redacted) or write the OS clipboard
+//!
+//! Safety boundaries:
+//! - Global Emergency Kill-Switch (`DESKTOP_KILL_SWITCH` atomic): when paused by
+//!   the owner via API/HUD/hotkey, EVERY `desktop_*` action is immediately blocked.
+//! - `$BOOM_HOME/desktop-permissions.json` maps `screenshot` / `windows` /
+//!   `ui_tree` / `click` / `drag` / `type` / `clipboard` to `"allow"` or `"deny"`
+//!   (missing file or key = allow; re-read on every call).
+//! - All coordinates are strictly validated against finite screen bounds (`0..=16384`).
+//! - Clipboard reads pass through Boom's known-value [`secret_shield`].
+//! - Windows helpers run with `powershell -NoProfile -NonInteractive -STA`,
+//!   `CREATE_NO_WINDOW`, and Per-Monitor DPI awareness so pixel coordinates match 1:1
+//!   on 125%/150%/200% HiDPI displays.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use base64::Engine as _;
+use serde_json::{json, Value};
+use tokio::process::Command;
+
+use super::browser::current_bot_id;
+use super::{hide_console_window, opt_bool, opt_str, opt_u64, Tool, ToolError};
+use crate::server::state::boom_home_dir;
+
+const MAX_COORD: i64 = 16_384;
+const MAX_SCREENSHOTS_PER_BOT: usize = 20;
+const HELPER_TIMEOUT_SECS: u64 = 20;
+
+/// Global emergency kill-switch: when `true`, all `desktop_*` tools refuse immediately.
+static DESKTOP_KILL_SWITCH: AtomicBool = AtomicBool::new(false);
+
+pub const DESKTOP_PERMISSION_KEYS: &[&str] = &[
+    "screenshot",
+    "windows",
+    "ui_tree",
+    "click",
+    "drag",
+    "type",
+    "clipboard",
+];
+
+pub fn is_desktop_paused() -> bool {
+    DESKTOP_KILL_SWITCH.load(Ordering::SeqCst)
+}
+
+pub fn set_desktop_paused(paused: bool) -> bool {
+    DESKTOP_KILL_SWITCH.store(paused, Ordering::SeqCst);
+    paused
+}
+
+fn now_epoch_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Permission gate ($BOOM_HOME/desktop-permissions.json)
+// ---------------------------------------------------------------------------
+
+pub fn desktop_permissions_path_at(home: &Path) -> PathBuf {
+    home.join("desktop-permissions.json")
+}
+
+pub fn load_desktop_permissions_at(home: &Path) -> Value {
+    let raw_map: serde_json::Map<String, Value> = std::fs::read_to_string(desktop_permissions_path_at(home))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let mut out = serde_json::Map::new();
+    for k in DESKTOP_PERMISSION_KEYS {
+        let mode = raw_map
+            .get(*k)
+            .and_then(Value::as_str)
+            .filter(|s| s.eq_ignore_ascii_case("deny"))
+            .map(|_| "deny")
+            .unwrap_or("allow");
+        out.insert((*k).to_string(), Value::String(mode.to_string()));
+    }
+    Value::Object(out)
+}
+
+pub fn save_desktop_permissions_at(home: &Path, patch: &Value) -> Result<Value, String> {
+    let obj = patch
+        .as_object()
+        .ok_or_else(|| "permissions payload must be a JSON object".to_string())?;
+    let mut current = load_desktop_permissions_at(home)
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    for (k, v) in obj {
+        if !DESKTOP_PERMISSION_KEYS.contains(&k.as_str()) {
+            continue;
+        }
+        let val = v.as_str().unwrap_or("allow");
+        let normalized = if val.eq_ignore_ascii_case("deny") {
+            "deny"
+        } else {
+            "allow"
+        };
+        current.insert(k.clone(), Value::String(normalized.to_string()));
+    }
+    let path = desktop_permissions_path_at(home);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let out = Value::Object(current);
+    let body = serde_json::to_string_pretty(&out).map_err(|e| format!("encode error: {e}"))?;
+    std::fs::write(&path, body).map_err(|e| format!("write error: {e}"))?;
+    Ok(out)
+}
+
+pub(crate) fn check_desktop_permission_at(home: &Path, action: &str) -> Result<(), ToolError> {
+    if is_desktop_paused() {
+        return Err(ToolError::Blocked(
+            "desktop control is paused by the owner's Emergency Kill-Switch. Wait until the owner resumes desktop control.".into(),
+        ));
+    }
+    let path = desktop_permissions_path_at(home);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(());
+    };
+    if doc
+        .get(action)
+        .and_then(Value::as_str)
+        .map(|s| s.trim().eq_ignore_ascii_case("deny"))
+        .unwrap_or(false)
+    {
+        return Err(ToolError::Blocked(format!(
+            "desktop action '{action}' is denied by {} (set \"{action}\": \"allow\" to enable)",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn check_desktop_permission(action: &str) -> Result<(), ToolError> {
+    check_desktop_permission_at(&boom_home_dir(), action)
+}
+
+/// On-demand full-screen PNG capture encoded as base64 for the Live Desktop View API.
+/// Bypassed by kill-switch ONLY for owner UI preview? No, owner UI preview is read-only
+/// and safe even while bot desktop actions are paused.
+pub async fn capture_owner_preview_base64() -> Result<Value, ToolError> {
+    let tmp = std::env::temp_dir().join(format!(
+        "boom_desktop_preview_{}_{}.png",
+        std::process::id(),
+        now_epoch_millis()
+    ));
+    let (width, height) = capture_screen_png(&tmp, None).await?;
+    let bytes = std::fs::read(&tmp)?;
+    let _ = std::fs::remove_file(&tmp);
+    Ok(json!({
+        "image_base64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+        "mime": "image/png",
+        "width": width,
+        "height": height,
+        "bytes": bytes.len(),
+        "paused": is_desktop_paused(),
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Input validation & key translation
+// ---------------------------------------------------------------------------
+
+pub(crate) fn parse_screen_coord(args: &Value, key: &str) -> Result<i64, ToolError> {
+    let v = args
+        .get(key)
+        .and_then(|n| {
+            n.as_i64()
+                .or_else(|| n.as_f64().filter(|f| f.is_finite()).map(|f| f.round() as i64))
+        })
+        .ok_or_else(|| ToolError::InvalidArgs(format!("missing or invalid integer '{key}'")))?;
+    if !(0..=MAX_COORD).contains(&v) {
+        return Err(ToolError::InvalidArgs(format!(
+            "coordinate '{key}'={v} is out of bounds (0..={MAX_COORD})"
+        )));
+    }
+    Ok(v)
+}
+
+/// Convert human-readable hotkey specs like `Ctrl+Shift+P`, `Alt+Tab`, `Enter`
+/// into Windows `SendKeys` syntax (and validate the key spec).
+pub(crate) fn parse_sendkeys_combo(raw: &str) -> Result<String, ToolError> {
+    let spec = raw.trim();
+    if spec.is_empty() || spec.len() > 64 {
+        return Err(ToolError::InvalidArgs(
+            "key must be a non-empty key name or combo (e.g. 'Enter', 'Ctrl+C', 'Alt+Tab')".into(),
+        ));
+    }
+    let parts: Vec<&str> = spec
+        .split('+')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return Err(ToolError::InvalidArgs("empty key combination".into()));
+    }
+    let mut mods = String::new();
+    let (mod_slice, key_part) = if parts.len() > 1 {
+        (&parts[..parts.len() - 1], parts[parts.len() - 1])
+    } else {
+        (&[][..], parts[0])
+    };
+    for m in mod_slice {
+        match m.to_lowercase().as_str() {
+            "ctrl" | "control" => mods.push('^'),
+            "alt" | "option" => mods.push('%'),
+            "shift" => mods.push('+'),
+            "win" | "meta" | "super" | "cmd" => mods.push_str("^{ESC}"),
+            other => {
+                return Err(ToolError::InvalidArgs(format!(
+                    "unknown key modifier '{other}' (use Ctrl, Alt, Shift)"
+                )));
+            }
+        }
+    }
+    let mapped = match key_part.to_lowercase().as_str() {
+        "enter" | "return" => "{ENTER}".to_string(),
+        "tab" => "{TAB}".to_string(),
+        "esc" | "escape" => "{ESC}".to_string(),
+        "backspace" | "bs" => "{BACKSPACE}".to_string(),
+        "delete" | "del" => "{DELETE}".to_string(),
+        "space" => " ".to_string(),
+        "up" | "arrowup" => "{UP}".to_string(),
+        "down" | "arrowdown" => "{DOWN}".to_string(),
+        "left" | "arrowleft" => "{LEFT}".to_string(),
+        "right" | "arrowright" => "{RIGHT}".to_string(),
+        "home" => "{HOME}".to_string(),
+        "end" => "{END}".to_string(),
+        "pageup" | "pgup" => "{PGUP}".to_string(),
+        "pagedown" | "pgdn" => "{PGDN}".to_string(),
+        "f1" => "{F1}".to_string(),
+        "f2" => "{F2}".to_string(),
+        "f3" => "{F3}".to_string(),
+        "f4" => "{F4}".to_string(),
+        "f5" => "{F5}".to_string(),
+        "f6" => "{F6}".to_string(),
+        "f7" => "{F7}".to_string(),
+        "f8" => "{F8}".to_string(),
+        "f9" => "{F9}".to_string(),
+        "f10" => "{F10}".to_string(),
+        "f11" => "{F11}".to_string(),
+        "f12" => "{F12}".to_string(),
+        single if single.chars().count() == 1 => {
+            let c = single.chars().next().unwrap();
+            if "+^%~(){}[]".contains(c) {
+                format!("{{{c}}}")
+            } else {
+                single.to_string()
+            }
+        }
+        other => {
+            return Err(ToolError::InvalidArgs(format!(
+                "unsupported key '{other}' (use a single character or Enter/Tab/Esc/Backspace/Delete/Space/Up/Down/Left/Right/Home/End/PageUp/PageDown/F1..F12)"
+            )));
+        }
+    };
+    Ok(format!("{mods}{mapped}"))
+}
+
+fn screenshot_dir_at(home: &Path, bot_id: &str) -> PathBuf {
+    let safe: String = bot_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    let safe = if safe.is_empty() { "default" } else { &safe };
+    home.join("bots").join(safe).join("screenshots")
+}
+
+pub(crate) fn prune_desktop_screenshots(dir: &Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, SystemTime)> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.starts_with("desktop_") && n.ends_with(".png"))
+                .unwrap_or(false)
+        })
+        .map(|p| {
+            let mtime = std::fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .unwrap_or(UNIX_EPOCH);
+            (p, mtime)
+        })
+        .collect();
+    if files.len() <= keep {
+        return;
+    }
+    files.sort_by_key(|(_, ts)| *ts);
+    let drop_n = files.len() - keep;
+    for (p, _) in files.into_iter().take(drop_n) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+#[cfg(windows)]
+const WIN_DPI_PREAMBLE: &str = r#"
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class BoomDpi {
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+    public static void Enable() {
+        try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch { try { SetProcessDPIAware(); } catch {} }
+    }
+}
+"@
+[BoomDpi]::Enable()
+"#;
+
+#[cfg(windows)]
+async fn run_powershell(script: &str, env_pairs: &[(&str, &str)]) -> Result<String, ToolError> {
+    let mut cmd = Command::new("powershell");
+    hide_console_window(&mut cmd);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-STA",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        script,
+    ]);
+    for (k, v) in env_pairs {
+        cmd.env(k, v);
+    }
+    let out = tokio::time::timeout(Duration::from_secs(HELPER_TIMEOUT_SECS), cmd.output())
+        .await
+        .map_err(|_| ToolError::Timeout(HELPER_TIMEOUT_SECS))?
+        .map_err(|e| ToolError::Other(format!("powershell spawn failed: {e}")))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Err(ToolError::Other(format!(
+            "desktop helper failed ({}): {}",
+            out.status,
+            if !stderr.is_empty() { stderr } else { stdout }
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+#[cfg(not(windows))]
+async fn run_cmd_simple(bin: &str, args: &[&str]) -> Result<String, ToolError> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
+    let out = tokio::time::timeout(Duration::from_secs(HELPER_TIMEOUT_SECS), cmd.output())
+        .await
+        .map_err(|_| ToolError::Timeout(HELPER_TIMEOUT_SECS))?
+        .map_err(|e| ToolError::Other(format!("failed to run '{bin}': {e}")))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(ToolError::Other(format!("'{bin}' failed: {stderr}")));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+// ---------------------------------------------------------------------------
+// 1. desktop_screenshot
+// ---------------------------------------------------------------------------
+
+pub struct DesktopScreenshot;
+
+#[async_trait]
+impl Tool for DesktopScreenshot {
+    fn name(&self) -> &str {
+        "desktop_screenshot"
+    }
+
+    fn description(&self) -> &str {
+        "Capture a DPI-aware PNG screenshot of the local OS desktop (full primary monitor, or an \
+         optional crop `x`, `y`, `width`, `height`) so pixel coordinates match `desktop_click` 1:1 \
+         on HiDPI displays. Pass `question` to run Boom's built-in Vision model on the capture in \
+         the same call."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "x": { "type": "integer", "description": "Optional crop left pixel." },
+                "y": { "type": "integer", "description": "Optional crop top pixel." },
+                "width": { "type": "integer", "description": "Optional crop width in pixels." },
+                "height": { "type": "integer", "description": "Optional crop height in pixels." },
+                "question": {
+                    "type": "string",
+                    "description": "Optional visual question to analyze the captured desktop screenshot immediately."
+                }
+            },
+            "required": [],
+            "additionalProperties": false
+        })
+    }
+
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        check_desktop_permission("screenshot")?;
+        let bot_id = current_bot_id();
+        let dir = screenshot_dir_at(&boom_home_dir(), &bot_id);
+        std::fs::create_dir_all(&dir)?;
+        let out_path = dir.join(format!("desktop_{}.png", now_epoch_millis()));
+
+        let crop = match (
+            args.get("x"),
+            args.get("y"),
+            args.get("width"),
+            args.get("height"),
+        ) {
+            (Some(_), Some(_), Some(_), Some(_)) => Some((
+                parse_screen_coord(&args, "x")?,
+                parse_screen_coord(&args, "y")?,
+                parse_screen_coord(&args, "width")?.max(1),
+                parse_screen_coord(&args, "height")?.max(1),
+            )),
+            _ => None,
+        };
+
+        let (width, height) = capture_screen_png(&out_path, crop).await?;
+        prune_desktop_screenshots(&dir, MAX_SCREENSHOTS_PER_BOT);
+        let bytes = std::fs::read(&out_path)?;
+        let mut resp = json!({
+            "path": out_path.display().to_string(),
+            "width": width,
+            "height": height,
+            "bytes": bytes.len(),
+            "format": "png",
+            "dpi_aware": true,
+        });
+        let question = opt_str(&args, "question", "").trim();
+        if !question.is_empty() {
+            let analysis =
+                super::vision::analyze_image_bytes(&bytes, "image/png", question).await?;
+            resp["analysis"] = Value::String(analysis);
+        }
+        Ok(resp)
+    }
+}
+
+async fn capture_screen_png(
+    path: &Path,
+    crop: Option<(i64, i64, i64, i64)>,
+) -> Result<(i64, i64), ToolError> {
+    #[cfg(windows)]
+    {
+        let script = format!(
+            "{WIN_DPI_PREAMBLE}\n{}",
+            r#"
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$x = if ($env:BOOM_CX) { [int]$env:BOOM_CX } else { $bounds.X }
+$y = if ($env:BOOM_CY) { [int]$env:BOOM_CY } else { $bounds.Y }
+$w = if ($env:BOOM_CW) { [int]$env:BOOM_CW } else { $bounds.Width }
+$h = if ($env:BOOM_CH) { [int]$env:BOOM_CH } else { $bounds.Height }
+$bmp = New-Object System.Drawing.Bitmap($w, $h)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen($x, $y, 0, 0, $bmp.Size)
+$bmp.Save($env:BOOM_OUT, [System.Drawing.Imaging.ImageFormat]::Png)
+$g.Dispose()
+$bmp.Dispose()
+Write-Output "$w,$h"
+"#
+        );
+        let path_s = path.to_string_lossy().to_string();
+        let (cx, cy, cw, ch) = match crop {
+            Some((x, y, w, h)) => (x.to_string(), y.to_string(), w.to_string(), h.to_string()),
+            None => (String::new(), String::new(), String::new(), String::new()),
+        };
+        let raw = run_powershell(
+            &script,
+            &[
+                ("BOOM_OUT", &path_s),
+                ("BOOM_CX", &cx),
+                ("BOOM_CY", &cy),
+                ("BOOM_CW", &cw),
+                ("BOOM_CH", &ch),
+            ],
+        )
+        .await?;
+        let mut it = raw.split(',');
+        let w = it
+            .next()
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .unwrap_or(0);
+        let h = it
+            .next()
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .unwrap_or(0);
+        Ok((w, h))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("screencapture");
+        cmd.arg("-x");
+        if let Some((x, y, w, h)) = crop {
+            cmd.arg("-R").arg(format!("{x},{y},{w},{h}"));
+        }
+        cmd.arg(path);
+        let st = tokio::time::timeout(Duration::from_secs(HELPER_TIMEOUT_SECS), cmd.status())
+            .await
+            .map_err(|_| ToolError::Timeout(HELPER_TIMEOUT_SECS))??;
+        if !st.success() {
+            return Err(ToolError::Other(format!("screencapture exited with {st}")));
+        }
+        Ok((crop.map(|c| c.2).unwrap_or(0), crop.map(|c| c.3).unwrap_or(0)))
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = crop;
+        let st = Command::new("scrot").arg(path).status().await?;
+        if !st.success() {
+            return Err(ToolError::Other(format!("scrot exited with {st}")));
+        }
+        Ok((0, 0))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. desktop_windows
+// ---------------------------------------------------------------------------
+
+pub struct DesktopWindows;
+
+#[async_trait]
+impl Tool for DesktopWindows {
+    fn name(&self) -> &str {
+        "desktop_windows"
+    }
+
+    fn description(&self) -> &str {
+        "List visible native OS desktop windows (title, process, pid) or focus / minimize / \
+         maximize a window by `title` substring or `pid`."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "focus", "minimize", "maximize"],
+                    "description": "Window action (default 'list')."
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Case-insensitive window title substring (for focus/minimize/maximize or filtering list)."
+                },
+                "pid": {
+                    "type": "integer",
+                    "description": "Exact process id to target (for focus/minimize/maximize)."
+                }
+            },
+            "required": [],
+            "additionalProperties": false
+        })
+    }
+
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        check_desktop_permission("windows")?;
+        let action = opt_str(&args, "action", "list").trim().to_lowercase();
+        let title_filter = opt_str(&args, "title", "").trim().to_string();
+        let pid_filter = args.get("pid").and_then(Value::as_u64);
+
+        #[cfg(windows)]
+        {
+            let script = r#"
+Add-Type @"
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public class BoomWin {
+    public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    public class WinInfo { public IntPtr Hwnd; public uint Pid; public string Title; }
+    public static List<WinInfo> AllVisible() {
+        var res = new List<WinInfo>();
+        EnumWindows((h, l) => {
+            if (!IsWindowVisible(h)) return true;
+            var sb = new StringBuilder(512);
+            if (GetWindowText(h, sb, 512) > 0) {
+                uint pid;
+                GetWindowThreadProcessId(h, out pid);
+                res.Add(new WinInfo { Hwnd = h, Pid = pid, Title = sb.ToString() });
+            }
+            return true;
+        }, IntPtr.Zero);
+        return res;
+    }
+}
+"@
+$wins = [BoomWin]::AllVisible()
+$action = $env:BOOM_ACTION
+$needle = $env:BOOM_TITLE
+$pidStr = $env:BOOM_PID
+if ($action -eq "list") {
+    $list = @()
+    foreach ($w in $wins) {
+        if ($needle -and ($w.Title -notlike "*$needle*")) { continue }
+        $pname = ""
+        try { $pname = (Get-Process -Id $w.Pid -ErrorAction Stop).ProcessName } catch {}
+        $list += [PSCustomObject]@{ pid = [int]$w.Pid; process = $pname; title = $w.Title }
+    }
+    $list | Select-Object -First 40 | ConvertTo-Json -Compress
+} else {
+    $target = $null
+    foreach ($w in $wins) {
+        if ($pidStr -and ($w.Pid -eq [uint32]$pidStr)) { $target = $w; break }
+        if ($needle -and ($w.Title -like "*$needle*")) { $target = $w; break }
+    }
+    if (-not $target) { Write-Error "no matching window found"; exit 1 }
+    $h = $target.Hwnd
+    if ($action -eq "minimize") { [BoomWin]::ShowWindow($h, 6) | Out-Null }
+    elseif ($action -eq "maximize") { [BoomWin]::ShowWindow($h, 3) | Out-Null; [BoomWin]::SetForegroundWindow($h) | Out-Null }
+    else { [BoomWin]::ShowWindow($h, 9) | Out-Null; [BoomWin]::SetForegroundWindow($h) | Out-Null }
+    $pname = ""
+    try { $pname = (Get-Process -Id $target.Pid -ErrorAction Stop).ProcessName } catch {}
+    [PSCustomObject]@{ ok = $true; action = $action; pid = [int]$target.Pid; process = $pname; title = $target.Title } | ConvertTo-Json -Compress
+}
+"#;
+            let pid_s = pid_filter.map(|p| p.to_string()).unwrap_or_default();
+            let raw = run_powershell(
+                script,
+                &[
+                    ("BOOM_ACTION", &action),
+                    ("BOOM_TITLE", &title_filter),
+                    ("BOOM_PID", &pid_s),
+                ],
+            )
+            .await?;
+            if action == "list" {
+                let parsed: Value = if raw.is_empty() {
+                    Value::Array(Vec::new())
+                } else {
+                    match serde_json::from_str::<Value>(&raw).unwrap_or(Value::Array(Vec::new())) {
+                        Value::Array(a) => Value::Array(a),
+                        single @ Value::Object(_) => Value::Array(vec![single]),
+                        _ => Value::Array(Vec::new()),
+                    }
+                };
+                return Ok(json!({ "windows": parsed }));
+            }
+            let parsed: Value =
+                serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "ok": true }));
+            Ok(parsed)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if action == "list" {
+                let raw = run_cmd_simple(
+                    "osascript",
+                    &[
+                        "-e",
+                        "tell application \"System Events\" to get {name, unix id} of every process whose background only is false",
+                    ],
+                )
+                .await?;
+                return Ok(json!({ "windows_raw": raw }));
+            }
+            let _ = pid_filter;
+            let script = format!("tell application \"{}\" to activate", title_filter.replace('"', ""));
+            run_cmd_simple("osascript", &["-e", &script]).await?;
+            Ok(json!({ "ok": true, "action": action, "title": title_filter }))
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            let _ = pid_filter;
+            if action == "list" {
+                let raw = run_cmd_simple("wmctrl", &["-lp"]).await?;
+                let wins: Vec<Value> = raw
+                    .lines()
+                    .take(40)
+                    .map(|l| json!({ "raw": l }))
+                    .collect();
+                return Ok(json!({ "windows": wins }));
+            }
+            run_cmd_simple("wmctrl", &["-a", &title_filter]).await?;
+            Ok(json!({ "ok": true, "action": action, "title": title_filter }))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. desktop_ui_tree (Accessibility / UI Automation tree)
+// ---------------------------------------------------------------------------
+
+pub struct DesktopUiTree;
+
+#[async_trait]
+impl Tool for DesktopUiTree {
+    fn name(&self) -> &str {
+        "desktop_ui_tree"
+    }
+
+    fn description(&self) -> &str {
+        "Inspect the OS Accessibility / UI Automation tree of the active desktop window (or a \
+         window matched by `title` substring / `pid`), returning interactive elements with their \
+         `name`, `control_type`, `automation_id`, bounding box, and clickable `center` `[x, y]`. \
+         Use this alongside `desktop_screenshot` to click exact buttons/textboxes without guessing."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "title": {
+                    "type": "string",
+                    "description": "Optional window title substring (defaults to currently focused window)."
+                },
+                "pid": {
+                    "type": "integer",
+                    "description": "Optional exact process id to inspect."
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum UI elements to return (default 60, max 150)."
+                }
+            },
+            "required": [],
+            "additionalProperties": false
+        })
+    }
+
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        check_desktop_permission("ui_tree")?;
+        let title_filter = opt_str(&args, "title", "").trim().to_string();
+        let pid_filter = args.get("pid").and_then(Value::as_u64);
+        let limit = opt_u64(&args, "limit", 60).clamp(5, 150);
+
+        #[cfg(windows)]
+        {
+            let script = format!(
+                "{WIN_DPI_PREAMBLE}\n{}",
+                r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class BoomFg {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+"@
+$root = $null
+$needle = $env:BOOM_TITLE
+$pidStr = $env:BOOM_PID
+$cap = [int]$env:BOOM_LIMIT
+if ($needle -or $pidStr) {
+    $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+    $wins = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+    for ($i = 0; $i -lt $wins.Count; $i++) {
+        $w = $wins.Item($i)
+        if ($pidStr -and ($w.Current.ProcessId -eq [int]$pidStr)) { $root = $w; break }
+        if ($needle -and ($w.Current.Name -like "*$needle*")) { $root = $w; break }
+    }
+} else {
+    $fg = [BoomFg]::GetForegroundWindow()
+    if ($fg -ne [IntPtr]::Zero) {
+        try { $root = [System.Windows.Automation.AutomationElement]::FromHandle($fg) } catch {}
+    }
+}
+if (-not $root) {
+    [PSCustomObject]@{ window = $null; elements = @() } | ConvertTo-Json -Compress
+    exit 0
+}
+$winName = $root.Current.Name
+$winPid = $root.Current.ProcessId
+$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$els = @()
+for ($i = 0; $i -lt $all.Count -and $els.Count -lt $cap; $i++) {
+    try {
+        $el = $all.Item($i)
+        $c = $el.Current
+        if ($c.IsOffscreen) { continue }
+        $r = $c.BoundingRectangle
+        if ($r.Width -le 1 -or $r.Height -le 1 -or [double]::IsInfinity($r.X) -or [double]::IsNaN($r.X)) { continue }
+        $name = if ($c.Name) { $c.Name.Trim() } else { "" }
+        $aid = if ($c.AutomationId) { $c.AutomationId.Trim() } else { "" }
+        $ctype = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+        if (-not $name -and -not $aid) { continue }
+        $cx = [int][Math]::Round($r.X + $r.Width / 2.0)
+        $cy = [int][Math]::Round($r.Y + $r.Height / 2.0)
+        $els += [PSCustomObject]@{
+            name = $name
+            control_type = $ctype
+            automation_id = $aid
+            bounds = @([int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height)
+            center = @($cx, $cy)
+        }
+    } catch {}
+}
+[PSCustomObject]@{
+    window = [PSCustomObject]@{ title = $winName; pid = $winPid }
+    count = $els.Count
+    elements = $els
+} | ConvertTo-Json -Depth 5 -Compress
+"#
+            );
+            let pid_s = pid_filter.map(|p| p.to_string()).unwrap_or_default();
+            let raw = run_powershell(
+                &script,
+                &[
+                    ("BOOM_TITLE", &title_filter),
+                    ("BOOM_PID", &pid_s),
+                    ("BOOM_LIMIT", &limit.to_string()),
+                ],
+            )
+            .await?;
+            let parsed: Value = serde_json::from_str(&raw)
+                .unwrap_or_else(|_| json!({ "window": null, "count": 0, "elements": [] }));
+            Ok(parsed)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (title_filter, pid_filter, limit);
+            Ok(json!({
+                "window": null,
+                "count": 0,
+                "elements": [],
+                "note": "desktop_ui_tree uses Windows UI Automation; on macOS/Linux use desktop_screenshot + Vision."
+            }))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. desktop_click
+// ---------------------------------------------------------------------------
+
+pub struct DesktopClick;
+
+#[async_trait]
+impl Tool for DesktopClick {
+    fn name(&self) -> &str {
+        "desktop_click"
+    }
+
+    fn description(&self) -> &str {
+        "Move the OS mouse cursor to DPI-aware screen pixel `(x, y)` and perform `click`, \
+         `double_click`, `right_click`, `move`, or `scroll` (using `scroll_delta`, positive=up, \
+         negative=down). Use `desktop_screenshot` or `desktop_ui_tree` first for exact coordinates."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "x": { "type": "integer", "description": "Screen X pixel coordinate." },
+                "y": { "type": "integer", "description": "Screen Y pixel coordinate." },
+                "action": {
+                    "type": "string",
+                    "enum": ["click", "double_click", "right_click", "move", "scroll"],
+                    "description": "Mouse action (default 'click')."
+                },
+                "scroll_delta": {
+                    "type": "integer",
+                    "description": "Wheel notches for action='scroll' (positive=up, negative=down; default -3)."
+                }
+            },
+            "required": ["x", "y"],
+            "additionalProperties": false
+        })
+    }
+
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        check_desktop_permission("click")?;
+        let x = parse_screen_coord(&args, "x")?;
+        let y = parse_screen_coord(&args, "y")?;
+        let action = opt_str(&args, "action", "click").trim().to_lowercase();
+        let scroll_delta = args
+            .get("scroll_delta")
+            .and_then(Value::as_i64)
+            .unwrap_or(-3)
+            .clamp(-20, 20);
+
+        #[cfg(windows)]
+        {
+            let script = format!(
+                "{WIN_DPI_PREAMBLE}\n{}",
+                r#"
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class BoomMouse {
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
+}
+"@
+$x = [int]$env:BOOM_X
+$y = [int]$env:BOOM_Y
+$act = $env:BOOM_ACT
+$delta = [int]$env:BOOM_DELTA
+[BoomMouse]::SetCursorPos($x, $y) | Out-Null
+Start-Sleep -Milliseconds 30
+switch ($act) {
+    "move" { }
+    "right_click" {
+        [BoomMouse]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero)
+        [BoomMouse]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
+    }
+    "double_click" {
+        [BoomMouse]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [BoomMouse]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 60
+        [BoomMouse]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [BoomMouse]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    }
+    "scroll" {
+        [BoomMouse]::mouse_event(0x0800, 0, 0, $delta * 120, [UIntPtr]::Zero)
+    }
+    default {
+        [BoomMouse]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [BoomMouse]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    }
+}
+Write-Output "ok"
+"#
+            );
+            run_powershell(
+                &script,
+                &[
+                    ("BOOM_X", &x.to_string()),
+                    ("BOOM_Y", &y.to_string()),
+                    ("BOOM_ACT", &action),
+                    ("BOOM_DELTA", &scroll_delta.to_string()),
+                ],
+            )
+            .await?;
+            Ok(json!({ "ok": true, "action": action, "x": x, "y": y, "dpi_aware": true }))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = scroll_delta;
+            let op = match action.as_str() {
+                "move" => format!("m:{x},{y}"),
+                "double_click" => format!("dc:{x},{y}"),
+                "right_click" => format!("rc:{x},{y}"),
+                _ => format!("c:{x},{y}"),
+            };
+            run_cmd_simple("cliclick", &[&op]).await?;
+            Ok(json!({ "ok": true, "action": action, "x": x, "y": y }))
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            let xs = x.to_string();
+            let ys = y.to_string();
+            run_cmd_simple("xdotool", &["mousemove", &xs, &ys]).await?;
+            match action.as_str() {
+                "move" => {}
+                "right_click" => {
+                    run_cmd_simple("xdotool", &["click", "3"]).await?;
+                }
+                "double_click" => {
+                    run_cmd_simple("xdotool", &["click", "--repeat", "2", "1"]).await?;
+                }
+                "scroll" => {
+                    let btn = if scroll_delta >= 0 { "4" } else { "5" };
+                    let count = scroll_delta.unsigned_abs().max(1).to_string();
+                    run_cmd_simple("xdotool", &["click", "--repeat", &count, btn]).await?;
+                }
+                _ => {
+                    run_cmd_simple("xdotool", &["click", "1"]).await?;
+                }
+            }
+            Ok(json!({ "ok": true, "action": action, "x": x, "y": y }))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. desktop_drag
+// ---------------------------------------------------------------------------
+
+pub struct DesktopDrag;
+
+#[async_trait]
+impl Tool for DesktopDrag {
+    fn name(&self) -> &str {
+        "desktop_drag"
+    }
+
+    fn description(&self) -> &str {
+        "Press and smoothly drag the OS mouse cursor from `(from_x, from_y)` to `(to_x, to_y)` \
+         (DPI-aware, for moving sliders, selecting text, or dragging files/windows)."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "from_x": { "type": "integer", "description": "Start screen X pixel." },
+                "from_y": { "type": "integer", "description": "Start screen Y pixel." },
+                "to_x": { "type": "integer", "description": "End screen X pixel." },
+                "to_y": { "type": "integer", "description": "End screen Y pixel." },
+                "steps": { "type": "integer", "description": "Interpolation steps (default 12, max 40)." }
+            },
+            "required": ["from_x", "from_y", "to_x", "to_y"],
+            "additionalProperties": false
+        })
+    }
+
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        check_desktop_permission("drag")?;
+        let fx = parse_screen_coord(&args, "from_x")?;
+        let fy = parse_screen_coord(&args, "from_y")?;
+        let tx = parse_screen_coord(&args, "to_x")?;
+        let ty = parse_screen_coord(&args, "to_y")?;
+        let steps = opt_u64(&args, "steps", 12).clamp(2, 40);
+
+        #[cfg(windows)]
+        {
+            let script = format!(
+                "{WIN_DPI_PREAMBLE}\n{}",
+                r#"
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class BoomDrag {
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
+}
+"@
+$fx = [int]$env:BOOM_FX; $fy = [int]$env:BOOM_FY
+$tx = [int]$env:BOOM_TX; $ty = [int]$env:BOOM_TY
+$steps = [int]$env:BOOM_STEPS
+[BoomDrag]::SetCursorPos($fx, $fy) | Out-Null
+Start-Sleep -Milliseconds 30
+[BoomDrag]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+for ($i = 1; $i -le $steps; $i++) {
+    $cx = [int][Math]::Round($fx + ($tx - $fx) * ($i / [double]$steps))
+    $cy = [int][Math]::Round($fy + ($ty - $fy) * ($i / [double]$steps))
+    [BoomDrag]::SetCursorPos($cx, $cy) | Out-Null
+    Start-Sleep -Milliseconds 15
+}
+[BoomDrag]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+Write-Output "ok"
+"#
+            );
+            run_powershell(
+                &script,
+                &[
+                    ("BOOM_FX", &fx.to_string()),
+                    ("BOOM_FY", &fy.to_string()),
+                    ("BOOM_TX", &tx.to_string()),
+                    ("BOOM_TY", &ty.to_string()),
+                    ("BOOM_STEPS", &steps.to_string()),
+                ],
+            )
+            .await?;
+            Ok(json!({ "ok": true, "from": [fx, fy], "to": [tx, ty], "steps": steps, "dpi_aware": true }))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let dd = format!("dd:{fx},{fy}");
+            let du = format!("du:{tx},{ty}");
+            run_cmd_simple("cliclick", &[&dd, &du]).await?;
+            Ok(json!({ "ok": true, "from": [fx, fy], "to": [tx, ty], "steps": steps }))
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            let (fxs, fys, txs, tys) = (fx.to_string(), fy.to_string(), tx.to_string(), ty.to_string());
+            run_cmd_simple("xdotool", &["mousemove", &fxs, &fys, "mousedown", "1", "mousemove", &txs, &tys, "mouseup", "1"]).await?;
+            Ok(json!({ "ok": true, "from": [fx, fy], "to": [tx, ty], "steps": steps }))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. desktop_type
+// ---------------------------------------------------------------------------
+
+pub struct DesktopType;
+
+#[async_trait]
+impl Tool for DesktopType {
+    fn name(&self) -> &str {
+        "desktop_type"
+    }
+
+    fn description(&self) -> &str {
+        "Type literal Unicode `text` (optionally pressing Enter with `submit: true`) OR press an \
+         OS keyboard shortcut via `key` (e.g. 'Enter', 'Ctrl+C', 'Ctrl+V', 'Alt+Tab', 'Ctrl+Shift+P', \
+         'F5') into the currently focused desktop application."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "text": { "type": "string", "description": "Literal text to type (Unicode-safe via paste)." },
+                "key": { "type": "string", "description": "Key or hotkey combo (e.g. 'Enter', 'Ctrl+S', 'Alt+Tab')." },
+                "submit": { "type": "boolean", "description": "Press Enter after typing `text` (default false)." }
+            },
+            "required": [],
+            "additionalProperties": false
+        })
+    }
+
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        check_desktop_permission("type")?;
+        let text = args.get("text").and_then(Value::as_str);
+        let key = args
+            .get("key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let submit = opt_bool(&args, "submit", false);
+
+        if text.is_none() && key.is_none() {
+            return Err(ToolError::InvalidArgs(
+                "desktop_type requires `text` and/or `key`".into(),
+            ));
+        }
+
+        let sendkeys_combo = match key {
+            Some(k) => Some(parse_sendkeys_combo(k)?),
+            None => None,
+        };
+
+        #[cfg(windows)]
+        {
+            if let Some(t) = text {
+                let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Clipboard]::SetText($env:BOOM_TEXT)
+Start-Sleep -Milliseconds 40
+[System.Windows.Forms.SendKeys]::SendWait("^v")
+if ($env:BOOM_SUBMIT -eq "1") {
+    Start-Sleep -Milliseconds 40
+    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+}
+Write-Output "ok"
+"#;
+                run_powershell(
+                    script,
+                    &[
+                        ("BOOM_TEXT", t),
+                        ("BOOM_SUBMIT", if submit { "1" } else { "0" }),
+                    ],
+                )
+                .await?;
+            }
+            if let Some(combo) = &sendkeys_combo {
+                let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.SendKeys]::SendWait($env:BOOM_KEYS)
+Write-Output "ok"
+"#;
+                run_powershell(script, &[("BOOM_KEYS", combo)]).await?;
+            }
+            Ok(json!({
+                "ok": true,
+                "typed_chars": text.map(|t| t.chars().count()).unwrap_or(0),
+                "key": key,
+                "submit": submit,
+            }))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = sendkeys_combo;
+            if let Some(t) = text {
+                let esc = t.replace('\\', "\\\\").replace('"', "\\\"");
+                run_cmd_simple("osascript", &["-e", &format!("tell application \"System Events\" to keystroke \"{esc}\"")]).await?;
+                if submit {
+                    run_cmd_simple("osascript", &["-e", "tell application \"System Events\" to key code 36"]).await?;
+                }
+            }
+            if let Some(k) = key {
+                if k.eq_ignore_ascii_case("enter") || k.eq_ignore_ascii_case("return") {
+                    run_cmd_simple("osascript", &["-e", "tell application \"System Events\" to key code 36"]).await?;
+                }
+            }
+            Ok(json!({ "ok": true, "typed_chars": text.map(|t| t.chars().count()).unwrap_or(0), "key": key, "submit": submit }))
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            let _ = sendkeys_combo;
+            if let Some(t) = text {
+                run_cmd_simple("xdotool", &["type", "--clearmodifiers", t]).await?;
+                if submit {
+                    run_cmd_simple("xdotool", &["key", "Return"]).await?;
+                }
+            }
+            if let Some(k) = key {
+                run_cmd_simple("xdotool", &["key", k]).await?;
+            }
+            Ok(json!({ "ok": true, "typed_chars": text.map(|t| t.chars().count()).unwrap_or(0), "key": key, "submit": submit }))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. desktop_clipboard
+// ---------------------------------------------------------------------------
+
+pub struct DesktopClipboard;
+
+#[async_trait]
+impl Tool for DesktopClipboard {
+    fn name(&self) -> &str {
+        "desktop_clipboard"
+    }
+
+    fn description(&self) -> &str {
+        "Read or write plain text on the local OS clipboard. Clipboard reads are automatically \
+         scrubbed by Boom's secret shield so stored credentials never leak into model context."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["read", "write"],
+                    "description": "Clipboard operation (default 'read')."
+                },
+                "text": {
+                    "type": "string",
+                    "description": "Text to place on the clipboard (for action='write')."
+                }
+            },
+            "required": [],
+            "additionalProperties": false
+        })
+    }
+
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        check_desktop_permission("clipboard")?;
+        let action = opt_str(&args, "action", "read").trim().to_lowercase();
+
+        #[cfg(windows)]
+        {
+            if action == "write" {
+                let text = args
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ToolError::InvalidArgs("action='write' requires `text`".into()))?;
+                let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Clipboard]::SetText($env:BOOM_CLIP)
+Write-Output "ok"
+"#;
+                run_powershell(script, &[("BOOM_CLIP", text)]).await?;
+                return Ok(json!({ "ok": true, "action": "write", "chars": text.chars().count() }));
+            }
+            let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+if ([System.Windows.Forms.Clipboard]::ContainsText()) {
+    [System.Windows.Forms.Clipboard]::GetText()
+}
+"#;
+            let raw = run_powershell(script, &[]).await?;
+            let capped: String = raw.chars().take(16_000).collect();
+            let (redacted, hits) = crate::security::secret_shield::shield().redact(&capped);
+            Ok(json!({
+                "action": "read",
+                "text": redacted,
+                "redacted": !hits.is_empty(),
+                "truncated": raw.chars().count() > 16_000,
+            }))
+        }
+        #[cfg(not(windows))]
+        {
+            if action == "write" {
+                let text = args
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ToolError::InvalidArgs("action='write' requires `text`".into()))?;
+                let bin = if cfg!(target_os = "macos") { "pbcopy" } else { "xclip" };
+                let mut cmd = Command::new(bin);
+                if !cfg!(target_os = "macos") {
+                    cmd.args(["-selection", "clipboard"]);
+                }
+                cmd.stdin(std::process::Stdio::piped());
+                let mut child = cmd.spawn()?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    use tokio::io::AsyncWriteExt;
+                    let _ = stdin.write_all(text.as_bytes()).await;
+                }
+                let _ = child.wait().await;
+                return Ok(json!({ "ok": true, "action": "write", "chars": text.chars().count() }));
+            }
+            let raw = if cfg!(target_os = "macos") {
+                run_cmd_simple("pbpaste", &[]).await?
+            } else {
+                run_cmd_simple("xclip", &["-selection", "clipboard", "-o"]).await?
+            };
+            let capped: String = raw.chars().take(16_000).collect();
+            let (redacted, hits) = crate::security::secret_shield::shield().redact(&capped);
+            Ok(json!({
+                "action": "read",
+                "text": redacted,
+                "redacted": !hits.is_empty(),
+                "truncated": raw.chars().count() > 16_000,
+            }))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_permissions_allow_by_default_and_block_on_deny() {
+        let dir = std::env::temp_dir().join(format!("boom-desktop-perm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        set_desktop_paused(false);
+        assert!(check_desktop_permission_at(&dir, "click").is_ok());
+
+        let saved = save_desktop_permissions_at(&dir, &json!({"click": "deny", "ui_tree": "allow"}))
+            .expect("save permissions");
+        assert_eq!(saved["click"], "deny");
+        assert_eq!(saved["ui_tree"], "allow");
+        assert!(check_desktop_permission_at(&dir, "screenshot").is_ok());
+        let err = check_desktop_permission_at(&dir, "click").unwrap_err();
+        assert!(err.to_string().contains("denied"), "err={err}");
+
+        // Kill-switch blocks even allowed actions immediately.
+        set_desktop_paused(true);
+        let ks_err = check_desktop_permission_at(&dir, "screenshot").unwrap_err();
+        assert!(ks_err.to_string().contains("Kill-Switch"), "err={ks_err}");
+        set_desktop_paused(false);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn screen_coord_and_sendkeys_validation() {
+        assert_eq!(parse_screen_coord(&json!({"x": 640}), "x").unwrap(), 640);
+        assert!(parse_screen_coord(&json!({"x": -5}), "x").is_err());
+        assert!(parse_screen_coord(&json!({"x": 99999}), "x").is_err());
+
+        assert_eq!(parse_sendkeys_combo("Ctrl+C").unwrap(), "^c");
+        assert_eq!(parse_sendkeys_combo("Ctrl+Shift+P").unwrap(), "^+p");
+        assert_eq!(parse_sendkeys_combo("Alt+Tab").unwrap(), "%{TAB}");
+        assert_eq!(parse_sendkeys_combo("Enter").unwrap(), "{ENTER}");
+        assert!(parse_sendkeys_combo("BadMod+C").is_err());
+        assert!(parse_sendkeys_combo("NotAKey").is_err());
+    }
+
+    #[test]
+    fn prune_desktop_screenshots_caps_retention() {
+        let dir = std::env::temp_dir().join(format!("boom-desktop-shots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..8 {
+            std::fs::write(dir.join(format!("desktop_{i}.png")), b"png").unwrap();
+        }
+        std::fs::write(dir.join("keep_other.png"), b"png").unwrap();
+        prune_desktop_screenshots(&dir, 3);
+        let remaining: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(remaining.len(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "live OS desktop verification"]
+    async fn live_windows_desktop_tools_smoke() {
+        set_desktop_paused(false);
+        // 1. Capture real DPI-aware desktop screenshot PNG
+        let shot = DesktopScreenshot
+            .execute(json!({}))
+            .await
+            .expect("desktop_screenshot");
+        let shot_path = shot["path"].as_str().expect("path");
+        let width = shot["width"].as_i64().unwrap_or(0);
+        let height = shot["height"].as_i64().unwrap_or(0);
+        let bytes = std::fs::read(shot_path).expect("read screenshot png");
+        assert!(width > 0 && height > 0, "dims={width}x{height}");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "not a valid PNG");
+        let _ = std::fs::remove_file(shot_path);
+        println!("[live desktop_screenshot] DPI-aware {width}x{height}, {} bytes OK", bytes.len());
+
+        // 2. List visible OS windows (Win32 EnumWindows)
+        let wins = DesktopWindows
+            .execute(json!({ "action": "list" }))
+            .await
+            .expect("desktop_windows list");
+        let arr = wins["windows"].as_array().expect("windows array");
+        println!("[live desktop_windows] {} visible windows OK", arr.len());
+
+        // 3. UI Automation accessibility tree
+        let tree = DesktopUiTree
+            .execute(json!({ "limit": 20 }))
+            .await
+            .expect("desktop_ui_tree");
+        assert!(tree.get("elements").and_then(Value::as_array).is_some());
+        println!("[live desktop_ui_tree] elements={} OK", tree["elements"].as_array().unwrap().len());
+
+        // 4. Clipboard read (backup) -> write -> read back -> restore
+        let orig = DesktopClipboard
+            .execute(json!({ "action": "read" }))
+            .await
+            .expect("clipboard backup read");
+        let orig_text = orig["text"].as_str().unwrap_or("").to_string();
+        let marker = format!("boom-live-clipboard-verify-{}", std::process::id());
+        DesktopClipboard
+            .execute(json!({ "action": "write", "text": marker }))
+            .await
+            .expect("clipboard write");
+        let readback = DesktopClipboard
+            .execute(json!({ "action": "read" }))
+            .await
+            .expect("clipboard readback");
+        assert_eq!(readback["text"].as_str(), Some(marker.as_str()));
+        if !orig_text.is_empty() {
+            let _ = DesktopClipboard
+                .execute(json!({ "action": "write", "text": orig_text }))
+                .await;
+        }
+        println!("[live desktop_clipboard] write->read roundtrip OK");
+
+        // 5. Harmless pointer move verifying DPI-aware Win32 SetCursorPos
+        let mv = DesktopClick
+            .execute(json!({ "action": "move", "x": 64, "y": 64 }))
+            .await
+            .expect("desktop_click move");
+        assert_eq!(mv["ok"], true);
+        println!("[live desktop_click] DPI-aware move(64,64) OK");
+    }
+}

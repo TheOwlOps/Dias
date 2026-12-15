@@ -113,8 +113,10 @@ impl Robots {
 /// Extract <loc> values from a sitemap document; the bool reports
 /// whether the document is a sitemap INDEX (locs = child sitemaps).
 fn parse_sitemap(body: &str) -> (Vec<String>, bool) {
-    let loc_re = Regex::new(r"(?is)<loc>\s*([^<\s]+)\s*</loc>").expect("hardcoded regex");
-    let locs = loc_re
+    static LOC_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?is)<loc>\s*([^<\s]+)\s*</loc>").expect("hardcoded regex")
+    });
+    let locs = LOC_RE
         .captures_iter(body)
         .map(|c| c[1].trim().to_string())
         .collect();

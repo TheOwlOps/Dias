@@ -1216,13 +1216,14 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod data_integrity_tests {
     use super::*;
 
     /// Bughunt 2026-11-05 lane 4: the Antigravity refresh token file
     /// must be written atomically (tmp+rename) at 0600, not by a
     /// truncate-write that a crash can tear.
+    #[cfg(unix)]
     #[tokio::test]
     async fn token_save_is_atomic_and_owner_only() {
         use std::os::unix::fs::PermissionsExt;

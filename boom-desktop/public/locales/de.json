@@ -187,7 +187,16 @@
     "narration_browse": "Öffne {object}…",
     "appFocusUsing": "{name} wird verwendet",
     "appFocusRemove": "{name} nicht mehr verwenden",
-    "appPickerTitle": "Verbundene Apps"
+    "appPickerTitle": "Verbundene Apps",
+    "modeBarLabel": "Response mode",
+    "modes": {
+      "auto": "Auto",
+      "think": "Think",
+      "deepsearch": "DeepSearch",
+      "harvest": "Web Harvest",
+      "x_live": "X Live",
+      "desktop": "Desktop"
+    }
   },
   "tplph": {
     "coder": "Behebe den fehlschlagenden Test in src/… und erkläre die Ursache…",
@@ -1270,7 +1279,9 @@
     "bucketOther": "Sonstige",
     "kindGoalRun": "Ziel-Lauf",
     "kindLongRun": "Langlauf",
-    "kindExternalAgent": "Externer Agent"
+    "kindExternalAgent": "Externer Agent",
+    "resumedBadge": "Resumed #{{count}}",
+    "resumeRun": "Resume"
   },
   "activity": {
     "sectionLabel": "Bot-Aktivität",
@@ -2346,7 +2357,7 @@
       "title": "Preisbeobachtungen",
       "empty": "Noch keine Preisbeobachtungen — bitten Sie diesen Bot, den Preis eines Produkts zu beobachten.",
       "dropped": "Preis gesunken: {old} → {new}",
-      "dropPct": "\u2212{pct}%",
+      "dropPct": "−{pct}%",
       "markSeen": "Als gesehen markieren",
       "lastPrice": "Letzter Preis {price}",
       "target": "Ziel {price}",
@@ -2385,6 +2396,56 @@
       "writing": "Ich hätte gern Hilfe beim Schreiben und Kommunizieren.",
       "research": "Ich hätte gern Hilfe bei Recherche und Zusammenfassungen.",
       "busywork": "Ich hätte gern Hilfe bei Erinnerungen und Routineaufgaben."
+    }
+  },
+  "studio": {
+    "title": "Studio",
+    "language": "Language",
+    "sandbox": "Sandbox",
+    "codeTab": "Code",
+    "previewTab": "Preview",
+    "copy": "Copy",
+    "copied": "Copied",
+    "download": "Download",
+    "run": "Run",
+    "running": "Running...",
+    "editorLabel": "Studio code editor",
+    "sendToChat": "Send to chat",
+    "artifacts": "Artifacts"
+  },
+  "desktopControl": {
+    "title": "Desktop Control",
+    "pausedState": "Desktop control paused",
+    "activeState": "Desktop control active",
+    "hotkeyHint": "Emergency stop: Ctrl+Shift+Esc",
+    "killSwitch": "Kill-Switch",
+    "resume": "Resume",
+    "liveScreen": "Live screen",
+    "autoRefresh": "Auto (3s)",
+    "refresh": "Refresh",
+    "capturing": "Capturing screen...",
+    "noPreview": "No capture yet",
+    "permissionsTitle": "Desktop permissions",
+    "cuaTitle": "Cua Sandbox VM",
+    "cuaConnected": "Connected",
+    "cuaOffline": "Offline",
+    "cuaEndpoint": "Cua server endpoint",
+    "cuaSave": "Save",
+    "cuaStartVm": "Start Docker VM",
+    "cuaStopVm": "Stop VM",
+    "cuaOpenVm": "VM öffnen (noVNC)"
+  },
+  "voiceMode": {
+    "title": "Voice Mode",
+    "micUnavailable": "Microphone unavailable",
+    "noSpeech": "No speech detected",
+    "autoLoop": "Auto-listen after reply",
+    "bargeInHint": "Tap orb while speaking to interrupt",
+    "phase": {
+      "idle": "Tap to speak",
+      "listening": "Listening...",
+      "processing": "Thinking...",
+      "speaking": "Speaking..."
     }
   }
 }

@@ -36,7 +36,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -228,12 +227,7 @@ fn store_write_lock() -> std::sync::MutexGuard<'static, ()> {
 
 static LESSON_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+use super::now_secs;
 
 fn lesson_id() -> String {
     let n = LESSON_COUNTER.fetch_add(1, Ordering::Relaxed);

@@ -107,3 +107,127 @@ pub async fn stop_long_run(
         )))
     }
 }
+
+/// `POST /api/long-runs/{id}/resume` — manually resume a stopped/interrupted
+/// long run from its last saved plan and remaining (or topped-up) budget.
+pub async fn resume_long_run(
+    State(state): State<AppState>,
+    Path(run_id): Path<String>,
+    body: Option<Json<Value>>,
+) -> Result<Json<Value>, ApiError> {
+    if !state.harness.is_configured() {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no LLM provider is configured",
+        ));
+    }
+    let extra_mins = body
+        .as_ref()
+        .and_then(|b| b.get("extra_mins"))
+        .and_then(Value::as_u64)
+        .map(|m| m.min(120) as u32);
+    match lr::resume_run_manual(&state, &run_id, extra_mins) {
+        Ok(run) => Ok(Json(json!({ "ok": true, "run": run }))),
+        Err(msg) if msg.contains("not found") => Err(ApiError::not_found(msg)),
+        Err(msg) => Err(ApiError::new(StatusCode::CONFLICT, msg)),
+    }
+}
+
+/// `GET /api/desktop/status` — current kill-switch state & permission toggles.
+pub async fn desktop_status() -> Json<Value> {
+    let home = crate::server::state::boom_home_dir();
+    Json(json!({
+        "ok": true,
+        "paused": crate::tools::desktop::is_desktop_paused(),
+        "permissions": crate::tools::desktop::load_desktop_permissions_at(&home),
+    }))
+}
+
+/// `POST /api/desktop/kill-switch` — pause or resume OS desktop control immediately.
+pub async fn desktop_set_kill_switch(Json(body): Json<Value>) -> Json<Value> {
+    let paused = body
+        .get("paused")
+        .and_then(Value::as_bool)
+        .unwrap_or(!crate::tools::desktop::is_desktop_paused());
+    crate::tools::desktop::set_desktop_paused(paused);
+    Json(json!({ "ok": true, "paused": paused }))
+}
+
+/// `PUT /api/desktop/permissions` — update `$BOOM_HOME/desktop-permissions.json`.
+pub async fn desktop_update_permissions(
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let home = crate::server::state::boom_home_dir();
+    let patch = body.get("permissions").unwrap_or(&body);
+    let saved = crate::tools::desktop::save_desktop_permissions_at(&home, patch)
+        .map_err(ApiError::bad_request)?;
+    Ok(Json(json!({ "ok": true, "permissions": saved })))
+}
+
+/// `POST /api/desktop/screenshot` — on-demand live desktop preview PNG (base64).
+pub async fn desktop_capture_preview() -> Result<Json<Value>, ApiError> {
+    let preview = crate::tools::desktop::capture_owner_preview_base64()
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "preview": preview })))
+}
+
+/// `GET /api/cua/status` — probe Cua sandbox server reachability & public config.
+pub async fn cua_status() -> Json<Value> {
+    let home = crate::server::state::boom_home_dir();
+    let cfg = crate::tools::cua::load_cua_config_at(&home);
+    let mut info = crate::tools::cua::probe_cua_status(&cfg).await;
+    if let Some(obj) = info.as_object_mut() {
+        obj.insert("ok".to_string(), json!(true));
+    }
+    Json(info)
+}
+
+/// `PUT /api/cua/config` — update `$BOOM_HOME/cua.json` (endpoint, docker_image, container_name, api_key).
+pub async fn cua_update_config(Json(body): Json<Value>) -> Result<Json<Value>, ApiError> {
+    let home = crate::server::state::boom_home_dir();
+    let saved = crate::tools::cua::save_cua_config_at(&home, &body)
+        .map_err(ApiError::bad_request)?;
+    Ok(Json(json!({
+        "ok": true,
+        "config": crate::tools::cua::cua_config_public_view(&saved),
+    })))
+}
+
+/// `POST /api/cua/sandbox/start` — launch isolated Cua Docker VM sandbox (`trycua/cua-xfce:latest`).
+pub async fn cua_start_sandbox(body: Option<Json<Value>>) -> Result<Json<Value>, ApiError> {
+    let home = crate::server::state::boom_home_dir();
+    let cfg = crate::tools::cua::load_cua_config_at(&home);
+    let b = body.map(|j| j.0).unwrap_or_else(|| json!({}));
+    let image = b
+        .get("docker_image")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&cfg.docker_image);
+    let port = b.get("port").and_then(Value::as_u64).unwrap_or(3211).clamp(1024, 65535) as u16;
+    let vnc_port = b.get("vnc_port").and_then(Value::as_u64).unwrap_or(6901).clamp(1024, 65535) as u16;
+    let (res, token) = crate::tools::cua::start_cua_docker_sandbox("default", image, port, vnc_port)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let _ = crate::tools::cua::save_cua_config_at(
+        &home,
+        &json!({
+            "endpoint": format!("http://127.0.0.1:{port}"),
+            "docker_image": image,
+            "container_name": "boom-cua-default",
+            "api_key": token,
+            "vnc_url": res.get("vnc_url").cloned().unwrap_or(Value::Null),
+        }),
+    );
+    Ok(Json(json!({ "ok": true, "sandbox": res })))
+}
+
+/// `POST /api/cua/sandbox/stop` — stop & remove the local Cua Docker VM sandbox.
+pub async fn cua_stop_sandbox() -> Result<Json<Value>, ApiError> {
+    let home = crate::server::state::boom_home_dir();
+    let res = crate::tools::cua::stop_cua_docker_sandbox("default")
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let _ = crate::tools::cua::save_cua_config_at(&home, &json!({ "vnc_url": null }));
+    Ok(Json(json!({ "ok": true, "sandbox": res })))
+}

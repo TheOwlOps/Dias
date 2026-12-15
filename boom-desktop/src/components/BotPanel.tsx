@@ -2991,7 +2991,7 @@ export function BotPriceWatches({ botId }: { botId: string }) {
   return (
     <div className="botpanel-section">
       <h3 className="botpanel-section-title">{t("botPanel.priceWatches.title")}</h3>
-      {watches.length === 0 && alerts.length === 0 && restocks.length === 0 ? (
+      {watches.length === 0 && unseen.length === 0 && unseenRestocks.length === 0 ? (
         <p className="botpanel-note">{t("botPanel.priceWatches.empty")}</p>
       ) : (
         <div className="botpanel-parks">

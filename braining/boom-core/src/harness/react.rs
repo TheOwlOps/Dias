@@ -133,7 +133,7 @@ pub trait ToolPolicy: Send + Sync {
     /// result carries no confirmation signal. Annotation only:
     /// implementations must not block, fail, or rewrite the tool's
     /// own result. Default: identity.
-    async fn after_execution(&self, call: &ToolCall, observation: String) -> String {
+    async fn after_execution(&self, _call: &ToolCall, observation: String) -> String {
         observation
     }
 
@@ -4792,8 +4792,10 @@ fn spawn_subagent_background(
     // counts `spawn_subagent` calls and carries the same ticket id).
     let ticket_id =
         crate::server::tickets::ticket_id_for_session(&shared.config.session_id);
-    let job_id = subagent::register_job_with_trace(
+    let job_id = subagent::register_resumable_job(
         task,
+        context,
+        deliverable.as_deref(),
         Some(shared.config.session_id.clone()),
         parent_bot_id,
         ticket_id,

@@ -17,7 +17,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -82,12 +81,7 @@ fn store_write_lock() -> std::sync::MutexGuard<'static, ()> {
 
 static FACT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+use super::now_secs;
 
 pub(crate) fn facts_at(path: &Path, bot_id: &str) -> Vec<MemoryFact> {
     load_all_at(path).remove(bot_id).unwrap_or_default()

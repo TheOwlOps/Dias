@@ -902,7 +902,6 @@ impl Tool for GSearchConsoleSearchAnalytics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connectors::Connector as _;
 
     // Serialize tests that mutate process-global env vars.
 

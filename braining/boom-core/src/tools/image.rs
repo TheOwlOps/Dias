@@ -133,12 +133,15 @@ impl Tool for GenerateImage {
         )
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        static IMAGE_HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(120))
+                .build()
+                .expect("image reqwest client")
+        });
         let prompt = req_str(&args, "prompt")?;
         let model = opt_str(&args, "model", DEFAULT_MODEL);
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()
-            .map_err(|e| ToolError::Other(format!("http client: {e}")))?;
+        let client = &*IMAGE_HTTP;
         let contents = serde_json::json!({
             "contents": [{ "role": "user", "parts": [{ "text": prompt }] }]
         });

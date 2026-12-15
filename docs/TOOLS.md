@@ -24,14 +24,15 @@ Counts below are the `reg.register(...)` calls in `braining/boom-core/src/tools/
 
 | Toolset | Tools | Module(s) in `braining/boom-core/src/tools/` |
 |---|---:|---|
-| `web` | 21 | `web.rs`, `research.rs`, `youtube.rs`, `github.rs`, `scrape.rs`, `crawl.rs`, `http.rs`, `price_watch.rs`, `link_inspect.rs` |
+| `web` | 22 | `web.rs`, `research.rs`, `youtube.rs`, `github.rs`, `scrape.rs`, `web_harvest.rs`, `crawl.rs`, `http.rs`, `price_watch.rs`, `link_inspect.rs` |
 | `channels` | 25 | `channels.rs` |
-| `social` | 3 | `x_dm.rs` |
-| `browser` | 16 | `browser.rs`, `meeting.rs` |
+| `social` | 7 | `x_dm.rs`, `x_social.rs` |
+| `browser` | 20 | `browser.rs`, `meeting.rs` |
+| `desktop` | 8 | `desktop.rs`, `cua.rs` |
 | `file` | 14 | `fs.rs`, `archive.rs` |
 | `skills` | 12 | `skills.rs`, `teach.rs` |
 | `memory` | 9 | `memory.rs`, `lessons.rs`, `brief.rs`, `session_search.rs` |
-| `data` | 9 | `data.rs` |
+| `data` | 10 | `data.rs`, `code_exec.rs` |
 | `terminal` | 8 | `shell.rs`, `ssh.rs` |
 | `system` | 6 | `system.rs`, `usage.rs` |
 | `subagent` | 7 | `braining/boom-core/src/harness/subagent.rs`, `braining/boom-core/src/harness/council.rs`, `braining/boom-core/src/tools/agent_run.rs` |
@@ -60,21 +61,25 @@ Counts below are the `reg.register(...)` calls in `braining/boom-core/src/tools/
 
 `shell.rs`: `shell_run`, `shell_bg`, `process_list`, `process_output`, `process_kill`. `ssh.rs`: `ssh_exec`, `ssh_upload`, `ssh_download` — SSH runs only against hosts from Boom's host book that are enabled for the calling bot.
 
-### `web` — search, fetch, scrape, crawl (21)
+### `web` — search, fetch, scrape, crawl (22)
 
-`http.rs`: `http_get`, `http_post`, `download_file`. `web.rs`: `web_search`, `web_fetch`. `research.rs`: `deep_research` (see [DEEPSEARCH.md](DEEPSEARCH.md)). `scrape.rs`: `web_scrape`. `crawl.rs`: `web_map`, `web_crawl`, `web_crawl_status`, `web_crawl_result`, `web_crawl_cancel`. `youtube.rs`: `youtube_video`, `youtube_transcript`, `youtube_search`, `youtube_channel`, `youtube_playlist`, `youtube_comments`. `github.rs`: `github_trending`. `price_watch.rs`: `price_watch` — Deal Watcher: durable per-bot price watches on a product URL; Boom re-checks the page in the background, keeps the price history, and records an owner-visible alert when the price drops below the watch's target (or drops at all with no target). It only observes and reports — it never buys or orders. `link_inspect.rs`: `link_inspect` — one-call evidence pack for any URL a bot is handed: it classifies the link (GitHub repo, GitHub file, YouTube video, web page) and returns capped, structured facts (repo metadata, license, top-level tree and README excerpt; video metadata; page title/description/main content). It only collects evidence — missing fields are named, never invented — and leaves the analysis to the model.
+`http.rs`: `http_get`, `http_post`, `download_file`. `web.rs`: `web_search`, `web_fetch`. `research.rs`: `deep_research` (see [DEEPSEARCH.md](DEEPSEARCH.md)). `scrape.rs`: `web_scrape`. `web_harvest.rs`: `web_harvest` — unified native web engine (`scrape`, `extract`, `search`, `map`, `crawl`) with rendered DOM capture, pre-scrape browser actions, tag filters, rich OpenGraph/JSON-LD metadata, wildcard multi-page structured extraction, and per-bot change tracking. `crawl.rs`: `web_map`, `web_crawl`, `web_crawl_status`, `web_crawl_result`, `web_crawl_cancel`. `youtube.rs`: `youtube_video`, `youtube_transcript`, `youtube_search`, `youtube_channel`, `youtube_playlist`, `youtube_comments`. `github.rs`: `github_trending`. `price_watch.rs`: `price_watch` — Deal Watcher: durable per-bot price watches on a product URL; Boom re-checks the page in the background, keeps the price history, and records an owner-visible alert when the price drops below the watch's target (or drops at all with no target). It only observes and reports — it never buys or orders. `link_inspect.rs`: `link_inspect` — one-call evidence pack for any URL a bot is handed: it classifies the link (GitHub repo, GitHub file, YouTube video, web page) and returns capped, structured facts (repo metadata, license, top-level tree and README excerpt; video metadata; page title/description/main content). It only collects evidence — missing fields are named, never invented — and leaves the analysis to the model.
 
-### `browser` — the bot's own browser (16)
+### `browser` — the bot's own browser (20)
 
-`browser.rs`: `browser_open`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_dialog`, `browser_upload`, `browser_wait`, `browser_scroll`, `browser_close_tab`, `browser_close`, `browser_status`, `browser_request_help`, `browser_fill_saved_login`. `meeting.rs`: `meeting_join`, `meeting_status`, `meeting_leave`. Each bot browses in its own isolated browser context and on-disk profile.
+`browser.rs`: `browser_open`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_click_at`, `browser_drag`, `browser_key`, `browser_type`, `browser_dialog`, `browser_upload`, `browser_wait`, `browser_scroll`, `browser_close_tab`, `browser_close`, `browser_status`, `browser_request_help`, `browser_fill_saved_login`. `meeting.rs`: `meeting_join`, `meeting_status`, `meeting_leave`. Each bot browses in its own isolated browser context and on-disk profile.
 
 ### `channels` — channel operations (25)
 
 `channels.rs` registers the send/edit/inspect operations for the connected channels: Telegram (`telegram_send_photo`, `telegram_send_document`, `telegram_send_sticker`, `telegram_edit_message`, `telegram_delete_message`, `telegram_get_chat_info`, `telegram_get_chat_members`, `telegram_pin_message`), Discord (`discord_send_embed`, `discord_edit_message`, `discord_delete_message`, `discord_add_reaction`, `discord_get_channel_info`, `discord_get_guild_info`, `discord_list_members`), Messenger (`messenger_send_image`, `messenger_send_quick_replies`, `messenger_send_buttons`, `messenger_get_user_profile`, `messenger_set_typing`), and Slack (`slack_send_blocks`, `slack_update_message`, `slack_delete_message`, `slack_list_channels`, `slack_get_user_info`).
 
-### `social` — X (Twitter) direct messages (3)
+### `desktop` — native OS desktop & Cua sandbox computer use (8)
 
-`x_dm.rs`: `x_dm_conversations`, `x_dm_read`, `x_dm_send` — list, read, and send X direct messages through the calling bot's own browser: the tools open `x.com/messages` in the bot's persistent browser profile and drive the same sidecar as the `browser` toolset. There is no X API and no separate bridge. The owner signs in to X once in the bot's live browser view; a signed-out profile reports `not_logged_in` (and an identity check reports `challenge`) instead of guessing — the bot never asks for the X password. `x_dm_conversations` takes an optional `limit`; `x_dm_read` / `x_dm_send` take a `conversation_id` or a `participant` name/handle matched against the inbox, and `x_dm_send` also takes the `text` — its result's `confirmed` is `true` only when the sent text is seen in the conversation afterwards.
+`desktop.rs`: `desktop_screenshot` (DPI-aware + optional built-in Vision analysis), `desktop_windows` (list/focus/minimize/maximize), `desktop_ui_tree` (Windows UI Automation accessibility tree with clickable element centers), `desktop_click` (DPI-aware click/double-click/right-click/move/scroll), `desktop_drag`, `desktop_type` (Unicode text + OS hotkeys), `desktop_clipboard` (secret-shield redacted read / write). `cua.rs`: `cua_computer` — drives isolated **Cua** (`trycua/cua`, `cua-computer-server`) OS VMs and Docker desktop sandboxes (`start_sandbox`, `stop_sandbox`, `screenshot`, `accessibility_tree`, `click`, `drag`, `scroll`, `type`, `hotkey`, `run_command`, `clipboard`, `open`). Gated by `$BOOM_HOME/desktop-permissions.json`, `$BOOM_HOME/cua.json`, and the global Emergency Kill-Switch.
+
+### `social` — X (Twitter) DMs, search, timelines, trends & posting (7)
+
+`x_dm.rs`: `x_dm_conversations`, `x_dm_read`, `x_dm_send`. `x_social.rs`: `x_search`, `x_timeline`, `x_trends`, `x_post` — all driven through the calling bot's own persistent browser profile with zero X API keys. The owner signs in to X once in the bot's live browser view; signed-out profiles report `not_logged_in` and identity checks report `challenge` honestly.
 
 ### `memory` — memory, lessons, session history (9)
 
@@ -84,9 +89,9 @@ Counts below are the `reg.register(...)` calls in `braining/boom-core/src/tools/
 
 `plan.rs`: `update_plan`. `goals.rs`: `goal_set`, `goal_progress`, `goal_get`. `cron.rs`: `cron_add`, `cron_list`, `cron_remove`, `routine_draft`.
 
-### `knowledge`, `documents`, `data` (16)
+### `knowledge`, `documents`, `data` (17)
 
-`knowledge.rs`: `ingest_knowledge`, `search_knowledge`, `list_knowledge`, `delete_knowledge_doc`. `documents.rs`: `create_docx`, `create_xlsx`, `create_pdf`. `data.rs`: `json_parse`, `json_query`, `base64_encode`, `base64_decode`, `hash_sha256`, `hash_md5`, `read_sheet`, `sqlite_query`, `calculate`.
+`knowledge.rs`: `ingest_knowledge`, `search_knowledge`, `list_knowledge`, `delete_knowledge_doc`. `documents.rs`: `create_docx`, `create_xlsx`, `create_pdf`. `data.rs`: `json_parse`, `json_query`, `base64_encode`, `base64_decode`, `hash_sha256`, `hash_md5`, `read_sheet`, `sqlite_query`, `calculate`. `code_exec.rs`: `code_exec` — sandboxed Python/JavaScript/shell code interpreter with workspace artifact auto-discovery.
 
 ### `skills` — skill lifecycle (12)
 

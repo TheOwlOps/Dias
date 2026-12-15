@@ -30,7 +30,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -102,12 +101,7 @@ fn plans_path() -> PathBuf {
     boom_home_dir().join("plans.json")
 }
 
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+use super::now_secs;
 
 fn load_all_at(path: &Path) -> PlanFile {
     std::fs::read_to_string(path)

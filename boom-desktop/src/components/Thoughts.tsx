@@ -21,7 +21,7 @@ import { useState } from "react";
 import { Brain, ChevronDown } from "lucide-react";
 import type { ThoughtStep } from "../lib/types";
 import { useLanguage } from "../lib/language";
-import { useWhisperVisible } from "./StatusWhisper";
+import { useWhisperVisible } from "./StatusWhisperLine";
 import type { Whisper } from "./statusWhisper";
 
 interface ThoughtsProps {

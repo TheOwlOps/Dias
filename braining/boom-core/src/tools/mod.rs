@@ -17,7 +17,9 @@ pub mod archive;
 pub mod browser;
 pub mod challenge_help;
 pub mod channels;
+pub mod code_exec;
 pub mod data;
+pub mod desktop;
 pub mod discovery;
 pub mod documents;
 pub mod bot_admin;
@@ -41,6 +43,7 @@ pub mod skills;
 pub mod system;
 pub mod crawl;
 pub mod cron;
+pub mod cua;
 pub mod geolocate;
 pub mod github;
 pub mod goals;
@@ -65,8 +68,10 @@ pub mod speech;
 pub mod video;
 pub mod vision;
 pub mod web;
+pub mod web_harvest;
 pub mod usage;
 pub mod x_dm;
+pub mod x_social;
 pub mod youtube;
 
 use crate::harness::council::RunCouncil;
@@ -121,6 +126,41 @@ pub(crate) fn hide_console_window_std(cmd: &mut std::process::Command) {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
+}
+
+/// Current Unix timestamp in whole seconds.
+pub(crate) fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Current Unix timestamp in milliseconds.
+pub(crate) fn now_millis() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+/// Check whether `bin` resolves to an executable file on `PATH`.
+pub(crate) fn which_in_path(bin: &str) -> bool {
+    let Ok(path_var) = std::env::var("PATH") else {
+        return false;
+    };
+    #[cfg(windows)]
+    let exts = ["", ".exe", ".cmd", ".bat"];
+    #[cfg(not(windows))]
+    let exts = [""];
+    for dir in std::env::split_paths(&path_var) {
+        for ext in exts {
+            if dir.join(format!("{bin}{ext}")).is_file() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Every tool the agent can call.
@@ -198,6 +238,7 @@ impl ToolRegistry {
         reg.register("web", github::GithubTrending);
         reg.register("web", link_inspect::LinkInspect::new());
         reg.register("web", scrape::WebScrape);
+        reg.register("web", web_harvest::WebHarvest);
         // Deal Watcher: durable per-bot price watches with a
         // background checker (tools/price_watch.rs).
         reg.register("web", price_watch::PriceWatchTool);
@@ -265,6 +306,7 @@ impl ToolRegistry {
         reg.register("data", data::ReadSheet);
         reg.register("data", data::SqliteQuery);
         reg.register("data", data::Calculate);
+        reg.register("data", code_exec::CodeExec);
         // System
         reg.register("system", system::EnvGet);
         reg.register("system", system::EnvList);
@@ -332,7 +374,11 @@ impl ToolRegistry {
         // profile (logins/cookies) on disk; live browsers are pooled.
         reg.register("browser", browser::BrowserOpen);
         reg.register("browser", browser::BrowserSnapshot);
+        reg.register("browser", browser::BrowserScreenshot);
         reg.register("browser", browser::BrowserClick);
+        reg.register("browser", browser::BrowserClickAt);
+        reg.register("browser", browser::BrowserDrag);
+        reg.register("browser", browser::BrowserKey);
         reg.register("browser", browser::BrowserType);
         reg.register("browser", browser::BrowserDialog);
         reg.register("browser", browser::BrowserUpload);
@@ -348,11 +394,25 @@ impl ToolRegistry {
         reg.register("browser", meeting::MeetingJoin);
         reg.register("browser", meeting::MeetingStatus);
         reg.register("browser", meeting::MeetingLeave);
-        // X (Twitter) DMs through the bot's own browser profile —
-        // no X API, no bridge process (tools/x_dm.rs).
+        // X (Twitter) DMs + public social tools through the bot's own browser profile —
+        // no X API, no bridge process (tools/x_dm.rs, tools/x_social.rs).
         reg.register("social", x_dm::XDmConversations);
         reg.register("social", x_dm::XDmRead);
         reg.register("social", x_dm::XDmSend);
+        reg.register("social", x_social::XSearch);
+        reg.register("social", x_social::XTimeline);
+        reg.register("social", x_social::XTrends);
+        reg.register("social", x_social::XPost);
+        // Native OS-level Desktop Computer Use (tools/desktop.rs):
+        // screenshot + Vision, window control, mouse click/drag, keyboard/hotkeys, clipboard.
+        reg.register("desktop", desktop::DesktopScreenshot);
+        reg.register("desktop", desktop::DesktopWindows);
+        reg.register("desktop", desktop::DesktopUiTree);
+        reg.register("desktop", desktop::DesktopClick);
+        reg.register("desktop", desktop::DesktopDrag);
+        reg.register("desktop", desktop::DesktopType);
+        reg.register("desktop", desktop::DesktopClipboard);
+        reg.register("desktop", cua::CuaComputer);
         // Channel operations (Telegram, Discord, Messenger, Slack)
         channels::register_all(&mut reg);
         // Tool discovery LAST: `search_tools` searches a snapshot of
@@ -665,7 +725,7 @@ pub(crate) mod test_support {
 
     impl TestRoot {
         pub fn new() -> Self {
-            let guard = LOCK.lock().unwrap();
+            let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let dir = tempfile::tempdir().unwrap();
             std::env::set_var("BOOM_TOOL_ROOT", dir.path());
             Self { _guard: guard, _dir: dir }
@@ -740,7 +800,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 161); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18), +1 work_submit (work contracts, 2026-11-18), +1 notify_owner (Proactive Messages, 2026-11-20), +3 x_dm tools (X DM via the bot's own browser, 2026-11-22), +2 video tools (video-analysis, 2026-11-28)
+        assert_eq!(reg.tool_names().len(), 179); // +4 browser vision/coords + web_harvest + 8 desktop/cua + 4 x_social + code_exec
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -832,14 +892,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 161); // +2 learning-loop tools, +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18), +1 work_submit (work contracts, 2026-11-18), +1 notify_owner (Proactive Messages, 2026-11-20), +3 x_dm tools (X DM via the bot's own browser, 2026-11-22), +2 video tools (video-analysis, 2026-11-28)
+        assert_eq!(defs.len(), 179); // +4 browser vision/coords + web_harvest + 8 desktop/cua + 4 x_social + code_exec
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 161); // +2 learning-loop tools (record_lesson, list_lessons), +1 my_usage, +6 data/archive/download tools (2026-11-15), +1 primary_note (Primary Bot P2, 2026-11-16), +1 price_watch (Deal Watcher, 2026-11-18), +1 agent_run (external agent orchestration), +1 link_inspect (2026-11-18), +1 browser_scroll (Q4 follow-up, 2026-11-18), +1 work_submit (work contracts, 2026-11-18), +1 notify_owner (Proactive Messages, 2026-11-20), +3 x_dm tools (X DM via the bot's own browser, 2026-11-22), +2 video tools (video-analysis, 2026-11-28)
+        assert_eq!(reg.tool_names().len(), 179); // +4 browser vision/coords + web_harvest + 8 desktop/cua + 4 x_social + code_exec
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");

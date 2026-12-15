@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SendHorizonal, RotateCcw, Copy, Check, ChevronDown, ChevronLeft, ChevronRight, Mic, Monitor, Pencil, Square, AtSign } from "lucide-react";
+import { effectiveAttachmentMime, isVideoAttachmentMime } from "../lib/api";
+import { ArrowUp, Brain, Flame, Globe, Radio, Sparkles, RotateCcw, Copy, Check, ChevronDown, ChevronLeft, ChevronRight, Mic, Monitor, Pencil, Square, AtSign, AudioLines, Code2, Laptop } from "lucide-react";
 import { listBots, listBotTemplates, postChat, setActiveBot, isProviderNotConfiguredError, isAgentBusyError, isApiHttpError, isBackendUnreachableError, getTurnStatus, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus, cancelTurn, apiAuthHeaders } from "../lib/api";
 import { humanizeTurnError } from "../lib/turnErrors";
 import { TurnRevalidator, reconcilePolledMessages } from "../lib/turnRevalidation";
@@ -57,13 +58,16 @@ import {
   useRoutineDrafts,
 } from "./RoutineDraftCard";
 import { BrowserViewPanel } from "./BrowserViewPanel";
+import { StudioDrawer } from "./StudioDrawer";
+import { DesktopControlPanel } from "./DesktopControlPanel";
+import { VoiceModeOverlay } from "./VoiceModeOverlay";
 import { BoomiEmptyState } from "./BoomiEmptyState";
 import { OnboardingCards } from "./OnboardingCards";
 import { DaySeparator } from "./DaySeparator";
 import { NoProviderBanner, NoProviderCard } from "./NoProviderGate";
 import { Thoughts } from "./Thoughts";
 import { deriveWhisper, type Whisper } from "./statusWhisper";
-import { StatusWhisperLine } from "./StatusWhisper";
+import { StatusWhisperLine } from "./StatusWhisperLine";
 import { LastTurnBrowserActions } from "./LastTurnBrowserActions";
 import { MessageFeedbackButtons } from "./MessageFeedbackButtons";
 import { isPersistedDmMessageId } from "../lib/feedback";
@@ -123,35 +127,6 @@ const MAX_VOICE_MEMO_BYTES = 25 * 1024 * 1024;
  * real conversation.
  */
 const HISTORY_SKELETON_WIDTHS = ["52%", "34%", "61%", "28%", "47%"];
-/** Video mimes the core's attachment validation accepts; the core
- * splits the wire attachment array by mime (images to vision,
- * videos to a stored file for `video_analyze`). */
-const VIDEO_ATTACHMENT_MIMES = ["video/mp4", "video/webm", "video/quicktime"];
-
-function isVideoAttachmentMime(mime: string): boolean {
-  return VIDEO_ATTACHMENT_MIMES.includes(mime);
-}
-
-/**
- * Effective mime for a picked file: trust `File.type` when it is an
- * image or one of the accepted video mimes; otherwise infer from
- * the extension, because some platforms report e.g. `.mov` files
- * with an empty or generic mime. Returns null for anything that is
- * neither an accepted image nor video.
- */
-function effectiveAttachmentMime(file: File): string | null {
-  const type = file.type.trim().toLowerCase();
-  if (type.startsWith("image/") || isVideoAttachmentMime(type)) return type;
-  const name = file.name.toLowerCase();
-  if (name.endsWith(".mp4")) return "video/mp4";
-  if (name.endsWith(".webm")) return "video/webm";
-  if (name.endsWith(".mov")) return "video/quicktime";
-  if (name.endsWith(".png")) return "image/png";
-  if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
-  if (name.endsWith(".webp")) return "image/webp";
-  if (name.endsWith(".gif")) return "image/gif";
-  return null;
-}
 
 
 /**
@@ -336,6 +311,22 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const busy = sending || remoteBusy;
   /** Bot whose live browser panel is open (Bot Browser v2); null = closed. */
   const [browserBotId, setBrowserBotId] = useState<string | null>(null);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [desktopOpen, setDesktopOpen] = useState(false);
+  const [voiceModeOpen, setVoiceModeOpen] = useState(false);
+  const [chatMode, setChatMode] = useState<"auto" | "think" | "deepsearch" | "harvest" | "x_live" | "desktop">("auto");
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const modeMenuRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!modeMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (modeMenuRef.current && !modeMenuRef.current.contains(e.target as Node)) setModeMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setModeMenuOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
+  }, [modeMenuOpen]);
   /** Grokbot access levels: "side" = pinned preview panel in the chat
    *  layout, "takeover" = full-screen driving seat. The user opens the
    *  panel deliberately from the header Monitor button — no auto-pop. */
@@ -547,6 +538,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const [attachments, setAttachments] = useState<
     { id: string; name: string; mime: string; dataUrl: string }[]
   >([]);
+  const attachmentsLenRef = useRef(0);
+  attachmentsLenRef.current = attachments.length;
 
   // The "+" menu's file picker dispatches picked image/video files here.
   useEffect(() => {
@@ -1557,7 +1550,19 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       onStatus({ phase: "thinking" });
 
       try {
-        const req: ChatRequest = { prompt };
+        const modePrefix: Record<typeof chatMode, string> = {
+          auto: "",
+          think: "[Mode: Think deeply step-by-step before answering]\n",
+          deepsearch: "[Mode: DeepSearch — use deep_research and web_harvest with citations]\n",
+          harvest: "[Mode: Web Harvest — use web_harvest (scrape/extract/search/map/crawl) for structured web data]\n",
+          x_live: "[Mode: X Live — use x_search / x_timeline / x_trends for real-time X posts]\n",
+          desktop: "[Mode: OS Desktop Control — use desktop_screenshot / desktop_ui_tree / desktop_click / desktop_type]\n",
+        };
+        const wirePrompt =
+          promptText === undefined && chatMode !== "auto" && prompt
+            ? `${modePrefix[chatMode]}${prompt}`
+            : prompt;
+        const req: ChatRequest = { prompt: wirePrompt };
         if (focusAtSend) req.app_hint = focusAtSend.id;
         if (sentImages.length > 0 || sentVideos.length > 0) {
           req.images = [
@@ -1887,7 +1892,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         };
         const acceptable =
           isAudioAttachment(att) && file.size <= MAX_VOICE_MEMO_BYTES;
-        if (acceptable && !detail.toDraft) {
+        if (acceptable && (!detail.toDraft || attachmentsLenRef.current >= 4)) {
           void sendRef.current(memoText, [att]);
           return;
         }
@@ -2260,12 +2265,87 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               </span>
             </button>
           )}
+          <button
+            type="button"
+            data-tauri-drag-region="false"
+            onClick={() => {
+              setStudioOpen((v) => {
+                if (!v) {
+                  setDesktopOpen(false);
+                  setBrowserBotId(null);
+                }
+                return !v;
+              });
+            }}
+            aria-pressed={studioOpen}
+            aria-label={t("studio.title")}
+            title={t("studio.title")}
+            className={`rounded-lg p-1.5 transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)] ${
+              studioOpen ? "bg-[var(--surface-2)] text-[var(--text)]" : "text-[var(--muted)]"
+            }`}
+          >
+            <Code2 className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            data-tauri-drag-region="false"
+            onClick={() => {
+              setDesktopOpen((v) => {
+                if (!v) {
+                  setStudioOpen(false);
+                  setBrowserBotId(null);
+                }
+                return !v;
+              });
+            }}
+            aria-pressed={desktopOpen}
+            aria-label={t("desktopControl.title")}
+            title={t("desktopControl.title")}
+            className={`rounded-lg p-1.5 transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)] ${
+              desktopOpen ? "bg-[var(--surface-2)] text-[var(--text)]" : "text-[var(--muted)]"
+            }`}
+          >
+            <Laptop className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            data-tauri-drag-region="false"
+            onClick={() => setVoiceModeOpen(true)}
+            aria-label={t("voiceMode.title")}
+            title={t("voiceMode.title")}
+            className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+          >
+            <AudioLines className="h-4 w-4" aria-hidden="true" />
+          </button>
           <BackendStatus compact />
         </div>
       </header>
 
       <div className="flex min-h-0 flex-1">
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className={`flex min-w-0 flex-1 flex-col${messages.length === 0 && !sending && !loadingHistory ? " gc-hero-stage" : ""}`}>
+      {messages.length === 0 && !sending && !loadingHistory ? (
+        <div className="gc-hero-header relative">
+          {activeBot && <div className="bot-glow" aria-hidden="true" />}
+          {activeBot ? (
+            <BotAvatar
+              botId={activeBot.id}
+              avatarVariant={activeBot.avatar_variant}
+              color={activeBot.avatar_color ?? undefined}
+              name={activeBot.name}
+              emoji={activeBot.avatar_emoji}
+              size={48}
+              status={input.trim() ? "listening" : "online"}
+              followGaze
+            />
+          ) : (
+            <BoomiAvatar size={48} alt={t("chat.boomiAvatarAlt")} />
+          )}
+          <h1 className="gc-hero-title">{t("onboarding.question")}</h1>
+          {activeBot?.description && (
+            <p className="gc-hero-sub">{activeBot.description}</p>
+          )}
+        </div>
+      ) : (
       <div className="chat-scroll-anchor">
       <div className="gc-scroll" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("chat.messagesLabel")}>
       <div key={sessionId} className="gc-column" ref={setColumnRefs} style={restoringScroll ? { visibility: "hidden" } : undefined}>
@@ -2280,24 +2360,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           </div>
         )}
 
-        {messages.length === 0 && !sending && !loadingHistory && (
-          <div className="relative flex flex-1 items-center justify-center">
-            {/* Identity glow (design §5.5): the one aurora recipe,
-                behind the onboarding block, in this bot's colour. */}
-            {activeBot && <div className="bot-glow" aria-hidden="true" />}
-            <div className="relative flex w-full justify-center">
-              <OnboardingCards
-                onPick={(text) => {
-                  if (text === null) {
-                    inputRef.current?.focus();
-                  } else {
-                    void send(text);
-                  }
-                }}
-              />
-            </div>
-          </div>
-        )}
 
         {messages.map((msg, msgIdx) => {
           const isTyping = msg.id === typingId;
@@ -2774,6 +2836,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         </button>
       )}
       </div>
+      )}
 
       {/* Wave 1, item 2 — the retired ".gc-sending" strip folded in.
           Audit: for a LOCAL turn the strip could never render (phase
@@ -2860,7 +2923,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               void send();
             }}
           >
-            <ComposerMenuWithPill />
             <div className="gc-input-wrap">
               <textarea
               ref={inputRef}
@@ -2896,8 +2958,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                       className={`tc-mention-item${activeAppChoice?.id === choice.id ? " active" : ""}`}
                       onMouseEnter={() => setAppMention({ ...appMention, index: i })}
                       onMouseDown={(e) => {
-                        // mousedown, not click: pick before the
-                        // textarea loses focus / caret state.
                         e.preventDefault();
                         pickApp(choice);
                       }}
@@ -2909,45 +2969,104 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               </div>
             )}
             </div>
-            <ComposerMicToggle />
-            {/* Parallel-chat: while turns fly, the composer carries
-                BOTH actions — Stop-all (cancels every turn of this
-                session by session_id; each bubble also has its own
-                per-turn Stop) and, whenever the draft is sendable,
-                Send, which opens another parallel turn. */}
-            {busy && (
-              <button
-                type="button"
-                className="gc-send gc-stop"
-                onClick={() => {
-                  // Freeze every in-flight reveal of this session in
-                  // the same click (see the per-turn Stop above).
-                  for (const rt of turnsRef.current.values()) {
-                    if (rt.sessionId === (sessionIdForBot || sessionId)) {
-                      rt.drain?.stop();
-                    }
-                  }
-                  // Bug A1: cancel the SESSION's turns only — adding
-                  // bot_id also signalled the bot:{id} lock, stopping
-                  // bot-message/cron turns on other sessions.
-                  return void cancelTurn({
-                    session_id: (sessionIdForBot || sessionId) ?? undefined,
-                  });
-                }}
-                aria-label={t("chat.stop")}
-                title={t("chat.stop")}
-              >
-                <Square size={13} aria-hidden="true" />
-              </button>
-            )}
-            {(!busy || canSend) && (
-              <button type="submit" className="gc-send" disabled={!canSend} aria-label={t("chat.sendMessage")}>
-                <SendHorizonal size={16} />
-              </button>
-            )}
+            <div className="gc-composer-bar">
+              <div className="gc-composer-bar-left">
+                <ComposerMenuWithPill />
+              </div>
+              <div className="gc-composer-bar-right">
+                <div className="gc-mode-wrap" ref={modeMenuRef}>
+                  {(() => {
+                    const modes = [
+                      { id: "auto", Icon: Sparkles },
+                      { id: "think", Icon: Brain },
+                      { id: "deepsearch", Icon: Globe },
+                      { id: "harvest", Icon: Flame },
+                      { id: "x_live", Icon: Radio },
+                      { id: "desktop", Icon: Monitor },
+                    ] as const;
+                    const active = modes.find((x) => x.id === chatMode) ?? modes[0];
+                    const ActiveIcon = active.Icon;
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          aria-haspopup="menu"
+                          aria-expanded={modeMenuOpen}
+                          aria-label={t("chat.modeBarLabel")}
+                          onClick={() => setModeMenuOpen((v) => !v)}
+                          className={`gc-mode-trigger${chatMode !== "auto" ? " is-custom" : ""}`}
+                        >
+                          <ActiveIcon size={13} aria-hidden="true" />
+                          <span>{t(`chat.modes.${chatMode}`)}</span>
+                          <ChevronDown size={13} aria-hidden="true" className="opacity-65" />
+                        </button>
+                        {modeMenuOpen && (
+                          <div className="gc-mode-menu" role="menu" aria-label={t("chat.modeBarLabel")}>
+                            {modes.map(({ id: m, Icon }) => (
+                              <button
+                                key={m}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={chatMode === m}
+                                onClick={() => {
+                                  setChatMode(m);
+                                  setModeMenuOpen(false);
+                                }}
+                                className={`gc-mode-item${chatMode === m ? " is-active" : ""}`}
+                              >
+                                <Icon size={14} aria-hidden="true" />
+                                <span className="flex-1">{t(`chat.modes.${m}`)}</span>
+                                {chatMode === m && <Check size={13} aria-hidden="true" />}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+                <ComposerMicToggle />
+                {busy && (
+                  <button
+                    type="button"
+                    className="gc-send gc-stop"
+                    onClick={() => {
+                      for (const rt of turnsRef.current.values()) {
+                        if (rt.sessionId === (sessionIdForBot || sessionId)) {
+                          rt.drain?.stop();
+                        }
+                      }
+                      return void cancelTurn({
+                        session_id: (sessionIdForBot || sessionId) ?? undefined,
+                      });
+                    }}
+                    aria-label={t("chat.stop")}
+                    title={t("chat.stop")}
+                  >
+                    <Square size={13} aria-hidden="true" />
+                  </button>
+                )}
+                {(!busy || canSend) && (
+                  <button type="submit" className="gc-send" disabled={!canSend} aria-label={t("chat.sendMessage")}>
+                    <ArrowUp size={17} strokeWidth={2.3} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
           </form>
         </div>
       </div>
+      {messages.length === 0 && !sending && !loadingHistory && (
+        <OnboardingCards
+          onPick={(text) => {
+            if (text === null) {
+              inputRef.current?.focus();
+            } else {
+              void send(text);
+            }
+          }}
+        />
+      )}
       </div>
       {browserBotId !== null && activeBot && browserBotId === activeBot.id && (
         <BrowserViewPanel
@@ -2957,6 +3076,31 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           mode={browserMode}
           onModeChange={setBrowserMode}
           onClose={() => setBrowserBotId(null)}
+        />
+      )}
+      {studioOpen && (
+        <StudioDrawer
+          onClose={() => setStudioOpen(false)}
+          onSendToChat={(snippet) => {
+            setInput(input ? `${input}\n\n${snippet}` : snippet);
+          }}
+        />
+      )}
+      {desktopOpen && (
+        <DesktopControlPanel onClose={() => setDesktopOpen(false)} />
+      )}
+      {voiceModeOpen && (
+        <VoiceModeOverlay
+          botName={activeBot ? activeBot.name : "Boomi"}
+          lastAssistantText={
+            [...messages].reverse().find((m) => m.role === "assistant")?.text ?? ""
+          }
+          lastAssistantId={
+            [...messages].reverse().find((m) => m.role === "assistant")?.id ?? null
+          }
+          busy={busy}
+          onSendMessage={(text) => void send(text)}
+          onClose={() => setVoiceModeOpen(false)}
         />
       )}
       </div>

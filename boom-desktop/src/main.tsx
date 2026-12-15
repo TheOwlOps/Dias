@@ -7,16 +7,19 @@ import App from "./App";
 // on cold start until the user opened Settings.
 try {
   const savedTheme: unknown = JSON.parse(window.localStorage.getItem("boom.theme") ?? "null");
-  // Light is the default look. Only an explicitly saved "dark"
-  // choice keeps the dark theme.
-  if (savedTheme !== "dark") {
+  // Dark obsidian is the default Grok-style look; only an explicitly saved
+  // "light" choice switches to the light theme.
+  if (savedTheme === "light") {
     document.documentElement.classList.add("light");
     document.documentElement.dataset.theme = "light";
+  } else {
+    document.documentElement.classList.remove("light");
+    document.documentElement.dataset.theme = "dark";
   }
 } catch {
-  /* invalid stored value — the default light theme applies */
-  document.documentElement.classList.add("light");
-  document.documentElement.dataset.theme = "light";
+  /* invalid stored value — default dark obsidian theme applies */
+  document.documentElement.classList.remove("light");
+  document.documentElement.dataset.theme = "dark";
 }
 // Order matters: design tokens first, then shared animation vocabulary,
 // then semantic component styles (which reference both).

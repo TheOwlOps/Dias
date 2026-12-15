@@ -168,12 +168,7 @@ To take notes I transcribe the meeting's audio into text on the fly — the audi
 and I also read the live captions and this chat. My microphone and camera stay off. \
 If you'd like me to leave, just say so here or ask my owner.";
 
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+use super::now_secs;
 
 // ---------------------------------------------------------------------------
 // Platform + join-state classification (pure, fixture-tested)
@@ -630,7 +625,10 @@ pub fn extract_participants(platform: MeetingPlatform, snapshot: &Value) -> Vec<
     {
         for line in &lines[start + 1..] {
             let lower = line.to_ascii_lowercase();
-            if lower == "add breakout room" || lower == "mute all" {
+            if matches!(
+                lower.as_str(),
+                "add breakout room" | "mute all" | "leave the meeting" | "toolbar"
+            ) {
                 break;
             }
             if let Some(name) = clean_roster_name(line) {

@@ -107,12 +107,7 @@ pub fn slugify(title: &str) -> String {
     }
 }
 
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+use super::now_secs;
 
 /// Resolve a unique page dir for `slug`, appending `-2`, `-3`, … on clash.
 fn unique_page_dir(base: &Path, slug: &str) -> Result<(PathBuf, String), ToolError> {

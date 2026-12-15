@@ -167,6 +167,10 @@ pub fn task_from_long_run(run: &crate::server::long_runs::LongRun) -> Value {
     } else {
         run.status.clone()
     };
+    let can_resume = matches!(
+        run.status.as_str(),
+        "stopped" | "interrupted" | "budget_exhausted" | "failed"
+    );
     let mut out = json!({
         "kind": "long_run",
         "id": run.id,
@@ -178,6 +182,11 @@ pub fn task_from_long_run(run: &crate::server::long_runs::LongRun) -> Value {
         "finished_at": run.ended_at,
         "session_id": run.session_id,
         "budget_mins": run.budget_mins,
+        "elapsed_work_secs": run.elapsed_work_secs,
+        "remaining_budget_secs": run.remaining_budget_secs(),
+        "resume_count": run.resume_count,
+        "auto_resume": run.auto_resume,
+        "can_resume": can_resume,
     });
     if let Some(report) = &run.report {
         out["report"] = json!(report);
@@ -244,6 +253,11 @@ mod tests {
             result: None,
             error: None,
             ticket_id: None,
+            full_task: None,
+            context: None,
+            deliverable: None,
+            resume_count: 0,
+            was_boot_interrupted: false,
         }
     }
 

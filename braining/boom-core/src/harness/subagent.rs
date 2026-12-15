@@ -732,6 +732,17 @@ pub struct SubagentJob {
     pub finished_at: Option<i64>,
     pub result: Option<String>,
     pub error: Option<String>,
+    /// Durable full task / context / deliverable for automatic post-restart
+    /// resumption (None for legacy or non-resumable background jobs).
+    pub full_task: Option<String>,
+    pub context: Option<String>,
+    pub deliverable: Option<String>,
+    /// Number of automatic post-restart resume attempts so far.
+    pub resume_count: u32,
+    /// Ephemeral flag set ONLY by `JobStore::load_from` when a stranded
+    /// `Running` job is reconciled at boot, so `take_boot_resumable_jobs`
+    /// only picks up jobs from THIS boot.
+    pub was_boot_interrupted: bool,
 }
 
 impl SubagentJob {
@@ -809,6 +820,14 @@ struct JobRecord {
     result: Option<String>,
     #[serde(default)]
     error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    full_task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deliverable: Option<String>,
+    #[serde(default)]
+    resume_count: u32,
 }
 
 impl From<&SubagentJob> for JobRecord {
@@ -825,6 +844,10 @@ impl From<&SubagentJob> for JobRecord {
             finished_at: job.finished_at,
             result: job.result.clone(),
             error: job.error.clone(),
+            full_task: job.full_task.clone(),
+            context: job.context.clone(),
+            deliverable: job.deliverable.clone(),
+            resume_count: job.resume_count,
         }
     }
 }
@@ -843,6 +866,11 @@ impl From<JobRecord> for SubagentJob {
             finished_at: rec.finished_at,
             result: rec.result,
             error: rec.error,
+            full_task: rec.full_task,
+            context: rec.context,
+            deliverable: rec.deliverable,
+            resume_count: rec.resume_count,
+            was_boot_interrupted: false,
         }
     }
 }
@@ -954,6 +982,7 @@ impl JobStore {
                 job.finished_at = Some(now);
                 job.updated_at = now;
                 job.error = Some(INTERRUPTED_NOTE.to_string());
+                job.was_boot_interrupted = true;
                 marked = true;
             }
         }
@@ -1033,6 +1062,19 @@ impl JobStore {
         parent_bot_id: Option<String>,
         ticket_id: Option<String>,
     ) -> String {
+        self.insert_resumable(task, None, None, parent_session, parent_bot_id, ticket_id, false)
+    }
+
+    fn insert_resumable(
+        &self,
+        task: &str,
+        context: Option<&str>,
+        deliverable: Option<&str>,
+        parent_session: Option<String>,
+        parent_bot_id: Option<String>,
+        ticket_id: Option<String>,
+        resumable: bool,
+    ) -> String {
         let id = new_job_id();
         let now = now_secs();
         let mut jobs = self.lock();
@@ -1048,10 +1090,66 @@ impl JobStore {
             finished_at: None,
             result: None,
             error: None,
+            full_task: if resumable {
+                Some(task.chars().take(4_000).collect())
+            } else {
+                None
+            },
+            context: if resumable {
+                context
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.chars().take(8_000).collect())
+            } else {
+                None
+            },
+            deliverable: if resumable {
+                deliverable
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.chars().take(500).collect())
+            } else {
+                None
+            },
+            resume_count: 0,
+            was_boot_interrupted: false,
         });
         prune_finished(&mut jobs);
         self.persist_locked(&jobs);
         id
+    }
+
+    /// Claim jobs that were interrupted at THIS boot and carry enough
+    /// durable context (`full_task` + `parent_bot_id`) to resume safely
+    /// under the max resume cap (2 attempts). Transitions each claimed
+    /// job back to `Running` with `resume_count += 1` and persists it.
+    fn take_boot_resumable(&self) -> Vec<SubagentJob> {
+        const MAX_JOB_RESUMES: u32 = 2;
+        let now = now_secs();
+        let mut jobs = self.lock();
+        let mut claimed = Vec::new();
+        for job in jobs.iter_mut() {
+            if job.was_boot_interrupted
+                && job.status == JobStatus::Interrupted
+                && job.full_task.is_some()
+                && job.parent_bot_id.is_some()
+                && job.resume_count < MAX_JOB_RESUMES
+            {
+                job.was_boot_interrupted = false;
+                job.status = JobStatus::Running;
+                job.finished_at = None;
+                job.error = None;
+                job.updated_at = now;
+                job.resume_count = job.resume_count.saturating_add(1);
+                claimed.push(job.clone());
+            } else {
+                job.was_boot_interrupted = false;
+            }
+        }
+        if !claimed.is_empty() {
+            self.persist_locked(&jobs);
+        }
+        claimed
     }
 
     /// Move a job to its terminal state. `summary` is the result
@@ -1166,6 +1264,34 @@ pub fn register_job_with_trace(
     ticket_id: Option<String>,
 ) -> String {
     global_store().insert_with_trace(task, parent_session, parent_bot_id, ticket_id)
+}
+
+/// Register a background subagent job with its full resumable task,
+/// context, and deliverable so Boom can automatically resume it if the
+/// server restarts mid-job.
+pub fn register_resumable_job(
+    task: &str,
+    context: &str,
+    deliverable: Option<&str>,
+    parent_session: Option<String>,
+    parent_bot_id: Option<String>,
+    ticket_id: Option<String>,
+) -> String {
+    global_store().insert_resumable(
+        task,
+        Some(context),
+        deliverable,
+        parent_session,
+        parent_bot_id,
+        ticket_id,
+        true,
+    )
+}
+
+/// Claim resumable background subagent jobs that were interrupted by
+/// this boot so the server startup path can re-dispatch them.
+pub fn take_boot_resumable_jobs() -> Vec<SubagentJob> {
+    global_store().take_boot_resumable()
 }
 
 /// Record the terminal outcome of a background job.
@@ -2421,5 +2547,62 @@ mod tests {
                 "got: {tool_err}"
             );
         }
+    }
+
+    #[test]
+    fn subagent_boot_resume_claims_eligible_and_caps_attempts() {
+        let dir = std::env::temp_dir().join(format!(
+            "boom-subagent-resume-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("subjobs.json");
+
+        let store = JobStore::load_from(path.clone());
+        let resumable_id = store.insert_resumable(
+            "Analyze Q4 metrics in detail",
+            Some("Use revenue.csv"),
+            Some("report.md"),
+            Some("botmsg_bot_1".into()),
+            Some("bot_1".into()),
+            None,
+            true,
+        );
+        let legacy_id = store.insert_with_parent(
+            "Non-resumable job",
+            Some("botmsg_bot_1".into()),
+            Some("bot_1".into()),
+        );
+        drop(store);
+
+        // Boot 1: resumable job is claimed once; legacy stays interrupted.
+        let boot1 = JobStore::load_from(path.clone());
+        assert_eq!(boot1.get(&resumable_id).unwrap().status, JobStatus::Interrupted);
+        let claimed1 = boot1.take_boot_resumable();
+        assert_eq!(claimed1.len(), 1);
+        assert_eq!(claimed1[0].id, resumable_id);
+        assert_eq!(claimed1[0].resume_count, 1);
+        assert_eq!(claimed1[0].full_task.as_deref(), Some("Analyze Q4 metrics in detail"));
+        assert_eq!(boot1.get(&resumable_id).unwrap().status, JobStatus::Running);
+        assert_eq!(boot1.get(&legacy_id).unwrap().status, JobStatus::Interrupted);
+        // Second call in same boot claims nothing.
+        assert!(boot1.take_boot_resumable().is_empty());
+        drop(boot1);
+
+        // Boot 2: second attempt succeeds (resume_count == 2).
+        let boot2 = JobStore::load_from(path.clone());
+        let claimed2 = boot2.take_boot_resumable();
+        assert_eq!(claimed2.len(), 1);
+        assert_eq!(claimed2[0].resume_count, 2);
+        drop(boot2);
+
+        // Boot 3: max resume cap (2) reached -> stays interrupted, not claimed.
+        let boot3 = JobStore::load_from(path.clone());
+        let claimed3 = boot3.take_boot_resumable();
+        assert!(claimed3.is_empty());
+        assert_eq!(boot3.get(&resumable_id).unwrap().status, JobStatus::Interrupted);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

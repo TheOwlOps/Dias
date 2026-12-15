@@ -187,7 +187,16 @@
     "narration_browse": "Đang mở {object}…",
     "appFocusUsing": "Đang dùng {name}",
     "appFocusRemove": "Ngừng dùng {name}",
-    "appPickerTitle": "Ứng dụng đã kết nối"
+    "appPickerTitle": "Ứng dụng đã kết nối",
+    "modeBarLabel": "Chế độ trả lời",
+    "modes": {
+      "auto": "Tự động",
+      "think": "Suy luận",
+      "deepsearch": "DeepSearch",
+      "harvest": "Web Harvest",
+      "x_live": "X Live",
+      "desktop": "Desktop"
+    }
   },
   "tplph": {
     "coder": "Sửa test đang fail trong src/… và giải thích nguyên nhân giúp mình…",
@@ -1270,7 +1279,9 @@
     "bucketOther": "Khác",
     "kindGoalRun": "Lượt chạy mục tiêu",
     "kindLongRun": "Lượt chạy dài",
-    "kindExternalAgent": "Agent bên ngoài"
+    "kindExternalAgent": "Agent bên ngoài",
+    "resumedBadge": "Đã resume #{{count}}",
+    "resumeRun": "Tiếp tục"
   },
   "activity": {
     "sectionLabel": "Hoạt động của bot",
@@ -2346,7 +2357,7 @@
       "title": "Theo dõi giá",
       "empty": "Chưa có mục theo dõi giá — hãy bảo bot này canh giá một sản phẩm.",
       "dropped": "Giá đã giảm: {old} → {new}",
-      "dropPct": "\u2212{pct}%",
+      "dropPct": "−{pct}%",
       "markSeen": "Đánh dấu đã xem",
       "lastPrice": "Giá gần nhất {price}",
       "target": "Mục tiêu {price}",
@@ -2385,6 +2396,56 @@
       "writing": "Tôi muốn bạn giúp viết lách và liên lạc.",
       "research": "Tôi muốn bạn giúp nghiên cứu và tổng hợp thông tin.",
       "busywork": "Tôi muốn bạn giúp nhắc việc và các việc định kỳ."
+    }
+  },
+  "studio": {
+    "title": "Studio",
+    "language": "Ngôn ngữ",
+    "sandbox": "Sandbox",
+    "codeTab": "Code",
+    "previewTab": "Xem trước",
+    "copy": "Sao chép",
+    "copied": "Đã chép",
+    "download": "Tải xuống",
+    "run": "Chạy",
+    "running": "Đang chạy...",
+    "editorLabel": "Trình soạn code Studio",
+    "sendToChat": "Đưa vào chat",
+    "artifacts": "Tệp tạo ra"
+  },
+  "desktopControl": {
+    "title": "Điều khiển Desktop",
+    "pausedState": "Đã tạm dừng điều khiển Desktop",
+    "activeState": "Điều khiển Desktop đang bật",
+    "hotkeyHint": "Dừng khẩn cấp: Ctrl+Shift+Esc",
+    "killSwitch": "Dừng khẩn cấp",
+    "resume": "Mở lại",
+    "liveScreen": "Màn hình trực tiếp",
+    "autoRefresh": "Tự làm mới (3s)",
+    "refresh": "Chụp lại",
+    "capturing": "Đang chụp màn hình...",
+    "noPreview": "Chưa có ảnh chụp",
+    "permissionsTitle": "Quyền điều khiển Desktop",
+    "cuaTitle": "Cua Sandbox VM",
+    "cuaConnected": "Đã kết nối",
+    "cuaOffline": "Chưa bật",
+    "cuaEndpoint": "Địa chỉ Cua server",
+    "cuaSave": "Lưu",
+    "cuaStartVm": "Bật Docker VM",
+    "cuaStopVm": "Tắt VM",
+    "cuaOpenVm": "Mở màn hình VM (noVNC)"
+  },
+  "voiceMode": {
+    "title": "Chế độ Giọng nói",
+    "micUnavailable": "Không truy cập được micro",
+    "noSpeech": "Không nghe thấy giọng nói",
+    "autoLoop": "Tự nghe tiếp sau khi trả lời",
+    "bargeInHint": "Chạm vòng tròn khi bot đang nói để ngắt lời",
+    "phase": {
+      "idle": "Chạm để nói",
+      "listening": "Đang nghe...",
+      "processing": "Đang xử lý...",
+      "speaking": "Đang nói..."
     }
   }
 }

@@ -256,6 +256,11 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
   const runPluginPreview = async () => {
     const url = pluginUrl.trim();
     if (url === "" || pluginBotId === "" || pluginBusy) return;
+    if (pluginCloseTimer.current !== null) {
+      window.clearTimeout(pluginCloseTimer.current);
+      pluginCloseTimer.current = null;
+    }
+    setPluginClosing(false);
     setPluginBusy(true);
     setPluginError(null);
     setPluginDone(false);
@@ -275,6 +280,11 @@ export function McpSection({ onReviewEnqueued, variant = "full" }: Props) {
     setPluginError(null);
     try {
       await installPluginPackage(url, pluginBotId);
+      if (pluginCloseTimer.current !== null) {
+        window.clearTimeout(pluginCloseTimer.current);
+        pluginCloseTimer.current = null;
+      }
+      setPluginClosing(false);
       setPluginPreview(null);
       setPluginDone(true);
       setInstalledTick((n) => n + 1);

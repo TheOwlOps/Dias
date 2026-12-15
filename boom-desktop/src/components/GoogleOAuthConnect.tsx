@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { openExternal } from "../lib/platform";
 import { ExternalLink, Loader2 } from "lucide-react";
 import {
   API_BASE,
@@ -39,15 +40,6 @@ function GoogleG({ className = "h-3.5 w-3.5" }: { className?: string }) {
   );
 }
 
-/** Open a URL in the system browser (Tauri) or a new tab (web dev). */
-async function openExternal(url: string): Promise<void> {
-  try {
-    const { openUrl } = await import("@tauri-apps/plugin-opener");
-    await openUrl(url);
-  } catch {
-    window.open(url, "_blank", "noopener,noreferrer");
-  }
-}
 
 const POLL_MS = 2000;
 const POLL_TIMEOUT_MS = 5 * 60 * 1000;

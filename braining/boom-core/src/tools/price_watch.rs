@@ -763,30 +763,46 @@ fn currency_from_symbol(sym: &str) -> Option<String> {
 /// Returns `(price, currency)`; `None` when the page carries no
 /// readable price (an honest no-price, never a guess).
 pub fn extract_price(html: &str, text: &str) -> Option<(f64, Option<String>)> {
-    // Currency declared alongside structured data, when present.
-    let declared_currency = Regex::new(r#"(?i)"priceCurrency"\s*:\s*"([A-Z]{3})""#)
+    use std::sync::LazyLock;
+    static PRICE_CURRENCY_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)"priceCurrency"\s*:\s*"([A-Z]{3})""#).expect("hardcoded regex")
+    });
+    static OG_CURRENCY_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?is)(?:property|name)="(?:og:price:currency|product:price:currency)"[^>]*content="([A-Z]{3})""#,
+        )
         .expect("hardcoded regex")
+    });
+    static STRUCTURED_RES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+        [
+            r#"(?i)"(?:price|lowPrice)"\s*:\s*"?([\d][\d.,\s]*\d|[\d])"?"#,
+            r#"(?is)(?:property|name)="(?:og:price:amount|product:price:amount)"[^>]*content="([\d][\d.,]*)""#,
+            r#"(?is)content="([\d][\d.,]*)"[^>]*(?:property|name)="(?:og:price:amount|product:price:amount)""#,
+            r#"(?is)itemprop="price"[^>]*content="([\d][\d.,]*)""#,
+            r#"(?is)data-price="([\d][\d.,]*)""#,
+        ]
+        .iter()
+        .map(|p| Regex::new(p).expect("hardcoded regex"))
+        .collect()
+    });
+    static ITEMPROP_TEXT_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)itemprop="price"[^>]*>([^<]+)<"#).expect("hardcoded regex")
+    });
+    static SYMBOL_FIRST_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"([$€£¥₫])\s*([\d][\d.,\s]*\d|[\d])").expect("hardcoded regex")
+    });
+    static CODE_AFTER_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"([\d][\d.,\s]*\d|[\d])\s*(₫|VNĐ|VND|USD|EUR|GBP|JPY|AUD|CAD|đ)")
+            .expect("hardcoded regex")
+    });
+
+    // Currency declared alongside structured data, when present.
+    let declared_currency = PRICE_CURRENCY_RE
         .captures(html)
         .map(|c| c[1].to_string())
-        .or_else(|| {
-            Regex::new(r#"(?is)(?:property|name)="(?:og:price:currency|product:price:currency)"[^>]*content="([A-Z]{3})""#)
-                .expect("hardcoded regex")
-                .captures(html)
-                .map(|c| c[1].to_string())
-        });
+        .or_else(|| OG_CURRENCY_RE.captures(html).map(|c| c[1].to_string()));
 
-    let structured_patterns: &[&str] = &[
-        // JSON-LD / microdata JSON: "price": 1299.00 or "price": "1299.00"
-        r#"(?i)"(?:price|lowPrice)"\s*:\s*"?([\d][\d.,\s]*\d|[\d])"?"#,
-        // OpenGraph / product meta, either attribute order.
-        r#"(?is)(?:property|name)="(?:og:price:amount|product:price:amount)"[^>]*content="([\d][\d.,]*)""#,
-        r#"(?is)content="([\d][\d.,]*)"[^>]*(?:property|name)="(?:og:price:amount|product:price:amount)""#,
-        // Schema.org microdata.
-        r#"(?is)itemprop="price"[^>]*content="([\d][\d.,]*)""#,
-        r#"(?is)data-price="([\d][\d.,]*)""#,
-    ];
-    for pat in structured_patterns {
-        let re = Regex::new(pat).expect("hardcoded regex");
+    for re in STRUCTURED_RES.iter() {
         if let Some(cap) = re.captures(html) {
             if let Some(price) = parse_price_number(&cap[1]) {
                 return Some((price, declared_currency.clone()));
@@ -794,28 +810,21 @@ pub fn extract_price(html: &str, text: &str) -> Option<(f64, Option<String>)> {
         }
     }
     // itemprop price as element text: <span itemprop="price">$42.00</span>
-    let itemprop_re =
-        Regex::new(r#"(?is)itemprop="price"[^>]*>([^<]+)<"#).expect("hardcoded regex");
-    if let Some(cap) = itemprop_re.captures(html) {
+    if let Some(cap) = ITEMPROP_TEXT_RE.captures(html) {
         if let Some(price) = parse_price_number(&cap[1]) {
             return Some((price, declared_currency.clone()));
         }
     }
 
     // Visible-text fallback: the first currency-annotated amount.
-    let symbol_first = Regex::new(r"([$€£¥₫])\s*([\d][\d.,\s]*\d|[\d])").expect("hardcoded regex");
-    if let Some(cap) = symbol_first.captures(text) {
+    if let Some(cap) = SYMBOL_FIRST_RE.captures(text) {
         if let Some(price) = parse_price_number(&cap[2]) {
             return Some((price, currency_from_symbol(&cap[1])));
         }
     }
     // No trailing boundary: the symbol forms (₫) are not word
     // characters, so a \b after them never matches at end of text.
-    let code_after = Regex::new(
-        r"([\d][\d.,\s]*\d|[\d])\s*(₫|VNĐ|VND|USD|EUR|GBP|JPY|AUD|CAD|đ)",
-    )
-    .expect("hardcoded regex");
-    if let Some(cap) = code_after.captures(text) {
+    if let Some(cap) = CODE_AFTER_RE.captures(text) {
         if let Some(price) = parse_price_number(&cap[1]) {
             return Some((price, currency_from_symbol(&cap[2])));
         }
@@ -881,7 +890,9 @@ pub fn extract_stock(html: &str, text: &str) -> Option<StockStatus> {
     let lower = text.to_lowercase();
     const OUT_PHRASES: &[&str] = &[
         "out of stock",
+        "not in stock",
         "sold out",
+        "không còn hàng",
         "hết hàng",
         "tạm hết hàng",
         "currently unavailable",
@@ -895,7 +906,16 @@ pub fn extract_stock(html: &str, text: &str) -> Option<StockStatus> {
         "mua ngay",
     ];
     let has_out = OUT_PHRASES.iter().any(|p| lower.contains(p));
-    let has_in = IN_PHRASES.iter().any(|p| lower.contains(p));
+    // Mask matched out-of-stock phrases before checking in-stock phrases so
+    // negations like "not in stock" / "không còn hàng" don't self-match
+    // "in stock" / "còn hàng". Genuine contradictions still yield None.
+    let mut for_in = lower;
+    if has_out {
+        for p in OUT_PHRASES {
+            for_in = for_in.replace(p, " ");
+        }
+    }
+    let has_in = IN_PHRASES.iter().any(|p| for_in.contains(p));
     match (has_in, has_out) {
         (true, false) => Some(StockStatus::InStock),
         (false, true) => Some(StockStatus::OutOfStock),

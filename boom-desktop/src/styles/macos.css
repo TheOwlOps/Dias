@@ -56,70 +56,251 @@ aside.sidebar {
   border-color: var(--mac-sidebar-solid);
 }
 
-/* Chat header: the same material family as the sidebar, one tint
-   lighter, closed by a hairline so the strip reads as a toolbar
-   floating over the conversation instead of a flat band. */
+/* Chat header: ultra-minimal Grok bar floating over the obsidian canvas. */
 .tc-header {
   background: var(--mac-header-bg);
   -webkit-backdrop-filter: var(--mac-material-blur);
   backdrop-filter: var(--mac-material-blur);
-  border-bottom: 1px solid var(--mac-hairline);
+  border-bottom: 1px solid transparent;
   font-family: var(--mac-font);
 }
 
 .tc-header-name {
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
 }
 
-/* Composer: the wrap sheds its solid band and top rule; the pill
-   becomes a glass capsule — material fill, hairline edge, layered
-   soft shadow — and the send circle takes the system accent. */
+/* Composer: Grok two-tier floating rounded card with embedded mode bar
+   and monochrome high-contrast circular send button. */
 .gc-composer-wrap {
   background: transparent;
   border-top: none;
-  padding: 0 20px 10px;
+  padding: 0 20px 14px;
+}
+
+.gc-composer-inner {
+  max-width: 760px;
 }
 
 .gc-composer {
   background: var(--mac-composer-bg);
   -webkit-backdrop-filter: var(--mac-material-blur);
   backdrop-filter: var(--mac-material-blur);
-  border: 1px solid var(--mac-hairline);
-  border-radius: 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: 26px;
   box-shadow: var(--mac-composer-shadow);
   font-family: var(--mac-font);
-  padding: 5px 8px;
+  padding: 12px 14px 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
 }
 
 .gc-composer.is-multi {
-  border-radius: 15px;
+  border-radius: 24px;
 }
 
-/* Compact pass: the input line tightens with the pill — a 24px
-   line box at a 20px rhythm and a 14px face, so the single-line
-   dock sits at 44px instead of 50px. */
 .gc-composer .gc-input {
-  min-height: 24px;
-  line-height: 20px;
-  padding-top: 2px;
-  padding-bottom: 2px;
-  font-size: 14px;
+  min-height: 28px;
+  line-height: 22px;
+  padding: 2px 4px;
+  font-size: 15px;
 }
 
 .gc-composer:focus-within {
-  border-color: color-mix(in srgb, var(--mac-accent) 50%, transparent);
+  border-color: rgba(255, 255, 255, 0.28);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 18px 44px rgba(0, 0, 0, 0.62);
 }
 
 [data-theme="light"] .gc-composer {
-  background: var(--mac-composer-bg);
-  border: 1px solid var(--mac-hairline);
-  box-shadow: var(--mac-composer-shadow);
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="light"] .gc-composer:focus-within {
+  border-color: rgba(15, 23, 42, 0.34);
+}
+
+/* Grok composer bottom toolbar: left (+ attach + mode pills), right (mic + voice + send). */
+.gc-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gc-composer-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.gc-composer-bar-left::-webkit-scrollbar {
+  display: none;
+}
+
+.gc-composer-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.gc-mode-wrap {
+  position: relative;
+}
+
+.gc-mode-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.gc-mode-trigger:hover,
+.gc-mode-trigger[aria-expanded="true"] {
+  background: var(--fill-hover);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.gc-mode-trigger.is-custom {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.gc-mode-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 40;
+  min-width: 184px;
+  padding: 5px;
+  border-radius: 16px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gc-mode-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.gc-mode-item:hover {
+  background: var(--fill-hover);
+  color: var(--text);
+}
+
+.gc-mode-item.is-active {
+  background: var(--fill-active);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Grok hero empty state: vertically centered greeting + composer + suggestion pills. */
+.gc-hero-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 20px 64px;
+  gap: 22px;
+  overflow-y: auto;
+}
+
+.gc-hero-stage .gc-composer-wrap {
+  width: 100%;
+  padding: 0;
+}
+
+.gc-hero-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.gc-hero-title {
+  font-size: clamp(24px, 3vw, 30px);
+  font-weight: 600;
+  letter-spacing: -0.028em;
+  line-height: 1.2;
+  color: var(--text);
+}
+
+.gc-hero-sub {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.gc-hero-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 740px;
+}
+
+.gc-hero-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: 9999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+.gc-hero-chip:hover {
+  background: var(--surface-3);
+  border-color: var(--border-input);
+  color: var(--text);
+  transform: translateY(-1px);
 }
 
 /* Compact pass: roster rows sit tighter — a 48px box (the 40px
-   avatar plus 4px of breathing room each side) and an 8px gap.
-   The edit / delete-confirm rows keep their auto height; they
-   carry a second line that must never clip. */
+   avatar plus 4px of breathing room each side) and an 8px gap. */
 .teammate-item:not(.teammate-item-editing):not(.teammate-item-danger) {
   height: 48px;
   padding-top: 4px;
@@ -127,11 +308,35 @@ aside.sidebar {
   gap: 8px;
 }
 
+/* Grok monochrome circular send button: crisp pure white in dark mode,
+   pure black in light mode. */
 .gc-send {
-  background: var(--mac-accent);
-  color: #ffffff;
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-radius: 9999px;
+  width: 34px;
+  height: 34px;
 }
 
 .gc-send:hover:not(:disabled) {
-  background: var(--mac-accent-hover);
+  background: var(--accent-hover);
+}
+
+.gc-send:disabled {
+  background: var(--surface-3);
+  color: var(--text-3);
+}
+
+[data-theme="light"] .gc-send {
+  background: #111113;
+  color: #ffffff;
+}
+
+[data-theme="light"] .gc-send:hover:not(:disabled) {
+  background: #27272a;
+}
+
+[data-theme="light"] .gc-send:disabled {
+  background: rgba(15, 23, 42, 0.08);
+  color: rgba(15, 23, 42, 0.35);
 }

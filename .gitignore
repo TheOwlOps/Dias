@@ -2,6 +2,9 @@
 target/
 node_modules/
 dist/
+# Vendored MCP build artifacts are committed and embedded via include_bytes!.
+!thirdparty/infisical/dist/
+!thirdparty/infisical/dist/index.js
 *.db
 *.db-wal
 *.db-shm

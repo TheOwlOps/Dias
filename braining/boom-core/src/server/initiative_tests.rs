@@ -32,6 +32,11 @@ fn sub_job(
         finished_at: Some(finished_at),
         result: result.map(str::to_string),
         error: error.map(str::to_string),
+        full_task: None,
+        context: None,
+        deliverable: None,
+        resume_count: 0,
+        was_boot_interrupted: false,
     }
 }
 

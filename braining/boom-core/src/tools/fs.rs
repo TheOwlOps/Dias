@@ -321,7 +321,8 @@ pub(crate) fn jail_roots() -> Vec<PathBuf> {
         return vec![c];
     }
     if std::env::var_os("BOOM_TOOL_ROOT").is_some() {
-        return vec![tools_root()];
+        let r = tools_root();
+        return vec![r.canonicalize().unwrap_or(r)];
     }
     let mut roots = vec![active_root()];
     if let Some(id) = turn_bot_id() {

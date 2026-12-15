@@ -7,6 +7,7 @@
 //! a general web search cannot reproduce the ranking or the counts.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use async_trait::async_trait;
 use regex::Regex;
@@ -18,28 +19,35 @@ use super::{opt_str, opt_u64, schema_of, Tool, ToolError};
 const BROWSER_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 
+static BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?s)<article class="Box-row">(.*?)</article>"#).expect("hardcoded regex")
+});
+static REPO_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?s)<h2[^>]*>.*?<a[^>]*href="([^"]+)""#).expect("hardcoded regex")
+});
+static DESC_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?s)<p class="col-9[^"]*"[^>]*>(.*?)</p>"#).expect("hardcoded regex")
+});
+static LANG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"itemprop="programmingLanguage"[^>]*>([^<]+)<"#).expect("hardcoded regex")
+});
+static TOTAL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?s)/stargazers[^>]*>.*?</svg>\s*([\d,]+)"#).expect("hardcoded regex")
+});
+static PERIOD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"([\d,]+) stars (today|this week|this month)"#).expect("hardcoded regex")
+});
+static TAG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"<[^>]+>").expect("hardcoded regex"));
+
 fn parse_count(s: &str) -> u64 {
     s.replace(',', "").trim().parse().unwrap_or(0)
 }
 
 /// Parse trending rows out of the github.com/trending HTML.
 fn parse_trending(body: &str, max: usize) -> Vec<Value> {
-    let block_re =
-        Regex::new(r#"(?s)<article class="Box-row">(.*?)</article>"#).expect("hardcoded regex");
-    let repo_re =
-        Regex::new(r#"(?s)<h2[^>]*>.*?<a[^>]*href="([^"]+)""#).expect("hardcoded regex");
-    let desc_re =
-        Regex::new(r#"(?s)<p class="col-9[^"]*"[^>]*>(.*?)</p>"#).expect("hardcoded regex");
-    let lang_re = Regex::new(r#"itemprop="programmingLanguage"[^>]*>([^<]+)<"#)
-        .expect("hardcoded regex");
-    let total_re =
-        Regex::new(r#"(?s)/stargazers[^>]*>.*?</svg>\s*([\d,]+)"#).expect("hardcoded regex");
-    let period_re =
-        Regex::new(r#"([\d,]+) stars (today|this week|this month)"#).expect("hardcoded regex");
-    let tag_re = Regex::new(r"<[^>]+>").expect("hardcoded regex");
-
     let clean = |raw: &str| -> String {
-        let no_tags = tag_re.replace_all(raw, " ");
+        let no_tags = TAG_RE.replace_all(raw, " ");
         let unescaped = no_tags
             .replace("&amp;", "&")
             .replace("&lt;", "<")
@@ -50,29 +58,29 @@ fn parse_trending(body: &str, max: usize) -> Vec<Value> {
     };
 
     let mut rows = Vec::new();
-    for block in block_re.captures_iter(body) {
+    for block in BLOCK_RE.captures_iter(body) {
         if rows.len() >= max {
             break;
         }
         let inner = &block[1];
-        let Some(rcap) = repo_re.captures(inner) else { continue };
+        let Some(rcap) = REPO_RE.captures(inner) else { continue };
         let path = rcap[1].trim().trim_start_matches('/');
         if path.matches('/').count() != 1 {
             continue; // not an owner/repo link
         }
-        let description = desc_re
+        let description = DESC_RE
             .captures(inner)
             .map(|c| clean(&c[1]))
             .unwrap_or_default();
-        let language = lang_re
+        let language = LANG_RE
             .captures(inner)
             .map(|c| c[1].trim().to_string())
             .unwrap_or_default();
-        let stars_total = total_re
+        let stars_total = TOTAL_RE
             .captures(inner)
             .map(|c| parse_count(&c[1]))
             .unwrap_or(0);
-        let (stars_in_period, period) = period_re
+        let (stars_in_period, period) = PERIOD_RE
             .captures(inner)
             .map(|c| (parse_count(&c[1]), c[2].to_string()))
             .unwrap_or((0, String::new()));
