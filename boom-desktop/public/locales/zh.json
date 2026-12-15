@@ -395,6 +395,8 @@
   },
   "sidebar": {
     "createBot": "创建机器人",
+    "pickCharacter": "选择角色",
+    "randomCharacter": "随机",
     "createGroup": "创建机器人群组",
     "groups": "群组",
     "newChat": "新对话",

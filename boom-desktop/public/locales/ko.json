@@ -395,6 +395,8 @@
   },
   "sidebar": {
     "createBot": "봇 만들기",
+    "pickCharacter": "캐릭터 선택",
+    "randomCharacter": "랜덤",
     "createGroup": "봇 그룹 만들기",
     "groups": "그룹",
     "newChat": "새 채팅",

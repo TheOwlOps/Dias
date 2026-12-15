@@ -395,6 +395,8 @@
   },
   "sidebar": {
     "createBot": "Tạo bot",
+    "pickCharacter": "Chọn nhân vật",
+    "randomCharacter": "Ngẫu nhiên",
     "createGroup": "Tạo nhóm bot",
     "groups": "Nhóm",
     "newChat": "Chat mới",

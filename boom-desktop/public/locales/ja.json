@@ -395,6 +395,8 @@
   },
   "sidebar": {
     "createBot": "ボットを作成",
+    "pickCharacter": "キャラクターを選ぶ",
+    "randomCharacter": "ランダム",
     "createGroup": "ボットグループを作成",
     "groups": "グループ",
     "newChat": "新しいチャット",

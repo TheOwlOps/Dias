@@ -395,6 +395,8 @@
   },
   "sidebar": {
     "createBot": "Créer un bot",
+    "pickCharacter": "Choisir un personnage",
+    "randomCharacter": "Aléatoire",
     "createGroup": "Créer un groupe de bots",
     "groups": "Groupes",
     "newChat": "Nouveau chat",

@@ -228,7 +228,10 @@ describe("whisper locale guard", () => {
     // +51 in the 2026-12-15 desktop update wave (Studio drawer,
     // desktop control, voice overlay strings).
     // Count re-anchored by measurement at 2149.
-    expect(sets[0].length).toBe(2149);
+    // +2 in the character-picker wave (sidebar.pickCharacter /
+    // sidebar.randomCharacter).
+    // Count re-anchored by measurement at 2151.
+    expect(sets[0].length).toBe(2151);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }
