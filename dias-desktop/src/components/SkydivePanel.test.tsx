@@ -22,6 +22,7 @@ vi.mock("../lib/api", () => ({
     setDesktopKillSwitch(...(args as [])),
   cancelTurn: (...args: unknown[]) => cancelTurn(...(args as [])),
   getApiToken: async () => "",
+  getDesktopElements: async () => [],
   desktopStreamUrl: () => "http://localhost/api/desktop/stream",
   captureDesktopPreview: async () => ({
     image_base64: "iVBORw0KGgo=",

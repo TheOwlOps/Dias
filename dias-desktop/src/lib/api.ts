@@ -2980,6 +2980,32 @@ export interface DesktopPreview {
   paused: boolean;
 }
 
+export interface DesktopElementInfo {
+  element_id: string;
+  name: string;
+  control_type: string;
+  automation_id: string;
+  bounds: [number, number, number, number];
+  center: [number, number];
+}
+
+/** GET /api/desktop/elements — accessibility snapshot for the Skydive overlay. */
+export function getDesktopElements(): Promise<DesktopElementInfo[]> {
+  return getJson('/api/desktop/elements', (v) => {
+    if (!isRecord(v) || !isRecord(v.snapshot) || !Array.isArray(v.snapshot.elements)) {
+      return [];
+    }
+    return v.snapshot.elements.filter(isRecord).map((e) => ({
+      element_id: typeof e.element_id === 'string' ? e.element_id : '',
+      name: typeof e.name === 'string' ? e.name : '',
+      control_type: typeof e.control_type === 'string' ? e.control_type : '',
+      automation_id: typeof e.automation_id === 'string' ? e.automation_id : '',
+      bounds: (Array.isArray(e.bounds) ? e.bounds : [0, 0, 0, 0]) as [number, number, number, number],
+      center: (Array.isArray(e.center) ? e.center : [0, 0]) as [number, number],
+    }));
+  });
+}
+
 export function getDesktopStatus(): Promise<DesktopStatus> {
   return getJson('/api/desktop/status', (v) => {
     if (!isRecord(v)) throw new Error('malformed response: /api/desktop/status');

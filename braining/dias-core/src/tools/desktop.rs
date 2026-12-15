@@ -1536,6 +1536,23 @@ pub fn resolve_desktop_element(query: &str) -> Option<DesktopElement> {
         .cloned()
 }
 
+/// Current element snapshot as JSON for the Skydive overlay.
+pub fn desktop_elements_json() -> Value {
+    let reg = element_registry().lock().unwrap();
+    json!({
+        "captured_ms": reg.captured_ms,
+        "count": reg.elements.len(),
+        "elements": reg.elements.iter().map(|e| json!({
+            "element_id": e.id,
+            "name": e.name,
+            "control_type": e.control_type,
+            "automation_id": e.automation_id,
+            "bounds": e.bounds,
+            "center": [e.center.0, e.center.1],
+        })).collect::<Vec<_>>(),
+    })
+}
+
 /// Age of the current element snapshot in milliseconds.
 pub fn element_registry_age_ms() -> u64 {
     let reg = element_registry().lock().unwrap();

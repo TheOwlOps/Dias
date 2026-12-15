@@ -206,6 +206,15 @@ pub async fn desktop_stream() -> Response {
     Sse::new(stream).into_response()
 }
 
+/// `GET /api/desktop/elements` — latest accessibility element
+/// snapshot (element_id/name/bounds/center) for the Skydive overlay.
+pub async fn desktop_elements() -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "snapshot": crate::tools::desktop::desktop_elements_json(),
+    }))
+}
+
 /// `GET /api/cua/status` — probe Cua sandbox server reachability & public config.
 pub async fn cua_status() -> Json<Value> {
     let home = crate::server::state::dias_home_dir();

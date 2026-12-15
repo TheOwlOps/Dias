@@ -7,12 +7,14 @@
 // instructed to pause for review before sending messages or
 // deleting files. Follow-ups steer the same session mid-flight.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Mic, OctagonX, Play, Send, X } from "lucide-react";
+import { GraduationCap, Mic, OctagonX, Play, RotateCcw, Send, Settings2, X } from "lucide-react";
 import {
   cancelTurn,
   captureDesktopPreview,
   desktopStreamUrl,
   getApiToken,
+  getDesktopElements,
+  type DesktopElementInfo,
   postChat,
   setDesktopKillSwitch,
   type DesktopPreview,
@@ -49,6 +51,19 @@ export function SkydivePanel({
   const [stopped, setStopped] = useState(false);
   const [listening, setListening] = useState(false);
   const [log, setLog] = useState<LogLine[]>([]);
+  const [teach, setTeach] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [elements, setElements] = useState<DesktopElementInfo[]>([]);
+  const [frameSeq, setFrameSeq] = useState(0);
+  const [elapsed, setElapsed] = useState(0);
+  const [mouseSpeed, setMouseSpeed] = useState(
+    () => localStorage.getItem("dias.skydive.mouseSpeed") ?? "balanced",
+  );
+  const [customInstructions, setCustomInstructions] = useState(
+    () => localStorage.getItem("dias.skydive.customInstructions") ?? "",
+  );
+  const startedRef = useRef(Date.now());
+  const inputRef = useRef<HTMLInputElement>(null);
   const sessionRef = useRef<string | undefined>(undefined);
   const escRef = useRef(0);
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
@@ -85,9 +100,10 @@ export function SkydivePanel({
         source = new EventSource(desktopStreamUrl(token || undefined));
         source.addEventListener("frame", (ev) => {
           try {
-            const frame = JSON.parse((ev as MessageEvent).data) as DesktopPreview;
+            const frame = JSON.parse((ev as MessageEvent).data) as DesktopPreview & { seq?: number };
             if (alive) {
               setPreview(frame);
+              if (frame.seq) setFrameSeq(frame.seq);
               setPreviewError(null);
             }
           } catch {
@@ -109,6 +125,33 @@ export function SkydivePanel({
     };
   }, []);
 
+  useEffect(() => {
+    const timer = setInterval(
+      () => setElapsed(Math.floor((Date.now() - startedRef.current) / 1000)),
+      1000,
+    );
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!teach) return;
+    let alive = true;
+    const load = async () => {
+      try {
+        const els = await getDesktopElements();
+        if (alive) setElements(els);
+      } catch {
+        /* overlay is best-effort */
+      }
+    };
+    void load();
+    const timer = setInterval(() => void load(), 2000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [teach]);
+
   const stop = useCallback(async () => {
     setStopped(true);
     try {
@@ -123,6 +166,11 @@ export function SkydivePanel({
   // Esc twice within a second stops the session (Skydive parity).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        inputRef.current?.focus();
+        return;
+      }
       if (e.key !== "Escape") return;
       const now = Date.now();
       if (now - escRef.current < 1000) void stop();
@@ -148,8 +196,21 @@ export function SkydivePanel({
     setBusy(true);
     setLog((prev) => [...prev, { role: "owner", text }]);
     try {
+      const settingsNote = [
+        mouseSpeed !== "balanced"
+          ? `Mouse/action speed: ${mouseSpeed}.`
+          : "",
+        customInstructions.trim()
+          ? `Owner custom instructions: ${customInstructions.trim()}`
+          : "",
+        teach
+          ? "TEACH MODE: do not act. Explain where to click and name the exact element (desktop_ui_tree element_id + name) so the overlay can highlight it."
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
       const reply = await postChat({
-        prompt: SKYDIVE_INSTRUCTION + text,
+        prompt: SKYDIVE_INSTRUCTION + (settingsNote ? settingsNote + "\n\n" : "") + text,
         bot_id: bot.id,
         session_id: sessionRef.current,
       });
@@ -247,6 +308,39 @@ export function SkydivePanel({
         </div>
         <button
           type="button"
+          onClick={() => setTeach((v) => !v)}
+          title={t("app.skydiveTeach")}
+          className={`ml-2 flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors ${
+            teach
+              ? "border-amber-400/70 bg-amber-400/20 font-semibold text-amber-200"
+              : "border-white/20 text-white/70 hover:bg-white/10"
+          }`}
+        >
+          <GraduationCap size={14} />
+          {t("app.skydiveTeach")}
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowSettings((v) => !v)}
+          aria-label={t("app.skydiveSettings")}
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white"
+        >
+          <Settings2 size={16} />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            sessionRef.current = undefined;
+            setLog([]);
+            startedRef.current = Date.now();
+          }}
+          title={t("app.skydiveResetMemory")}
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white"
+        >
+          <RotateCcw size={15} />
+        </button>
+        <button
+          type="button"
           onClick={onClose}
           aria-label={t("common.close")}
           className="ml-auto flex h-8 w-8 items-center justify-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white"
@@ -254,6 +348,41 @@ export function SkydivePanel({
           <X size={17} />
         </button>
       </div>
+
+      {showSettings && (
+        <div className="mb-3 flex flex-wrap items-center gap-3 rounded-2xl border border-white/15 bg-white/5 px-4 py-3 text-xs text-white/80">
+          <label className="flex items-center gap-2">
+            {t("app.skydiveMouseSpeed")}
+            <select
+              value={mouseSpeed}
+              onChange={(e) => {
+                setMouseSpeed(e.target.value);
+                localStorage.setItem("dias.skydive.mouseSpeed", e.target.value);
+              }}
+              className="rounded-lg border border-white/20 bg-black/40 px-2 py-1 text-white"
+            >
+              <option value="deliberate">Deliberate</option>
+              <option value="balanced">Balanced</option>
+              <option value="fast">Fast</option>
+            </select>
+          </label>
+          <label className="flex min-w-[260px] flex-1 items-center gap-2">
+            {t("app.skydiveCustomInstructions")}
+            <input
+              value={customInstructions}
+              onChange={(e) => {
+                setCustomInstructions(e.target.value);
+                localStorage.setItem(
+                  "dias.skydive.customInstructions",
+                  e.target.value,
+                );
+              }}
+              placeholder="Use Apple Mail…"
+              className="min-w-0 flex-1 rounded-lg border border-white/20 bg-black/40 px-2 py-1 text-white outline-none placeholder:text-white/30"
+            />
+          </label>
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1 gap-3">
         {/* Live screen */}
@@ -270,9 +399,24 @@ export function SkydivePanel({
               {previewError ?? t("app.skydiveWaitingScreen")}
             </div>
           )}
+          {teach &&
+            preview &&
+            elements.slice(0, 60).map((el) => (
+              <span
+                key={el.element_id}
+                title={`${el.element_id} · ${el.name}`}
+                className="pointer-events-none absolute rounded border border-amber-300/80 bg-amber-300/10"
+                style={{
+                  left: `${(el.bounds[0] / Math.max(1, preview.width)) * 100}%`,
+                  top: `${(el.bounds[1] / Math.max(1, preview.height)) * 100}%`,
+                  width: `${(el.bounds[2] / Math.max(1, preview.width)) * 100}%`,
+                  height: `${(el.bounds[3] / Math.max(1, preview.height)) * 100}%`,
+                }}
+              />
+            ))}
           <span className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-semibold text-white">
             <span className={`h-2 w-2 rounded-full ${stopped ? "bg-red-400" : "bg-emerald-400"}`} />
-            {stopped ? t("app.skydiveStopped") : "LIVE"}
+            {stopped ? t("app.skydiveStopped") : `LIVE · ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")} · #${frameSeq}`}
           </span>
         </div>
 
@@ -339,6 +483,7 @@ export function SkydivePanel({
           <Mic size={16} />
         </button>
         <input
+          ref={inputRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
