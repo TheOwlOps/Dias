@@ -33,6 +33,12 @@
   },
   "app": {
     "name": "Dias",
+    "developMos": "Develop Mos",
+    "normalMode": "Normal mode",
+    "consoleOverview": "Overview",
+    "consoleActivity": "Activity",
+    "consoleChannels": "Channels",
+    "consoleDoctor": "Doctor",
     "tagline": "多渠道 AI 助手",
     "activeBotUpdated": "已更新当前机器人 ✓",
     "activeBotUpdateFailed": "无法设置当前机器人",

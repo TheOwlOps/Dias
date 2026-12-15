@@ -33,6 +33,12 @@
   },
   "app": {
     "name": "Dias",
+    "developMos": "Develop Mos",
+    "normalMode": "Normal mode",
+    "consoleOverview": "Overview",
+    "consoleActivity": "Activity",
+    "consoleChannels": "Channels",
+    "consoleDoctor": "Doctor",
     "tagline": "멀티 채널 AI 어시스턴트",
     "activeBotUpdated": "활성 봇이 업데이트되었습니다 ✓",
     "activeBotUpdateFailed": "활성 봇을 설정하지 못했습니다",

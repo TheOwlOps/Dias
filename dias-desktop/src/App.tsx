@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { Menu } from "lucide-react";
+import { Menu, Wrench } from "lucide-react";
 import Sidebar from "./components/Sidebar";
 import BotPanel from "./components/BotPanel";
 import { ChatView, type BotApi } from "./components/ChatView";
@@ -27,6 +27,7 @@ import "./styles/toast.css";
 // Settings modal.
 import { Tooltip } from "./components/Tooltip";
 import BackendStatus from "./components/BackendStatus";
+import { DevelopMosConsole } from "./components/DevelopMosConsole";
 import WelcomeGate from "./components/WelcomeGate";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { OPEN_SETTINGS_SECTION_KEY } from "./hooks/useSetupWizard";
@@ -60,6 +61,7 @@ import { queueMcpReview } from "./lib/mcpReviewBus";
  */
 
 const LS_SIDEBAR_COLLAPSED = "dias.sidebarCollapsed";
+const LS_APP_MODE = "dias.appMode";
 
 /**
  * useState mirrored to localStorage. `validate` rejects stale/foreign values
@@ -172,6 +174,23 @@ function AppContent() {
     LS_SIDEBAR_COLLAPSED,
     false,
   );
+  // Two mechanisms: "normal" (Dias as usual) and "develop-mos"
+  // (operations console). Persisted; switching never unmounts
+  // the chat session state above.
+  const [appMode, setAppMode] = usePersistedState<"normal" | "develop-mos">(
+    LS_APP_MODE,
+    "normal",
+  );
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        setAppMode((m) => (m === "normal" ? "develop-mos" : "normal"));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [setAppMode]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [marketplaceOpen, setMarketplaceOpen] = useState(false);
   /** Listing key a dias://marketplace/<key> link (or the web-build
@@ -778,6 +797,13 @@ function AppContent() {
           over the unified 48px chrome row; null on macOS/Linux and
           outside the Tauri runtime). */}
       <WindowControls />
+      {appMode === "develop-mos" ? (
+        <DevelopMosConsole
+          bots={bots}
+          workingBotId={workingBotId}
+          onExit={() => setAppMode("normal")}
+        />
+      ) : (
       <div className="flex min-h-0 w-full flex-1 overflow-hidden">
       {/* Left column — desktop sidebar (320px, 68px when collapsed;
           UI Slim S3: the bot-list width) */}
@@ -839,6 +865,19 @@ function AppContent() {
         );
       })()}
       </div>
+
+      )}
+      {appMode === "normal" && (
+        <button
+          type="button"
+          onClick={() => setAppMode("develop-mos")}
+          title={`${t("app.developMos")} (Ctrl+Shift+M)`}
+          className="fixed bottom-4 left-4 z-40 flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs text-[var(--muted)] shadow-[var(--shadow-float)] transition-colors hover:text-emerald-300"
+        >
+          <Wrench size={13} />
+          {t("app.developMos")}
+        </button>
+      )}
 
       {/* Sidebar as overlay drawer on <768px */}
       {mobileNavOpen && (

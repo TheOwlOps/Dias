@@ -33,6 +33,12 @@
   },
   "app": {
     "name": "Dias",
+    "developMos": "Develop Mos",
+    "normalMode": "Chế độ thường",
+    "consoleOverview": "Tổng quan",
+    "consoleActivity": "Hoạt động",
+    "consoleChannels": "Kênh",
+    "consoleDoctor": "Doctor",
     "tagline": "Trợ lý AI đa kênh",
     "activeBotUpdated": "Đã cập nhật bot đang dùng ✓",
     "activeBotUpdateFailed": "Không đặt được bot đang dùng",

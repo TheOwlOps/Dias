@@ -33,6 +33,12 @@
   },
   "app": {
     "name": "Dias",
+    "developMos": "Develop Mos",
+    "normalMode": "Normal mode",
+    "consoleOverview": "Overview",
+    "consoleActivity": "Activity",
+    "consoleChannels": "Channels",
+    "consoleDoctor": "Doctor",
     "tagline": "KI-Assistent für mehrere Kanäle",
     "activeBotUpdated": "Aktiver Bot aktualisiert ✓",
     "activeBotUpdateFailed": "Aktiver Bot konnte nicht festgelegt werden",

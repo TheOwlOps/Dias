@@ -1,41 +1,36 @@
-// DiasiAvatar.tsx — the Diasi owl mascot as a reusable avatar.
-// Static webp + animated mp4s live in `dias-desktop/public/`; Tauri/Vite
-// serves `public/` at the root, hence the absolute srcs.
-import { Component, useMemo, useState, type ReactNode } from "react";
-import "./DiasiAvatar.css";
+// DiasiAvatar.tsx — Diasi, the Dias mascot: the red daruma from
+// the Rogue cast, animated by status. No image/video assets —
+// the character engine draws it, same as every bot avatar.
+import { Component, type ReactNode } from "react";
+import { RogueView } from "./rogue/RogueView";
+import type { MotionId } from "./rogue/characters";
 
 export type DiasiStatus = "idle" | "thinking" | "error" | "success" | "happy" | "talking" | "waving" | "sleeping";
+
+/** Diasi wears Daruma Đỏ, the cast's signature character. */
+export const DIASI_CHARACTER = "daruma-do";
+
+const STATUS_MOTION: Record<DiasiStatus, MotionId> = {
+  idle: "idle",
+  thinking: "think",
+  error: "dizzy",
+  success: "celebrate",
+  happy: "celebrate",
+  talking: "bob",
+  waving: "wave",
+  sleeping: "sleep",
+};
 
 interface DiasiAvatarProps {
   /** Pixel size of the (square) avatar. Defaults to 32. */
   size?: number;
   /** Visual status variant; defaults to "idle". */
   status?: DiasiStatus;
-  /** When true, use animated video instead of static image. Defaults to true for idle/thinking. */
+  /** When false, render one frozen frame. Defaults to true. */
   animated?: boolean;
   alt?: string;
   className?: string;
 }
-
-/** Public-dir asset paths — keep in sync with dias-desktop/public/. */
-export const DIASI_MASCOT_SRC = "/diasi-mascot.webp";
-/** Thinking animation variants — cycled randomly for variety. */
-const DIASI_THINKING_VIDEOS = [
-  "/diasi-thinking.mp4",
-  "/diasi-thinking-deep.mp4",
-  "/diasi-thinking-curious.mp4",
-  "/diasi-thinking-eureka.mp4",
-  "/diasi-thinking-compute.mp4",
-];
-const DIASI_VIDEOS: Record<string, string> = {
-  idle: "/diasi-idle.mp4",
-  happy: "/diasi-happy.mp4",
-  talking: "/diasi-talking.mp4",
-  waving: "/diasi-waving.mp4",
-  sleeping: "/diasi-sleeping.mp4",
-  // success maps to happy animation
-  success: "/diasi-happy.mp4",
-};
 
 function MonogramFallback({
   size,
@@ -46,7 +41,7 @@ function MonogramFallback({
   alt: string;
   className?: string;
 }) {
-  const initial = (alt.trim().charAt(0) || "B").toUpperCase();
+  const initial = (alt.trim().charAt(0) || "D").toUpperCase();
   return (
     <div
       className={`avatar-fallback${className ? ` ${className}` : ""}`}
@@ -63,8 +58,6 @@ function MonogramFallback({
  * Error boundary owned by the avatar itself: this is a decorative
  * mascot, so ANY render failure inside it degrades to the static
  * monogram — it must never unmount the surrounding app tree.
- * (Bughunt 2026-11-05: a hooks-order crash in this component blanked
- * the entire UI when the mascot .mp4 assets failed to load.)
  */
 class DiasiAvatarBoundary extends Component<
   { fallback: ReactNode; children: ReactNode },
@@ -82,94 +75,31 @@ class DiasiAvatarBoundary extends Component<
   }
 }
 
-function DiasiAvatarInner({
+export function DiasiAvatar({
   size = 32,
   status = "idle",
   animated = true,
   alt = "Diasi",
   className = "",
 }: DiasiAvatarProps) {
-  const cls = `diasi-avatar diasi-status-${status}${className ? ` ${className}` : ""}`;
-  const style = { width: size, height: size };
-
-  // ALL hooks run unconditionally, before any branching return —
-  // the previous shape returned early on asset failure ahead of the
-  // useMemo below, so the failure render ran fewer hooks than the
-  // mount render and React threw #300, blanking the whole app.
-  //
-  // Failures are remembered PER SRC: a broken video degrades only
-  // that video to the static image (and a new status's video still
-  // gets its chance); a broken static image degrades to the
-  // monogram disc instead of a broken-image icon.
-  const [failedSrcs, setFailedSrcs] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  const markFailed = (src: string) =>
-    setFailedSrcs((prev) => {
-      if (prev.has(src)) return prev;
-      const next = new Set(prev);
-      next.add(src);
-      return next;
-    });
-
-  // Animated video for lively states.
-  // Thinking cycles through 5 variants for variety — picked ONCE per
-  // mount via useMemo (never during render, which would reload the
-  // video on every re-render and waste RAM on video decode).
-  // Falls back to static image for error or when animated=false.
-  const videoSrc: string | null = useMemo(() => {
-    if (!animated) return null;
-    if (status === "thinking") {
-      const idx = Math.floor(Math.random() * DIASI_THINKING_VIDEOS.length);
-      return DIASI_THINKING_VIDEOS[idx];
-    }
-    return DIASI_VIDEOS[status] ?? null;
-  }, [animated, status]);
-
-  if (videoSrc && !failedSrcs.has(videoSrc)) {
-    return (
-      <video
-        src={videoSrc}
-        autoPlay
-        loop
-        muted
-        playsInline
-        preload="metadata"
-        width={size}
-        height={size}
-        className={cls}
-        style={{ ...style, objectFit: "cover", borderRadius: "50%" }}
-        aria-label={alt}
-        onError={() => markFailed(videoSrc)}
-      />
-    );
-  }
-
-  if (!failedSrcs.has(DIASI_MASCOT_SRC)) {
-    return (
-      <img
-        src={DIASI_MASCOT_SRC}
-        alt={alt}
-        width={size}
-        height={size}
-        draggable={false}
-        className={cls}
-        style={style}
-        onError={() => markFailed(DIASI_MASCOT_SRC)}
-      />
-    );
-  }
-
-  return <MonogramFallback size={size} alt={alt} className={className} />;
-}
-
-export function DiasiAvatar(props: DiasiAvatarProps) {
-  const { size = 32, alt = "Diasi", className = "" } = props;
   return (
     <DiasiAvatarBoundary
       fallback={<MonogramFallback size={size} alt={alt} className={className} />}
     >
-      <DiasiAvatarInner {...props} />
+      <span
+        className={className}
+        style={{ display: "inline-flex", width: size, height: size }}
+        role="img"
+        aria-label={alt}
+      >
+        <RogueView
+          character={DIASI_CHARACTER}
+          motion={STATUS_MOTION[status]}
+          size={size}
+          frozen={!animated}
+          name={alt}
+        />
+      </span>
     </DiasiAvatarBoundary>
   );
 }

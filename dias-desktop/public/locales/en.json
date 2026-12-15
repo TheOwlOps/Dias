@@ -33,6 +33,12 @@
   },
   "app": {
     "name": "Dias",
+    "developMos": "Develop Mos",
+    "normalMode": "Normal mode",
+    "consoleOverview": "Overview",
+    "consoleActivity": "Activity",
+    "consoleChannels": "Channels",
+    "consoleDoctor": "Doctor",
     "tagline": "Multi-channel AI assistant",
     "activeBotUpdated": "Active bot updated ✓",
     "activeBotUpdateFailed": "Failed to set active bot",
