@@ -1649,8 +1649,6 @@ impl Tool for DesktopClickElement {
 }
 
 
-#[cfg(test)]
-
 // ---------------------------------------------------------------------------
 // Skydive session policy — capability lives in machine-checkable
 // mechanisms, not in trusting the model. When a Skydive session is
@@ -1822,6 +1820,7 @@ pub fn skydive_gate(action: &str) -> Result<(), ToolError> {
 }
 
 
+#[cfg(test)]
 mod tests {
     use super::*;
 
