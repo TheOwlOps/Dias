@@ -2249,8 +2249,9 @@ impl SkydiveSession {
     }
 }
 
-pub(crate) fn skydive_active_for(bot_id: Option<&str>) -> bool {
-    skydive_state().lock().unwrap().0.active_for(bot_id)
+pub(crate) fn skydive_teach_for(bot_id: Option<&str>) -> Option<bool> {
+    let state = skydive_state().lock().unwrap();
+    state.0.active_for(bot_id).then_some(state.0.teach)
 }
 
 pub fn skydive_start(bot_id: &str, teach: bool) -> Value {

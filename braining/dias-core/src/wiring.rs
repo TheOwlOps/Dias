@@ -714,11 +714,16 @@ pub(crate) fn schemas_for_registry(
     registry: &tools::ToolRegistry,
     filter: &sstate::BotTools,
 ) -> Vec<htypes::ToolSchema> {
-    registry
-        .tool_names()
-        .into_iter()
+    schemas_for_names(registry, filter, registry.tool_names().into_iter())
+}
+
+fn schemas_for_names(
+    registry: &tools::ToolRegistry,
+    filter: &sstate::BotTools,
+    names: impl Iterator<Item = String>,
+) -> Vec<htypes::ToolSchema> {
+    names
         .filter_map(|name| {
-            let tool = registry.get(&name)?;
             let allowed = match filter {
                 sstate::BotTools::All => true,
                 sstate::BotTools::Allow(list) => list.iter().any(|t| t == &name),
@@ -727,6 +732,7 @@ pub(crate) fn schemas_for_registry(
             if !allowed {
                 return None;
             }
+            let tool = registry.get(&name)?;
             let parameters = tool.schema();
             // Defense in depth: never send an invalid schema to the LLM —
             // one bad tool breaks the entire request (HTTP 400).
@@ -889,7 +895,7 @@ pub struct WiredHarness {
 
 /// Bounds for the per-session discovered-tool retention store on
 /// [`WiredHarness`] (see `record_discovered_tools`).
-const MAX_RETAINED_TOOLS_PER_SESSION: usize = 128;
+const MAX_RETAINED_TOOLS_PER_SESSION: usize = 8;
 const MAX_RETAINED_SESSIONS: usize = 1024;
 
 /// Effective ReAct turn cap for a turn, scaled by the provider's
@@ -1076,9 +1082,12 @@ impl WiredHarness {
         // turn with `req.bot_id` in hand — `resolve_bot_context`
         // (sync, ~10 call sites) can only contribute disk truth.
         // The panel drives the host desktop, not the bot's Chromium profile.
-        let skydive = req.prompt.contains("[Skydive session]")
-            && crate::tools::desktop::skydive_active_for(req.bot_id.as_deref());
-        let computer_signal = !skydive && enrich_with_computer_state(&mut req).await;
+        let skydive = if req.prompt.contains("[Skydive session]") {
+            crate::tools::desktop::skydive_teach_for(req.bot_id.as_deref())
+        } else {
+            None
+        };
+        let computer_signal = skydive.is_none() && enrich_with_computer_state(&mut req).await;
         // Per-bot provider/model override: this bot calls its own provider.
         let active = match (&req.provider_override, &self.make_client_for) {
             (Some(ov), Some(factory)) => factory(&ov.provider_id, ov.model.as_deref())
@@ -1116,6 +1125,7 @@ impl WiredHarness {
             // `ChatRequest::cache_key`). The bot-less main chat gets
             // its own key — its prefix is the shared base prompt.
             .with_cache_key(Some(match req.bot_id.as_deref() {
+                Some(b) if skydive.is_some() => format!("dias-skydive-{b}"),
                 Some(b) if !b.is_empty() => format!("dias-bot-{b}"),
                 _ => "dias-main".to_string(),
             }));
@@ -1224,15 +1234,13 @@ impl WiredHarness {
         };
 
         let effective_tools = gate_research_tools(&req.tools, depth);
-        let schemas = schemas_for_registry(&self.registry, &effective_tools);
-        let mut seed = turn_seed_names(self.discovered_for_session(&req.session_id), computer_signal);
-        if skydive {
-            for schema in &schemas {
-                if schema.name.starts_with("desktop_") && schema.name != "desktop_screenshot" {
-                    seed.push(schema.name.clone());
-                }
-            }
-        }
+        let schemas = match skydive {
+            Some(teach) => skydive_schemas(&self.registry, &effective_tools, teach),
+            None => schemas_for_registry(&self.registry, &effective_tools),
+        };
+        // Only pre-load the browser suite when discovery is unavailable.
+        let preload_browser = computer_signal
+            && !schemas.iter().any(|s| s.name == crate::tools::discovery::TOOL_NAME);
         // Permission broker: brokered tool classes need the user's
         // sanction (floor / exact grants / parked card) — see
         // server::approvals. The policy is built per turn with the
@@ -1282,18 +1290,21 @@ impl WiredHarness {
             }));
         // Deferred tool loading (ToolDeck) session retention: seed
         // the deck with what earlier turns of this conversation
-        // discovered, so a tool loaded once stays loaded for the
-        // conversation instead of being re-searched every turn.
+        // discovered recently, avoiding repeated searches.
         // Seeding can never widen reach — the deck filters the seed
         // against this turn's scoped schema list.
-        react_loop.seed_discovered_tools(&seed);
+        if skydive.is_none() {
+            react_loop.seed_discovered_tools(&turn_seed_names(
+                self.discovered_for_session(&req.session_id),
+                preload_browser,
+            ));
+        }
         let outcome = react_loop.run_turn(&req.prompt).await;
         // Harvest this turn's discoveries back into the session
         // store (best-effort cache; see record_discovered_tools).
-        self.record_discovered_tools(
-            &req.session_id,
-            &react_loop.discovered_tool_names(),
-        );
+        if skydive.is_none() {
+            self.record_discovered_tools(&req.session_id, &react_loop.discovered_tool_names());
+        }
         // Turn end: any broker request still parked for this turn
         // (e.g. inside a detached background subagent that outlived
         // the turn) resolves to Deny — a card never outlives its
@@ -1960,24 +1971,20 @@ pub(crate) fn gate_research_tools(
     }
 }
 
-/// Layer the live computer addendum onto a turn's system prompt.
-///
-/// Gated twice so non-browser turns pay nothing: no bot id (the
-/// user's main chat has no per-bot computer) or a tool shape that
-/// clearly leaves the bot no browser tool → prompt untouched. The
-/// probe itself never spawns the sidecar
-/// ([`crate::tools::browser::BrowserManager::live_computer_addendum`]):
-/// a dead sidecar means "computer off" at zero cost, and a failed
-/// or unparseable status means NO addendum — unknown state is
-/// never invented.
-/// The seed names for a turn's ToolDeck: what earlier turns of the
-/// conversation discovered, plus — when the turn carries the
-/// computer signal — the browser tools. A computer-capable bot
-/// otherwise pays a `search_tools` round-trip before its first
-/// browser call of every session (and again for each browser tool
-/// cluster not yet discovered). The deck filters the seed against
-/// the turn's scoped schema list, so a bot denied browser tools
-/// gains nothing from the extra names.
+/// A fixed, scoped panel bypasses the full catalog index and session discoveries.
+fn skydive_schemas(
+    registry: &tools::ToolRegistry,
+    filter: &sstate::BotTools,
+    teach: bool,
+) -> Vec<htypes::ToolSchema> {
+    const PANEL: &[&str] = &[
+        "desktop_ui_tree", "desktop_windows", "desktop_click_element",
+        "desktop_type", "desktop_drag", "desktop_clipboard",
+    ];
+    let names = if teach { &PANEL[..2] } else { PANEL };
+    schemas_for_names(registry, filter, names.iter().map(|s| s.to_string()))
+}
+
 fn turn_seed_names(discovered: Vec<String>, computer_signal: bool) -> Vec<String> {
     if !computer_signal {
         return discovered;
@@ -1991,9 +1998,16 @@ fn turn_seed_names(discovered: Vec<String>, computer_signal: bool) -> Vec<String
     names
 }
 
-/// Returns the turn's computer signal: true when the gates below
-/// passed (a bot turn whose tool shape leaves it a browser tool),
-/// which the caller uses to seed the browser tools into the deck.
+/// Layer the live computer addendum onto a turn's system prompt.
+///
+/// Gated twice so non-browser turns pay nothing: no bot id (the
+/// user's main chat has no per-bot computer) or a tool shape that
+/// clearly leaves the bot no browser tool → prompt untouched. The
+/// probe itself never spawns the sidecar
+/// ([`crate::tools::browser::BrowserManager::live_computer_addendum`]):
+/// a dead sidecar means "computer off" at zero cost, and a failed
+/// or unparseable status means NO addendum — unknown state is
+/// never invented.
 async fn enrich_with_computer_state(req: &mut sstate::TurnRequest) -> bool {
     let Some(bot_id) = req.bot_id.as_deref().filter(|s| !s.trim().is_empty()) else {
         return false;

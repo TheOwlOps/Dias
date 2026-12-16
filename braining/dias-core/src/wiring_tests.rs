@@ -1850,6 +1850,25 @@ async fn computer_signal_follows_the_enrichment_gates() {
 }
 
 #[test]
+fn skydive_schemas_keep_teach_prefix_and_respect_bot_scope() {
+    use crate::harness::react::ToolSelector;
+    use sstate::BotTools;
+    let reg = tools::ToolRegistry::with_builtins();
+    let panel = skydive_schemas(&reg, &BotTools::All, false);
+    let teach = skydive_schemas(&reg, &BotTools::All, true);
+    assert_eq!(panel.len(), 6);
+    assert_eq!(teach.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+               ["desktop_ui_tree", "desktop_windows"]);
+    assert_eq!(serde_json::to_vec(&panel[..2]).unwrap(), serde_json::to_vec(&teach).unwrap());
+    let denied = BotTools::DenyOnly(vec!["desktop_type".into()]);
+    assert!(!skydive_schemas(&reg, &denied, false).iter().any(|s| s.name == "desktop_type"));
+    let restricted = BotTools::Allow(vec!["shell_run".into(), "desktop_type".into()]);
+    assert!(skydive_schemas(&reg, &restricted, true).is_empty());
+    eprintln!("Skydive schema estimates: panel={} teach={}",
+        ToolSelector::estimate_tokens(&panel), ToolSelector::estimate_tokens(&teach));
+}
+
+#[test]
 fn turn_seed_names_adds_browser_tools_only_on_signal() {
     let discovered = vec!["some_tool".to_string()];
     // No signal: the seed is exactly what the session discovered.

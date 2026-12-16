@@ -34,9 +34,7 @@
 //! only search within its own tools, and a subagent child's deck
 //! covers only its inherited list. Retention within a turn is the
 //! deck's `discovered` set; the wiring layer additionally seeds that
-//! set from (and harvests it back to) a per-session store, so a tool
-//! discovered in one turn of a conversation stays loaded for the
-//! conversation's later turns.
+//! set from (and harvests it back to) a bounded per-session store.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
@@ -127,7 +125,7 @@ pub struct ToolDeck {
     /// Inverse document frequency per corpus token.
     idf: HashMap<String, f32>,
     avg_len: f32,
-    discovered: RwLock<HashSet<String>>,
+    discovered: RwLock<Vec<usize>>,
     enabled: bool,
 }
 
@@ -222,7 +220,7 @@ impl ToolDeck {
             catalog,
             idf,
             avg_len: total_len as f32 / n,
-            discovered: RwLock::new(HashSet::new()),
+            discovered: RwLock::new(Vec::new()),
             enabled: schemas.len() > DEFERRED_TOOL_THRESHOLD,
         }
     }
@@ -241,14 +239,12 @@ impl ToolDeck {
             .collect()
     }
 
-    /// Schemas to present at a step: core ∪ discovered, catalog
-    /// order. Callers pass the loop's full schema list (the deck
-    /// holds no schemas of its own).
+    /// Append discoveries after the stable core so earlier schema bytes stay cacheable.
     pub fn presented(&self, schemas: &[ToolSchema]) -> Vec<ToolSchema> {
         let discovered = self.discovered.read().unwrap();
-        schemas
-            .iter()
-            .filter(|s| self.core.contains(&s.name) || discovered.contains(&s.name))
+        schemas.iter()
+            .filter(|s| self.core.contains(&s.name))
+            .chain(discovered.iter().filter_map(|&i| schemas.get(i)))
             .cloned()
             .collect()
     }
@@ -277,7 +273,7 @@ impl ToolDeck {
              its exact input schema first: call `search_tools` with a few keywords describing \
              the capability (e.g. \"send email\", \"stripe payment\"); it returns up to \
              {SEARCH_RESULT_LIMIT} matching tools with full schemas and keeps them loaded \
-             for the rest of this conversation. Never say a capability or tool is unavailable \
+             for this turn. Never say a capability or tool is unavailable \
              without searching first, and never guess an unloaded tool's arguments.\n\n\
              MORE TOOLS (load schemas with search_tools):\n{}",
             lines.join("\n")
@@ -294,10 +290,9 @@ impl ToolDeck {
         }
         let by_name: HashMap<&str, &ToolSchema> =
             schemas.iter().map(|s| (s.name.as_str(), s)).collect();
-        let mut discovered = self.discovered.write().unwrap();
+        self.seed(&hits);
         let mut out = Vec::with_capacity(hits.len());
         for name in hits {
-            discovered.insert(name.clone());
             if let Some(schema) = by_name.get(name.as_str()) {
                 out.push((*schema).clone());
             }
@@ -379,22 +374,22 @@ impl ToolDeck {
     /// turns of this conversation). Names outside this loop's scoped
     /// list are ignored — a seed can never widen a bot's reach.
     pub fn seed(&self, names: &[String]) {
-        let present: HashSet<&str> = self.order.iter().map(String::as_str).collect();
         let mut discovered = self.discovered.write().unwrap();
         for name in names {
-            if present.contains(name.as_str()) {
-                discovered.insert(name.clone());
+            if self.core.contains(name) {
+                continue;
+            }
+            if let Some(i) = self.order.iter().position(|n| n == name) {
+                if !discovered.contains(&i) {
+                    discovered.push(i);
+                }
             }
         }
     }
 
-    /// Names discovered so far (sorted; the wiring layer persists
-    /// these per session at turn end).
+    /// Preserve discovery order across turns, including after a session-cache hit.
     pub fn discovered_names(&self) -> Vec<String> {
-        let mut names: Vec<String> =
-            self.discovered.read().unwrap().iter().cloned().collect();
-        names.sort();
-        names
+        self.discovered.read().unwrap().iter().map(|&i| self.order[i].clone()).collect()
     }
 
     /// Execute a `search_tools` call against the deck and render the
@@ -576,6 +571,23 @@ mod tests {
         let deck = ToolDeck::build(&schemas);
         assert!(deck.rank("filler", 3).len() <= 3);
         assert!(deck.search(&schemas, "filler", 5).len() <= 5);
+    }
+
+    #[test]
+    fn discoveries_append_and_replay_the_same_schema_prefix() {
+        let schemas = big_catalog();
+        let deck = ToolDeck::build(&schemas);
+        deck.seed(&["filler_tool_3".into()]);
+        let prefix = deck.presented(&schemas);
+        deck.search(&schemas, "obscure_quantum_flux", 1);
+        let expanded = deck.presented(&schemas);
+        assert_eq!(expanded.len(), prefix.len() + 1);
+        assert_eq!(serde_json::to_vec(&expanded[..prefix.len()]).unwrap(),
+                   serde_json::to_vec(&prefix).unwrap());
+        let next = ToolDeck::build(&schemas);
+        next.seed(&deck.discovered_names());
+        assert_eq!(serde_json::to_vec(&next.presented(&schemas)).unwrap(),
+                   serde_json::to_vec(&expanded).unwrap());
     }
 
     #[test]
@@ -791,6 +803,13 @@ mod tests {
         let index = deck.index_block(&schemas).expect("index for live catalog");
         let index_tokens = index.len() / 4;
         let start_after = core_tokens + index_tokens;
+        let previous_panel = ToolDeck::build(&schemas);
+        previous_panel.seed(&schemas.iter()
+            .filter(|s| s.name.starts_with("desktop_") && s.name != "desktop_screenshot")
+            .map(|s| s.name.clone()).collect::<Vec<_>>());
+        let previous = previous_panel.presented(&schemas);
+        eprintln!("Skydive baseline: tools={} schemas_and_index={}",
+            previous.len(), est(&previous) + index_tokens);
 
         // A scripted 6-step task: two discoveries (the first two
         // non-core tools in the catalog) land at steps 2 and 4, so
