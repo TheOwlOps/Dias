@@ -7,7 +7,7 @@
 // instructed to pause for review before sending messages or
 // deleting files. Follow-ups steer the same session mid-flight.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { GraduationCap, Mic, OctagonX, Play, RotateCcw, Send, Settings2, X } from "lucide-react";
+import { AudioLines, GraduationCap, Mic, OctagonX, Play, RotateCcw, Send, Settings2, X } from "lucide-react";
 import {
   cancelTurn,
   captureDesktopPreview,
@@ -54,6 +54,10 @@ export function SkydivePanel({
   const [busy, setBusy] = useState(false);
   const [stopped, setStopped] = useState(false);
   const [listening, setListening] = useState(false);
+  const [voiceMode, setVoiceMode] = useState(false);
+  const voiceModeRef = useRef(false);
+  const steerQueueRef = useRef<string[]>([]);
+  const busyRef = useRef(false);
   const [log, setLog] = useState<LogLine[]>([]);
   const [teach, setTeach] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -217,10 +221,18 @@ export function SkydivePanel({
     setStopped(false);
   };
 
-  const send = async () => {
-    const text = input.trim();
-    if (!text || !bot || busy) return;
+  const send = async (override?: string) => {
+    const text = (override ?? input).trim();
+    if (!text || !bot) return;
+    if (busyRef.current) {
+      // Barge-in steering: queue the follow-up, it fires the
+      // moment the current turn lands.
+      steerQueueRef.current.push(text);
+      setLog((prev) => [...prev, { role: "owner", text: `↪ ${text}` }]);
+      return;
+    }
     setInput("");
+    busyRef.current = true;
     setBusy(true);
     setLog((prev) => [...prev, { role: "owner", text }]);
     try {
@@ -244,13 +256,20 @@ export function SkydivePanel({
       });
       sessionRef.current = reply.session_id || sessionRef.current;
       setLog((prev) => [...prev, { role: "bot", text: reply.reply }]);
+      if (voiceModeRef.current && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(new SpeechSynthesisUtterance(reply.reply));
+      }
     } catch (e) {
       setLog((prev) => [
         ...prev,
         { role: "system", text: e instanceof Error ? e.message : String(e) },
       ]);
     } finally {
+      busyRef.current = false;
       setBusy(false);
+      const next = steerQueueRef.current.shift();
+      if (next) void send(next);
     }
   };
 
@@ -270,20 +289,44 @@ export function SkydivePanel({
     }
     const rec = new (Ctor as new () => {
       lang: string;
+      continuous: boolean;
       interimResults: boolean;
-      onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+      onresult:
+        | ((e: {
+            resultIndex: number;
+            results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }>;
+          }) => void)
+        | null;
       onend: (() => void) | null;
       start: () => void;
       stop: () => void;
     })();
     rec.interimResults = true;
+    rec.continuous = voiceModeRef.current;
     rec.onresult = (e) => {
-      const transcript = Array.from(e.results)
-        .map((r) => r[0]?.transcript ?? "")
-        .join("");
-      setInput(transcript);
+      let interim = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const result = e.results[i];
+        const transcript = result[0]?.transcript ?? "";
+        if (result.isFinal && voiceModeRef.current) {
+          // Hands-free: a finished sentence is an instruction.
+          setInput("");
+          void send(transcript);
+        } else {
+          interim += transcript;
+        }
+      }
+      if (interim) setInput(interim);
     };
-    rec.onend = () => setListening(false);
+    rec.onend = () => {
+      setListening(false);
+      // Hands-free loop: keep listening until voice mode ends.
+      if (voiceModeRef.current) {
+        setTimeout(() => {
+          if (voiceModeRef.current) toggleMic();
+        }, 250);
+      }
+    };
     recognitionRef.current = rec;
     setListening(true);
     rec.start();
@@ -498,6 +541,29 @@ export function SkydivePanel({
             {t("app.skydiveStop")}
           </button>
         )}
+        <button
+          type="button"
+          onClick={() => {
+            const next = !voiceMode;
+            setVoiceMode(next);
+            voiceModeRef.current = next;
+            if (next && !listening) toggleMic();
+            if (!next) {
+              recognitionRef.current?.stop();
+              setListening(false);
+              if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+            }
+          }}
+          title={t("app.skydiveVoiceMode")}
+          className={`flex items-center gap-1.5 rounded-full border px-3 py-2.5 text-xs transition-colors ${
+            voiceMode
+              ? "border-sky-400/70 bg-sky-400/20 font-semibold text-sky-200"
+              : "border-white/20 text-white/80 hover:bg-white/10"
+          }`}
+        >
+          <AudioLines size={15} />
+          {t("app.skydiveVoiceMode")}
+        </button>
         <button
           type="button"
           onClick={toggleMic}

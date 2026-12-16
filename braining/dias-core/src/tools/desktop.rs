@@ -843,15 +843,118 @@ for ($i = 0; $i -lt $all.Count -and $els.Count -lt $cap; $i++) {
             register_ui_elements(&mut parsed);
             Ok(parsed)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
         {
-            let _ = (title_filter, pid_filter, limit);
-            Ok(json!({
-                "window": null,
-                "count": 0,
-                "elements": [],
-                "note": "desktop_ui_tree uses Windows UI Automation; on macOS/Linux use desktop_screenshot + Vision."
-            }))
+            // Accessibility tree via JXA/System Events: frontmost
+            // process, walk UI elements with position/size/role.
+            let _ = (title_filter, pid_filter);
+            let script = format!(
+                r#"
+const se = Application("System Events");
+const proc = se.processes.whose({{ frontmost: true }})[0];
+const win = proc.windows[0];
+const cap = {limit};
+let els = [];
+function walk(el, depth) {{
+  if (els.length >= cap || depth > 6) return;
+  try {{
+    const pos = el.position();
+    const size = el.size();
+    const name = (el.name() || el.description() || el.title() || "").toString().trim();
+    const role = (el.role() || "").toString().replace("AX", "");
+    if (name && size[0] > 1 && size[1] > 1) {{
+      els.push({{
+        name: name,
+        control_type: role,
+        automation_id: "",
+        bounds: [Math.round(pos[0]), Math.round(pos[1]), Math.round(size[0]), Math.round(size[1])],
+        center: [Math.round(pos[0] + size[0] / 2), Math.round(pos[1] + size[1] / 2)]
+      }});
+    }}
+    const kids = el.uiElements();
+    for (let i = 0; i < kids.length && els.length < cap; i++) walk(kids[i], depth + 1);
+  }} catch (e) {{}}
+}}
+walk(win, 0);
+JSON.stringify({{
+  window: {{ title: (win.name() || "").toString(), pid: proc.unixId() }},
+  count: els.length,
+  elements: els
+}});
+"#
+            );
+            let raw = run_cmd_simple("osascript", &["-l", "JavaScript", "-e", &script]).await?;
+            let mut parsed: Value = serde_json::from_str(raw.trim())
+                .unwrap_or_else(|_| json!({ "window": null, "count": 0, "elements": [] }));
+            register_ui_elements(&mut parsed);
+            Ok(parsed)
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            // Accessibility tree via AT-SPI (python3 + gi). Falls
+            // back to an empty tree with a note when AT-SPI is off.
+            let _ = (title_filter, pid_filter);
+            let script = format!(
+                r#"
+import json, sys
+try:
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+except Exception as e:
+    print(json.dumps({{"window": None, "count": 0, "elements": [], "note": f"AT-SPI unavailable: {{e}}"}}))
+    sys.exit(0)
+cap = {limit}
+els = []
+def walk(node, depth):
+    if len(els) >= cap or depth > 8:
+        return
+    try:
+        name = (node.get_name() or "").strip()
+        role = node.get_role_name() or ""
+        comp = node.get_component_iface()
+        if name and comp:
+            r = comp.get_extents(Atspi.CoordType.SCREEN)
+            if r.width > 1 and r.height > 1:
+                els.append({{
+                    "name": name,
+                    "control_type": role,
+                    "automation_id": "",
+                    "bounds": [r.x, r.y, r.width, r.height],
+                    "center": [r.x + r.width // 2, r.y + r.height // 2],
+                }})
+        for i in range(node.get_child_count()):
+            if len(els) >= cap:
+                break
+            walk(node.get_child_at_index(i), depth + 1)
+    except Exception:
+        pass
+desktop = Atspi.get_desktop(0)
+win_title = ""
+for i in range(desktop.get_child_count()):
+    app = desktop.get_child_at_index(i)
+    for j in range(app.get_child_count()):
+        win = app.get_child_at_index(j)
+        try:
+            states = win.get_state_set()
+            if states.contains(Atspi.StateType.ACTIVE):
+                win_title = win.get_name() or ""
+                walk(win, 0)
+                raise StopIteration
+        except StopIteration:
+            break
+        except Exception:
+            continue
+    if els:
+        break
+print(json.dumps({{"window": {{"title": win_title, "pid": 0}}, "count": len(els), "elements": els}}))
+"#
+            );
+            let raw = run_cmd_simple("python3", &["-c", &script]).await?;
+            let mut parsed: Value = serde_json::from_str(raw.trim())
+                .unwrap_or_else(|_| json!({ "window": null, "count": 0, "elements": [] }));
+            register_ui_elements(&mut parsed);
+            Ok(parsed)
         }
     }
 }
@@ -1585,8 +1688,12 @@ impl Tool for DesktopClickElement {
                 },
                 "action": {
                     "type": "string",
-                    "enum": ["click", "double_click", "right_click", "move"],
-                    "description": "Mouse action (default 'click')."
+                    "enum": ["click", "double_click", "right_click", "move", "invoke", "focus", "set_value"],
+                    "description": "Action (default 'click'). invoke/focus/set_value use native accessibility patterns without moving the mouse."
+                },
+                "value": {
+                    "type": "string",
+                    "description": "Text for action='set_value'."
                 }
             },
             "required": ["element"],
@@ -1621,9 +1728,28 @@ impl Tool for DesktopClickElement {
         let action = opt_str(&args, "action", "click").trim().to_lowercase();
         let (x, y) = element.center;
         let frame_before = latest_desktop_frame().map(|f| f.seq);
-        let clicked = DesktopClick
-            .execute(json!({ "x": x, "y": y, "action": action }))
-            .await?;
+        let clicked = if matches!(action.as_str(), "invoke" | "focus" | "set_value") {
+            let value = opt_str(&args, "value", "");
+            match native_element_action(&element, &action, &value).await {
+                Ok(true) => json!({ "ok": true, "native": true, "action": action }),
+                _ if action == "invoke" => {
+                    // Pattern unavailable: exact-center click fallback.
+                    DesktopClick
+                        .execute(json!({ "x": x, "y": y, "action": "click" }))
+                        .await?
+                }
+                _ => {
+                    return Err(ToolError::Other(format!(
+                        "native {action} failed for element '{}'",
+                        element.name
+                    )))
+                }
+            }
+        } else {
+            DesktopClick
+                .execute(json!({ "x": x, "y": y, "action": action }))
+                .await?
+        };
         // Machine verification: the streamed screen must change.
         tokio::time::sleep(Duration::from_millis(350)).await;
         let frame_after = latest_desktop_frame().map(|f| f.seq);
@@ -1648,6 +1774,149 @@ impl Tool for DesktopClickElement {
     }
 }
 
+
+/// Native accessibility action on an element (invoke/focus/set_value)
+/// without moving the mouse: UIA patterns on Windows, AX actions on
+/// macOS, AT-SPI actions on Linux. Returns Ok(true) when the native
+/// action ran; Ok(false) means fall back to a center click.
+async fn native_element_action(
+    element: &DesktopElement,
+    action: &str,
+    value: &str,
+) -> Result<bool, ToolError> {
+    #[cfg(windows)]
+    {
+        let script = format!(
+            "{WIN_DPI_PREAMBLE}\n{}",
+            r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$desktop = [System.Windows.Automation.AutomationElement]::RootElement
+$name = $env:DIAS_EL_NAME
+$aid = $env:DIAS_EL_AID
+$act = $env:DIAS_EL_ACT
+$val = $env:DIAS_EL_VALUE
+$cond = $null
+if ($aid) {
+    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $aid)
+} else {
+    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+}
+$el = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+if (-not $el) { Write-Output "not-found"; exit 0 }
+try {
+    switch ($act) {
+        "invoke" {
+            $p = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $p.Invoke()
+        }
+        "focus" { $el.SetFocus() }
+        "set_value" {
+            $p = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+            $p.SetValue($val)
+        }
+        default { Write-Output "unsupported"; exit 0 }
+    }
+    Write-Output "ok"
+} catch { Write-Output "pattern-failed" }
+"#
+        );
+        let raw = run_powershell(
+            &script,
+            &[
+                ("DIAS_EL_NAME", &element.name),
+                ("DIAS_EL_AID", &element.automation_id),
+                ("DIAS_EL_ACT", action),
+                ("DIAS_EL_VALUE", value),
+            ],
+        )
+        .await?;
+        Ok(raw.trim() == "ok")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let name = element.name.replace('\\', "\\\\").replace('"', "\\\"");
+        let val = value.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!(
+            r#"
+const se = Application("System Events");
+const proc = se.processes.whose({{ frontmost: true }})[0];
+let done = "not-found";
+function walk(el, depth) {{
+  if (done === "ok" || depth > 6) return;
+  try {{
+    const n = (el.name() || el.description() || el.title() || "").toString().trim();
+    if (n === "{name}") {{
+      if ("{action}" === "invoke") {{ el.actions["AXPress"].perform(); done = "ok"; return; }}
+      if ("{action}" === "focus") {{ el.focused = true; done = "ok"; return; }}
+      if ("{action}" === "set_value") {{ el.value = "{val}"; done = "ok"; return; }}
+    }}
+    const kids = el.uiElements();
+    for (let i = 0; i < kids.length; i++) walk(kids[i], depth + 1);
+  }} catch (e) {{}}
+}}
+walk(proc.windows[0], 0);
+done;
+"#
+        );
+        let raw = run_cmd_simple("osascript", &["-l", "JavaScript", "-e", &script]).await?;
+        Ok(raw.trim() == "ok")
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let script = r#"
+import os, sys
+try:
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+except Exception:
+    print("unavailable"); sys.exit(0)
+name = os.environ.get("DIAS_EL_NAME", "")
+act = os.environ.get("DIAS_EL_ACT", "")
+val = os.environ.get("DIAS_EL_VALUE", "")
+result = "not-found"
+def walk(node, depth):
+    global result
+    if result == "ok" or depth > 8:
+        return
+    try:
+        if (node.get_name() or "").strip() == name:
+            if act == "invoke":
+                a = node.get_action_iface()
+                if a and a.get_n_actions() > 0:
+                    a.do_action(0); result = "ok"; return
+            elif act == "focus":
+                c = node.get_component_iface()
+                if c and c.grab_focus():
+                    result = "ok"; return
+            elif act == "set_value":
+                t = node.get_text_iface()
+                if t:
+                    t.set_text_contents(val); result = "ok"; return
+        for i in range(node.get_child_count()):
+            walk(node.get_child_at_index(i), depth + 1)
+    except Exception:
+        pass
+desktop = Atspi.get_desktop(0)
+for i in range(desktop.get_child_count()):
+    walk(desktop.get_child_at_index(i), 0)
+    if result == "ok":
+        break
+print(result)
+"#;
+        let mut cmd = Command::new("python3");
+        cmd.args(["-c", script])
+            .env("DIAS_EL_NAME", &element.name)
+            .env("DIAS_EL_ACT", action)
+            .env("DIAS_EL_VALUE", value);
+        let out = tokio::time::timeout(Duration::from_secs(HELPER_TIMEOUT_SECS), cmd.output())
+            .await
+            .map_err(|_| ToolError::Timeout(HELPER_TIMEOUT_SECS))?
+            .map_err(|e| ToolError::Other(format!("failed to run 'python3': {e}")))?;
+        Ok(String::from_utf8_lossy(&out.stdout).trim() == "ok")
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Skydive session policy — capability lives in machine-checkable

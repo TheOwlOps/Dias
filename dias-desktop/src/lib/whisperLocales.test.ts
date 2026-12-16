@@ -231,7 +231,7 @@ describe("whisper locale guard", () => {
     // +2 in the character-picker wave (sidebar.pickCharacter /
     // sidebar.randomCharacter).
     // Count re-anchored by measurement at 2151.
-    expect(sets[0].length).toBe(2171);
+    expect(sets[0].length).toBe(2172);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }
