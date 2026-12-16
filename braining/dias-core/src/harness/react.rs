@@ -5029,7 +5029,11 @@ async fn execute_calls(
     shared: &Shared,
     parsed_calls: &[ParsedToolCall],
 ) -> Vec<(ToolCall, String, bool, Option<std::time::Duration>)> {
-    if !shared.config.parallel_tools || parsed_calls.len() < 2 {
+    // Focus, pointer and keyboard are shared. A read after a click must see its result.
+    if !shared.config.parallel_tools
+        || parsed_calls.len() < 2
+        || parsed_calls.iter().any(|pc| pc.name.starts_with("desktop_") || pc.name == "cua_computer")
+    {
         let mut out = Vec::with_capacity(parsed_calls.len());
         for pc in parsed_calls {
             // Stop pressed mid-batch: do not START any further

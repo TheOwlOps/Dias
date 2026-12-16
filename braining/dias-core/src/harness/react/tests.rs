@@ -703,6 +703,42 @@ async fn early_exit_with_open_plan_reports_incomplete_and_names_steps() {
 }
 
 #[tokio::test]
+async fn skydive_batch_finishes_focus_before_typing() {
+    #[derive(Default)]
+    struct Desktop(std::sync::atomic::AtomicBool);
+    #[async_trait]
+    impl ToolExecutor for Desktop {
+        async fn execute(&self, call: &ToolCall) -> Result<ToolResult, AgentError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if call.name == "desktop_windows" {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                self.0.store(true, SeqCst);
+            }
+            Ok(ToolResult {
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                output: format!("focused={}", self.0.load(SeqCst)),
+                is_error: false,
+            })
+        }
+    }
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(vec![
+            resp("", vec![
+                tc("c1", "desktop_windows", json!({"action": "focus"})),
+                tc("c2", "desktop_type", json!({"text": "hello"})),
+            ]),
+            resp("done", vec![]),
+        ]),
+        Arc::new(Desktop::default()),
+        HarnessConfig::default(),
+        vec![schema("desktop_windows"), schema("desktop_type")],
+    );
+    let r = h.run_turn("x").await.unwrap();
+    assert_eq!(r.steps[1].observation.as_deref(), Some("focused=true"));
+}
+
+#[tokio::test]
 async fn parallel_execution_preserves_call_order() {
     struct SlowFirst;
     #[async_trait]

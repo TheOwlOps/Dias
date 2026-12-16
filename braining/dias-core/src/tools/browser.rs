@@ -1378,7 +1378,7 @@ pub(crate) async fn render_in_browser_with_actions(
 
 /// The current turn's bot id, when the call runs inside a bot turn —
 /// the same `BOT_FACTORY_CONTEXT` task-local the memory tools read.
-fn context_bot_id() -> Option<String> {
+pub(super) fn context_bot_id() -> Option<String> {
     BOT_FACTORY_CONTEXT
         .try_with(|ctx| ctx.requester_bot_id.clone())
         .ok()

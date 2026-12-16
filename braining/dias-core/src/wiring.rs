@@ -1075,7 +1075,10 @@ impl WiredHarness {
         // so BOTH paths see it. This seam is async and runs once per
         // turn with `req.bot_id` in hand — `resolve_bot_context`
         // (sync, ~10 call sites) can only contribute disk truth.
-        let computer_signal = enrich_with_computer_state(&mut req).await;
+        // The panel drives the host desktop, not the bot's Chromium profile.
+        let skydive = req.prompt.contains("[Skydive session]")
+            && crate::tools::desktop::skydive_active_for(req.bot_id.as_deref());
+        let computer_signal = !skydive && enrich_with_computer_state(&mut req).await;
         // Per-bot provider/model override: this bot calls its own provider.
         let active = match (&req.provider_override, &self.make_client_for) {
             (Some(ov), Some(factory)) => factory(&ov.provider_id, ov.model.as_deref())
@@ -1222,6 +1225,14 @@ impl WiredHarness {
 
         let effective_tools = gate_research_tools(&req.tools, depth);
         let schemas = schemas_for_registry(&self.registry, &effective_tools);
+        let mut seed = turn_seed_names(self.discovered_for_session(&req.session_id), computer_signal);
+        if skydive {
+            for schema in &schemas {
+                if schema.name.starts_with("desktop_") && schema.name != "desktop_screenshot" {
+                    seed.push(schema.name.clone());
+                }
+            }
+        }
         // Permission broker: brokered tool classes need the user's
         // sanction (floor / exact grants / parked card) — see
         // server::approvals. The policy is built per turn with the
@@ -1275,10 +1286,7 @@ impl WiredHarness {
         // conversation instead of being re-searched every turn.
         // Seeding can never widen reach — the deck filters the seed
         // against this turn's scoped schema list.
-        react_loop.seed_discovered_tools(&turn_seed_names(
-            self.discovered_for_session(&req.session_id),
-            computer_signal,
-        ));
+        react_loop.seed_discovered_tools(&seed);
         let outcome = react_loop.run_turn(&req.prompt).await;
         // Harvest this turn's discoveries back into the session
         // store (best-effort cache; see record_discovered_tools).

@@ -154,7 +154,8 @@ pub(crate) fn check_desktop_permission_at(home: &Path, action: &str) -> Result<(
 }
 
 fn check_desktop_permission(action: &str) -> Result<(), ToolError> {
-    check_desktop_permission_at(&dias_home_dir(), action)?;
+    let permission = if action == "windows_list" { "windows" } else { action };
+    check_desktop_permission_at(&dias_home_dir(), permission)?;
     skydive_gate(action)
 }
 
@@ -339,14 +340,15 @@ public class DiasDpi {
 async fn run_powershell(script: &str, env_pairs: &[(&str, &str)]) -> Result<String, ToolError> {
     let mut cmd = Command::new("powershell");
     hide_console_window(&mut cmd);
-    cmd.args([
+    // A timed-out helper must not click later. UIA labels are decoded as UTF-8 below.
+    cmd.kill_on_drop(true).args([
         "-NoProfile",
         "-NonInteractive",
         "-STA",
         "-ExecutionPolicy",
         "Bypass",
         "-Command",
-        script,
+        &format!("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n{script}"),
     ]);
     for (k, v) in env_pairs {
         cmd.env(k, v);
@@ -582,8 +584,8 @@ impl Tool for DesktopWindows {
     }
 
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
-        check_desktop_permission("windows")?;
         let action = opt_str(&args, "action", "list").trim().to_lowercase();
+        check_desktop_permission(if action == "list" { "windows_list" } else { "windows" })?;
         let title_filter = opt_str(&args, "title", "").trim().to_string();
         let pid_filter = args.get("pid").and_then(Value::as_u64);
 
@@ -727,7 +729,7 @@ impl Tool for DesktopUiTree {
         "Inspect the OS Accessibility / UI Automation tree of the active desktop window (or a \
          window matched by `title` substring / `pid`), returning interactive elements with their \
          `name`, `control_type`, `automation_id`, bounding box, and clickable `center` `[x, y]`. \
-         Use this alongside `desktop_screenshot` to click exact buttons/textboxes without guessing."
+         Pass the returned element_id to desktop_click_element; re-read after changes."
     }
 
     fn schema(&self) -> Value {
@@ -1830,6 +1832,7 @@ pub struct DesktopElement {
 }
 
 struct ElementRegistry {
+    bot_id: String,
     elements: Vec<DesktopElement>,
     captured_ms: u64,
 }
@@ -1838,19 +1841,23 @@ fn element_registry() -> &'static Mutex<ElementRegistry> {
     static REG: OnceLock<Mutex<ElementRegistry>> = OnceLock::new();
     REG.get_or_init(|| {
         Mutex::new(ElementRegistry {
+            bot_id: String::new(),
             elements: Vec::new(),
             captured_ms: 0,
         })
     })
 }
 
-/// Record a UI-tree snapshot as addressable elements (`e1`, `e2`, …)
-/// and return the elements with their ids injected into `tree`.
+/// Bind ids to the window and target, not just the row in a changing tree.
 pub fn register_ui_elements(tree: &mut Value) -> Vec<DesktopElement> {
+    let mut window = DefaultHasher::new();
+    tree["window"].hash(&mut window);
     let mut elements = Vec::new();
     if let Some(list) = tree.get_mut("elements").and_then(Value::as_array_mut) {
         for (i, el) in list.iter_mut().enumerate() {
-            let id = format!("e{}", i + 1);
+            let mut target = window.clone();
+            el.hash(&mut target);
+            let id = format!("e{}-{:x}", i + 1, target.finish());
             let center = el
                 .get("center")
                 .and_then(Value::as_array)
@@ -1895,31 +1902,31 @@ pub fn register_ui_elements(tree: &mut Value) -> Vec<DesktopElement> {
         }
     }
     let mut reg = element_registry().lock().unwrap();
+    reg.bot_id = current_bot_id();
     reg.elements = elements.clone();
     reg.captured_ms = now_epoch_millis() as u64;
     elements
 }
 
-/// Resolve an element by id (`e3`), automation_id, or exact name
-/// (case-insensitive; substring match as a last resort).
+/// A stale id or ambiguous label must never silently select a different control.
 pub fn resolve_desktop_element(query: &str) -> Option<DesktopElement> {
     let reg = element_registry().lock().unwrap();
     let q = query.trim();
-    reg.elements
-        .iter()
-        .find(|e| e.id == q || e.automation_id == q)
-        .or_else(|| {
-            reg.elements
-                .iter()
-                .find(|e| e.name.eq_ignore_ascii_case(q))
-        })
-        .or_else(|| {
-            let lower = q.to_lowercase();
-            reg.elements
-                .iter()
-                .find(|e| e.name.to_lowercase().contains(&lower))
-        })
-        .cloned()
+    if q.is_empty() || reg.bot_id != current_bot_id() {
+        return None;
+    }
+    if let Some(el) = reg.elements.iter().find(|e| e.id == q) {
+        return Some(el.clone());
+    }
+    if q.strip_prefix('e').and_then(|s| s.split_once('-')).is_some_and(|(row, hash)| {
+        row.parse::<usize>().is_ok() && u64::from_str_radix(hash, 16).is_ok()
+    }) {
+        return None;
+    }
+    let mut matches = reg.elements.iter()
+        .filter(|e| e.automation_id == q || e.name.eq_ignore_ascii_case(q));
+    let el = matches.next()?;
+    matches.next().is_none().then(|| el.clone())
 }
 
 /// Current element snapshot as JSON for the Skydive overlay.
@@ -1966,7 +1973,7 @@ impl Tool for DesktopClickElement {
             "properties": {
                 "element": {
                     "type": "string",
-                    "description": "element_id (e.g. 'e3'), automation_id, or element name."
+                    "description": "element_id from desktop_ui_tree, unique automation_id, or exact element name."
                 },
                 "action": {
                     "type": "string",
@@ -1984,7 +1991,6 @@ impl Tool for DesktopClickElement {
     }
 
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
-        check_desktop_permission("click")?;
         let query = opt_str(&args, "element", "").trim().to_string();
         if query.is_empty() {
             return Err(ToolError::InvalidArgs(
@@ -1993,7 +1999,7 @@ impl Tool for DesktopClickElement {
         }
         // Refresh the snapshot when stale so centers are live.
         if element_registry_age_ms() > 5_000 {
-            let _ = DesktopUiTree.execute(json!({ "limit": 150 })).await;
+            DesktopUiTree.execute(json!({ "limit": 150 })).await?;
         }
         let element = resolve_desktop_element(&query).ok_or_else(|| {
             ToolError::InvalidArgs(format!(
@@ -2008,25 +2014,28 @@ impl Tool for DesktopClickElement {
             )));
         }
         let action = opt_str(&args, "action", "click").trim().to_lowercase();
+        if !matches!(action.as_str(), "click" | "double_click" | "right_click" | "move" | "invoke" | "focus" | "set_value") {
+            return Err(ToolError::InvalidArgs("unknown element action".into()));
+        }
         let (x, y) = element.center;
         let frame_before = latest_desktop_frame().map(|f| f.seq);
         let clicked = if matches!(action.as_str(), "invoke" | "focus" | "set_value") {
-            let value = opt_str(&args, "value", "");
-            match native_element_action(&element, &action, &value).await {
-                Ok(true) => json!({ "ok": true, "native": true, "action": action }),
-                _ if action == "invoke" => {
-                    // Pattern unavailable: exact-center click fallback.
-                    DesktopClick
-                        .execute(json!({ "x": x, "y": y, "action": "click" }))
-                        .await?
-                }
-                _ => {
-                    return Err(ToolError::Other(format!(
-                        "native {action} failed for element '{}'",
-                        element.name
-                    )))
+            if action == "set_value" {
+                check_desktop_permission_at(&dias_home_dir(), "type")?;
+                if !args["value"].is_string() {
+                    return Err(ToolError::InvalidArgs("set_value requires a string value".into()));
                 }
             }
+            check_desktop_permission("click")?;
+            let value = opt_str(&args, "value", "");
+            // An uncertain native result must not trigger a second physical click.
+            if !native_element_action(&element, &action, &value).await? {
+                return Err(ToolError::Other(format!(
+                    "native {action} failed for '{}'; re-read desktop_ui_tree before retrying",
+                    element.name
+                )));
+            }
+            json!({ "ok": true, "native": true, "action": action })
         } else {
             DesktopClick
                 .execute(json!({ "x": x, "y": y, "action": action }))
@@ -2060,7 +2069,7 @@ impl Tool for DesktopClickElement {
 /// Native accessibility action on an element (invoke/focus/set_value)
 /// without moving the mouse: UIA patterns on Windows, AX actions on
 /// macOS, AT-SPI actions on Linux. Returns Ok(true) when the native
-/// action ran; Ok(false) means fall back to a center click.
+/// action ran; Ok(false) means the action was not confirmed.
 async fn native_element_action(
     element: &DesktopElement,
     action: &str,
@@ -2073,18 +2082,20 @@ async fn native_element_action(
             r#"
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-$desktop = [System.Windows.Automation.AutomationElement]::RootElement
-$name = $env:DIAS_EL_NAME
-$aid = $env:DIAS_EL_AID
+Add-Type -AssemblyName WindowsBase
+$name = [string]$env:DIAS_EL_NAME
+$aid = [string]$env:DIAS_EL_AID
 $act = $env:DIAS_EL_ACT
 $val = $env:DIAS_EL_VALUE
-$cond = $null
-if ($aid) {
-    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $aid)
-} else {
-    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+$point = [System.Windows.Point]::new([double]$env:DIAS_EL_X, [double]$env:DIAS_EL_Y)
+$el = [System.Windows.Automation.AutomationElement]::FromPoint($point)
+# The center can hit a child label. Never search unrelated windows by name.
+while ($el) {
+    $c = $el.Current
+    if ("$($c.Name)".Trim() -ceq $name -and "$($c.AutomationId)".Trim() -ceq $aid -and
+        $c.ControlType.ProgrammaticName -eq "ControlType.$env:DIAS_EL_TYPE") { break }
+    $el = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($el)
 }
-$el = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
 if (-not $el) { Write-Output "not-found"; exit 0 }
 try {
     switch ($act) {
@@ -2108,6 +2119,9 @@ try {
             &[
                 ("DIAS_EL_NAME", &element.name),
                 ("DIAS_EL_AID", &element.automation_id),
+                ("DIAS_EL_TYPE", &element.control_type),
+                ("DIAS_EL_X", &element.center.0.to_string()),
+                ("DIAS_EL_Y", &element.center.1.to_string()),
                 ("DIAS_EL_ACT", action),
                 ("DIAS_EL_VALUE", value),
             ],
@@ -2229,6 +2243,16 @@ fn skydive_state() -> &'static Mutex<(SkydiveSession, Vec<u64>)> {
     STATE.get_or_init(|| Mutex::new((SkydiveSession::default(), Vec::new())))
 }
 
+impl SkydiveSession {
+    fn active_for(&self, bot_id: Option<&str>) -> bool {
+        self.active && !self.bot_id.is_empty() && bot_id == Some(self.bot_id.as_str())
+    }
+}
+
+pub(crate) fn skydive_active_for(bot_id: Option<&str>) -> bool {
+    skydive_state().lock().unwrap().0.active_for(bot_id)
+}
+
 pub fn skydive_start(bot_id: &str, teach: bool) -> Value {
     let mut state = skydive_state().lock().unwrap();
     state.0 = SkydiveSession {
@@ -2289,8 +2313,7 @@ pub fn skydive_policy_check(
                 .into(),
         );
     }
-    let mutating = matches!(action, "click" | "drag" | "type" | "clipboard");
-    if session.teach && mutating {
+    if session.teach && !matches!(action, "ui_tree" | "windows_list") {
         return Err(
             "Skydive teach mode is read-only: explain and point, do not act.".into(),
         );
@@ -2357,7 +2380,12 @@ pub fn skydive_gate(action: &str) -> Result<(), ToolError> {
     if !state.0.active {
         return Ok(());
     }
-    match skydive_policy_check(&state.0, action, &state.1, now) {
+    let decision = if state.0.active_for(super::browser::context_bot_id().as_deref()) {
+        skydive_policy_check(&state.0, action, &state.1, now)
+    } else {
+        Err("Skydive is reserved for the selected bot.".into())
+    };
+    match decision {
         Ok(()) => {
             state.0.actions += 1;
             state.1.push(now);
@@ -2403,15 +2431,22 @@ mod tests {
         let mut session = SkydiveSession {
             active: true,
             teach: true,
+            bot_id: "alpha".into(),
             ..Default::default()
         };
+        assert!(session.active_for(Some("alpha")));
+        assert!(!session.active_for(Some("beta")));
+        assert!(!session.active_for(None));
         assert!(skydive_policy_check(&session, "click", &[], 0).is_err());
         assert!(skydive_policy_check(&session, "ui_tree", &[], 0).is_ok());
+        assert!(skydive_policy_check(&session, "windows_list", &[], 0).is_ok());
+        assert!(skydive_policy_check(&session, "windows", &[], 0).is_err());
         session.teach = false;
         let recent = vec![1_000u64; SKYDIVE_MAX_ACTIONS_PER_MINUTE];
         assert!(skydive_policy_check(&session, "click", &recent, 2_000).is_err());
         assert!(skydive_policy_check(&session, "click", &recent, 120_000).is_ok());
         session.active = false;
+        assert!(!session.active_for(Some("alpha")));
         assert!(skydive_policy_check(&session, "click", &recent, 2_000).is_ok());
         assert_eq!(
             skydive_sensitive_element("Password", "Edit"),
@@ -2436,10 +2471,15 @@ mod tests {
         });
         let elements = register_ui_elements(&mut tree);
         assert_eq!(elements.len(), 2);
-        assert_eq!(tree["elements"][0]["element_id"], "e1");
-        assert_eq!(resolve_desktop_element("e1").unwrap().center, (140, 216));
-        assert_eq!(resolve_desktop_element("saveBtn").unwrap().id, "e1");
-        assert_eq!(resolve_desktop_element("search box").unwrap().id, "e2");
+        let id = &elements[0].id;
+        assert_eq!(tree["elements"][0]["element_id"], id.as_str());
+        assert_eq!(resolve_desktop_element(id).unwrap().center, (140, 216));
+        assert_eq!(&resolve_desktop_element("saveBtn").unwrap().id, id);
+        assert_eq!(resolve_desktop_element("search box").unwrap().id, elements[1].id);
+        tree["elements"][0]["name"] = json!("Search box");
+        register_ui_elements(&mut tree);
+        assert!(resolve_desktop_element(id).is_none());
+        assert!(resolve_desktop_element("Search box").is_none());
         assert!(resolve_desktop_element("nope").is_none());
         assert!(element_registry_age_ms() < 5_000);
     }
