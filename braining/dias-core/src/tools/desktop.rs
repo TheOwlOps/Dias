@@ -959,6 +959,131 @@ print(json.dumps({{"window": {{"title": win_title, "pid": 0}}, "count": len(els)
     }
 }
 
+/// Native X11 input engine (libX11/libXtst via ctypes): click,
+/// drag, scroll, typing. No xdotool dependency.
+#[cfg(all(not(windows), not(target_os = "macos")))]
+const X11_INPUT_SCRIPT: &str = r##"
+import ctypes, os, sys, time
+x11 = ctypes.CDLL("libX11.so.6")
+xtst = None
+for name in (os.environ.get("DIAS_XTST", ""), "libXtst.so.6", "libXtst.so"):
+    if not name:
+        continue
+    try:
+        xtst = ctypes.CDLL(name); break
+    except OSError:
+        pass
+x11.XOpenDisplay.restype = ctypes.c_void_p
+dpy = x11.XOpenDisplay(os.environ.get("DISPLAY", ":0").encode())
+if not dpy:
+    print("no-display"); sys.exit(1)
+root = x11.XDefaultRootWindow(ctypes.c_void_p(dpy))
+x, y = int(os.environ["DIAS_X"]), int(os.environ["DIAS_Y"])
+act = os.environ.get("DIAS_ACT", "click")
+delta = int(os.environ.get("DIAS_DELTA", "-3"))
+if not (act == "type" and x == 0 and y == 0):
+    x11.XWarpPointer(ctypes.c_void_p(dpy), 0, root, 0, 0, 0, 0, x, y)
+    x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.005)
+def focus_under_pointer():
+    win = root
+    for _ in range(8):
+        child = ctypes.c_ulong(0)
+        x11.XQueryPointer(ctypes.c_void_p(dpy), win, ctypes.byref(ctypes.c_ulong(0)),
+                          ctypes.byref(child), ctypes.byref(ctypes.c_int(0)),
+                          ctypes.byref(ctypes.c_int(0)), ctypes.byref(ctypes.c_int(0)),
+                          ctypes.byref(ctypes.c_int(0)), ctypes.byref(ctypes.c_uint(0)))
+        if not child.value:
+            break
+        win = child.value
+    globals()["_fw"]=win
+    if win != root:
+        x11.XSetInputFocus(ctypes.c_void_p(dpy), win, 1, 0)
+        x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.01)
+def button(btn):
+    if xtst:
+        xtst.XTestFakeButtonEvent(ctypes.c_void_p(dpy), btn, True, 0)
+        x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.005)
+        xtst.XTestFakeButtonEvent(ctypes.c_void_p(dpy), btn, False, 0)
+    else:
+        # XSendEvent fallback to the window under the pointer.
+        child = ctypes.c_ulong(0); rx, ry = ctypes.c_int(0), ctypes.c_int(0)
+        wx, wy = ctypes.c_int(0), ctypes.c_int(0); mask = ctypes.c_uint(0)
+        x11.XQueryPointer(ctypes.c_void_p(dpy), root, ctypes.byref(ctypes.c_ulong(0)),
+                          ctypes.byref(child), ctypes.byref(rx), ctypes.byref(ry),
+                          ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(mask))
+        target = child.value or root
+        class XButtonEvent(ctypes.Structure):
+            _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong),
+                        ("send_event", ctypes.c_int), ("display", ctypes.c_void_p),
+                        ("window", ctypes.c_ulong), ("root", ctypes.c_ulong),
+                        ("subwindow", ctypes.c_ulong), ("time", ctypes.c_ulong),
+                        ("x", ctypes.c_int), ("y", ctypes.c_int),
+                        ("x_root", ctypes.c_int), ("y_root", ctypes.c_int),
+                        ("state", ctypes.c_uint), ("button", ctypes.c_uint),
+                        ("same_screen", ctypes.c_int)]
+        for typ, mask_ in ((4, 0x4), (5, 0x8)):  # ButtonPress/Release
+            ev = XButtonEvent(typ, 0, 1, dpy, target, root, 0, 0,
+                              wx.value, wy.value, x, y, 0, btn, 1)
+            x11.XSendEvent(ctypes.c_void_p(dpy), target, True, mask_, ctypes.byref(ev))
+            x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.005)
+def key_event(keysym, press):
+    code = x11.XKeysymToKeycode(ctypes.c_void_p(dpy), keysym)
+    if code:
+        xtst.XTestFakeKeyEvent(ctypes.c_void_p(dpy), code, press, 0)
+        x11.XFlush(ctypes.c_void_p(dpy))
+        time.sleep(0.01)
+def type_text(text):
+    shift = {"!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6",
+             "&": "7", "*": "8", "(": "9", ")": "0", "_": "-", "+": "=",
+             "{": "[", "}": "]", "|": "\\", ":": ";", '"': "'", "<": ",",
+             ">": ".", "?": "/", "~": "`"}
+    for ch in text:
+        if ch == "\n":
+            key_event(0xFF0D, True); key_event(0xFF0D, False)
+        elif ch == "\t":
+            key_event(0xFF09, True); key_event(0xFF09, False)
+        elif ch.isupper() or ch in shift:
+            base = shift.get(ch, ch.lower())
+            key_event(0xFFE1, True)
+            key_event(ord(base), True); key_event(ord(base), False)
+            key_event(0xFFE1, False)
+        else:
+            key_event(ord(ch), True); key_event(ord(ch), False)
+        x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.004)
+if act == "type":
+    if x or y:
+        button(1)
+        time.sleep(0.05)
+    x11.XAutoRepeatOff(ctypes.c_void_p(dpy))
+    x11.XSync(ctypes.c_void_p(dpy), False)
+    type_text(os.environ.get("DIAS_TEXT", ""))
+    x11.XAutoRepeatOn(ctypes.c_void_p(dpy))
+    x11.XFlush(ctypes.c_void_p(dpy))
+elif act == "drag":
+    x2, y2 = int(os.environ["DIAS_X2"]), int(os.environ["DIAS_Y2"])
+    if xtst:
+        xtst.XTestFakeButtonEvent(ctypes.c_void_p(dpy), 1, True, 0)
+        x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.05)
+        for i in range(1, 11):
+            x11.XWarpPointer(ctypes.c_void_p(dpy), 0, root, 0, 0, 0, 0,
+                             x + (x2 - x) * i // 10, y + (y2 - y) * i // 10)
+            x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.02)
+        xtst.XTestFakeButtonEvent(ctypes.c_void_p(dpy), 1, False, 0)
+elif act == "move":
+    pass
+elif act == "right_click":
+    button(3)
+elif act == "double_click":
+    button(1); time.sleep(0.06); button(1)
+elif act == "scroll":
+    for _ in range(max(1, abs(delta))):
+        button(4 if delta >= 0 else 5)
+else:
+    button(1)
+x11.XFlush(ctypes.c_void_p(dpy))
+print("ok-xtst" if xtst else "ok-xsend")
+"##;
+
 // ---------------------------------------------------------------------------
 // 4. desktop_click
 // ---------------------------------------------------------------------------
@@ -1081,68 +1206,7 @@ Write-Output "ok"
             // Native X11 input via libX11/libXtst (ctypes): no
             // xdotool dependency. XTest when available, XSendEvent
             // to the window under the pointer otherwise.
-            let script = r#"
-import ctypes, os, sys, time
-x11 = ctypes.CDLL("libX11.so.6")
-xtst = None
-for name in (os.environ.get("DIAS_XTST", ""), "libXtst.so.6", "libXtst.so"):
-    if not name:
-        continue
-    try:
-        xtst = ctypes.CDLL(name); break
-    except OSError:
-        pass
-x11.XOpenDisplay.restype = ctypes.c_void_p
-dpy = x11.XOpenDisplay(os.environ.get("DISPLAY", ":0").encode())
-if not dpy:
-    print("no-display"); sys.exit(1)
-root = x11.XDefaultRootWindow(ctypes.c_void_p(dpy))
-x, y = int(os.environ["DIAS_X"]), int(os.environ["DIAS_Y"])
-act = os.environ.get("DIAS_ACT", "click")
-delta = int(os.environ.get("DIAS_DELTA", "-3"))
-x11.XWarpPointer(ctypes.c_void_p(dpy), 0, root, 0, 0, 0, 0, x, y)
-x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.005)
-def button(btn):
-    if xtst:
-        xtst.XTestFakeButtonEvent(ctypes.c_void_p(dpy), btn, True, 0)
-        x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.005)
-        xtst.XTestFakeButtonEvent(ctypes.c_void_p(dpy), btn, False, 0)
-    else:
-        # XSendEvent fallback to the window under the pointer.
-        child = ctypes.c_ulong(0); rx, ry = ctypes.c_int(0), ctypes.c_int(0)
-        wx, wy = ctypes.c_int(0), ctypes.c_int(0); mask = ctypes.c_uint(0)
-        x11.XQueryPointer(ctypes.c_void_p(dpy), root, ctypes.byref(ctypes.c_ulong(0)),
-                          ctypes.byref(child), ctypes.byref(rx), ctypes.byref(ry),
-                          ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(mask))
-        target = child.value or root
-        class XButtonEvent(ctypes.Structure):
-            _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong),
-                        ("send_event", ctypes.c_int), ("display", ctypes.c_void_p),
-                        ("window", ctypes.c_ulong), ("root", ctypes.c_ulong),
-                        ("subwindow", ctypes.c_ulong), ("time", ctypes.c_ulong),
-                        ("x", ctypes.c_int), ("y", ctypes.c_int),
-                        ("x_root", ctypes.c_int), ("y_root", ctypes.c_int),
-                        ("state", ctypes.c_uint), ("button", ctypes.c_uint),
-                        ("same_screen", ctypes.c_int)]
-        for typ, mask_ in ((4, 0x4), (5, 0x8)):  # ButtonPress/Release
-            ev = XButtonEvent(typ, 0, 1, dpy, target, root, 0, 0,
-                              wx.value, wy.value, x, y, 0, btn, 1)
-            x11.XSendEvent(ctypes.c_void_p(dpy), target, True, mask_, ctypes.byref(ev))
-            x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.005)
-if act == "move":
-    pass
-elif act == "right_click":
-    button(3)
-elif act == "double_click":
-    button(1); time.sleep(0.06); button(1)
-elif act == "scroll":
-    for _ in range(max(1, abs(delta))):
-        button(4 if delta >= 0 else 5)
-else:
-    button(1)
-x11.XFlush(ctypes.c_void_p(dpy))
-print("ok-xtst" if xtst else "ok-xsend")
-"#;
+            let script = X11_INPUT_SCRIPT;
             let mut cmd = Command::new("python3");
             cmd.args(["-c", script])
                 .env("DIAS_X", x.to_string())
@@ -1256,8 +1320,23 @@ Write-Output "ok"
         }
         #[cfg(all(not(windows), not(target_os = "macos")))]
         {
-            let (fxs, fys, txs, tys) = (fx.to_string(), fy.to_string(), tx.to_string(), ty.to_string());
-            run_cmd_simple("xdotool", &["mousemove", &fxs, &fys, "mousedown", "1", "mousemove", &txs, &tys, "mouseup", "1"]).await?;
+            let mut cmd = Command::new("python3");
+            cmd.args(["-c", X11_INPUT_SCRIPT])
+                .env("DIAS_X", fx.to_string())
+                .env("DIAS_Y", fy.to_string())
+                .env("DIAS_X2", tx.to_string())
+                .env("DIAS_Y2", ty.to_string())
+                .env("DIAS_ACT", "drag");
+            let out = tokio::time::timeout(Duration::from_secs(HELPER_TIMEOUT_SECS), cmd.output())
+                .await
+                .map_err(|_| ToolError::Timeout(HELPER_TIMEOUT_SECS))?
+                .map_err(|e| ToolError::Other(format!("failed to run X11 drag: {e}")))?;
+            if !out.status.success() {
+                return Err(ToolError::Other(format!(
+                    "X11 drag failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
+            }
             Ok(json!({ "ok": true, "from": [fx, fy], "to": [tx, ty], "steps": steps }))
         }
     }
@@ -1373,14 +1452,36 @@ Write-Output "ok"
         #[cfg(all(not(windows), not(target_os = "macos")))]
         {
             let _ = sendkeys_combo;
-            if let Some(t) = text {
-                run_cmd_simple("xdotool", &["type", "--clearmodifiers", t]).await?;
-                if submit {
-                    run_cmd_simple("xdotool", &["key", "Return"]).await?;
+            let payload = format!(
+                "{}{}{}",
+                text.clone().unwrap_or_default(),
+                if submit { "\n" } else { "" },
+                match key.as_deref() {
+                    Some("Return") | Some("Enter") => "\n",
+                    Some("Tab") => "\t",
+                    _ => "",
                 }
-            }
-            if let Some(k) = key {
-                run_cmd_simple("xdotool", &["key", k]).await?;
+            );
+            if !payload.is_empty() {
+                let mut cmd = Command::new("python3");
+                cmd.args(["-c", X11_INPUT_SCRIPT])
+                    .env("DIAS_X", "0")
+                    .env("DIAS_Y", "0")
+                    .env("DIAS_ACT", "type")
+                    .env("DIAS_TEXT", &payload);
+                let out = tokio::time::timeout(
+                    Duration::from_secs(HELPER_TIMEOUT_SECS),
+                    cmd.output(),
+                )
+                .await
+                .map_err(|_| ToolError::Timeout(HELPER_TIMEOUT_SECS))?
+                .map_err(|e| ToolError::Other(format!("failed to run X11 typing: {e}")))?;
+                if !out.status.success() {
+                    return Err(ToolError::Other(format!(
+                        "X11 typing failed: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    )));
+                }
             }
             Ok(json!({ "ok": true, "typed_chars": text.map(|t| t.chars().count()).unwrap_or(0), "key": key, "submit": submit }))
         }
