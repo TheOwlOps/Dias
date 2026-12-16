@@ -190,7 +190,7 @@ pub async fn desktop_stream() -> Response {
                             "ts_ms": frame.ts_ms,
                             "width": frame.width,
                             "height": frame.height,
-                            "mime": "image/png",
+                            "mime": "image/jpeg",
                             "image_base64": base64::engine::general_purpose::STANDARD
                                 .encode(frame.png.as_slice()),
                         })

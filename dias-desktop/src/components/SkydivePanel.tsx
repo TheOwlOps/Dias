@@ -10,7 +10,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AudioLines, GraduationCap, Mic, OctagonX, Play, RotateCcw, Send, Settings2, X } from "lucide-react";
 import {
   cancelTurn,
-  captureDesktopPreview,
   desktopStreamUrl,
   getApiToken,
   getDesktopElements,
@@ -28,7 +27,6 @@ import type { Bot } from "../lib/types";
 import { BotAvatar } from "./BotAvatar";
 import { DiasiAvatar } from "./DiasiAvatar";
 
-const PREVIEW_POLL_MS = 800; // fallback only; primary path is the SSE stream
 
 const SKYDIVE_INSTRUCTION = `[Skydive session] You are controlling the owner's desktop in real time; the screen streams live to the owner. Do NOT guess pixels from screenshots: read the live accessibility tree with desktop_ui_tree (elements carry element_id), then act with desktop_click_element (exact center resolved by the core), desktop_type, desktop_windows, desktop_drag, desktop_clipboard. Re-read the tree after each action to confirm the new state. Work fast and narrate briefly. Pause and ask for review BEFORE sending any message, submitting any form, or deleting anything permanently. If the owner steers you with a follow-up, adjust immediately.
 
@@ -79,30 +77,14 @@ export function SkydivePanel({
 
   const bot = bots.find((b) => b.id === botId) ?? bots[0] ?? null;
 
-  // Live screen stream (SSE): frames arrive as the desktop
-  // changes — no screenshot polling. Falls back to preview
-  // polling only if the stream cannot open.
+  // Live screen stream only (SSE over the core's continuous
+  // capture process). No screenshot polling: if the stream drops,
+  // reconnect; the waiting state says so plainly.
   useEffect(() => {
     let alive = true;
     let source: EventSource | null = null;
-    let pollTimer: ReturnType<typeof setInterval> | null = null;
-    const startPolling = () => {
-      if (pollTimer) return;
-      const tick = async () => {
-        try {
-          const shot = await captureDesktopPreview();
-          if (alive) {
-            setPreview(shot);
-            setPreviewError(null);
-          }
-        } catch (e) {
-          if (alive) setPreviewError(e instanceof Error ? e.message : String(e));
-        }
-      };
-      void tick();
-      pollTimer = setInterval(() => void tick(), PREVIEW_POLL_MS);
-    };
-    void (async () => {
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    const connect = async () => {
       try {
         const token = await getApiToken();
         if (!alive) return;
@@ -112,8 +94,8 @@ export function SkydivePanel({
             const frame = JSON.parse((ev as MessageEvent).data) as DesktopPreview & { seq?: number };
             if (alive) {
               setPreview(frame);
-              if (frame.seq) setFrameSeq(frame.seq);
               setPreviewError(null);
+              if (frame.seq) setFrameSeq(frame.seq);
             }
           } catch {
             /* malformed frame: skip, next one follows */
@@ -121,17 +103,22 @@ export function SkydivePanel({
         });
         source.onerror = () => {
           source?.close();
-          if (alive) startPolling();
+          if (alive) {
+            setPreviewError(t("app.skydiveWaitingScreen"));
+            retry = setTimeout(() => void connect(), 1500);
+          }
         };
       } catch {
-        if (alive) startPolling();
+        if (alive) retry = setTimeout(() => void connect(), 1500);
       }
-    })();
+    };
+    void connect();
     return () => {
       alive = false;
       source?.close();
-      if (pollTimer) clearInterval(pollTimer);
+      if (retry) clearTimeout(retry);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

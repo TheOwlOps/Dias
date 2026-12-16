@@ -1078,27 +1078,87 @@ Write-Output "ok"
         }
         #[cfg(all(not(windows), not(target_os = "macos")))]
         {
-            let xs = x.to_string();
-            let ys = y.to_string();
-            run_cmd_simple("xdotool", &["mousemove", &xs, &ys]).await?;
-            match action.as_str() {
-                "move" => {}
-                "right_click" => {
-                    run_cmd_simple("xdotool", &["click", "3"]).await?;
-                }
-                "double_click" => {
-                    run_cmd_simple("xdotool", &["click", "--repeat", "2", "1"]).await?;
-                }
-                "scroll" => {
-                    let btn = if scroll_delta >= 0 { "4" } else { "5" };
-                    let count = scroll_delta.unsigned_abs().max(1).to_string();
-                    run_cmd_simple("xdotool", &["click", "--repeat", &count, btn]).await?;
-                }
-                _ => {
-                    run_cmd_simple("xdotool", &["click", "1"]).await?;
-                }
+            // Native X11 input via libX11/libXtst (ctypes): no
+            // xdotool dependency. XTest when available, XSendEvent
+            // to the window under the pointer otherwise.
+            let script = r#"
+import ctypes, os, sys, time
+x11 = ctypes.CDLL("libX11.so.6")
+xtst = None
+for name in ("libXtst.so.6", "libXtst.so"):
+    try:
+        xtst = ctypes.CDLL(name); break
+    except OSError:
+        pass
+x11.XOpenDisplay.restype = ctypes.c_void_p
+dpy = x11.XOpenDisplay(os.environ.get("DISPLAY", ":0").encode())
+if not dpy:
+    print("no-display"); sys.exit(1)
+root = x11.XDefaultRootWindow(ctypes.c_void_p(dpy))
+x, y = int(os.environ["DIAS_X"]), int(os.environ["DIAS_Y"])
+act = os.environ.get("DIAS_ACT", "click")
+delta = int(os.environ.get("DIAS_DELTA", "-3"))
+x11.XWarpPointer(ctypes.c_void_p(dpy), 0, root, 0, 0, 0, 0, x, y)
+x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.03)
+def button(btn):
+    if xtst:
+        xtst.XTestFakeButtonEvent(ctypes.c_void_p(dpy), btn, True, 0)
+        x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.03)
+        xtst.XTestFakeButtonEvent(ctypes.c_void_p(dpy), btn, False, 0)
+    else:
+        # XSendEvent fallback to the window under the pointer.
+        child = ctypes.c_ulong(0); rx, ry = ctypes.c_int(0), ctypes.c_int(0)
+        wx, wy = ctypes.c_int(0), ctypes.c_int(0); mask = ctypes.c_uint(0)
+        x11.XQueryPointer(ctypes.c_void_p(dpy), root, ctypes.byref(ctypes.c_ulong(0)),
+                          ctypes.byref(child), ctypes.byref(rx), ctypes.byref(ry),
+                          ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(mask))
+        target = child.value or root
+        class XButtonEvent(ctypes.Structure):
+            _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong),
+                        ("send_event", ctypes.c_int), ("display", ctypes.c_void_p),
+                        ("window", ctypes.c_ulong), ("root", ctypes.c_ulong),
+                        ("subwindow", ctypes.c_ulong), ("time", ctypes.c_ulong),
+                        ("x", ctypes.c_int), ("y", ctypes.c_int),
+                        ("x_root", ctypes.c_int), ("y_root", ctypes.c_int),
+                        ("state", ctypes.c_uint), ("button", ctypes.c_uint),
+                        ("same_screen", ctypes.c_int)]
+        for typ, mask_ in ((4, 0x4), (5, 0x8)):  # ButtonPress/Release
+            ev = XButtonEvent(typ, 0, 1, dpy, target, root, 0, 0,
+                              wx.value, wy.value, x, y, 0, btn, 1)
+            x11.XSendEvent(ctypes.c_void_p(dpy), target, True, mask_, ctypes.byref(ev))
+            x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.03)
+if act == "move":
+    pass
+elif act == "right_click":
+    button(3)
+elif act == "double_click":
+    button(1); time.sleep(0.06); button(1)
+elif act == "scroll":
+    for _ in range(max(1, abs(delta))):
+        button(4 if delta >= 0 else 5)
+else:
+    button(1)
+x11.XFlush(ctypes.c_void_p(dpy))
+print("ok-xtst" if xtst else "ok-xsend")
+"#;
+            let mut cmd = Command::new("python3");
+            cmd.args(["-c", script])
+                .env("DIAS_X", x.to_string())
+                .env("DIAS_Y", y.to_string())
+                .env("DIAS_ACT", &action)
+                .env("DIAS_DELTA", scroll_delta.to_string());
+            let out = tokio::time::timeout(Duration::from_secs(HELPER_TIMEOUT_SECS), cmd.output())
+                .await
+                .map_err(|_| ToolError::Timeout(HELPER_TIMEOUT_SECS))?
+                .map_err(|e| ToolError::Other(format!("failed to run X11 input: {e}")))?;
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !out.status.success() || !stdout.starts_with("ok") {
+                return Err(ToolError::Other(format!(
+                    "X11 input failed: {stdout} {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
             }
-            Ok(json!({ "ok": true, "action": action, "x": x, "y": y }))
+            Ok(json!({ "ok": true, "action": action, "x": x, "y": y, "via": stdout }))
         }
     }
 }
@@ -1461,6 +1521,7 @@ struct StreamHub {
     tx: tokio::sync::broadcast::Sender<DesktopFrame>,
     latest: Mutex<Option<DesktopFrame>>,
     running: AtomicBool,
+    error: Mutex<Option<String>>,
 }
 
 fn stream_hub() -> &'static StreamHub {
@@ -1471,64 +1532,180 @@ fn stream_hub() -> &'static StreamHub {
             tx,
             latest: Mutex::new(None),
             running: AtomicBool::new(false),
+            error: Mutex::new(None),
         }
     })
 }
 
-/// Subscribe to the live desktop frame stream, starting the capture
-/// loop on first use. The loop captures natively at ~6 fps and only
-/// broadcasts when the screen actually changed (hash dedupe), so an
-/// idle desktop costs one capture per tick and zero downstream work.
+/// Continuous native screen stream, Skydive-style: one long-lived
+/// capture process (ffmpeg x11grab / gdigrab / avfoundation) emits
+/// an MJPEG video stream; frames are parsed off the pipe and
+/// broadcast as they arrive. No screenshot polling anywhere in
+/// this path — if the capture process cannot start, the stream
+/// reports the error instead of silently degrading to snapshots.
+fn stream_capture_command() -> Command {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error"]);
+    #[cfg(windows)]
+    cmd.args(["-f", "gdigrab", "-framerate", "15", "-i", "desktop"]);
+    #[cfg(target_os = "macos")]
+    cmd.args([
+        "-f",
+        "avfoundation",
+        "-framerate",
+        "15",
+        "-capture_cursor",
+        "1",
+        "-i",
+        "1:none",
+    ]);
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
+        cmd.args(["-f", "x11grab", "-framerate", "15", "-i", &display]);
+    }
+    cmd.args([
+        "-vf",
+        "scale='min(1920,iw)':-2",
+        "-f",
+        "mjpeg",
+        "-q:v",
+        "5",
+        "pipe:1",
+    ]);
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    cmd
+}
+
+/// Extract complete JPEG frames (SOI..EOI) from a byte buffer,
+/// leaving any partial tail in place.
+fn drain_jpeg_frames(buf: &mut Vec<u8>) -> Vec<Vec<u8>> {
+    let mut frames = Vec::new();
+    loop {
+        let Some(start) = buf.windows(2).position(|w| w == [0xFF, 0xD8]) else {
+            buf.clear();
+            break;
+        };
+        if start > 0 {
+            buf.drain(..start);
+        }
+        let Some(end) = buf
+            .windows(2)
+            .skip(2)
+            .position(|w| w == [0xFF, 0xD9])
+            .map(|p| p + 4)
+        else {
+            break;
+        };
+        frames.push(buf.drain(..end).collect());
+    }
+    frames
+}
+
+/// Width/height from a JPEG SOF0/SOF2 segment.
+fn jpeg_dimensions(data: &[u8]) -> (u32, u32) {
+    let mut i = 2usize;
+    while i + 9 < data.len() {
+        if data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        let marker = data[i + 1];
+        if marker == 0xC0 || marker == 0xC2 {
+            let h = u16::from_be_bytes([data[i + 5], data[i + 6]]) as u32;
+            let w = u16::from_be_bytes([data[i + 7], data[i + 8]]) as u32;
+            return (w, h);
+        }
+        if marker == 0xD8 || marker == 0x01 || (0xD0..=0xD9).contains(&marker) {
+            i += 2;
+            continue;
+        }
+        let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
+        i += 2 + len;
+    }
+    (0, 0)
+}
+
 pub fn subscribe_desktop_stream() -> tokio::sync::broadcast::Receiver<DesktopFrame> {
     let hub = stream_hub();
     if !hub.running.swap(true, Ordering::SeqCst) {
         tokio::spawn(async move {
+            use tokio::io::AsyncReadExt as _;
             let hub = stream_hub();
             let mut seq: u64 = 0;
             let mut last_hash: u64 = 0;
-            loop {
-                let tmp = std::env::temp_dir().join(format!(
-                    "dias_desktop_stream_{}.png",
-                    std::process::id()
-                ));
-                match capture_screen_png(&tmp, None).await {
-                    Ok((width, height)) => {
-                        let (width, height) = (width.max(0) as u32, height.max(0) as u32);
-                        if let Ok(bytes) = std::fs::read(&tmp) {
-                            let mut hasher = DefaultHasher::new();
-                            bytes.hash(&mut hasher);
-                            let hash = hasher.finish();
-                            if hash != last_hash {
+            'restart: loop {
+                let mut child = match stream_capture_command().spawn() {
+                    Ok(child) => child,
+                    Err(e) => {
+                        *hub.error.lock().unwrap() =
+                            Some(format!("screen stream unavailable (ffmpeg): {e}"));
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        if hub.tx.receiver_count() == 0 {
+                            break 'restart;
+                        }
+                        continue 'restart;
+                    }
+                };
+                *hub.error.lock().unwrap() = None;
+                let mut stdout = child.stdout.take().expect("piped stdout");
+                let mut buf: Vec<u8> = Vec::with_capacity(1 << 20);
+                let mut chunk = [0u8; 65536];
+                loop {
+                    if hub.tx.receiver_count() == 0 {
+                        let _ = child.kill().await;
+                        break 'restart;
+                    }
+                    match tokio::time::timeout(
+                        Duration::from_secs(5),
+                        stdout.read(&mut chunk),
+                    )
+                    .await
+                    {
+                        Ok(Ok(0)) | Ok(Err(_)) => break, // capture died: restart
+                        Err(_) => break,                 // stalled: restart
+                        Ok(Ok(n)) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            for jpeg in drain_jpeg_frames(&mut buf) {
+                                let mut hasher = DefaultHasher::new();
+                                jpeg.hash(&mut hasher);
+                                let hash = hasher.finish();
+                                if hash == last_hash {
+                                    continue;
+                                }
                                 last_hash = hash;
                                 seq += 1;
+                                let (width, height) = jpeg_dimensions(&jpeg);
                                 let frame = DesktopFrame {
                                     seq,
                                     ts_ms: now_epoch_millis() as u64,
                                     width,
                                     height,
-                                    png: Arc::new(bytes),
+                                    png: Arc::new(jpeg),
                                 };
                                 *hub.latest.lock().unwrap() = Some(frame.clone());
                                 let _ = hub.tx.send(frame);
                             }
+                            if buf.len() > 8 << 20 {
+                                buf.clear();
+                            }
                         }
                     }
-                    Err(_) => {
-                        // Capture unavailable (headless/locked): back
-                        // off; subscribers see silence, not errors.
-                        tokio::time::sleep(Duration::from_secs(2)).await;
-                    }
                 }
-                let _ = std::fs::remove_file(&tmp);
-                if hub.tx.receiver_count() == 0 {
-                    hub.running.store(false, Ordering::SeqCst);
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(160)).await;
+                let _ = child.kill().await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
             }
+            hub.running.store(false, Ordering::SeqCst);
         });
     }
     hub.tx.subscribe()
+}
+
+/// Why the screen stream is not flowing, if it isn't.
+pub fn desktop_stream_error() -> Option<String> {
+    stream_hub().error.lock().unwrap().clone()
 }
 
 /// The most recent streamed frame, if the stream has produced one.
@@ -2001,6 +2178,12 @@ pub fn skydive_policy_check(
     if !session.active {
         return Ok(());
     }
+    if action == "screenshot" {
+        return Err(
+            "Skydive is stream-only: read the live stream / accessibility tree, no screenshots."
+                .into(),
+        );
+    }
     let mutating = matches!(action, "click" | "drag" | "type" | "clipboard");
     if session.teach && mutating {
         return Err(
@@ -2092,6 +2275,23 @@ pub fn skydive_gate(action: &str) -> Result<(), ToolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jpeg_stream_frames_drain_and_dimensions() {
+        let frame = |fill: u8| {
+            let mut f = vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8, 4, 0x38, 7, 0x80];
+            f.extend([fill; 8]);
+            f.extend([0xFF, 0xD9]);
+            f
+        };
+        let mut buf = frame(1);
+        buf.extend(frame(2));
+        buf.extend([0xFF, 0xD8, 0x00]); // partial tail stays
+        let frames = drain_jpeg_frames(&mut buf);
+        assert_eq!(frames.len(), 2);
+        assert_eq!(buf, vec![0xFF, 0xD8, 0x00]);
+        assert_eq!(jpeg_dimensions(&frames[0]), (1920, 1080));
+    }
 
     #[test]
     fn skydive_policy_teach_rate_and_sensitive() {
