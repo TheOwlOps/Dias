@@ -355,21 +355,13 @@ impl ToolDeck {
             if entry.name_tokens.iter().any(|t| t == token) {
                 score += 100.0;
             } else if token.len() >= 3
+                && (query_tokens.len() == 1 || token.len() >= 4)
                 && entry
                     .name_tokens
                     .iter()
                     .any(|t| t.starts_with(token.as_str()))
             {
-                // Partial-name bonus, prefix only: the way a
-                // searcher actually truncates a name ("play" →
-                // "playwright", "down" → "download"). A raw
-                // substring test also fired on suffix accidents —
-                // "load" inside "download"/"upload" handed five
-                // unrelated tools a flat 60.0 with zero corpus
-                // signal, swamping the genuine BM25 score of the
-                // tool those words belong to (ingest_knowledge
-                // ranked 6th for its own rarest description terms;
-                // findability suite).
+                // In phrases, short acronyms like CLI must not promote click/clipboard.
                 score += 60.0;
             }
             let tf = entry.corpus.iter().filter(|t| *t == token).count() as f32;

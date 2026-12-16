@@ -151,15 +151,10 @@ fn score(tool: &CatalogTool, query_norm: &str, query_tokens: &[String]) -> u32 {
         if name_tokens.iter().any(|t| t == token) {
             score += 100;
         } else if token.len() >= 3
+            && (query_tokens.len() == 1 || token.len() >= 4)
             && name_tokens.iter().any(|t| t.starts_with(token.as_str()))
         {
-            // Partial-name bonus, prefix only: the way a searcher
-            // actually truncates a name ("play" → "playwright",
-            // "down" → "download"). A raw substring test also fired
-            // on suffix accidents — "load" inside "download"/"upload"
-            // handed unrelated tools a flat 60 with zero description
-            // signal, swamping the tool those words belong to.
-            // Mirrors the deck.rs fix (FIX4, commit 17542fef).
+            // In phrases, short acronyms like CLI must not promote click/clipboard.
             score += 60;
         }
         if toolset == *token {

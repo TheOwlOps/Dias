@@ -801,7 +801,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 179); // +4 browser vision/coords + web_harvest + 8 desktop/cua + 4 x_social + code_exec
+        assert_eq!(reg.tool_names().len(), 180); // includes desktop_click_element
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -893,14 +893,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 179); // +4 browser vision/coords + web_harvest + 8 desktop/cua + 4 x_social + code_exec
+        assert_eq!(defs.len(), 180); // includes desktop_click_element
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 179); // +4 browser vision/coords + web_harvest + 8 desktop/cua + 4 x_social + code_exec
+        assert_eq!(reg.tool_names().len(), 180); // includes desktop_click_element
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");

@@ -564,7 +564,7 @@ fn server_registry_lists_real_tools_with_groups() {
     let reg = Arc::new(tools::ToolRegistry::with_builtins());
     let srv = ServerToolRegistry::new(reg);
     let infos = srv.list_tools();
-    assert_eq!(infos.len(), 179); // +4 browser vision/coords + web_harvest + 8 desktop/cua + 4 x_social + code_exec
+    assert_eq!(infos.len(), 180); // includes desktop_click_element
     let by_name: std::collections::HashMap<_, _> =
         infos.iter().map(|i| (i.name.as_str(), i)).collect();
     // Every tool registered via with_builtins() must resolve to its
@@ -696,7 +696,7 @@ async fn wired_harness_honors_bot_tool_filter() {
         &tools::ToolRegistry::with_builtins(),
         &req.tools,
     );
-    assert_eq!(schemas.len(), 178); // 179 builtins - date_now
+    assert_eq!(schemas.len(), 179); // 180 builtins - date_now
     assert!(!schemas.iter().any(|s| s.name == "date_now"));
 }
 
