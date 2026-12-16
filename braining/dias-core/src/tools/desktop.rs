@@ -1085,7 +1085,9 @@ Write-Output "ok"
 import ctypes, os, sys, time
 x11 = ctypes.CDLL("libX11.so.6")
 xtst = None
-for name in ("libXtst.so.6", "libXtst.so"):
+for name in (os.environ.get("DIAS_XTST", ""), "libXtst.so.6", "libXtst.so"):
+    if not name:
+        continue
     try:
         xtst = ctypes.CDLL(name); break
     except OSError:
@@ -1099,11 +1101,11 @@ x, y = int(os.environ["DIAS_X"]), int(os.environ["DIAS_Y"])
 act = os.environ.get("DIAS_ACT", "click")
 delta = int(os.environ.get("DIAS_DELTA", "-3"))
 x11.XWarpPointer(ctypes.c_void_p(dpy), 0, root, 0, 0, 0, 0, x, y)
-x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.03)
+x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.005)
 def button(btn):
     if xtst:
         xtst.XTestFakeButtonEvent(ctypes.c_void_p(dpy), btn, True, 0)
-        x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.03)
+        x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.005)
         xtst.XTestFakeButtonEvent(ctypes.c_void_p(dpy), btn, False, 0)
     else:
         # XSendEvent fallback to the window under the pointer.
@@ -1126,7 +1128,7 @@ def button(btn):
             ev = XButtonEvent(typ, 0, 1, dpy, target, root, 0, 0,
                               wx.value, wy.value, x, y, 0, btn, 1)
             x11.XSendEvent(ctypes.c_void_p(dpy), target, True, mask_, ctypes.byref(ev))
-            x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.03)
+            x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.005)
 if act == "move":
     pass
 elif act == "right_click":
@@ -1545,15 +1547,15 @@ fn stream_hub() -> &'static StreamHub {
 /// reports the error instead of silently degrading to snapshots.
 fn stream_capture_command() -> Command {
     let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-hide_banner", "-loglevel", "error"]);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0"]);
     #[cfg(windows)]
-    cmd.args(["-f", "gdigrab", "-framerate", "15", "-i", "desktop"]);
+    cmd.args(["-f", "gdigrab", "-framerate", "30", "-i", "desktop"]);
     #[cfg(target_os = "macos")]
     cmd.args([
         "-f",
         "avfoundation",
         "-framerate",
-        "15",
+        "30",
         "-capture_cursor",
         "1",
         "-i",
@@ -1562,7 +1564,7 @@ fn stream_capture_command() -> Command {
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
-        cmd.args(["-f", "x11grab", "-framerate", "15", "-i", &display]);
+        cmd.args(["-f", "x11grab", "-framerate", "30", "-i", &display]);
     }
     cmd.args([
         "-vf",
@@ -1571,6 +1573,8 @@ fn stream_capture_command() -> Command {
         "mjpeg",
         "-q:v",
         "5",
+        "-flush_packets",
+        "1",
         "pipe:1",
     ]);
     cmd.stdout(std::process::Stdio::piped())
