@@ -3007,6 +3007,8 @@ export function getDesktopElements(): Promise<DesktopElementInfo[]> {
 }
 
 export interface SkydiveSessionInfo {
+  paused?: boolean;
+  pointer?: [number, number, number];
   active: boolean;
   teach: boolean;
   actions: number;
@@ -3016,6 +3018,9 @@ export interface SkydiveSessionInfo {
 function parseSkydiveSession(v: unknown): SkydiveSessionInfo {
   const s = isRecord(v) && isRecord(v.session) ? v.session : {};
   return {
+    paused: s.paused === true,
+    pointer: Array.isArray(s.pointer) && s.pointer.length === 3 && s.pointer.every(Number.isFinite)
+      ? [s.pointer[0], s.pointer[1], s.pointer[2]] : undefined,
     active: s.active === true,
     teach: s.teach === true,
     actions: typeof s.actions === 'number' ? s.actions : 0,

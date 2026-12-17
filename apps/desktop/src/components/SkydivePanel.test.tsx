@@ -16,6 +16,8 @@ const postChat = vi.fn(async () => ({
 const setDesktopKillSwitch = vi.fn(async () => ({ paused: true }));
 const cancelTurn = vi.fn(async () => true);
 
+vi.mock("../lib/speech", () => ({ fetchSpeechStatus: async () => ({ stt: null }) }));
+
 vi.mock("../lib/api", () => ({
   postChat: (...args: unknown[]) => postChat(...(args as [])),
   setDesktopKillSwitch: (...args: unknown[]) =>
@@ -99,6 +101,27 @@ afterEach(() => {
 });
 
 describe("SkydivePanel", () => {
+  it("keeps Voice in the header and releases a late microphone after mute", async () => {
+    let grant!: (stream: MediaStream) => void;
+    const stop = vi.fn();
+    const getUserMedia = vi.fn(() => new Promise<MediaStream>(resolve => { grant = resolve; }));
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+    try {
+      await act(async () => {
+        root.render(<LanguageProvider><SkydivePanel bots={[bot]} onClose={() => {}} /></LanguageProvider>);
+      });
+      const voice = container.querySelector<HTMLButtonElement>('[role="dialog"] > :first-child button[title][aria-pressed]')!;
+      await act(async () => voice.click());
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+      await act(async () => voice.click());
+      await act(async () => grant({ getTracks: () => [{ stop }] } as unknown as MediaStream));
+      expect(stop).toHaveBeenCalledOnce();
+      expect(postChat).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows the live screen and sends the instruction with the Skydive brief", async () => {
     await act(async () => {
       root.render(

@@ -23,6 +23,7 @@ import {
   setDesktopKillSwitch,
   type DesktopPreview,
 } from "../lib/api";
+import { listenLive } from "./skydiveVoice";
 import { useLanguage } from "../lib/language";
 import type { Bot } from "../lib/types";
 import { BotAvatar } from "./BotAvatar";
@@ -45,7 +46,11 @@ export function SkydivePanel({
   bots: Bot[];
   onClose: () => void;
 }) {
-  const { t } = useLanguage();
+  const { t, locale } = useLanguage();
+  const interrupted = useRef(false);
+  const meter = useRef<HTMLSpanElement>(null);
+  const live = useRef<{stop: () => void} | null>(null);
+  const [pointer, setPointer] = useState<number[]>();
   const [botId, setBotId] = useState<string | null>(bots[0]?.id ?? null);
   const [preview, setPreview] = useState<DesktopPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -163,7 +168,7 @@ export function SkydivePanel({
       halted.current = true;
       pending.current = "";
       voiceModeRef.current = false;
-      recognitionRef.current?.stop();
+      closeMic();
       window.speechSynthesis?.cancel();
       if (busyRef.current) {
         void setDesktopKillSwitch(true).catch(report);
@@ -190,15 +195,6 @@ export function SkydivePanel({
   };
 
   useEffect(() => {
-    const timer = setInterval(() => {
-      void skydiveStatus()
-        .then((info) => setSessionInfo({ actions: info.actions, blocked: info.blocked }))
-        .catch(() => {});
-    }, 2000);
-    return () => clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
     if (!teach || !target) return;
     let alive = true;
     const load = async () => {
@@ -221,7 +217,7 @@ export function SkydivePanel({
     pending.current = "";
     voiceModeRef.current = false;
     setVoiceMode(false);
-    recognitionRef.current?.stop();
+    closeMic();
     setListening(false);
     window.speechSynthesis?.cancel();
     setStopped(true);
@@ -233,6 +229,24 @@ export function SkydivePanel({
     }
     setLog((prev) => [...prev, { role: "system", text: t("app.skydiveStopped") }]);
   }, [report, t]);
+
+  useEffect(() => {
+    if (!ready || stopped) return;
+    let alive = true;
+    let timer: number;
+    const poll = async () => {
+      try {
+        const info = await skydiveStatus();
+        if (!alive) return;
+        if (info.paused) return void stop();
+        setSessionInfo({ actions: info.actions, blocked: info.blocked });
+        setPointer(info.pointer && Date.now() - info.pointer[2] < 2000 ? info.pointer : undefined);
+      } catch { /* retry while connected */ }
+      if (alive) timer = window.setTimeout(poll, busy ? 300 : 1200);
+    };
+    void poll();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [ready, stopped, busy, stop]);
 
   // Esc twice within a second stops the session (Skydive parity).
   useEffect(() => {
@@ -273,6 +287,7 @@ export function SkydivePanel({
       return;
     }
     setTarget("");
+    interrupted.current = false;
     busyRef.current = true;
     setBusy(true);
     setLog((prev) => [...prev, { role: "owner", text }]);
@@ -297,13 +312,13 @@ export function SkydivePanel({
       }, (status) => {
         if (status.turn_id && !turn.current) {
           turn.current = status.turn_id;
-          if (pending.current || halted.current) void cancelTurn({ turn_id: status.turn_id });
+          if (interrupted.current || pending.current || halted.current) void cancelTurn({ turn_id: status.turn_id });
         }
         if (status.detail?.startsWith("desktop_")) setStep(status.detail);
       });
       if (halted.current) return;
       sessionRef.current = reply.session_id || sessionRef.current;
-      if (pending.current) return;
+      if (interrupted.current || pending.current) return;
       if (teach) setTarget(reply.reply.match(/\be\d+-[a-f0-9]+\b/i)?.[0] ?? "");
       const response = teach ? reply.reply.replace(/\s*\(?\be\d+-[a-f0-9]+\b\)?/gi, "") : reply.reply;
       setLog((prev) => [...prev, { role: "bot", text: response }]);
@@ -312,7 +327,7 @@ export function SkydivePanel({
         window.speechSynthesis.speak(new SpeechSynthesisUtterance(response));
       }
     } catch (e) {
-      if (!halted.current && !pending.current) report(e);
+      if (!interrupted.current && !halted.current && !pending.current) report(e);
     } finally {
       turn.current = undefined;
       busyRef.current = false;
@@ -324,9 +339,29 @@ export function SkydivePanel({
     }
   };
 
+  function closeMic() {
+    live.current?.stop();
+    live.current = null;
+    recognitionRef.current?.stop();
+    recognitionRef.current = null;
+  }
+  const endVoice = (error?: unknown) => {
+    voiceModeRef.current = false;
+    setVoiceMode(false);
+    setListening(false);
+    closeMic();
+    window.speechSynthesis?.cancel();
+    if (error) report(error);
+  };
+  const submitVoice = (text: string) => {
+    if (!voiceModeRef.current || halted.current) return;
+    setInput("");
+    if (/^(stop|dừng lại|dừng)[.!?]*$/i.test(text.trim())) void stop();
+    else void send(text);
+  };
   const toggleMic = () => {
-    if (listening) {
-      recognitionRef.current?.stop();
+    if (recognitionRef.current) {
+      closeMic();
       setListening(false);
       return;
     }
@@ -335,7 +370,7 @@ export function SkydivePanel({
       (window as unknown as { webkitSpeechRecognition?: unknown })
         .webkitSpeechRecognition;
     if (!Ctor) {
-      setLog((prev) => [...prev, { role: "system", text: t("app.skydiveNoMic") }]);
+      endVoice(t("app.skydiveNoMic"));
       return;
     }
     const rec = new (Ctor as new () => {
@@ -348,22 +383,26 @@ export function SkydivePanel({
             results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }>;
           }) => void)
         | null;
+      onerror: (e: {error: string}) => void;
       onend: (() => void) | null;
       start: () => void;
       stop: () => void;
     })();
+    rec.lang = locale;
+    rec.onerror = ({ error }) => {
+      if (recognitionRef.current === rec && error !== "no-speech") endVoice(error);
+    };
     rec.interimResults = true;
     rec.continuous = voiceModeRef.current;
     rec.onresult = (e) => {
-      if (halted.current) return;
+      if (recognitionRef.current !== rec || halted.current) return;
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const result = e.results[i];
         const transcript = result[0]?.transcript ?? "";
         if (result.isFinal && voiceModeRef.current) {
           // Hands-free: a finished sentence is an instruction.
-          setInput("");
-          void send(transcript);
+          submitVoice(transcript);
         } else {
           interim += transcript;
         }
@@ -371,17 +410,18 @@ export function SkydivePanel({
       if (interim) setInput(interim);
     };
     rec.onend = () => {
-      setListening(false);
-      // Hands-free loop: keep listening until voice mode ends.
+      if (recognitionRef.current !== rec) return;
+      recognitionRef.current = null;
       if (voiceModeRef.current) {
+        const session = live.current;
         setTimeout(() => {
-          if (voiceModeRef.current) toggleMic();
+          if (voiceModeRef.current && live.current === session) toggleMic();
         }, 250);
-      }
+      } else setListening(false);
     };
     recognitionRef.current = rec;
     setListening(true);
-    rec.start();
+    try { rec.start(); } catch (e) { endVoice(e); }
   };
 
   return (
@@ -391,17 +431,43 @@ export function SkydivePanel({
       aria-modal="true"
       aria-label="Skydive"
     >
-      <div className="mb-3 flex items-center gap-3">
+      <div className="mb-3 flex shrink-0 flex-wrap items-center gap-3">
         <DiasiAvatar size={36} status={busy ? "thinking" : "waving"} alt="Diasi" />
         <div>
           <div className="text-base font-bold leading-tight text-white">
             Skydive
           </div>
-          <div className="text-xs leading-tight text-white/60">
+          <div className="hidden text-xs leading-tight text-white/60 lg:block">
             {t("app.skydiveTagline")}
           </div>
         </div>
-        <div className="ml-4 flex flex-wrap gap-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            if (voiceMode) return endVoice();
+            voiceModeRef.current = true;
+            setVoiceMode(true);
+            setListening(true);
+            live.current = listenLive(locale, meter.current!, () => {
+              interrupted.current = busyRef.current;
+              window.speechSynthesis?.cancel();
+              if (turn.current) void cancelTurn({ turn_id: turn.current });
+            }, submitVoice, toggleMic, endVoice);
+          }}
+          disabled={stopped || !ready || (listening && !voiceMode)}
+          aria-pressed={voiceMode}
+          title={t("app.skydiveVoiceMode")}
+          className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-2.5 text-sm font-semibold transition-colors ${
+            voiceMode
+              ? "border-sky-400/70 bg-sky-400/20 font-semibold text-sky-200"
+              : "border-sky-400 bg-sky-500 text-white hover:bg-sky-400"
+          }`}
+        >
+          <AudioLines size={15} />
+          {t("app.skydiveVoiceMode")}
+          <span ref={meter} aria-hidden className={voiceMode ? "hidden sm:block h-2 w-16 origin-left rounded-full bg-emerald-300" : "hidden"} />
+        </button>
+        <div className="flex min-w-0 gap-1.5 overflow-x-auto">
           {bots.map((b) => (
             <button
               key={b.id}
@@ -529,6 +595,15 @@ export function SkydivePanel({
               {previewError ?? t("app.skydiveWaitingScreen")}
             </div>
           )}
+          {preview && pointer && !teach && !stopped && (
+            <svg aria-hidden className="pointer-events-none absolute inset-0 h-full w-full"
+              viewBox={`0 0 ${preview.width} ${preview.height}`}>
+              <g transform={`translate(${pointer[0]} ${pointer[1]})`}>
+                <circle r="22" fill="#6366f144" stroke="#6366f1" strokeWidth="3" className="motion-safe:animate-pulse" />
+                <path d="M0 0 L8 28 L14 16 L27 12 Z" fill="#4338ca" stroke="white" strokeWidth="2" />
+              </g>
+            </svg>
+          )}
           {teach && preview && target && (
             <svg className="pointer-events-none absolute inset-0 h-full w-full"
               viewBox={`0 0 ${preview.width} ${preview.height}`} preserveAspectRatio="xMidYMid meet">
@@ -578,7 +653,7 @@ export function SkydivePanel({
       </div>
 
       {/* Command bar */}
-      <div className="mt-3 flex items-center gap-2">
+      <div className="mt-3 flex shrink-0 flex-wrap items-center gap-2">
         {stopped ? (
           <button
             type="button"
@@ -601,31 +676,7 @@ export function SkydivePanel({
         )}
         <button
           type="button"
-          onClick={() => {
-            const next = !voiceMode;
-            setVoiceMode(next);
-            voiceModeRef.current = next;
-            if (next && !listening) toggleMic();
-            if (!next) {
-              recognitionRef.current?.stop();
-              setListening(false);
-              if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-            }
-          }}
-          disabled={stopped || !ready}
-          title={t("app.skydiveVoiceMode")}
-          className={`flex items-center gap-1.5 rounded-full border px-3 py-2.5 text-xs transition-colors ${
-            voiceMode
-              ? "border-sky-400/70 bg-sky-400/20 font-semibold text-sky-200"
-              : "border-white/20 text-white/80 hover:bg-white/10"
-          }`}
-        >
-          <AudioLines size={15} />
-          {t("app.skydiveVoiceMode")}
-        </button>
-        <button
-          type="button"
-          disabled={stopped || !ready}
+          disabled={stopped || !ready || voiceMode}
           onClick={toggleMic}
           aria-label="Micro"
           className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-colors ${

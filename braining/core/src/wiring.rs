@@ -1299,7 +1299,17 @@ impl WiredHarness {
                 preload_browser,
             ));
         }
-        let outcome = react_loop.run_turn(&req.prompt).await;
+        let run = react_loop.run_turn(&req.prompt);
+        #[cfg(windows)]
+        let outcome = {
+            tokio::pin!(run);
+            tokio::select! {
+                result = &mut run => result,
+                _ = crate::tools::desktop::watch_takeover(), if skydive == Some(false) => run.await,
+            }
+        };
+        #[cfg(not(windows))]
+        let outcome = run.await;
         // Harvest this turn's discoveries back into the session
         // store (best-effort cache; see record_discovered_tools).
         if skydive.is_none() {

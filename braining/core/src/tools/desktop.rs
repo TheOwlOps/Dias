@@ -1129,6 +1129,8 @@ impl Tool for DesktopClick {
         check_desktop_permission("click")?;
         let x = parse_screen_coord(&args, "x")?;
         let y = parse_screen_coord(&args, "y")?;
+        #[cfg(windows)]
+        let _movement = BotMovement::begin();
         let action = opt_str(&args, "action", "click").trim().to_lowercase();
         let scroll_delta = args
             .get("scroll_delta")
@@ -1265,6 +1267,8 @@ impl Tool for DesktopDrag {
 
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         check_desktop_permission("drag")?;
+        #[cfg(windows)]
+        let _movement = BotMovement::begin();
         let fx = parse_screen_coord(&args, "from_x")?;
         let fy = parse_screen_coord(&args, "from_y")?;
         let tx = parse_screen_coord(&args, "to_x")?;
@@ -2054,6 +2058,12 @@ impl Tool for DesktopClickElement {
                 .execute(json!({ "x": x, "y": y, "action": action }))
                 .await?
         };
+        {
+            let mut state = skydive_state().lock().unwrap();
+            if state.0.active {
+                state.0.pointer = Some((x, y, now_epoch_millis() as u64));
+            }
+        }
         // Machine verification: the streamed screen must change.
         tokio::time::sleep(Duration::from_millis(350)).await;
         let frame_after = latest_desktop_frame();
@@ -2241,6 +2251,57 @@ print(result)
 
 pub const SKYDIVE_MAX_ACTIONS_PER_MINUTE: usize = 120;
 
+#[cfg(windows)]
+static BOT_MOVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(windows)]
+struct BotMovement;
+
+#[cfg(windows)]
+impl BotMovement {
+    fn begin() -> Self {
+        BOT_MOVES.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+#[cfg(windows)]
+impl Drop for BotMovement {
+    fn drop(&mut self) {
+        BOT_MOVES.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg(windows)]
+fn takeover([x, y]: [i32; 2], point: [i32; 2]) -> bool {
+    x.abs_diff(point[0]) > 12 || y.abs_diff(point[1]) > 12
+}
+
+#[cfg(windows)]
+pub(crate) async fn watch_takeover() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorPos(point: *mut [i32; 2]) -> i32;
+    }
+    let mut origin = None;
+    loop {
+        let mut point = [0; 2];
+        // SAFETY: POINT is two consecutive signed Windows LONGs.
+        if BOT_MOVES.load(Ordering::SeqCst) != 0 || unsafe { GetCursorPos(&mut point) } == 0 {
+            origin = None;
+        } else {
+            if takeover(*origin.get_or_insert(point), point) {
+                set_desktop_paused(true);
+                if let Some(signal) = crate::harness::cancel::current() {
+                    signal.cancel();
+                }
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct SkydiveSession {
     pub active: bool,
@@ -2249,6 +2310,7 @@ pub struct SkydiveSession {
     pub started_ms: u64,
     pub actions: u64,
     pub blocked: u64,
+    pub pointer: Option<(i64, i64, u64)>,
 }
 
 fn skydive_state() -> &'static Mutex<(SkydiveSession, Vec<u64>)> {
@@ -2276,6 +2338,7 @@ pub fn skydive_start(bot_id: &str, teach: bool) -> Value {
         started_ms: now_epoch_millis() as u64,
         actions: 0,
         blocked: 0,
+        pointer: None,
     };
     state.1.clear();
     skydive_status_json_locked(&state.0)
@@ -2301,6 +2364,8 @@ fn skydive_status_json_locked(s: &SkydiveSession) -> Value {
         "started_ms": s.started_ms,
         "actions": s.actions,
         "blocked": s.blocked,
+        "paused": is_desktop_paused(),
+        "pointer": s.pointer,
         "max_actions_per_minute": SKYDIVE_MAX_ACTIONS_PER_MINUTE,
     })
 }
@@ -2442,6 +2507,13 @@ mod tests {
         assert!(drain_jpeg_frames(&mut split).is_empty());
         split.extend_from_slice(&frames[0][1..]);
         assert_eq!(drain_jpeg_frames(&mut split), frames[..1]);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn skydive_takeover_ignores_jitter() {
+        assert!(!takeover([-8, 0], [4, 0]));
+        assert!(takeover([0, 0], [0, -13]));
     }
 
     #[test]

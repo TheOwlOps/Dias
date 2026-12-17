@@ -257,7 +257,7 @@ fn discover_ffmpeg() -> Option<PathBuf> {
     if let Some(found) = env_override_path("DIAS_FFMPEG_BIN") {
         return found;
     }
-    if let Some(p) = find_on_path("ffmpeg") {
+    if let Some(p) = dias_video::discover_ffmpeg() {
         return Some(p);
     }
     ffmpeg_fallback_in(

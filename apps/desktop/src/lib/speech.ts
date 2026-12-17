@@ -175,6 +175,7 @@ export interface TranscriptResult {
 export async function transcribeClip(
   blob: Blob,
   language?: string,
+  engine?: "whisper",
 ): Promise<TranscriptResult> {
   const audio_b64 = await blobToBase64(blob);
   const r = await fetch(`${API_BASE}/api/speech/transcribe`, {
@@ -182,6 +183,7 @@ export async function transcribeClip(
     headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
     body: JSON.stringify({
       audio_b64,
+      engine,
       mime: blob.type || "audio/webm",
       ...(language ? { language } : {}),
     }),
