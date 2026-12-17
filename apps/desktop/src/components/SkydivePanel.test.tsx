@@ -22,6 +22,7 @@ vi.mock("../lib/api", () => ({
     setDesktopKillSwitch(...(args as [])),
   cancelTurn: (...args: unknown[]) => cancelTurn(...(args as [])),
   getApiToken: async () => "",
+  getDesktopStatus: async () => ({ paused: false }),
   getDesktopElements: async () => [],
   skydiveStart: async () => ({ active: true, teach: false, actions: 0, blocked: 0 }),
   skydiveStop: async () => ({ active: false, teach: false, actions: 0, blocked: 0 }),
@@ -142,6 +143,27 @@ describe("SkydivePanel", () => {
         </LanguageProvider>,
       );
     });
+    let finish!: () => void;
+    postChat.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ reply: "stale", session_id: "old", strategy: "auto", errors: [] });
+    }));
+    const input = container.querySelector("input")!;
+    const send = async (text: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+    };
+    await send("First");
+    const status = (postChat.mock.calls[0] as unknown[])[1] as (s: { turn_id: string }) => void;
+    status({ turn_id: "turn_1" });
+    await send("Change direction");
+    expect(cancelTurn).toHaveBeenCalledWith({ turn_id: "turn_1" });
+    expect(postChat).toHaveBeenCalledTimes(1);
+    cancelTurn.mockClear();
     const stop = [...container.querySelectorAll("button")].find(
       (b) =>
         b.textContent?.includes("Dừng") ||
@@ -150,6 +172,10 @@ describe("SkydivePanel", () => {
     );
     await act(async () => stop!.click());
     expect(setDesktopKillSwitch).toHaveBeenCalledWith(true);
-    expect(cancelTurn).toHaveBeenCalledWith({ bot_id: "bot_1" });
+    expect(cancelTurn).toHaveBeenCalledWith({ turn_id: "turn_1" });
+    await act(async () => finish());
+    expect(postChat).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain("stale");
+    expect(input.disabled).toBe(true);
   });
 });

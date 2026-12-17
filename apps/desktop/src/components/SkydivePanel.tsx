@@ -13,6 +13,7 @@ import {
   desktopStreamUrl,
   getApiToken,
   getDesktopElements,
+  getDesktopStatus,
   skydiveSetTeach,
   skydiveStart,
   skydiveStatus,
@@ -54,7 +55,12 @@ export function SkydivePanel({
   const [listening, setListening] = useState(false);
   const [voiceMode, setVoiceMode] = useState(false);
   const voiceModeRef = useRef(false);
-  const steerQueueRef = useRef<string[]>([]);
+  const pending = useRef("");
+  const turn = useRef<string | undefined>(undefined);
+  const halted = useRef(false);
+  const [ready, setReady] = useState(false);
+  const [step, setStep] = useState("");
+  const [target, setTarget] = useState("");
   const busyRef = useRef(false);
   const [log, setLog] = useState<LogLine[]>([]);
   const [teach, setTeach] = useState(false);
@@ -104,6 +110,7 @@ export function SkydivePanel({
         source.onerror = () => {
           source?.close();
           if (alive) {
+            setPreview(null);
             setPreviewError(t("app.skydiveWaitingScreen"));
             retry = setTimeout(() => void connect(), 1500);
           }
@@ -129,19 +136,58 @@ export function SkydivePanel({
     return () => clearInterval(timer);
   }, []);
 
-  // Core session: policy gate (teach read-only, rate limit, audit)
-  // applies to every desktop action while the panel is open.
+  const report = useCallback((error: unknown) => {
+    setLog((prev) => [...prev, { role: "system", text: String(error) }]);
+  }, []);
+
+  // Serialize session changes so a late Stop cannot close the next bot's session.
+  const sessionChange = useRef(Promise.resolve());
   useEffect(() => {
-    if (bot) void skydiveStart(bot.id, teach).catch(() => {});
+    if (!bot) return;
+    let alive = true;
+    setReady(false);
+    halted.current = false;
+    sessionChange.current = sessionChange.current.then(async () => {
+      if (!alive) return;
+      const { paused } = await getDesktopStatus();
+      if (!alive) return;
+      const session = await skydiveStart(bot.id, teach);
+      if (!alive) return;
+      if (!session.active || session.teach !== teach) throw Error("Skydive session unavailable");
+      halted.current ||= paused;
+      setStopped(halted.current);
+      setReady(true);
+    }).catch(report);
     return () => {
-      void skydiveStop().catch(() => {});
+      alive = false;
+      halted.current = true;
+      pending.current = "";
+      voiceModeRef.current = false;
+      recognitionRef.current?.stop();
+      window.speechSynthesis?.cancel();
+      if (busyRef.current) {
+        void setDesktopKillSwitch(true).catch(report);
+        if (turn.current) void cancelTurn({ turn_id: turn.current });
+      }
+      sessionChange.current = sessionChange.current.then(async () => {
+        await skydiveStop();
+      }).catch(report);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bot?.id]);
 
-  useEffect(() => {
-    void skydiveSetTeach(teach).catch(() => {});
-  }, [teach]);
+  const changeTeach = async () => {
+    setReady(false);
+    setTarget("");
+    try {
+      const session = await skydiveSetTeach(!teach);
+      if (!session.active || session.teach === teach) throw Error("Skydive mode unavailable");
+      setTeach(session.teach);
+      setReady(true);
+    } catch (e) {
+      report(e);
+    }
+  };
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -153,7 +199,7 @@ export function SkydivePanel({
   }, []);
 
   useEffect(() => {
-    if (!teach) return;
+    if (!teach || !target) return;
     let alive = true;
     const load = async () => {
       try {
@@ -164,23 +210,29 @@ export function SkydivePanel({
       }
     };
     void load();
-    const timer = setInterval(() => void load(), 2000);
     return () => {
       alive = false;
-      clearInterval(timer);
     };
-  }, [teach]);
+  }, [teach, target]);
 
   const stop = useCallback(async () => {
+    if (halted.current) return;
+    halted.current = true;
+    pending.current = "";
+    voiceModeRef.current = false;
+    setVoiceMode(false);
+    recognitionRef.current?.stop();
+    setListening(false);
+    window.speechSynthesis?.cancel();
     setStopped(true);
+    if (turn.current) void cancelTurn({ turn_id: turn.current });
     try {
       await setDesktopKillSwitch(true);
-    } catch {
-      /* kill-switch best effort; cancel below still applies */
+    } catch (e) {
+      report(e);
     }
-    if (bot) await cancelTurn({ bot_id: bot.id });
     setLog((prev) => [...prev, { role: "system", text: t("app.skydiveStopped") }]);
-  }, [bot, t]);
+  }, [report, t]);
 
   // Esc twice within a second stops the session (Skydive parity).
   useEffect(() => {
@@ -192,7 +244,7 @@ export function SkydivePanel({
       }
       if (e.key !== "Escape") return;
       const now = Date.now();
-      if (now - escRef.current < 1000) void stop();
+      if (!e.repeat && now - escRef.current < 1000) void stop();
       escRef.current = now;
     };
     window.addEventListener("keydown", onKey);
@@ -201,24 +253,26 @@ export function SkydivePanel({
 
   const resume = async () => {
     try {
-      await setDesktopKillSwitch(false);
-    } catch {
-      /* surfaced by the next action failing */
+      if ((await setDesktopKillSwitch(false)).paused) return;
+      halted.current = false;
+    } catch (e) {
+      report(e);
+      return;
     }
     setStopped(false);
   };
 
   const send = async (override?: string) => {
     const text = (override ?? input).trim();
-    if (!text || !bot) return;
+    if (!text || !bot || !ready || halted.current) return;
+    setInput("");
     if (busyRef.current) {
-      // Barge-in steering: queue the follow-up, it fires the
-      // moment the current turn lands.
-      steerQueueRef.current.push(text);
-      setLog((prev) => [...prev, { role: "owner", text: `↪ ${text}` }]);
+      // Only interrupt this panel's turn, never another chat with the same bot.
+      if (!pending.current && turn.current) void cancelTurn({ turn_id: turn.current });
+      pending.current = text;
       return;
     }
-    setInput("");
+    setTarget("");
     busyRef.current = true;
     setBusy(true);
     setLog((prev) => [...prev, { role: "owner", text }]);
@@ -240,23 +294,33 @@ export function SkydivePanel({
         prompt: SKYDIVE_INSTRUCTION + (settingsNote ? settingsNote + "\n\n" : "") + text,
         bot_id: bot.id,
         session_id: sessionRef.current,
+      }, (status) => {
+        if (status.turn_id && !turn.current) {
+          turn.current = status.turn_id;
+          if (pending.current || halted.current) void cancelTurn({ turn_id: status.turn_id });
+        }
+        if (status.detail?.startsWith("desktop_")) setStep(status.detail);
       });
+      if (halted.current) return;
       sessionRef.current = reply.session_id || sessionRef.current;
-      setLog((prev) => [...prev, { role: "bot", text: reply.reply }]);
+      if (pending.current) return;
+      if (teach) setTarget(reply.reply.match(/\be\d+-[a-f0-9]+\b/i)?.[0] ?? "");
+      const response = teach ? reply.reply.replace(/\s*\(?\be\d+-[a-f0-9]+\b\)?/gi, "") : reply.reply;
+      setLog((prev) => [...prev, { role: "bot", text: response }]);
       if (voiceModeRef.current && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
-        window.speechSynthesis.speak(new SpeechSynthesisUtterance(reply.reply));
+        window.speechSynthesis.speak(new SpeechSynthesisUtterance(response));
       }
     } catch (e) {
-      setLog((prev) => [
-        ...prev,
-        { role: "system", text: e instanceof Error ? e.message : String(e) },
-      ]);
+      if (!halted.current && !pending.current) report(e);
     } finally {
+      turn.current = undefined;
       busyRef.current = false;
       setBusy(false);
-      const next = steerQueueRef.current.shift();
-      if (next) void send(next);
+      setStep("");
+      const next = pending.current;
+      pending.current = "";
+      if (next && !halted.current) void send(next);
     }
   };
 
@@ -291,6 +355,7 @@ export function SkydivePanel({
     rec.interimResults = true;
     rec.continuous = voiceModeRef.current;
     rec.onresult = (e) => {
+      if (halted.current) return;
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const result = e.results[i];
@@ -340,8 +405,11 @@ export function SkydivePanel({
           {bots.map((b) => (
             <button
               key={b.id}
+              disabled={busy || voiceMode || listening || !ready}
               type="button"
               onClick={() => {
+                setLog([]);
+                setTarget("");
                 setBotId(b.id);
                 sessionRef.current = undefined;
               }}
@@ -366,7 +434,9 @@ export function SkydivePanel({
         </div>
         <button
           type="button"
-          onClick={() => setTeach((v) => !v)}
+          disabled={busy || !ready || listening || voiceMode}
+          aria-pressed={teach}
+          onClick={() => void changeTeach()}
           title={t("app.skydiveTeach")}
           className={`ml-2 flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors ${
             teach
@@ -390,8 +460,10 @@ export function SkydivePanel({
           onClick={() => {
             sessionRef.current = undefined;
             setLog([]);
+            setTarget("");
             startedRef.current = Date.now();
           }}
+          disabled={busy}
           title={t("app.skydiveResetMemory")}
           className="flex h-8 w-8 items-center justify-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white"
         >
@@ -457,24 +529,22 @@ export function SkydivePanel({
               {previewError ?? t("app.skydiveWaitingScreen")}
             </div>
           )}
-          {teach &&
-            preview &&
-            elements.slice(0, 60).map((el) => (
-              <span
-                key={el.element_id}
-                title={`${el.element_id} · ${el.name}`}
-                className="pointer-events-none absolute rounded border border-amber-300/80 bg-amber-300/10"
-                style={{
-                  left: `${(el.bounds[0] / Math.max(1, preview.width)) * 100}%`,
-                  top: `${(el.bounds[1] / Math.max(1, preview.height)) * 100}%`,
-                  width: `${(el.bounds[2] / Math.max(1, preview.width)) * 100}%`,
-                  height: `${(el.bounds[3] / Math.max(1, preview.height)) * 100}%`,
-                }}
-              />
-            ))}
+          {teach && preview && target && (
+            <svg className="pointer-events-none absolute inset-0 h-full w-full"
+              viewBox={`0 0 ${preview.width} ${preview.height}`} preserveAspectRatio="xMidYMid meet">
+              {elements.filter((el) => el.element_id === target).map(({ bounds: [x, y, w, h], name }) => (
+                <g key={target}>
+                  <rect x={x} y={y} width={w} height={h} rx={7} stroke="#fbbf24"
+                    strokeWidth={3} vectorEffect="non-scaling-stroke" fill="#fbbf2420" />
+                  <circle cx={x} cy={y} r={10} fill="#fbbf24" />
+                  <title>{name}</title>
+                </g>
+              ))}
+            </svg>
+          )}
           <span className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-semibold text-white">
             <span className={`h-2 w-2 rounded-full ${stopped ? "bg-red-400" : "bg-emerald-400"}`} />
-            {stopped ? t("app.skydiveStopped") : `LIVE · ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")} · #${frameSeq} · ${sessionInfo.actions} actions${sessionInfo.blocked ? ` · ${sessionInfo.blocked} blocked` : ""}`}
+            {stopped ? t("app.skydiveStopped") : !preview ? t("app.skydiveWaitingScreen") : `LIVE · ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")} · #${frameSeq} · ✓ ${sessionInfo.actions}${sessionInfo.blocked ? ` · ⊘ ${sessionInfo.blocked}` : ""}`}
           </span>
         </div>
 
@@ -501,7 +571,7 @@ export function SkydivePanel({
           ))}
           {busy && (
             <div className="self-start rounded-xl bg-white/10 px-3 py-2 text-[13px] text-white/70">
-              {bot?.name} …
+              {bot?.name} · {step || t("chat.thinking")} …
             </div>
           )}
         </div>
@@ -512,6 +582,7 @@ export function SkydivePanel({
         {stopped ? (
           <button
             type="button"
+            disabled={busy}
             onClick={() => void resume()}
             className="flex items-center gap-1.5 rounded-full bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-400"
           >
@@ -541,6 +612,7 @@ export function SkydivePanel({
               if ("speechSynthesis" in window) window.speechSynthesis.cancel();
             }
           }}
+          disabled={stopped || !ready}
           title={t("app.skydiveVoiceMode")}
           className={`flex items-center gap-1.5 rounded-full border px-3 py-2.5 text-xs transition-colors ${
             voiceMode
@@ -553,6 +625,7 @@ export function SkydivePanel({
         </button>
         <button
           type="button"
+          disabled={stopped || !ready}
           onClick={toggleMic}
           aria-label="Micro"
           className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-colors ${
@@ -564,11 +637,12 @@ export function SkydivePanel({
           <Mic size={16} />
         </button>
         <input
+          disabled={stopped || !ready}
           ref={inputRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") void send();
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) void send();
           }}
           placeholder={t("app.skydivePlaceholder")}
           className="min-w-0 flex-1 rounded-full border border-white/20 bg-white/10 px-4 py-2.5 text-sm text-white outline-none placeholder:text-white/40 focus:border-sky-400/70"
@@ -576,7 +650,7 @@ export function SkydivePanel({
         <button
           type="button"
           onClick={() => void send()}
-          disabled={busy || !input.trim() || stopped}
+          disabled={!ready || !input.trim() || stopped}
           className="flex items-center gap-1.5 rounded-full bg-sky-500 px-4 py-2.5 text-sm font-semibold text-white hover:bg-sky-400 disabled:opacity-40"
         >
           <Send size={15} />
