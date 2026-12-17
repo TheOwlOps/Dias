@@ -37,7 +37,7 @@
  * The bot-less turn identity core stamps on broker/consent pendings
  * born from `/api/chat` turns with no bot ("main chat"): TurnRequest
  * carries bot_id None and ApprovalGatePolicy::identity() falls back
- * to the literal "main" (braining/dias-core/src/server/approvals.rs).
+ * to the literal "main" (braining/core/src/server/approvals.rs).
  * Real bot ids are generated as `bot_<epoch>_<n>` — never "main" —
  * so this id can never belong to a roster bot.
  */

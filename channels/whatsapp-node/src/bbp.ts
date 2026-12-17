@@ -9,7 +9,7 @@
 //   5003 PACING_DAILY_CAP)
 //
 // The wire shapes satisfy the Rust serde model in
-// braining/dias-core/src/server/channels/model.rs exactly (optional
+// braining/core/src/server/channels/model.rs exactly (optional
 // fields omitted when absent; segment Option fields as explicit
 // null), same as the Zalo surface.
 

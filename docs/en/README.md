@@ -69,7 +69,7 @@ prerequisites — see [BUILD.md](../BUILD.md).
 
 ## Under the hood
 
-- **Rust core, in-process** — the agent engine (`braining/dias-core`) runs inside
+- **Rust core, in-process** — the agent engine (`braining/core`) runs inside
   the Tauri desktop app. No sidecar Python, no separate server to babysit.
 - **One browser, many profiles** — a single persistent Chromium drives every
   bot's web work, with a separate profile and session per bot.

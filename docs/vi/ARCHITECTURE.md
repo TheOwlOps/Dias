@@ -19,7 +19,7 @@ Dias/
 ├── dias-mobile/                   # PWA ở thư mục gốc + app Android
 │   └── android/                   # Kotlin + Jetpack Compose (Android native)
 ├── braining/
-│   ├── dias-core/                 # BỘ NÃO — Rust, chạy in-process trong app desktop
+│   ├── core/                      # BỘ NÃO — Rust, chạy in-process trong app desktop
 │   │   └── src/
 │   │       ├── harness/           # Vòng lặp agent, sub-agent, loop guard
 │   │       ├── providers/         # Client LLM (OpenAI, Anthropic, Gemini…)
@@ -32,8 +32,8 @@ Dias/
 │   │       ├── ssh/               # Client SSH in-process, sổ host theo bot
 │   │       └── proxy/             # Wrapper log / retry / rate-limit
 │   ├── cli/                       # Công cụ dòng lệnh
-│   ├── gateway/                   # Crate gateway
-│   └── perf/                      # Crate hiệu năng
+│   ├── agents/                    # Điều phối agent CLI
+│   └── video/                     # Phân tích video
 ├── channels/                      # Bridge độc lập cho kênh cá nhân
 │   ├── facebook-personal/
 │   ├── whatsapp-node/

@@ -4,7 +4,7 @@
 // bridge.json's drift guard, the surface (src/bbp.ts) and lightweight
 // tooling all read the SAME capability declaration — the exact JSON
 // translation of Rust's `whatsapp_personal_capabilities()` in
-// braining/dias-core/src/server/channels/model.rs (key order matches
+// braining/core/src/server/channels/model.rs (key order matches
 // the Rust struct field order, like the Zalo bridge's constant).
 //
 // bridge.json embeds `capabilities` = BBP_CAPABILITIES and a

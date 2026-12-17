@@ -18,7 +18,7 @@ use tauri::{Emitter, Manager, RunEvent, State};
 // squat detection survive, because the port is still shared with the outside
 // world.
 //
-// `braining/dias-core` is the only backend now: the Python agent gateway has
+// `braining/core` is the only backend now: the Python agent gateway has
 // been removed from the repo. Mobile (Kotlin) is UI-only for the moment;
 // its backend will be built later.
 // ---------------------------------------------------------------------------

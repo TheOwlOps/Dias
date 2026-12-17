@@ -15,7 +15,7 @@
 // (all diagnostics go to stderr via console.error).
 //
 // Wire shapes satisfy the Rust serde model in
-// braining/dias-core/src/server/channels/model.rs exactly, mirroring
+// braining/core/src/server/channels/model.rs exactly, mirroring
 // channels/zalo-node/src/bbp.ts:
 //   * EventEnvelope — optional fields OMITTED when absent; `data`
 //     omitted when null.

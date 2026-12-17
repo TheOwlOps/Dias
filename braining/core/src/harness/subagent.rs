@@ -1785,7 +1785,7 @@ mod tests {
         }
         assert!(validate_subagent_request(
             0,
-            "Refactor braining/dias-core/src/tools/fs.rs: split FileRead into its own module",
+            "Refactor braining/core/src/tools/fs.rs: split FileRead into its own module",
             ""
         )
         .is_ok());

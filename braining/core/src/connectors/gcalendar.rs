@@ -1,6 +1,6 @@
 //! Google Calendar connector for dias-core.
 //!
-//! **Destination:** `braining/dias-core/src/connectors/gcalendar.rs`
+//! **Destination:** `braining/core/src/connectors/gcalendar.rs`
 //! (module `crate::connectors::gcalendar`).
 //!
 //! Implements the shared [`Connector`] trait (OAuth2 authorization-code flow):

@@ -1,6 +1,6 @@
 /**
  * Shared contract types for the Dias desktop UI.
- * Shapes mirror `braining/dias-core (Rust)` responses (see API_CONTRACT.md).
+ * Shapes mirror `braining/core (Rust)` responses (see API_CONTRACT.md).
  * Do not add fields — every property must exist on the wire.
  */
 

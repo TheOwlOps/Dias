@@ -1,9 +1,9 @@
 [workspace]
 exclude = ["dias-installer"]
 members = [
-    "braining/dias-core",
-    "braining/dias-agents",
-    "braining/dias-video",
+    "braining/core",
+    "braining/agents",
+    "braining/video",
     "plugins/dias-mcp",
     "braining/cli",
     "dias-desktop/src-tauri"

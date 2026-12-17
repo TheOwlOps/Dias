@@ -14,7 +14,7 @@
 //!
 //! ## Merge note for the coordinator
 //!
-//! Drop this file at `braining/dias-core/src/connectors/finances.rs`, declare
+//! Drop this file at `braining/core/src/connectors/finances.rs`, declare
 //! `pub mod finances;` in `src/connectors/mod.rs`, and register
 //! `FinancesConnector::new()` in `ConnectorRegistry::new()` (also extend
 //! `ALL_CONNECTOR_IDS`). It uses only the shared contract from the parent

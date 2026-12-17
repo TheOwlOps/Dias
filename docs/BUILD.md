@@ -10,13 +10,13 @@ How to build each Dias target locally: the desktop app, the standalone core serv
 
 | Target | Directory | What it produces |
 |---|---|---|
-| Desktop app | `dias-desktop/` | Tauri bundle — the Rust core (`braining/dias-core`) runs in-process; no separate backend install needed |
-| Core server (headless) | `braining/dias-core/` | `dias-core-server` binary (plus the `dias-mcp` binary from the same package) serving the API on `127.0.0.1:18080` |
+| Desktop app | `dias-desktop/` | Tauri bundle — the Rust core (`braining/core`) runs in-process; no separate backend install needed |
+| Core server (headless) | `braining/core/` | `dias-core-server` binary (plus the `dias-mcp` binary from the same package) serving the API on `127.0.0.1:18080` |
 | Mobile | `dias-mobile/` | A no-build-step web client (`index.html`) and the Android app sources in `dias-mobile/android/` (Kotlin + Compose) |
 | Docker image | repo root | `dias-core-server` + browser sidecar as one container — see [docker-deploy.md](docker-deploy.md) |
 
 > [!NOTE]
-> There is no Python backend target. The core, the desktop shell, and the gateway crates (`braining/gateway`, `braining/cli`, `braining/perf/*`) are Rust; the workspace members are listed in the root `Cargo.toml`.
+> There is no Python backend target. The core, the desktop shell, and the supporting crates (`braining/agents`, `braining/cli`, `braining/video`) are Rust; the workspace members are listed in the root `Cargo.toml`.
 
 ---
 

@@ -7,10 +7,10 @@
 #   * The core spawns the browser sidecar itself and resolves its script
 #     next to the current executable, at
 #     <exe-dir>/tools/browser-sidecar/server.mjs
-#     (braining/dias-core/src/tools/browser.rs::resolve_sidecar_script).
+#     (braining/core/src/tools/browser.rs::resolve_sidecar_script).
 #     Hence: server binary in /app, sidecar in /app/tools/browser-sidecar.
 #   * `dias-mcp` (the bundled MCP bridge binary) is located next to the
-#     core executable too (braining/dias-core/src/server/routes/mcp.rs),
+#     core executable too (braining/core/src/server/routes/mcp.rs),
 #     so it is copied into /app beside the server.
 #   * Skills resolve from <cwd>/skills, then walking up from the exe
 #     dir, then $DIAS_HOME/skills (server/state.rs::default_skills_dir).

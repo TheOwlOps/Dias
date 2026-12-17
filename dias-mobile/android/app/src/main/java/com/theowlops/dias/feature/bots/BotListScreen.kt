@@ -61,7 +61,7 @@ import retrofit2.HttpException
 /**
  * Roster screen (home): the bot list from `GET /api/bots`, backed by the
  * real endpoint (verified against `list_bots` in
- * `braining/dias-core/src/server/routes/bots.rs` — `{bots, count}` with
+ * `braining/core/src/server/routes/bots.rs` — `{bots, count}` with
  * `description` / `avatar_emoji` / `is_active` / `is_primary` / `status`).
  *
  * Redesign (STUDY mobile-ux-redesign §4.2, R6): full-bleed rows (no card

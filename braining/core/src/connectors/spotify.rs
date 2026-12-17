@@ -2,7 +2,7 @@
 //!
 //! ## Merge note for the coordinator
 //!
-//! Drop this file at `braining/dias-core/src/connectors/spotify.rs`, declare
+//! Drop this file at `braining/core/src/connectors/spotify.rs`, declare
 //! `pub mod spotify;` in `src/connectors/mod.rs`, and call
 //! `SpotifyConnector::new().register_tools(&mut reg)` from wherever
 //! connectors are wired in. Everything the file needs (the `Connector` trait,

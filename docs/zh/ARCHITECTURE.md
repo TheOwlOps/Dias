@@ -19,7 +19,7 @@ Dias/
 ├── dias-mobile/                   # 移动端：根目录 PWA + android/ Kotlin 应用
 │   └── android/                   # Kotlin + Jetpack Compose（原生安卓）
 ├── braining/
-│   ├── dias-core/                 # 核心——纯 Rust，进程内运行
+│   ├── core/                      # 核心——纯 Rust，进程内运行
 │   │   └── src/
 │   │       ├── harness/           # ReAct 循环、子代理、循环防护
 │   │       ├── providers/         # LLM 客户端（OpenAI、Anthropic、Gemini…）
@@ -32,8 +32,8 @@ Dias/
 │   │       ├── ssh/               # 进程内 SSH 客户端与主机簿
 │   │       └── proxy/             # 日志 / 重试 / 限流包装器
 │   ├── cli/                       # 命令行入口
-│   ├── gateway/                   # 网关 crate
-│   └── perf/                      # 性能工具
+│   ├── agents/                    # CLI 智能体编排
+│   └── video/                     # 视频分析
 ├── channels/                      # 独立桥接（Node）
 │   ├── facebook-personal/         # Facebook 个人号桥接
 │   ├── whatsapp-node/             # WhatsApp 桥接

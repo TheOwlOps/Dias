@@ -3,7 +3,7 @@
 <img alt="Status: design spec" src="https://img.shields.io/badge/status-design%20spec-7c3aed" />
 
 > [!NOTE]
-> **Design specification.** This document records the design of Dias's multi-channel gateway — platform ingress, event normalisation, and egress delivery. The current implementation lives in the Rust core in `braining/dias-core` (channel adapters in `braining/dias-core/src/server/channels/`); file paths and module names in the body refer to the original design stack. For the current channel documentation see [Channels](channels.md).
+> **Design specification.** This document records the design of Dias's multi-channel gateway — platform ingress, event normalisation, and egress delivery. The current implementation lives in the Rust core in `braining/core` (channel adapters in `braining/core/src/server/channels/`); file paths and module names in the body refer to the original design stack. For the current channel documentation see [Channels](channels.md).
 
 
 ---

@@ -2,7 +2,7 @@
  * Tests for the approvals client layer in lib/api.ts.
  *
  * Pins the client against the REAL server shapes in
- * braining/dias-core/src/server/routes/approvals.rs +
+ * braining/core/src/server/routes/approvals.rs +
  * server/approvals.rs. After the payments-only policy change
  * (payments-only policy):
  * - GET /api/approvals: `{pending, grants, broker_timeout_secs, …}`

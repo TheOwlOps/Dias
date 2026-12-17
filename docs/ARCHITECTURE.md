@@ -3,7 +3,7 @@
 <img alt="Status: historical" src="https://img.shields.io/badge/status-historical-9e9e9e" />
 
 > [!CAUTION]
-> **Historical record.** This document describes Dias's earlier Python implementation, which has been replaced by the Rust core in `braining/dias-core`. It is kept for the record and does not describe the current system. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
+> **Historical record.** This document describes Dias's earlier Python implementation, which has been replaced by the Rust core in `braining/core`. It is kept for the record and does not describe the current system. For current architecture see [Architecture (EN)](en/ARCHITECTURE.md).
 
 A high-level view of Dias's earlier Python-era architecture, following one message from entry to exit. For the current Rust system, see [Architecture (EN)](en/ARCHITECTURE.md).
 

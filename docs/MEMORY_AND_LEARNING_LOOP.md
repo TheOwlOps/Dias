@@ -3,7 +3,7 @@
 <img alt="Status: design spec" src="https://img.shields.io/badge/status-design%20spec-7c3aed" />
 
 > [!NOTE]
-> **Design specification.** This document records the design of Dias's memory tiers and closed learning loop — per-bot memory, lessons, and skill evolution. The current implementation lives in the Rust core in `braining/dias-core` (notably `braining/dias-core/src/tools/memory.rs` and `braining/dias-core/src/tools/lessons.rs`); file paths and module names in the body refer to the original design stack.
+> **Design specification.** This document records the design of Dias's memory tiers and closed learning loop — per-bot memory, lessons, and skill evolution. The current implementation lives in the Rust core in `braining/core` (notably `braining/core/src/tools/memory.rs` and `braining/core/src/tools/lessons.rs`); file paths and module names in the body refer to the original design stack.
 
 
 ---

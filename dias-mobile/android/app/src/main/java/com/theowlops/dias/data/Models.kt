@@ -3,7 +3,7 @@ package com.theowlops.dias.data
 /**
  * Reachability of the Dias backend as observed by the app, via the
  * unauthenticated `GET /api/health` probe (the only route under `/api/`
- * that needs no token — see `braining/dias-core/src/server/auth.rs`).
+ * that needs no token — see `braining/core/src/server/auth.rs`).
  *
  * UNKNOWN means no probe has run yet (e.g. first paint); CHECKING means a
  * probe is in flight. Chat and roster screens gate sending on CONNECTED

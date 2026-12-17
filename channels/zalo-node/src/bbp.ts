@@ -4,7 +4,7 @@
 // beside the legacy routes and changes no legacy behaviour).
 //
 // The wire shapes here must satisfy the Rust serde model in
-// braining/dias-core/src/server/channels/model.rs exactly:
+// braining/core/src/server/channels/model.rs exactly:
 //   * EventEnvelope — optional fields OMITTED when absent (Rust uses
 //     skip_serializing_if); `data` omitted when null.
 //   * ChannelMessage / MessageSegment — adjacently-shaped segment

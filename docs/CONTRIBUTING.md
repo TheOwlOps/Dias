@@ -8,7 +8,7 @@ Thanks for helping make Dias better. This guide covers the essentials: setting u
 
 ## Development setup
 
-Dias is a Rust + TypeScript project: the core is Rust (`braining/dias-core`), the desktop UI is React + Tauri (`dias-desktop/`). There is no Python backend to install.
+Dias is a Rust + TypeScript project: the core is Rust (`braining/core`), the desktop UI is React + Tauri (`dias-desktop/`). There is no Python backend to install.
 
 **Option 1 — Devbox (recommended, reproducible):**
 

@@ -1,8 +1,8 @@
 //! Social connector — one connector for Facebook, Instagram and Threads,
 //! all through the Meta Graph API.
 //!
-//! Target path: `braining/dias-core/src/connectors/social.rs`
-//! (registered from `braining/dias-core/src/connectors/mod.rs` by the coordinator).
+//! Target path: `braining/core/src/connectors/social.rs`
+//! (registered from `braining/core/src/connectors/mod.rs` by the coordinator).
 //!
 //! # Auth
 //! Standard Meta OAuth2 authorization-code flow. Two ways to complete it:

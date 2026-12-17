@@ -3,7 +3,7 @@
 A persistent Node process that drives headless Chromium through
 [playwright-core](https://playwright.dev), spoken to over stdio with
 line-delimited JSON-RPC 2.0. It backs Dias's `browser_*` builtin tools
-(`braining/dias-core/src/tools/browser.rs`), which spawn it lazily, keep
+(`braining/core/src/tools/browser.rs`), which spawn it lazily, keep
 it alive across calls, and restart it once if it dies. It is not a
 user-facing entry point.
 

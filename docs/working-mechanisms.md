@@ -93,12 +93,12 @@ không xé file):
 
 ### Nằm ở đâu trong code
 
-- `braining/dias-core/src/harness/subagent.rs` — `subagent_system_prompt()`
+- `braining/core/src/harness/subagent.rs` — `subagent_system_prompt()`
   (luật báo cáo + kỷ luật bằng chứng), `build_subagent_report()` (điểm lắp ráp
   duy nhất cho cả hai đường chạy), `extract_raw_report()`,
   `check_evidence_claim_in()`; cùng file này giữ JobStore và đường ghi
   `subjobs.json`.
-- `braining/dias-core/src/harness/react.rs` — luồng chạy bot con, gắn
+- `braining/core/src/harness/react.rs` — luồng chạy bot con, gắn
   `deliverable` vào prompt con, đường nền `spawn_subagent_background`.
 - Trần an toàn: evidence ≤ 10 mục / 300 ký tự mỗi mục, errors ≤ 10 / 500 ký tự,
   summary cắt 2.000 ký tự như trước.
@@ -151,9 +151,9 @@ như đã làm trên trang được chỉ định.
 
 ### Nằm ở đâu trong code
 
-- `braining/dias-core/src/tools/memory.rs` — `memory_prompt_block_at()` là
+- `braining/core/src/tools/memory.rs` — `memory_prompt_block_at()` là
   formatter duy nhất của khối fact (tối đa 30 fact, trần 2.400 ký tự).
-- `braining/dias-core/src/server/routes/bots.rs` — `build_history_block()` là
+- `braining/core/src/server/routes/bots.rs` — `build_history_block()` là
   formatter duy nhất của khối lịch sử; cả ba đường gọi đều hưởng nhãn:
   `routes/chat.rs` (`POST /api/chat`), `run_bot_message_turn` (lượt bot +
   cron), `server/channel_runner.rs` (kênh tự trả lời).
@@ -210,9 +210,9 @@ hai:
 
 ### Nằm ở đâu trong code
 
-- `braining/dias-core/src/tools/plan.rs` (kho plan + đọc plan đang mở theo
+- `braining/core/src/tools/plan.rs` (kho plan + đọc plan đang mở theo
   session, kèm `plan_tests.rs`).
-- `braining/dias-core/src/harness/react.rs` (cổng trong vòng lặp).
+- `braining/core/src/harness/react.rs` (cổng trong vòng lặp).
 - Điểm lắp ráp ngữ cảnh đầu lượt trong `server/routes/` (`chat.rs`,
   `bots.rs`) và `server/channel_runner.rs` — cùng khu vực với khối trí nhớ
   và khối lịch sử ở mục 2.
@@ -256,9 +256,9 @@ riêng `cron_<job_id>`. Bản kế hoạch cũ ghi job "chỉ là một prompt t
 
 ### Nằm ở đâu trong code
 
-- `braining/dias-core/src/tools/cron.rs` (định nghĩa job, outcome, rào chắn,
+- `braining/core/src/tools/cron.rs` (định nghĩa job, outcome, rào chắn,
   kiểm `deliver_to`; kèm `cron_tests.rs`).
-- `braining/dias-core/src/server/cron.rs` (scheduler tick 30s, `fire()` là điểm
+- `braining/core/src/server/cron.rs` (scheduler tick 30s, `fire()` là điểm
   ghi outcome).
 
 ### Giới hạn thật
@@ -292,9 +292,9 @@ mỗi bot có một `BRIEF.md` thường trực của riêng nó:
 
 ### Nằm ở đâu trong code
 
-- `braining/dias-core/src/tools/brief.rs` (+ `brief_tests.rs`) — đường dẫn,
+- `braining/core/src/tools/brief.rs` (+ `brief_tests.rs`) — đường dẫn,
   trần ký tự, khối tiêm, tool `bot_brief`.
-- `braining/dias-core/src/server/routes/chat.rs` — điểm nối vào
+- `braining/core/src/server/routes/chat.rs` — điểm nối vào
   `resolve_bot_context`.
 
 ### Giới hạn thật
@@ -333,8 +333,8 @@ Kho goal bền theo bot gồm:
 
 ### Nằm ở đâu trong code
 
-- `braining/dias-core/src/tools/goals.rs` (kho + ba tool).
-- `braining/dias-core/src/server/routes/chat.rs` (điểm nối tiêm vào
+- `braining/core/src/tools/goals.rs` (kho + ba tool).
+- `braining/core/src/server/routes/chat.rs` (điểm nối tiêm vào
   `resolve_bot_context`).
 
 ### Giới hạn thật
@@ -350,7 +350,7 @@ việc user/cron khơi lên, chưa có pass hệ thống nào tự mở lại go
 
 ### Hạt giống đã có thật (ship từ trước chương trình)
 
-- `learn_from_conversation` (`braining/dias-core/src/tools/skills.rs`): model tự
+- `learn_from_conversation` (`braining/core/src/tools/skills.rs`): model tự
   chưng cất một workflow vừa làm thành draft skill, qua đúng pipeline của
   skill ngoài — validate, quét bảo mật (mẫu nguy hiểm chặn cứng), staging,
   **người duyệt** mới kích hoạt.
@@ -370,7 +370,7 @@ nén thành công, dùng chung cho cả đường nén tay và đường auto-co
   thái project, know-how) dưới dạng mảng JSON trần gồm các chuỗi ngắn tự chứa
   nghĩa. Phân tích kết quả phòng thủ: chỉ nhận mảng JSON ngoài cùng, trả lời
   rác → 0 fact, không bao giờ ghi văn xuôi dở dang thành fact.
-- Ghi qua `add_extracted_facts_at` (`braining/dias-core/src/tools/memory.rs`):
+- Ghi qua `add_extracted_facts_at` (`braining/core/src/tools/memory.rs`):
   dedupe với fact đã lưu bằng khoá token đã gập dấu (khớp đúng) và độ tương
   tự Jaccard ≥ 0,75 (gần-trùng), dedupe cả trong cùng batch, **trần 5 fact mỗi
   lần nén**, ứng viên quá dài bị bỏ nguyên cả câu.
@@ -421,7 +421,7 @@ thật còn mở tính tới cuối đợt 1. Chi tiết tích hợp đợt 1 n�
 ### 8.1 Routing/điều phối — backend là chuẩn
 
 Điểm vào duy nhất là `dispatch_group_message`
-(`braining/dias-core/src/server/routes/bot_groups.rs`, gọi từ
+(`braining/core/src/server/routes/bot_groups.rs`, gọi từ
 `POST /api/bot-groups/{id}/message`). Ba nhánh, theo thứ tự xét:
 
 1. **Gửi-as-bot (có `from_bot_id`):** fan-out — mọi thành viên *ngoại trừ*
@@ -455,7 +455,7 @@ tiếng về sau.
 ### 8.2 DM handoff bot↔bot
 
 Bot trong nhóm giao việc riêng cho nhau qua DM thay vì nói hết giữa nhóm:
-`braining/dias-core/src/groups/dm.rs` giữ ngữ cảnh DM kèm **trần độ sâu
+`braining/core/src/groups/dm.rs` giữ ngữ cảnh DM kèm **trần độ sâu
 `MAX_DM_DEPTH = 3`** — chuỗi giao việc lồng nhau tới trần thì dừng, không đệ
 quy vô hạn — và timeout cho lượt của bot nhận (60s; hết giờ DM được đánh dấu
 `timeout`). Trạng thái DM có bốn giá trị: `pending` / `replied` / `timeout` /

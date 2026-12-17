@@ -8,7 +8,7 @@
  * SOURCE OF TRUTH (read before changing this file — do not invent
  * routing here):
  *   - `dispatch_group_message` in
- *     braining/dias-core/src/server/routes/bot_groups.rs
+ *     braining/core/src/server/routes/bot_groups.rs
  *     (called by `post_group_message`, POST /api/bot-groups/{id}/message):
  *       1. `from_bot_id` present -> fan-out: every group member EXCEPT
  *          the sender replies, in group order. Mentions and the chief
@@ -20,11 +20,11 @@
  *       3. Otherwise -> chief triage (`chief_triage_flow`): the
  *          effective chief receives the message (and may delegate).
  *   - Effective chief: `BotGroupStore::effective_chief` in
- *     braining/dias-core/src/storage/bot_groups.rs — the designated
+ *     braining/core/src/storage/bot_groups.rs — the designated
  *     `chief_bot_id` when it is still a member, otherwise the first
  *     member, otherwise none.
  *   - Mention parsing: backend `parse_mentions` in
- *     braining/dias-core/src/groups/mod.rs. This file deliberately reuses
+ *     braining/core/src/groups/mod.rs. This file deliberately reuses
  *     `findMentions` from ./botGroups — the same function the send path
  *     in the UI already uses — whose matching (longest name first,
  *     case-insensitive, word boundary, first-mention order, deduped)

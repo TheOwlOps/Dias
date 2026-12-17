@@ -8,7 +8,7 @@ Every technology in Dias, component by component — for contributors who want t
 
 ---
 
-## <img src="../../assets/logo/diasi-icon.png" alt="Dias" width="28" /> Core — `braining/dias-core` (Rust)
+## <img src="../../assets/logo/diasi-icon.png" alt="Dias" width="28" /> Core — `braining/core` (Rust)
 
 | Crate | Version | Purpose |
 |-------|---------|---------|
@@ -29,7 +29,7 @@ Every technology in Dias, component by component — for contributors who want t
 > [!TIP]
 > **Why Rust?** One in-process engine with no runtime to install, memory-safe concurrency for the agent loops, and SQLite/TLS with no system dependencies — the desktop app installs with zero friction.
 
-The workspace also contains `braining/cli/` (command-line entry point), `braining/gateway/`, `braining/perf/` (search, chunker, hasher, text utilities), and `plugins/dias-mcp/` (the MCP plugin host).
+The workspace also contains `braining/cli/` (command-line entry point), `braining/agents/` (CLI agent orchestration), `braining/video/` (video analysis), and `plugins/dias-mcp/` (the MCP plugin host).
 
 ---
 
@@ -84,7 +84,7 @@ The Zalo and Facebook Personal bridges ship **bundled in the desktop installer**
 
 ## 🤖 LLM Providers
 
-Dias talks to providers through `braining/dias-core/src/providers/`. Model lists are discovered from each provider at runtime, so new models appear without a Dias update.
+Dias talks to providers through `braining/core/src/providers/`. Model lists are discovered from each provider at runtime, so new models appear without a Dias update.
 
 | Provider | Auth |
 |----------|------|

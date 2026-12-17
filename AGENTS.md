@@ -19,14 +19,14 @@ backend to deploy. Owners bring their own model providers.
 
 | Path | What lives there | Stack |
 |---|---|---|
-| `braining/dias-core/` | The agent engine: agent loop (`harness/`), LLM providers (`providers/`), service connectors (`connectors/`), the tool registry (`tools/`), the local HTTP API (`server/`), storage, groups, security, SSH, proxy. Also builds the headless `dias-core-server` binary. | Rust |
-| `braining/dias-agents/` | External CLI-agent orchestration: the owner's agent book, headless run engine with structured-output parsing and a time leash. The core keeps only the thin wiring (the `agent_run` tool, per-bot enablement, routes). | Rust |
-| `braining/dias-video/` | Video analysis pipeline: probe, frame sampling, timeline merge, and artifact cache. | Rust |
+| `braining/core/` | The agent engine: agent loop (`harness/`), LLM providers (`providers/`), service connectors (`connectors/`), the tool registry (`tools/`), the local HTTP API (`server/`), storage, groups, security, SSH, proxy. Also builds the headless `dias-core-server` binary. | Rust |
+| `braining/agents/` | External CLI-agent orchestration: the owner's agent book, headless run engine with structured-output parsing and a time leash. The core keeps only the thin wiring (the `agent_run` tool, per-bot enablement, routes). | Rust |
+| `braining/video/` | Video analysis pipeline: probe, frame sampling, timeline merge, and artifact cache. | Rust |
 | `braining/cli/` | Command-line front-end for the core. | Rust |
 | `dias-desktop/` | The desktop app: React UI in `src/`, Tauri shell in `src-tauri/`. This is the shipped product. | TypeScript + React, Tauri 2 |
 | `dias-installer/` | Windows graphical setup shell that embeds and drives the NSIS installer payload silently. | Rust, Tauri 2 |
 | `dias-mobile/` | A dependency-free PWA at the root, plus the native Android app in `android/`. | HTML/JS; Kotlin + Compose |
-| `channels/` | Standalone channel bridges that run beside the core: `facebook-personal/`, `whatsapp-node/`, `zalo-node/`. (Built-in channels live in `braining/dias-core/src/server/channels/`.) | Node / Python |
+| `channels/` | Standalone channel bridges that run beside the core: `facebook-personal/`, `whatsapp-node/`, `zalo-node/`. (Built-in channels live in `braining/core/src/server/channels/`.) | Node / Python |
 | `plugins/dias-mcp/` | The MCP runtime the core uses to host MCP servers. | Rust |
 | `plugins/examples/` | Example `dias.plugin` packages — installable bundles of MCP servers, skills, and starter instructions — plus the sample skill they reference. | JSON / Markdown |
 | `thirdparty/` | Vendored MCP servers Dias maintains itself (permissive licenses only, each with its upstream LICENSE, `UPSTREAM.md` and `CHANGES.md` — see `thirdparty/README.md`). | JavaScript / Python |
@@ -99,7 +99,7 @@ Practical notes:
   switch. A designated **Primary Bot** coordinates the roster through
   these same rails — it gets no exceptions and no extra access.
 - **Tool registry.** Bots act through the registry in
-  `braining/dias-core/src/tools/` (156 tools). ToolDeck selects the
+  `braining/core/src/tools/` (156 tools). ToolDeck selects the
   subset a turn actually needs; register new tools there rather than
   wiring ad-hoc calls.
 - **Locales are nested JSON.** UI strings live in

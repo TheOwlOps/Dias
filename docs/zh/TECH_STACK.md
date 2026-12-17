@@ -8,7 +8,7 @@ Dias 的全部技术，按组件划分。没有装饰性条目——每一项都
 
 ---
 
-## <img src="../../assets/logo/diasi-icon.png" alt="Dias" width="28" /> 核心 —— `braining/dias-core`（Rust）
+## <img src="../../assets/logo/diasi-icon.png" alt="Dias" width="28" /> 核心 —— `braining/core`（Rust）
 
 | Crate | 版本 | 用途 |
 |---|---|---|
@@ -27,7 +27,7 @@ Dias 的全部技术，按组件划分。没有装饰性条目——每一项都
 | [async-trait](https://github.com/dtolnay/async-trait) | 0.1 | 异步 trait（连接器、渠道） |
 
 > [!NOTE]
-> **为什么用 Rust？** 单个静态二进制、无需安装运行时、内存安全的并发 Agent 循环、SQLite/TLS 零系统依赖——桌面端装完即用，零摩擦。同仓库还有 `braining/cli`（命令行入口）、`braining/gateway` 与 `braining/perf`。
+> **为什么用 Rust？** 单个静态二进制、无需安装运行时、内存安全的并发 Agent 循环、SQLite/TLS 零系统依赖——桌面端装完即用，零摩擦。同仓库还有 `braining/cli`（命令行入口）、`braining/agents`（CLI 智能体编排）与 `braining/video`（视频分析）。
 
 ---
 

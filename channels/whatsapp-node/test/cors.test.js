@@ -4,7 +4,7 @@
 // CORS headers the browser blocks every fetch. In particular Tauri v2
 // on Windows (WebView2) serves the app from `http://tauri.localhost`
 // (plain http), which the allowlist must reflect — the core backend's
-// origin check (braining/dias-core/src/server/auth.rs) accepts the same
+// origin check (braining/core/src/server/auth.rs) accepts the same
 // host. No WhatsApp account is needed: /bbp/v1/hello is unauthenticated
 // and DIAS_WHATSAPP_AUTOLOGIN=0 keeps the manager from dialing out.
 

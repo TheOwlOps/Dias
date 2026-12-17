@@ -70,7 +70,7 @@ hệ điều hành của bạn — xem [BUILD.md](../BUILD.md).
 
 ## Bên trong
 
-- **Lõi Rust, chạy trong tiến trình** — engine agent (`braining/dias-core`) chạy
+- **Lõi Rust, chạy trong tiến trình** — engine agent (`braining/core`) chạy
   bên trong ứng dụng desktop Tauri. Không sidecar Python, không server riêng
   phải trông nom.
 - **Một trình duyệt, nhiều hồ sơ** — một Chromium bền vững duy nhất điều khiển

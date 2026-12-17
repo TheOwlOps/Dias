@@ -40,7 +40,7 @@ import { useLanguage } from "../lib/language";
  * cross, blocked an amber ban — distinguishable at a glance.
  *
  * `blocked` comes from the backend plan tool — see
- * braining/dias-core/src/tools/plan.rs, where the model-published
+ * braining/core/src/tools/plan.rs, where the model-published
  * status enum is `pending | in_progress | blocked | done`. `failed`
  * is recorded by the harness itself (the end-of-turn settle flips an
  * in-progress step that accumulated a tool failure and never

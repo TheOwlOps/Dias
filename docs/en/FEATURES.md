@@ -10,7 +10,7 @@ Everything Dias can do, organised by area — for owners deciding what to set up
 
 ## 🧠 The Agent Loop
 
-Every turn runs through one agent loop (`braining/dias-core/src/harness/`): the model thinks, calls tools, reads the observations, and continues until the work is done.
+Every turn runs through one agent loop (`braining/core/src/harness/`): the model thinks, calls tools, reads the observations, and continues until the work is done.
 
 | Mechanism | When it is used | What happens |
 |-----------|-----------------|--------------|
@@ -86,7 +86,7 @@ Standalone bridges also live in `channels/` for Facebook Personal and WhatsApp. 
 
 ## 🛠️ Tools — 150 Built-in
 
-The registry lives in `braining/dias-core/src/tools/mod.rs`; tools are selected per turn so the model only sees what it needs.
+The registry lives in `braining/core/src/tools/mod.rs`; tools are selected per turn so the model only sees what it needs.
 
 | Family | Examples |
 |--------|----------|

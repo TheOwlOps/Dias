@@ -8,7 +8,7 @@ Mọi công nghệ trong Dias, chia theo từng thành phần. Không có gì tr
 
 ---
 
-## <img src="../../assets/logo/diasi-icon.png" alt="Dias" width="28" /> Core — `braining/dias-core` (Rust)
+## <img src="../../assets/logo/diasi-icon.png" alt="Dias" width="28" /> Core — `braining/core` (Rust)
 
 | Crate | Phiên bản | Để làm gì |
 |---|---|---|
@@ -29,7 +29,7 @@ Mọi công nghệ trong Dias, chia theo từng thành phần. Không có gì tr
 > [!NOTE]
 > **Vì sao Rust?** Một binary tĩnh duy nhất, không cần cài runtime, concurrency an toàn bộ nhớ cho vòng lặp agent, SQLite/TLS không phụ thuộc hệ thống — app desktop cài là chạy, không ma sát.
 
-Repo còn ba crate hỗ trợ: `braining/cli/` (công cụ dòng lệnh), `braining/gateway/` và `braining/perf/`.
+Repo còn ba crate hỗ trợ: `braining/cli/` (công cụ dòng lệnh), `braining/agents/` (điều phối agent CLI) và `braining/video/` (phân tích video).
 
 ---
 

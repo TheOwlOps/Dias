@@ -86,7 +86,7 @@ Bundles land under `dias-desktop/src-tauri/target/release/bundle/`:
 
 ---
 
-## 4. Rust backend (`braining/dias-core`)
+## 4. Rust backend (`braining/core`)
 
 The Tauri window ships the **frontend** (the Vite build in `../dist`) plus the **dias-core** Rust backend, which runs in-process (default `:18080`) — no separate process, no Python. The server starts automatically with the app via `dias_core::server::spawn_server`, and the desktop attaches the per-install API token (`$DIAS_HOME/.api_token`) to its core calls. See [API.md](API.md) for the served surface.
 

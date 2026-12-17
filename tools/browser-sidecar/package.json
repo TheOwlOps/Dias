@@ -2,7 +2,7 @@
   "dependencies": {
     "playwright-core": "^1.64.1"
   },
-  "description": "Dias browser-automation sidecar: a persistent JSON-RPC-over-stdio process running a per-bot pool of headless Chromium contexts (playwright-core) for the browser_* builtin tools. Spawned and owned by dias-core (braining/dias-core/src/tools/browser.rs); not a user-facing entry point.",
+  "description": "Dias browser-automation sidecar: a persistent JSON-RPC-over-stdio process running a per-bot pool of headless Chromium contexts (playwright-core) for the browser_* builtin tools. Spawned and owned by dias-core (braining/core/src/tools/browser.rs); not a user-facing entry point.",
   "engines": {
     "node": ">=18"
   },

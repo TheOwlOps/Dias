@@ -1,9 +1,9 @@
 //! Google Drive connector for Dias.
 //!
-//! Drop-in target: `braining/dias-core/src/connectors/gdrive.rs`.
+//! Drop-in target: `braining/core/src/connectors/gdrive.rs`.
 //!
 //! Implements the shared [`Connector`] contract (`super::Connector`, defined
-//! by the connectors framework in `braining/dias-core/src/connectors/mod.rs`):
+//! by the connectors framework in `braining/core/src/connectors/mod.rs`):
 //! OAuth2 connect flow, token persistence under
 //! `$DIAS_HOME/connectors/gdrive.json` (0600), automatic access-token refresh,
 //! and three tools: `gdrive_list`, `gdrive_download`, `gdrive_upload`.

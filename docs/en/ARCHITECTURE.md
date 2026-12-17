@@ -20,7 +20,7 @@ Dias/
 │   ├── index.html                 # PWA at the root
 │   └── android/                   # Kotlin + Jetpack Compose (native Android)
 ├── braining/
-│   ├── dias-core/                 # The engine — pure Rust, runs in-process
+│   ├── core/                      # The engine — pure Rust, runs in-process
 │   │   └── src/
 │   │       ├── harness/           # Agent loop, sub-agents, council runs
 │   │       ├── providers/         # LLM clients and OAuth sign-in flows
@@ -34,8 +34,8 @@ Dias/
 │   │       ├── proxy/             # Logging / retry / rate-limit wrapper
 │   │       └── wiring.rs          # Dependency injection: builds the harness
 │   ├── cli/                       # Command-line entry point
-│   ├── gateway/                   # Gateway crate
-│   └── perf/                      # Performance helpers (search, chunker, hasher)
+│   ├── agents/                    # CLI agent orchestration
+│   └── video/                     # Video analysis
 ├── channels/                      # Standalone bridges
 │   ├── facebook-personal/         # Facebook personal-account bridge
 │   ├── whatsapp-node/             # WhatsApp bridge (Node)

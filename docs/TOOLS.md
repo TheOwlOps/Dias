@@ -1,11 +1,11 @@
 # 🧰 Tools Reference — Dias Tool Registry
 
-Every tool a Dias bot can call, as registered in the Rust core. The source of truth is `ToolRegistry::with_builtins()` in `braining/dias-core/src/tools/mod.rs` — this page is a map of that registry by module and toolset, not a second catalog to keep in sync by hand.
+Every tool a Dias bot can call, as registered in the Rust core. The source of truth is `ToolRegistry::with_builtins()` in `braining/core/src/tools/mod.rs` — this page is a map of that registry by module and toolset, not a second catalog to keep in sync by hand.
 
 <img alt="Area: reference" src="https://img.shields.io/badge/area-reference-0969da" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
 > [!NOTE]
-> **Total: 159 built-in tools.** The count is locked by tests in `braining/dias-core/src/tools/mod.rs` (`tool_names().len() == 159`). Tools served by connected MCP servers are additional and dynamic — they are not built-ins and are not counted here.
+> **Total: 159 built-in tools.** The count is locked by tests in `braining/core/src/tools/mod.rs` (`tool_names().len() == 159`). Tools served by connected MCP servers are additional and dynamic — they are not built-ins and are not counted here.
 
 ---
 
@@ -13,16 +13,16 @@ Every tool a Dias bot can call, as registered in the Rust core. The source of tr
 
 - Each tool implements the `Tool` trait (`name`, `description`, JSON-Schema `schema`, `execute`) and registers under exactly one **toolset** in `ToolRegistry`.
 - `GET /api/tools` lists the live registry; `POST /api/tools/run` dispatches one tool by name (see [API.md](API.md)).
-- **ToolDeck** (`braining/dias-core/src/harness/react/deck.rs`) selects the per-turn subset the model is shown: a small core set is presented with full schemas, the rest are listed by name in an index, and the `search_tools` meta-tool loads a tool's full schema on demand when a turn needs it. Presentation is not reachability — a direct call by name is still validated and executed against the full scoped list.
+- **ToolDeck** (`braining/core/src/harness/react/deck.rs`) selects the per-turn subset the model is shown: a small core set is presented with full schemas, the rest are listed by name in an index, and the `search_tools` meta-tool loads a tool's full schema on demand when a turn needs it. Presentation is not reachability — a direct call by name is still validated and executed against the full scoped list.
 - A bot can only search and call within its own scoped tool list; a subagent child's deck covers only its inherited list.
 
 ---
 
 ## Toolsets at a glance
 
-Counts below are the `reg.register(...)` calls in `braining/dias-core/src/tools/mod.rs`, plus `channels::register_all` in `braining/dias-core/src/tools/channels.rs` and the final `search_tools` registration.
+Counts below are the `reg.register(...)` calls in `braining/core/src/tools/mod.rs`, plus `channels::register_all` in `braining/core/src/tools/channels.rs` and the final `search_tools` registration.
 
-| Toolset | Tools | Module(s) in `braining/dias-core/src/tools/` |
+| Toolset | Tools | Module(s) in `braining/core/src/tools/` |
 |---|---:|---|
 | `web` | 22 | `web.rs`, `research.rs`, `youtube.rs`, `github.rs`, `scrape.rs`, `web_harvest.rs`, `crawl.rs`, `http.rs`, `price_watch.rs`, `link_inspect.rs` |
 | `channels` | 25 | `channels.rs` |
@@ -35,7 +35,7 @@ Counts below are the `reg.register(...)` calls in `braining/dias-core/src/tools/
 | `data` | 10 | `data.rs`, `code_exec.rs` |
 | `terminal` | 8 | `shell.rs`, `ssh.rs` |
 | `system` | 6 | `system.rs`, `usage.rs` |
-| `subagent` | 7 | `braining/dias-core/src/harness/subagent.rs`, `braining/dias-core/src/harness/council.rs`, `braining/dias-core/src/tools/agent_run.rs` |
+| `subagent` | 7 | `braining/core/src/harness/subagent.rs`, `braining/core/src/harness/council.rs`, `braining/core/src/tools/agent_run.rs` |
 | `planning` | 4 | `plan.rs`, `goals.rs` |
 | `cron` | 4 | `cron.rs` |
 | `knowledge` | 4 | `knowledge.rs` |
@@ -103,13 +103,13 @@ Counts below are the `reg.register(...)` calls in `braining/dias-core/src/tools/
 
 ### `subagent`, `dm`, `bots`, `shared`, `artifacts`, `discovery` (14)
 
-Subagent delegation: `spawn_subagent`, `run_council`, `subagent_status`, `subagent_result`, `subagent_list`, `subagent_cancel`. External agent delegation: `agent_run` (`agent_run.rs`) — hand a task to an external CLI agent from the owner's agent book (registry, presets and the spawn engine live in the `dias-agents` crate, `braining/dias-agents/`); only agents the owner enabled for the calling bot work, the working directory stays inside the bot's workspace jail, and each run is tracked as a job in the Tasks view. Bot-to-bot messaging: `dm_bot` (`dm.rs`), `primary_note` (`primary_note.rs`). Work contracts: `dm_bot` accepts an optional `contract` — a typed assignment (`goal`, `inputs`, machine-checkable `done_when` conditions, `result_fields`) that the core verifies deterministically before the work counts as done; the recipient submits through `work_submit` (`work_submit.rs`), failed verification returns the exact gaps for up to 2 repair rounds, and an unverifiable result escalates to the owner unfinished instead of being marked done. The contract machinery (types, store, verifier) lives in `braining/dias-core/src/server/work_contract.rs`. Bot administration: `create_bot` (`bot_admin.rs`). Shared scratch space: `shared_write`, `shared_read`. Report pages: `create_page` (`pages.rs`). Discovery: `search_tools` (`discovery.rs`) — keyword search over the full built-in catalog, returning matching tools with their schemas; it is registered last because it searches a snapshot of everything registered before it.
+Subagent delegation: `spawn_subagent`, `run_council`, `subagent_status`, `subagent_result`, `subagent_list`, `subagent_cancel`. External agent delegation: `agent_run` (`agent_run.rs`) — hand a task to an external CLI agent from the owner's agent book (registry, presets and the spawn engine live in the `dias-agents` crate, `braining/agents/`); only agents the owner enabled for the calling bot work, the working directory stays inside the bot's workspace jail, and each run is tracked as a job in the Tasks view. Bot-to-bot messaging: `dm_bot` (`dm.rs`), `primary_note` (`primary_note.rs`). Work contracts: `dm_bot` accepts an optional `contract` — a typed assignment (`goal`, `inputs`, machine-checkable `done_when` conditions, `result_fields`) that the core verifies deterministically before the work counts as done; the recipient submits through `work_submit` (`work_submit.rs`), failed verification returns the exact gaps for up to 2 repair rounds, and an unverifiable result escalates to the owner unfinished instead of being marked done. The contract machinery (types, store, verifier) lives in `braining/core/src/server/work_contract.rs`. Bot administration: `create_bot` (`bot_admin.rs`). Shared scratch space: `shared_write`, `shared_read`. Report pages: `create_page` (`pages.rs`). Discovery: `search_tools` (`discovery.rs`) — keyword search over the full built-in catalog, returning matching tools with their schemas; it is registered last because it searches a snapshot of everything registered before it.
 
 ---
 
 ## Supporting modules
 
-Some files under `braining/dias-core/src/tools/` support the registry without registering a toolset of their own:
+Some files under `braining/core/src/tools/` support the registry without registering a toolset of their own:
 
 | Module | Role |
 |---|---|
@@ -122,7 +122,7 @@ Some files under `braining/dias-core/src/tools/` support the registry without re
 | `bot_skills.rs` | Per-bot custom-skill storage and review behind the `/api/bots/{id}/custom-skills` routes |
 
 > [!TIP]
-> To check the catalog yourself, call `GET /api/tools` on a running core, or read the registrations in `braining/dias-core/src/tools/mod.rs` — if this page and the registry ever disagree, the registry wins.
+> To check the catalog yourself, call `GET /api/tools` on a running core, or read the registrations in `braining/core/src/tools/mod.rs` — if this page and the registry ever disagree, the registry wins.
 
 ---
 

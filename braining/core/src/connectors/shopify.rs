@@ -12,7 +12,7 @@
 //!
 //! ## Merge note for the coordinator
 //!
-//! Drop this file at `braining/dias-core/src/connectors/shopify.rs`, declare
+//! Drop this file at `braining/core/src/connectors/shopify.rs`, declare
 //! `pub mod shopify;` in `src/connectors/mod.rs`, and register
 //! `ShopifyConnector::new()` in `ConnectorRegistry::new()` (also extend
 //! `ALL_CONNECTOR_IDS`). It uses only the shared contract from the parent

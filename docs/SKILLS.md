@@ -157,7 +157,7 @@ Twelve focused `sec-*` packs plus the general audit skill:
 | `learn_from_conversation` | Extract durable learnings from a conversation and store them |
 | `skill_teach_from_session` | Teach a skill by demonstration from an existing session |
 
-These tools live in `braining/dias-core/src/tools/skills.rs` (plus `teach.rs`); per-bot custom skills installed from an arbitrary source are stored and reviewed through `braining/dias-core/src/tools/bot_skills.rs` and the `/api/bots/{id}/custom-skills` routes, and a per-bot custom skill starts disabled until the owner enables it for that bot.
+These tools live in `braining/core/src/tools/skills.rs` (plus `teach.rs`); per-bot custom skills installed from an arbitrary source are stored and reviewed through `braining/core/src/tools/bot_skills.rs` and the `/api/bots/{id}/custom-skills` routes, and a per-bot custom skill starts disabled until the owner enables it for that bot.
 
 > [!TIP]
 > `GET /api/skills` on a running core returns the live merged list (shipped `skills/` plus `$DIAS_HOME/skills`, user installs winning on name conflicts) — see [API.md](API.md).

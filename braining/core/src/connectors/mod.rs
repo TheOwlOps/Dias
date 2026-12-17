@@ -2,8 +2,8 @@
 //! integrations exposed to the agent as tools and to the desktop UI as
 //! connect/disconnect HTTP endpoints.
 //!
-//! Merge target: `braining/dias-core/src/connectors/mod.rs` (see MERGE_PLAN.md).
-//! Each connector lives in `braining/dias-core/src/connectors/<id>.rs` and is
+//! Merge target: `braining/core/src/connectors/mod.rs` (see MERGE_PLAN.md).
+//! Each connector lives in `braining/core/src/connectors/<id>.rs` and is
 //! constructed exactly once in [`ConnectorRegistry::new`].
 //!
 //! ## Storage
@@ -402,7 +402,7 @@ pub(crate) static TEST_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::co
 // ---------------------------------------------------------------------------
 
 /// One external-service integration. Implemented once per connector in
-/// `braining/dias-core/src/connectors/<id>.rs`.
+/// `braining/core/src/connectors/<id>.rs`.
 ///
 /// Implementors MUST:
 /// * keep `id()` stable forever — it is the token file name and the URL path

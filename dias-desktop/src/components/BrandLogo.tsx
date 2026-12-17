@@ -378,7 +378,7 @@ const PLAID_GLYPH_PATH =
 const PLAID_VIEWBOX = "0 0 28 29";
 
 /* Google Fit ("health" connector — Google Fit REST, see
- * braining/dias-core/src/connectors/health.rs): official multi-color
+ * braining/core/src/connectors/health.rs): official multi-color
  * mark as distributed by homarr-labs/dashboard-icons
  * (`svg/google-fit.svg`), geometry + fills kept verbatim, own
  * viewBox. Like Feishu, monochrome mode collapses to currentColor. */
@@ -471,7 +471,7 @@ export function hasConnectorLogo(connectorId: string): boolean {
 /**
  * Connector ids that are genuinely generic — no brand exists to show.
  * `email` is a plain IMAP account/password sign-in (see
- * braining/dias-core/src/connectors/email.rs), so its cards get a clean
+ * braining/core/src/connectors/email.rs), so its cards get a clean
  * generic icon instead of a letter tile. `qbooks` joins it: no verified
  * QuickBooks brand mark could be obtained for this wave (the Simple
  * Icons sources were unreachable from the build environment, and the

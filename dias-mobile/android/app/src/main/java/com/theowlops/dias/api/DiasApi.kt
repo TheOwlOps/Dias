@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 /**
  * Data models for the Dias Rust core REST API.
  *
- * Backend source of truth: the local HTTP API in `braining/dias-core`
+ * Backend source of truth: the local HTTP API in `braining/core`
  * (`server/`), served at http://<server>:18080. Every endpoint except
  * `GET /api/health` requires the per-install token from
  * `$DIAS_HOME/.api_token`, sent as `Authorization: Bearer <token>`.
@@ -127,7 +127,7 @@ data class BotStatus(
 
 /** One entry of GET /api/bots. `avatar_variant` / `avatar_color` / `is_primary`
  *  come from the same response (see `bot_response_json` in
- *  `braining/dias-core/src/server/routes/bots.rs`); all three are optional
+ *  `braining/core/src/server/routes/bots.rs`); all three are optional
  *  so older backends that omit them still parse. */
 data class BotInfo(
     @SerializedName("id") val id: String = "",

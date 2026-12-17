@@ -1499,7 +1499,7 @@ export function ApprovalsEndArea({ notice }: { notice: string | null }) {
 /**
  * Plain-language action phrase (locale key) for a broker pending,
  * derived from the broker's OWN class taxonomy — the `BrokerClass`
- * values core puts on the pending (`braining/dias-core/src/server/
+ * values core puts on the pending (`braining/core/src/server/
  * approvals.rs`, `BrokerClass::as_str`). The card title speaks this
  * phrase, never the raw tool name; the tool name survives only in
  * the title tooltip that already existed.
@@ -1655,7 +1655,7 @@ function ticketKindLabel(
 /**
  * Plain-language reason for a needs-human ticket. The server's
  * `blocked_reason` is a snake_case CODE (see the writers in
- * braining/dias-core: tickets.rs, cron.rs, channel_runner.rs) — it is
+ * braining/core: tickets.rs, cron.rs, channel_runner.rs) — it is
  * mapped through the locale table and NEVER rendered raw; an
  * unmapped code degrades to the generic phrase rather than leaking
  * the code. Only when no code is present does the free-text

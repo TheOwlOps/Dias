@@ -15,8 +15,8 @@ path = "src/main.rs"
 
 [dependencies]
 dias-mcp = { path = "../../plugins/dias-mcp" }
-dias-agents = { path = "../dias-agents" }
-dias-video = { path = "../dias-video" }
+dias-agents = { path = "../agents" }
+dias-video = { path = "../video" }
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 # Serialization

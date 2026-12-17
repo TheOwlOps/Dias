@@ -5,7 +5,7 @@
  * they must not be rendered the same way:
  *
  * 1. Harness tool-failure notes (`note_step_failure` in
- *    braining/dias-core/src/tools/plan.rs): raw English tool errors
+ *    braining/core/src/tools/plan.rs): raw English tool errors
  *    like `web_search: Error: Tool 'web_search' failed — network
  *    timeout after 30s`. These live on `failed` steps and on the
  *    live `in_progress` step. Rendering them verbatim leaks

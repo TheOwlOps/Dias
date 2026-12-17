@@ -1,6 +1,6 @@
 //! Flights connectors for Dias — drop-in file for
-//! `braining/dias-core/src/connectors/flights.rs` (coordinator merges; do not
-//! edit `braining/dias-core/` directly).
+//! `braining/core/src/connectors/flights.rs` (coordinator merges; do not
+//! edit `braining/core/` directly).
 //!
 //! Implements the [`Connector`](super::Connector) contract from
 //! `crate::connectors` with two API-key connectors:

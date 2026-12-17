@@ -67,7 +67,7 @@ npm run tauri build   # 生产打包
 
 ## 内部机制
 
-- **Rust 核心，进程内运行** —— agent 引擎（`braining/dias-core`）运行在 Tauri
+- **Rust 核心，进程内运行** —— agent 引擎（`braining/core`）运行在 Tauri
   桌面应用内部。没有 Python sidecar，也没有需要单独照看的服务器。
 - **一个浏览器，多个配置** —— 单个持久 Chromium 驱动所有机器人的网页工作，
   每个机器人有独立的配置和会话。

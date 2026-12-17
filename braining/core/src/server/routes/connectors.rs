@@ -1,5 +1,5 @@
 //! Connector HTTP endpoints (merge target:
-//! `braining/dias-core/src/server/routes/connectors.rs`).
+//! `braining/core/src/server/routes/connectors.rs`).
 //!
 //! ```text
 //! GET  /api/connectors               → {connectors: [{id, name, description, auth_kind, connected}]}

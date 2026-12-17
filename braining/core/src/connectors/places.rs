@@ -1,7 +1,7 @@
 //! Google Places connector — place search & details via the Places API (New).
 //!
 //! **Staging location:** `~/workspace/dias-mods/connectors/places/places.rs`
-//! **Destination:** `braining/dias-core/src/connectors/places.rs`
+//! **Destination:** `braining/core/src/connectors/places.rs`
 //! (the merge coordinator moves this file; see `REPORT.md` in this dir).
 //!
 //! Auth: a Google Cloud API key sent as the `X-Goog-Api-Key` header. The
