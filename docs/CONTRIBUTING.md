@@ -8,7 +8,7 @@ Thanks for helping make Dias better. This guide covers the essentials: setting u
 
 ## Development setup
 
-Dias is a Rust + TypeScript project: the core is Rust (`braining/core`), the desktop UI is React + Tauri (`dias-desktop/`). There is no Python backend to install.
+Dias is a Rust + TypeScript project: the core is Rust (`braining/core`), the desktop UI is React + Tauri (`apps/desktop/`). There is no Python backend to install.
 
 **Option 1 — Devbox (recommended, reproducible):**
 
@@ -27,7 +27,7 @@ cd Dias
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 rustup default stable
 # Desktop UI dependencies
-cd dias-desktop && npm ci
+cd apps/desktop && npm ci
 ```
 
 On Linux, the desktop build also needs the Tauri system libraries — see [DESKTOP_BUILD.md](DESKTOP_BUILD.md) §1.
@@ -44,7 +44,7 @@ Verify your setup:
 
 ```bash
 cargo test -p dias-core                 # core test suite
-cd dias-desktop && npm test             # vitest suite
+cd apps/desktop && npm test             # vitest suite
 npm run typecheck                       # tsc --noEmit
 ```
 
@@ -63,13 +63,13 @@ npm run typecheck                       # tsc --noEmit
 ## Testing
 
 - Rust changes ship with tests in the same crate (`cargo test -p dias-core`, or `cargo test --workspace` for cross-crate work).
-- Desktop changes ship with vitest coverage where the surface is testable (`npm test` in `dias-desktop/`), and must typecheck (`npm run typecheck`).
+- Desktop changes ship with vitest coverage where the surface is testable (`npm test` in `apps/desktop/`), and must typecheck (`npm run typecheck`).
 - Mock external calls — no live API calls in tests.
 - Test files assert real behaviour; mark skips explicitly when an optional dependency is missing.
 - The `evals/` suites evaluate bot behaviour end-to-end; they complement, not replace, the unit suites above.
 
 > [!IMPORTANT]
-> Invariants your change must not break are listed in the repo's `AGENTS.md` — per-bot isolation, payments-only approvals, the secret shield, bot-to-bot caps, and the nested-JSON locale rule (UI strings in `dias-desktop/public/locales/*.json` are a nested tree with parity across all 8 languages; never flatten them). Read it before touching those areas.
+> Invariants your change must not break are listed in the repo's `AGENTS.md` — per-bot isolation, payments-only approvals, the secret shield, bot-to-bot caps, and the nested-JSON locale rule (UI strings in `apps/desktop/public/locales/*.json` are a nested tree with parity across all 8 languages; never flatten them). Read it before touching those areas.
 
 ---
 
@@ -82,7 +82,7 @@ npm run typecheck                       # tsc --noEmit
 
 ### Before you open a PR
 
-- [ ] Tests pass locally (`cargo test -p dias-core`; `npm test` + `npm run typecheck` in `dias-desktop/`)
+- [ ] Tests pass locally (`cargo test -p dias-core`; `npm test` + `npm run typecheck` in `apps/desktop/`)
 - [ ] UI changes include before AND after evidence of the same scenario, viewport, and theme, with base and change revisions recorded (binding rule in the repo's `AGENTS.md`; after-only counts as incomplete)
 - [ ] Docs updated (if user-facing)
 - [ ] No new dependencies without discussion

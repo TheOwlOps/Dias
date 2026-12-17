@@ -38,7 +38,7 @@
 //!    global rule instead of exceptions to a bypass. The desktop
 //!    attaches the token on every core call (Tauri `api_token`
 //!    command in the app; `VITE_DIAS_API_TOKEN` / localStorage in
-//!    the vite rig — see `dias-desktop/src/lib/api.ts::getApiToken`
+//!    the vite rig — see `apps/desktop/src/lib/api.ts::getApiToken`
 //!    and `apiAuthHeaders`). Trusted origins now matter only for
 //!    CORS (layer 3), never for auth.
 //!

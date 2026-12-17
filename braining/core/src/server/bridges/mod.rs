@@ -307,7 +307,7 @@ pub(crate) fn stored_channel_config_exists(dias_home: &Path, id: &str) -> bool {
 }
 
 /// Resolve the bridge program in the Tauri launcher's order
-/// (`dias-desktop/src-tauri/src/lib.rs` `spawn_zalo_bridge`):
+/// (`apps/desktop/src-tauri/src/lib.rs` `spawn_zalo_bridge`):
 /// bundled sibling of the current exe → `$DIAS_HOME/bin/` copy →
 /// dev `node <spec.dev_script_rel>`.
 pub(crate) fn resolve_bridge_program_for(

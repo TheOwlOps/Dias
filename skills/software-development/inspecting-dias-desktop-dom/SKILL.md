@@ -45,7 +45,7 @@ look right".
 ## The port
 
 Open on `127.0.0.1:9222` for any dev-server run. Closed in exactly two cases
-(`dias-desktop/electron/dev-cdp.ts`):
+(`apps/desktop/electron/dev-cdp.ts`):
 
 - **packaged builds** — always, and no environment value overrides it;
 - **no `DIAS_DESKTOP_DEV_SERVER`** — an unpackaged `electron .` against
@@ -66,7 +66,7 @@ their state. Launch your own isolated instance instead (below).
 
 ## Reading the DOM
 
-`dias-desktop/scripts/eval.mjs` is the one-liner:
+`apps/desktop/scripts/eval.mjs` is the one-liner:
 
 ```bash
 cd desktop
@@ -156,4 +156,4 @@ also want the perf harness.
 - **`cdp.eval` returns the value; raw `Runtime.evaluate` double-nests it**
   (`.result.result.value`). Use the wrapper.
 - **`import.meta.env.DEV` is `true` under `vite dev`** in this repo. The note in
-  `dias-desktop/scripts/profile-typing-lag.md` claiming otherwise is stale.
+  `apps/desktop/scripts/profile-typing-lag.md` claiming otherwise is stale.

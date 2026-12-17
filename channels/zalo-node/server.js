@@ -375,9 +375,9 @@ export async function startBridge(overrides = {}) {
                 // Auth before routing/state access — except /status and /qr,
                 // which stay unauthenticated ON PURPOSE: they are the pre-auth
                 // bootstrap surface. The Tauri launcher's bridge-adoption probe
-                // (dias-desktop/src-tauri/src/lib.rs `fetch_loopback_json(port,
+                // (apps/desktop/src-tauri/src/lib.rs `fetch_loopback_json(port,
                 // "/status")`) and the desktop client's status/QR helpers
-                // (dias-desktop/src/lib/zaloPersonal.ts `fetchJson`/
+                // (apps/desktop/src/lib/zaloPersonal.ts `fetchJson`/
                 // `getZaloPersonalQR`) send no token, and an adopted bridge's
                 // per-boot token is unknowable to the launcher. Every
                 // data-bearing/side-effecting GET (/messages, /events,

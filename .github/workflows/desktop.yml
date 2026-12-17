@@ -44,7 +44,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: dias-desktop
+        working-directory: apps/desktop
 
     steps:
       - uses: actions/checkout@v4
@@ -65,7 +65,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: dias-desktop/src-tauri -> target
+          workspaces: apps/desktop/src-tauri -> target
 
       - name: Install frontend deps
         run: npm install --no-audit --no-fund
@@ -86,7 +86,7 @@ jobs:
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY secret is not set - auto-update will be disabled in this build." >&2
             echo "To enable auto-update: run 'tauri signer generate' on a trusted machine," >&2
             echo "store the private key as the TAURI_SIGNING_PRIVATE_KEY secret, and put" >&2
-            echo "the public key in dias-desktop/src-tauri/tauri.conf.json under plugins.updater.pubkey." >&2
+            echo "the public key in apps/desktop/src-tauri/tauri.conf.json under plugins.updater.pubkey." >&2
             echo "UPDATER_UNSIGNED=1" >> "$GITHUB_ENV"
           elif ! echo "$TAURI_SIGNING_PRIVATE_KEY" | grep -q "untrusted comment:"; then
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY is invalid format - auto-update will be disabled in this build." >&2
@@ -100,13 +100,14 @@ jobs:
       # built and staged BEFORE tauri build — tauri.conf externalBin
       # expects binaries/dias-mcp-<triple>[.exe] in src-tauri.
       - name: Build dias-mcp sidecar
+        working-directory: .
         run: |
           cargo build -p dias-core --bin dias-mcp --target ${{ matrix.target }} --release
-          mkdir -p dias-desktop/src-tauri/binaries
+          mkdir -p apps/desktop/src-tauri/binaries
           if [ -f "target/${{ matrix.target }}/release/dias-mcp.exe" ]; then
-            cp "target/${{ matrix.target }}/release/dias-mcp.exe" "dias-desktop/src-tauri/binaries/dias-mcp-${{ matrix.target }}.exe"
+            cp "target/${{ matrix.target }}/release/dias-mcp.exe" "apps/desktop/src-tauri/binaries/dias-mcp-${{ matrix.target }}.exe"
           else
-            cp "target/${{ matrix.target }}/release/dias-mcp" "dias-desktop/src-tauri/binaries/dias-mcp-${{ matrix.target }}"
+            cp "target/${{ matrix.target }}/release/dias-mcp" "apps/desktop/src-tauri/binaries/dias-mcp-${{ matrix.target }}"
           fi
         shell: bash
 
@@ -141,8 +142,8 @@ jobs:
                 npm run build
               fi
               ASSET_NAME="$name-$PLAT$EXT" node scripts/build-sea.mjs )
-            mkdir -p dias-desktop/src-tauri/binaries
-            cp "$dir/dist/$name-$PLAT$EXT" "dias-desktop/src-tauri/binaries/$name-${{ matrix.target }}$EXT"
+            mkdir -p apps/desktop/src-tauri/binaries
+            cp "$dir/dist/$name-$PLAT$EXT" "apps/desktop/src-tauri/binaries/$name-${{ matrix.target }}$EXT"
           }
           build_bridge channels/zalo-node zalo-node-bridge
           build_bridge channels/facebook-personal facebook-personal-bridge
@@ -160,10 +161,11 @@ jobs:
       # drop the .app directory to keep the artifact small. The *.app glob
       # cannot match Dias.app.tar.gz.
       - name: Drop raw .app bundle (macOS)
+        working-directory: .
         if: runner.os == 'macOS'
         run: rm -rf "target/${{ matrix.target }}/release/bundle/macos/"*.app
 
-      # Bundle output lives under the Tauri project dir, not the repo root:
+      # Cargo workspace bundles live under the repository's target directory.
       - name: Upload artifacts
         id: upload
         uses: actions/upload-artifact@v4

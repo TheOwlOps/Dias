@@ -12,13 +12,15 @@ How Dias is put together — from the repository layout down to a single chat tu
 
 ```text
 Dias/
-├── dias-desktop/                  # Tauri 2 + React + TypeScript desktop app
-│   ├── src/                       # React UI (chat, sidebar, settings, panels)
-│   ├── src-tauri/                 # Rust shell: window, updater, core boot
-│   └── public/                    # Mascot videos, sounds, icons, locale files
-├── dias-mobile/                   # Mobile client
-│   ├── index.html                 # PWA at the root
-│   └── android/                   # Kotlin + Jetpack Compose (native Android)
+├── apps/
+│   ├── desktop/                   # Tauri 2 + React + TypeScript desktop app
+│   │   ├── src/                       # React UI (chat, sidebar, settings, panels)
+│   │   ├── src-tauri/                 # Rust shell: window, updater, core boot
+│   │   └── public/                    # Mascot videos, sounds, icons, locale files
+│   ├── installer/                 # Windows (Tauri + NSIS)
+│   └── mobile/                     # Mobile client
+│       ├── index.html                 # PWA at the root
+│       └── android/                   # Kotlin + Jetpack Compose (native Android)
 ├── braining/
 │   ├── core/                      # The engine — pure Rust, runs in-process
 │   │   └── src/
@@ -164,7 +166,7 @@ SQLite (`$DIAS_HOME/dias.db`), with secret-bearing files at mode 0600:
 | Artifact | Built by | Output |
 |----------|----------|--------|
 | Desktop | `.github/workflows/desktop.yml` (Tauri) | `.msi` / `.dmg` / `.AppImage` + updater signatures |
-| Android | `.github/workflows/mobile.yml` (Gradle) | Debug APK from `dias-mobile/android` |
+| Android | `.github/workflows/mobile.yml` (Gradle) | Debug APK from `apps/mobile/android` |
 | Zalo bridge | `.github/workflows/zalo-bridge.yml` (Node SEA) | Per-OS binary, bundled into the desktop installer |
 
 Auto-update: Tauri updater with signed `latest.json`. The latest release is **v0.4.2**.

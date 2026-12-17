@@ -33,7 +33,7 @@ Repo còn ba crate hỗ trợ: `braining/cli/` (công cụ dòng lệnh), `brain
 
 ---
 
-## 🖥️ Desktop — `dias-desktop`
+## 🖥️ Desktop — `apps/desktop`
 
 ### Vỏ app (Rust, `src-tauri/`)
 
@@ -55,11 +55,11 @@ Repo còn ba crate hỗ trợ: `braining/cli/` (công cụ dòng lệnh), `brain
 | [lucide-react](https://lucide.dev) | — | Icon |
 | [react-markdown](https://github.com/remarkjs/react-markdown) + remark-gfm | — | Render markdown trong chat |
 
-**Ngôn ngữ thiết kế:** dark mode nền `#000000`, panel `#0e0e0e`, lớp nổi `#1a1a1a`, viền trắng 9%, chữ `#f5f5f5`; màu nhấn dành cho avatar bot và logo hãng. Giao diện có **8 locale × 1.865 key** (JSON lồng nhau ở `dias-desktop/public/locales/`).
+**Ngôn ngữ thiết kế:** dark mode nền `#000000`, panel `#0e0e0e`, lớp nổi `#1a1a1a`, viền trắng 9%, chữ `#f5f5f5`; màu nhấn dành cho avatar bot và logo hãng. Giao diện có **8 locale × 1.865 key** (JSON lồng nhau ở `apps/desktop/public/locales/`).
 
 ---
 
-## 📱 Mobile — `dias-mobile/`
+## 📱 Mobile — `apps/mobile/`
 
 | Thành phần | Công nghệ | Để làm gì |
 |---|---|---|
@@ -156,7 +156,7 @@ Thao tác kênh cũng là **tool của bot** (`telegram_send`, `discord_send`…
 | GitHub Actions | CI (`ci.yml`), build desktop (`desktop.yml`), Android (`mobile.yml`), bridge Zalo (`zalo-bridge.yml`) |
 | `devbox.json` | Môi trường dev tái lập được (Node 22, Rust) |
 | `cargo test -p dias-core` | Bộ test của lõi Rust |
-| `npm test` + `npm run typecheck` | Test và kiểm tra kiểu cho UI desktop (trong `dias-desktop`) |
+| `npm test` + `npm run typecheck` | Test và kiểm tra kiểu cho UI desktop (trong `apps/desktop`) |
 
 ---
 

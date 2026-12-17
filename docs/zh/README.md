@@ -56,7 +56,7 @@ Dias 是一个开源桌面应用，在你自己的机器上运行一支 **AI 机
 
 ```bash
 git clone https://github.com/TheOwlOps/Dias.git
-cd Dias/dias-desktop
+cd Dias/apps/desktop
 npm ci
 npm run tauri dev     # 开发
 npm run tauri build   # 生产打包
@@ -94,7 +94,7 @@ npm run tauri build   # 生产打包
 
 欢迎提交 issue 和 pull request——见
 [CONTRIBUTING.md](../CONTRIBUTING.md)。请保持改动聚焦，并在开 PR 前运行测试套件
-（`cargo test -p dias-core`，以及 `dias-desktop` 中的 `npm test`）。
+（`cargo test -p dias-core`，以及 `apps/desktop` 中的 `npm test`）。
 
 ## 许可证
 

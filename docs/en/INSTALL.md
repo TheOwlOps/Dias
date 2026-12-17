@@ -44,7 +44,7 @@ Your platform also needs the standard Tauri prerequisites (system webview librar
 
 ```bash
 git clone https://github.com/TheOwlOps/Dias.git
-cd Dias/dias-desktop
+cd Dias/apps/desktop
 npm ci
 npm run tauri dev      # dev window with hot reload
 npm run tauri build    # production bundle
@@ -53,11 +53,11 @@ npm run tauri build    # production bundle
 ### Android
 
 ```bash
-cd dias-mobile/android
+cd apps/mobile/android
 ./gradlew assembleDebug   # → app/build/outputs/apk/debug/
 ```
 
-Requires Android SDK + JDK 17. The PWA shell lives at the root of `dias-mobile/` (`index.html` + `manifest.json`).
+Requires Android SDK + JDK 17. The PWA shell lives at the root of `apps/mobile/` (`index.html` + `manifest.json`).
 
 ### Zalo Personal bridge (optional)
 

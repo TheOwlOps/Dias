@@ -43,7 +43,7 @@
 
 ```bash
 git clone https://github.com/TheOwlOps/Dias.git
-cd Dias/dias-desktop
+cd Dias/apps/desktop
 npm ci
 npm run tauri dev      # 开发窗口，热重载
 npm run tauri build    # 生产打包
@@ -52,11 +52,11 @@ npm run tauri build    # 生产打包
 ### 安卓
 
 ```bash
-cd dias-mobile/android
+cd apps/mobile/android
 ./gradlew assembleDebug   # → app/build/outputs/apk/debug/
 ```
 
-需要 Android SDK + JDK 17。`dias-mobile/` 根目录另有一个零构建的 PWA 界面，可直接用静态服务器打开试用。
+需要 Android SDK + JDK 17。`apps/mobile/` 根目录另有一个零构建的 PWA 界面，可直接用静态服务器打开试用。
 
 ### 个人号桥接（可选）
 

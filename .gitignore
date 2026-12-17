@@ -30,31 +30,18 @@ compose.dias.local.yml
 export*
 logs/
 /data/
-!dias-desktop/src/data/
+!apps/desktop/src/data/
 # Bundled community plugin index seed (shipped as package data) — the bare
 # `data/` pattern above would otherwise swallow it.
 !dias_cli/data/
-# The Connectors page's wire layer (dias-desktop/src/app/capabilities/connectors/data/)
+# The Connectors page's wire layer (apps/desktop/src/app/capabilities/connectors/data/)
 # — same reason: the bare `data/` pattern above would otherwise swallow it.
-!dias-desktop/src/app/capabilities/connectors/data/
+!apps/desktop/src/app/capabilities/connectors/data/
 tmp/
 temp_vision_images/
 dias-*/*
-# ... but not the desktop app sources (the broad rule above would otherwise
-# swallow new files under dias-desktop/).
-!dias-desktop/src/
-!dias-desktop/public/
-!dias-desktop/src-tauri/
-# ... and not the mobile app sources either.
-!dias-mobile/
-!dias-mobile/**
-# ... and not the installer shell crate (dias-installer/) either — but its
-# build output stays ignored (the `target/` rule above sits before this
-# negation, so it must be restated after it).
-!dias-installer/
-!dias-installer/**
-dias-installer/target/
-dias-installer/gen/
+apps/installer/gen/
+apps/.legacy/
 examples/
 # Skills ship worked examples as support files; the bare pattern above is for dataset dumps.
 !optional-skills/**/examples/
@@ -102,23 +89,23 @@ environments/benchmarks/evals/
 dias_cli/web_dist/
 # Cross-process web UI build lock (flock target, always empty)
 .web_ui_build.lock
-dias-desktop/build/
-dias-desktop/dist/
+apps/desktop/build/
+apps/desktop/dist/
 
 # tsc-emitted artifacts (a stray `tsc -b` compiles into src/, and vite then
 # resolves the stale .js OVER the .tsx — never track these)
-dias-desktop/src/**/*.js
-dias-desktop/src/**/*.js.map
-dias-desktop/src/**/*.d.ts
-dias-desktop/electron/**/*.js
-dias-desktop/electron/**/*.js.map
-dias-desktop/electron/**/*.d.ts
+apps/desktop/src/**/*.js
+apps/desktop/src/**/*.js.map
+apps/desktop/src/**/*.d.ts
+apps/desktop/electron/**/*.js
+apps/desktop/electron/**/*.js.map
+apps/desktop/electron/**/*.d.ts
 # EXCEPT bundled plain-ESM plugin entries (adopted SDK-consumer plugins,
 # e.g. dias-bots): plugin.js IS the source, not tsc output. No .tsx
 # sibling exists, so the stale-shadow hazard above cannot apply.
-!dias-desktop/src/plugins/*/plugin.js
-!dias-desktop/src/global.d.ts
-!dias-desktop/src/vite-env.d.ts
+!apps/desktop/src/plugins/*/plugin.js
+!apps/desktop/src/global.d.ts
+!apps/desktop/src/vite-env.d.ts
 
 # Build/debug artifacts that must never be committed
 /log.txt
@@ -129,10 +116,10 @@ dias-desktop/electron/**/*.d.ts
 apps/shared/src/**/*.js
 apps/shared/src/**/*.js.map
 apps/shared/src/**/*.d.ts
-dias-desktop/release/
+apps/desktop/release/
 # stage-and-swap Desktop rebuild output (#86443); removed after the swap, but
 # a killed build must not leave the checkout dirty
-dias-desktop/.staging-*/
+apps/desktop/.staging-*/
 *.tsbuildinfo
 
 # Web UI assets — synced from @nous-research/ui at build time via
@@ -299,7 +286,7 @@ RELEASE_v*.md
 
 # Desktop demo-run scratch output (dias writes demo/*.txt during recorded
 # walkthroughs). Throwaway artifacts, never part of the app.
-dias-desktop/demo/
+apps/desktop/demo/
 
 # PR infographics are rendered locally and embedded in PR descriptions via the
 # image-provider (fal.media) URL — they are NEVER committed to the repo. The
@@ -330,7 +317,7 @@ infografico/
 # PM lockfile advisory lock; kept in place so waiting writers share its inode
 /pm/.lock.json.lock
 
-dias-desktop/.dist-build*
+apps/desktop/.dist-build*
 
 # Dias: page PNGs written by the browser_screenshot tool.
 /screenshots/
@@ -341,15 +328,15 @@ scratch/
 *.exe
 gateway/binaries/
 
-# Android (dias-mobile/android)
+# Android (apps/mobile/android)
 *.iml
 .gradle/
 /local.properties
 /.idea/
 .DS_Store
-dias-mobile/android/app/build/
-dias-mobile/android/build/
-dias-mobile/android/.gradle/
+apps/mobile/android/app/build/
+apps/mobile/android/build/
+apps/mobile/android/.gradle/
 
 # Tauri sidecar staged by build scripts (built, not committed)
-dias-desktop/src-tauri/binaries/
+apps/desktop/src-tauri/binaries/

@@ -15,7 +15,7 @@
 > nhận bằng ảnh chụp). Không có tài sản hay văn bản của bên thứ ba nào được
 > sao chép vào đây; các pattern được mô tả bằng lời của Dias.
 >
-> Đường dẫn rút gọn: `dias-desktop/src/…` viết tắt là `src/…`.
+> Đường dẫn rút gọn: `apps/desktop/src/…` viết tắt là `src/…`.
 
 
 ---

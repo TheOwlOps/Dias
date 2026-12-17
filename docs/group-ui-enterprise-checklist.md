@@ -3,7 +3,7 @@
 Checklist nghiệm thu (acceptance checklist) cho giao diện nhóm bot của Dias Desktop: mỗi dòng là một tiêu chí kiểm chứng được, kèm cách kiểm chứng và trạng thái đọc tĩnh tại thời điểm viết.
 
 > **Phạm vi:** giao diện nhóm bot (bot group / team workspace) của Dias Desktop
-> (`dias-desktop/`): sidebar danh sách group, tạo nhóm, quản lý nhóm, group chat
+> (`apps/desktop/`): sidebar danh sách group, tạo nhóm, quản lý nhóm, group chat
 > workspace, composer, trạng thái stream, empty/onboarding, i18n, accessibility,
 > responsive, light theme và hiệu năng render.
 >
@@ -22,15 +22,15 @@ Checklist nghiệm thu (acceptance checklist) cho giao diện nhóm bot của Di
 >
 > | Hạng mục | Chuẩn Dias | Nguồn |
 > |---|---|---|
-> | Bảng màu | Monochrome xám–đen, chỉ dùng token: `--bg`, `--surface`, `--surface-2`, `--border`, `--text`, `--muted`, `--accent` (+ `--accent-hover`, `--success`, `--warning`, `--danger` vẫn là sắc xám) | `dias-desktop/src/tokens/theme.css` |
-> | Token dark (mặc định) | `--bg #1a1a1a`, `--surface #1e1e1e`, `--surface-2 #262626`, `--border rgba(255,255,255,0.08)`, `--text #fafafa`, `--muted #a1a1aa`, `--accent #ffffff` | `dias-desktop/src/tokens/theme.css` |
-> | Token light | `--bg #f7f7f7`, `--surface #ffffff`, `--surface-2 #ededed`, `--border rgba(0,0,0,0.1)`, `--text #0d0d0d`, `--muted #6f6f6f`, `--accent #0d0d0d` | `dias-desktop/src/tokens/theme.css` (`[data-theme="light"]`) |
-> | Font hiển thị (display) | **Outfit** 600/700 — `--font-display` | `dias-desktop/src/tokens/theme.css`, `dias-desktop/index.html` |
-> | Font nội dung (body) | **Work Sans** 400/500/600 — `--font-body` | `dias-desktop/src/tokens/theme.css`, `dias-desktop/index.html` |
-> | Font mono | JetBrains Mono 400/500 — `--font-mono` | `dias-desktop/src/tokens/theme.css` |
-> | Header chuẩn dự án | **48px** (`.tc-header`: `height/min-height: 48px`) | `dias-desktop/src/styles/teamchat.css` |
-> | Group command header | **60px** (`.group-command-header`: `height/min-height: 60px`, ghi đè header chuẩn) | `dias-desktop/src/styles/teamchat.css` |
-> | Bo góc | `--radius-card: 10px`, `--radius-control: 8px`, `--radius-pill: 999px`; composer group nổi dùng `border-radius: 22px`, inspector card `18px`–`20px` | `dias-desktop/src/tokens/theme.css`, `dias-desktop/src/styles/teamchat.css` |
+> | Bảng màu | Monochrome xám–đen, chỉ dùng token: `--bg`, `--surface`, `--surface-2`, `--border`, `--text`, `--muted`, `--accent` (+ `--accent-hover`, `--success`, `--warning`, `--danger` vẫn là sắc xám) | `apps/desktop/src/tokens/theme.css` |
+> | Token dark (mặc định) | `--bg #1a1a1a`, `--surface #1e1e1e`, `--surface-2 #262626`, `--border rgba(255,255,255,0.08)`, `--text #fafafa`, `--muted #a1a1aa`, `--accent #ffffff` | `apps/desktop/src/tokens/theme.css` |
+> | Token light | `--bg #f7f7f7`, `--surface #ffffff`, `--surface-2 #ededed`, `--border rgba(0,0,0,0.1)`, `--text #0d0d0d`, `--muted #6f6f6f`, `--accent #0d0d0d` | `apps/desktop/src/tokens/theme.css` (`[data-theme="light"]`) |
+> | Font hiển thị (display) | **Outfit** 600/700 — `--font-display` | `apps/desktop/src/tokens/theme.css`, `apps/desktop/index.html` |
+> | Font nội dung (body) | **Work Sans** 400/500/600 — `--font-body` | `apps/desktop/src/tokens/theme.css`, `apps/desktop/index.html` |
+> | Font mono | JetBrains Mono 400/500 — `--font-mono` | `apps/desktop/src/tokens/theme.css` |
+> | Header chuẩn dự án | **48px** (`.tc-header`: `height/min-height: 48px`) | `apps/desktop/src/styles/teamchat.css` |
+> | Group command header | **60px** (`.group-command-header`: `height/min-height: 60px`, ghi đè header chuẩn) | `apps/desktop/src/styles/teamchat.css` |
+> | Bo góc | `--radius-card: 10px`, `--radius-control: 8px`, `--radius-pill: 999px`; composer group nổi dùng `border-radius: 22px`, inspector card `18px`–`20px` | `apps/desktop/src/tokens/theme.css`, `apps/desktop/src/styles/teamchat.css` |
 >
 > **Chú thích trạng thái tĩnh:**
 > `ĐẠT (tĩnh)` = code hiện tại đã thể hiện đúng tiêu chí khi đọc tĩnh ·
@@ -42,16 +42,16 @@ Checklist nghiệm thu (acceptance checklist) cho giao diện nhóm bot của Di
 
 | Surface | File chính | CSS / lib đi kèm |
 |---|---|---|
-| Sidebar — hàng group + rail thu gọn | `dias-desktop/src/components/Sidebar.tsx` (`GroupRow`) | `dias-desktop/src/components/Sidebar.css`, `MemberAvatarStack` trong `dias-desktop/src/components/BotGroupManager.tsx` |
-| Tạo nhóm | `NewGroupModal` trong `dias-desktop/src/components/BotGroupManager.tsx`, mở từ `dias-desktop/src/App.tsx` | `apiCreateGroup` trong `dias-desktop/src/lib/botGroups.ts` |
-| Quản lý nhóm (trang quản lý) | `BotGroupManager.tsx` (`GroupListView`, `GroupDetailView`, `DeleteGroupModal`) | `dias-desktop/src/lib/botGroups.ts` |
-| Group chat workspace | `dias-desktop/src/components/GroupChatView.tsx` | `dias-desktop/src/styles/teamchat.css` (khối `.group-*`) |
-| Mention / nội dung tin nhắn group | `dias-desktop/src/components/GroupMessageParts.tsx` (`MentionDropdown`, `getMentionQuery`, `GroupMessageBody`) | `.tc-mention*`, `.tc-quote` trong `teamchat.css` |
-| DM handoff card | `dias-desktop/src/components/DmHandoffCard.tsx` | `.dm-handoff-*`, `.dm-status-*` trong `teamchat.css` |
-| Plan / Thoughts (chat 1:1 — chuẩn đối chiếu cho group) | `dias-desktop/src/components/PlanCard.tsx`, `dias-desktop/src/components/Thoughts.tsx` | `dias-desktop/src/components/ChatView.tsx` |
-| API group | `dias-desktop/src/lib/botGroups.ts` | Backend: `braining/core/src/server/routes/bot_groups.rs`, route đăng ký ở `braining/core/src/server/mod.rs` |
-| i18n | `dias-desktop/src/lib/language.tsx` + `dias-desktop/public/locales/{vi,en,zh,ja,ko,es,fr,de}.json` | 8 locale, xem mục 8 |
-| Theme | `dias-desktop/src/lib/useTheme.ts` (`data-theme` trên `<html>`) | `dias-desktop/src/tokens/theme.css` |
+| Sidebar — hàng group + rail thu gọn | `apps/desktop/src/components/Sidebar.tsx` (`GroupRow`) | `apps/desktop/src/components/Sidebar.css`, `MemberAvatarStack` trong `apps/desktop/src/components/BotGroupManager.tsx` |
+| Tạo nhóm | `NewGroupModal` trong `apps/desktop/src/components/BotGroupManager.tsx`, mở từ `apps/desktop/src/App.tsx` | `apiCreateGroup` trong `apps/desktop/src/lib/botGroups.ts` |
+| Quản lý nhóm (trang quản lý) | `BotGroupManager.tsx` (`GroupListView`, `GroupDetailView`, `DeleteGroupModal`) | `apps/desktop/src/lib/botGroups.ts` |
+| Group chat workspace | `apps/desktop/src/components/GroupChatView.tsx` | `apps/desktop/src/styles/teamchat.css` (khối `.group-*`) |
+| Mention / nội dung tin nhắn group | `apps/desktop/src/components/GroupMessageParts.tsx` (`MentionDropdown`, `getMentionQuery`, `GroupMessageBody`) | `.tc-mention*`, `.tc-quote` trong `teamchat.css` |
+| DM handoff card | `apps/desktop/src/components/DmHandoffCard.tsx` | `.dm-handoff-*`, `.dm-status-*` trong `teamchat.css` |
+| Plan / Thoughts (chat 1:1 — chuẩn đối chiếu cho group) | `apps/desktop/src/components/PlanCard.tsx`, `apps/desktop/src/components/Thoughts.tsx` | `apps/desktop/src/components/ChatView.tsx` |
+| API group | `apps/desktop/src/lib/botGroups.ts` | Backend: `braining/core/src/server/routes/bot_groups.rs`, route đăng ký ở `braining/core/src/server/mod.rs` |
+| i18n | `apps/desktop/src/lib/language.tsx` + `apps/desktop/public/locales/{vi,en,zh,ja,ko,es,fr,de}.json` | 8 locale, xem mục 8 |
+| Theme | `apps/desktop/src/lib/useTheme.ts` (`data-theme` trên `<html>`) | `apps/desktop/src/tokens/theme.css` |
 
 > **Phân biệt hai khái niệm dễ nhầm:** `GroupManager.tsx` là quản lý *channel
 > group* (mute/policy lệnh theo kênh) — **không** phải quản lý bot group.
@@ -681,7 +681,7 @@ mặc định `vi`, lưu ở `localStorage` key `dias.locale`) +
   và namespace `group` có đúng **136 khóa** ở mọi locale; thêm khóa mới
   phải thêm đồng thời vào cả 8 file.
   *Kiểm chứng:* chạy script đếm khóa lá đệ quy trên
-  `dias-desktop/public/locales/*.json` và so sánh tập khóa giữa các file.
+  `apps/desktop/public/locales/*.json` và so sánh tập khóa giữa các file.
   *Trạng thái tĩnh:* ĐẠT (tĩnh) — đã đếm tại thời điểm viết: 845/845 và
   `group` 136/136 ở cả 8 locale.
 - [ ] **Mọi chuỗi group đi qua `t()`:** tiêu đề, nút, `aria-label`,

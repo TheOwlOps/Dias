@@ -2,7 +2,7 @@
 
 > 🌐 **Tiếng Việt** · [English](../en/INSTALL.md) · [中文](../zh/INSTALL.md)
 
-Hai đường cài: tải bản phát hành cho nhanh, hoặc build từ mã nguồn ngay trong thư mục `dias-desktop`.
+Hai đường cài: tải bản phát hành cho nhanh, hoặc build từ mã nguồn ngay trong thư mục `apps/desktop`.
 
 <img alt="Area: guides" src="https://img.shields.io/badge/area-guides-2ea44f" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -43,7 +43,7 @@ Xem thêm [BUILD.md](../BUILD.md) cho điều kiện tiên quyết của Tauri t
 
 ```bash
 git clone https://github.com/TheOwlOps/Dias.git
-cd Dias/dias-desktop
+cd Dias/apps/desktop
 npm ci
 npm run tauri dev      # cửa sổ dev, hot reload
 npm run tauri build    # → src-tauri/target/release/bundle/
@@ -52,11 +52,11 @@ npm run tauri build    # → src-tauri/target/release/bundle/
 ### Android
 
 ```bash
-cd dias-mobile/android
+cd apps/mobile/android
 ./gradlew assembleDebug   # → app/build/outputs/apk/debug/
 ```
 
-Cần Android SDK + JDK 17. `dias-mobile/` còn chứa bản PWA ở thư mục gốc của nó.
+Cần Android SDK + JDK 17. `apps/mobile/` còn chứa bản PWA ở thư mục gốc của nó.
 
 ### Bridge kênh cá nhân (tuỳ chọn)
 

@@ -12,7 +12,7 @@
 #   2. Reinstalls makensis from cached .debs if /usr lost it.
 #   3. Runs `tauri build --bundles nsis` (incremental: ~3-8 min warm).
 #
-# Output: dias-desktop/target/x86_64-pc-windows-msvc/release/bundle/nsis/
+# Output: target/x86_64-pc-windows-msvc/release/bundle/nsis/
 #         Dias_<version>_x64-setup.exe  (+ SHA256SUMS.txt)
 #
 # NOTE: no TAURI_SIGNING_PRIVATE_KEY here -> the NSIS installer is NOT signed
@@ -74,7 +74,7 @@ cargo xwin --version
 build_bridge_sea() {
   local channel_dir="$1" name="$2"
   local asset="${name}-windows-x86_64.exe"
-  local staged="$REPO_DIR/dias-desktop/src-tauri/binaries/${name}-x86_64-pc-windows-msvc.exe"
+  local staged="$REPO_DIR/apps/desktop/src-tauri/binaries/${name}-x86_64-pc-windows-msvc.exe"
   echo "    -- $name: building SEA in $channel_dir"
   if [ ! -f "$REPO_DIR/$channel_dir/scripts/build-sea.mjs" ]; then
     echo "ERROR: $channel_dir/scripts/build-sea.mjs missing - cannot bundle $name." >&2
@@ -146,9 +146,9 @@ echo "==> [3.5/4] Building dias-mcp sidecar (MCP server for connectors)..."
 cd "$REPO_DIR"
 source "$HOME/.cargo/env"
 cargo xwin build -p dias-core --bin dias-mcp --target x86_64-pc-windows-msvc --release 2>&1 | tail -2
-mkdir -p "$REPO_DIR/dias-desktop/src-tauri/binaries"
+mkdir -p "$REPO_DIR/apps/desktop/src-tauri/binaries"
 cp "$REPO_DIR/target/x86_64-pc-windows-msvc/release/dias-mcp.exe" \
-   "$REPO_DIR/dias-desktop/src-tauri/binaries/dias-mcp-x86_64-pc-windows-msvc.exe"
+   "$REPO_DIR/apps/desktop/src-tauri/binaries/dias-mcp-x86_64-pc-windows-msvc.exe"
 
 echo "==> [3.6/4] Building channel bridge sidecars (Zalo + Facebook, Node SEA)..."
 # Both bridges ship inside the installer (tauri externalBin, next to
@@ -160,7 +160,7 @@ build_bridge_sea "channels/facebook-personal" "facebook-personal-bridge"
 echo "==> [4/4] Building (tauri build --bundles nsis)..."
 # shellcheck disable=SC1091
 source "$HOME/.cargo/env"
-cd "$REPO_DIR/dias-desktop"
+cd "$REPO_DIR/apps/desktop"
 export PATH="$WRAP_DIR:$LLVM_BIN:/opt/hatch/bin:/opt/hatch-image/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 OUT="$REPO_DIR/target/x86_64-pc-windows-msvc/release/bundle/nsis"
@@ -169,7 +169,7 @@ OUT="$REPO_DIR/target/x86_64-pc-windows-msvc/release/bundle/nsis"
 # project's version source (tauri.conf.json) — never a glob and never
 # "newest file wins", since an unchanged version makes a stale
 # installer indistinguishable by name from a fresh one.
-VERSION="$(node -e "const fs=require('fs');const cfg=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));if(!cfg.version){console.error('ERROR: no version field in tauri.conf.json');process.exit(1)}console.log(cfg.version)" "$REPO_DIR/dias-desktop/src-tauri/tauri.conf.json")"
+VERSION="$(node -e "const fs=require('fs');const cfg=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));if(!cfg.version){console.error('ERROR: no version field in tauri.conf.json');process.exit(1)}console.log(cfg.version)" "$REPO_DIR/apps/desktop/src-tauri/tauri.conf.json")"
 EXPECTED_EXE="$OUT/Dias_${VERSION}_x64-setup.exe"
 
 # Clean the bundle output dir so nothing from a previous run can be

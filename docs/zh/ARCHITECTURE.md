@@ -12,12 +12,14 @@ Dias 是如何组装起来的——从仓库结构到一轮完整的聊天。
 
 ```text
 Dias/
-├── dias-desktop/                  # Tauri 2 + React + TypeScript 桌面应用
-│   ├── src/                       # React 界面（聊天、侧栏、设置、面板）
-│   ├── src-tauri/                 # Rust 外壳：窗口、托盘、更新器
-│   └── public/                    # 语言包、Diasi 吉祥物视频、音效、图标
-├── dias-mobile/                   # 移动端：根目录 PWA + android/ Kotlin 应用
-│   └── android/                   # Kotlin + Jetpack Compose（原生安卓）
+├── apps/
+│   ├── desktop/                   # Tauri 2 + React + TypeScript 桌面应用
+│   │   ├── src/                       # React 界面（聊天、侧栏、设置、面板）
+│   │   ├── src-tauri/                 # Rust 外壳：窗口、托盘、更新器
+│   │   └── public/                    # 语言包、Diasi 吉祥物视频、音效、图标
+│   ├── installer/                 # Windows (Tauri + NSIS)
+│   └── mobile/                     # 移动端：根目录 PWA + android/ Kotlin 应用
+│       └── android/                   # Kotlin + Jetpack Compose（原生安卓）
 ├── braining/
 │   ├── core/                      # 核心——纯 Rust，进程内运行
 │   │   └── src/

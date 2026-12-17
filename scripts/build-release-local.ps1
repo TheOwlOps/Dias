@@ -90,14 +90,14 @@ Ok "main at $sha"
 
 # ---------------------------------------------------------------- build
 Step "Building Dias Desktop (this takes ~20-30 min on first run)"
-Push-Location (Join-Path $RepoDir "dias-desktop")
+Push-Location (Join-Path $RepoDir "apps/desktop")
 try {
   rustup target add x86_64-pc-windows-msvc
   npm install --no-audit --no-fund
   npx tauri build --target x86_64-pc-windows-msvc --bundles msi
 } finally { Pop-Location }
 
-$bundleDir = Join-Path $RepoDir "dias-desktop\target\x86_64-pc-windows-msvc\release\bundle\msi"
+$bundleDir = Join-Path $RepoDir "target\x86_64-pc-windows-msvc\release\bundle\msi"
 $msi = Get-ChildItem $bundleDir -Filter "Dias_*.msi" | Select-Object -First 1
 if (-not $msi) { Die "No MSI found in $bundleDir" }
 Ok "Built $($msi.Name) ($([math]::Round($msi.Length / 1MB, 1)) MiB)"
@@ -106,7 +106,7 @@ $sigFile = "$($msi.FullName).sig"
 $msiSig = ""
 if (Test-Path $sigFile) { $msiSig = (Get-Content $sigFile -Raw).Trim(); Ok "Updater signature present" }
 elseif ($haveSigningKey) { Warn ".sig not written by tauri build; signing explicitly"
-  Push-Location (Join-Path $RepoDir "dias-desktop")
+  Push-Location (Join-Path $RepoDir "apps/desktop")
   try { npx --yes @tauri-apps/cli@2 signer sign --app-version $Version $msi.FullName } finally { Pop-Location }
   if (Test-Path $sigFile) { $msiSig = (Get-Content $sigFile -Raw).Trim(); Ok "Updater signature created" }
 }

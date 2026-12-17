@@ -15,7 +15,7 @@ builds that bitmap from `assets/logo/diasi-logo.png`:
 No version number is baked in: the bitmap must survive every release.
 
 Usage:  python3 scripts/generate-installer-assets.py
-Output: dias-desktop/src-tauri/installer/header.bmp  (150x57, BMP 24-bit)
+Output: apps/desktop/src-tauri/installer/header.bmp  (150x57, BMP 24-bit)
         /tmp/installer-assets/header-preview.png    (same pixels, for review)
 """
 
@@ -27,7 +27,7 @@ from scipy import ndimage
 
 REPO = Path(__file__).resolve().parent.parent
 LOGO = REPO / "assets" / "logo" / "diasi-logo.png"
-OUT_BMP = REPO / "dias-desktop" / "src-tauri" / "installer" / "header.bmp"
+OUT_BMP = REPO / "apps/desktop" / "src-tauri" / "installer" / "header.bmp"
 PREVIEW_DIR = Path("/tmp/installer-assets")
 
 W, H = 150, 57

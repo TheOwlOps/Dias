@@ -21,7 +21,7 @@
 >
 > Changelog hướng người dùng của toàn chương trình group UI nằm ở
 > `docs/group-ui-changelog.md`. Repo: `TheOwlOps/Dias`, frontend ở
-> `dias-desktop/`. Base của đợt fan-out: commit group chat thành team workspace trên nhánh chính.
+> `apps/desktop/`. Base của đợt fan-out: commit group chat thành team workspace trên nhánh chính.
 
 ---
 
@@ -29,7 +29,7 @@
 
 1. **Merge từng branch riêng lẻ, một lần một branch.** Sau MỖI branch:
    ```bash
-   cd dias-desktop && npx tsc --noEmit
+   cd apps/desktop && npx tsc --noEmit
    ```
    tsc phải sạch (exit 0) mới merge branch tiếp theo. Không merge gộp
    nhiều branch rồi mới chạy tsc — khi vỡ sẽ không biết branch nào gây ra.
@@ -60,11 +60,11 @@
      runner sẽ trùng — ưu tiên merge `tests-runner` TRƯỚC (xem §2), khi đó
      hai branch tests còn lại rebase/merge sẽ chỉ còn commit test của mình.
      Nếu không rebase được, chấp nhận xử lý xung đột ở
-     `dias-desktop/package.json`, `package-lock.json`, `vitest.config.ts`
+     `apps/desktop/package.json`, `package-lock.json`, `vitest.config.ts`
      đúng một lần cho mỗi branch tests.
    - `manage-list` và `manage-detail` **cùng** chứa GroupSettingsModal:
      merge branch đầu tiên mang theo modal; branch thứ hai sẽ xung đột ở
-     `dias-desktop/src/components/GroupSettingsModal.tsx` — giải quyết
+     `apps/desktop/src/components/GroupSettingsModal.tsx` — giải quyết
      bằng cách giữ nguyên bản đã land (hai bản cùng một commit gốc
      `manage-settings-file`), chỉ lấy phần BotGroupManager.tsx của branch
      thứ hai. `manage-settings-file` standalone **không cần merge riêng**
@@ -170,7 +170,7 @@ bước — nhưng xem §5 về baseline.
 | §3.1 Combobox wiring (aria-controls/activedescendant, dùng chung helper filter+clamp với dropdown) | ✅ ĐÃ LÀM | Commit tích hợp cuối đợt 1; helper ở §2 #14, #15 |
 | §3.1 Wire `GroupOnboardingEmpty` làm empty state của group (kèm sample prompt) | ✅ ĐÃ LÀM | Commit tích hợp cuối đợt 1; component ở §2 #9 |
 | §3.1 GCV-1…GCV-9 — **phía component** (PlanCard `blocked`, Thoughts narration, thay vai trò của BotThinking) | ✅ ĐÃ LÀM PHÍA COMPONENT | PlanCard (§2 #28); Thoughts (§2 #29); audit/khuyến nghị BotThinking (§2 #30), xoá thật ở commit tích hợp cuối đợt 1 |
-| §3.1 GCV-1…GCV-9 — **phía dữ liệu** (plan/narration bền qua reload) | ❌ CHƯA LÀM — nợ đợt 2 | `GroupMessage` trong `dias-desktop/src/lib/botGroups.ts` khi chốt đợt 1 vẫn chỉ có `id, bot_id, bot_name, text, created_at, reactions, images?` — chưa có field `plan`/`narration` (đã grep đối chiếu khi chốt). Reload vẫn mất plan/narration của lượt group. |
+| §3.1 GCV-1…GCV-9 — **phía dữ liệu** (plan/narration bền qua reload) | ❌ CHƯA LÀM — nợ đợt 2 | `GroupMessage` trong `apps/desktop/src/lib/botGroups.ts` khi chốt đợt 1 vẫn chỉ có `id, bot_id, bot_name, text, created_at, reactions, images?` — chưa có field `plan`/`narration` (đã grep đối chiếu khi chốt). Reload vẫn mất plan/narration của lượt group. |
 | §3.2 Xoá block DM cũ trong teamchat.css | ✅ ĐÃ LÀM | Commit xoá block DM cũ (§2 #7) |
 | §3.2 Block light T1–T4 cho teamchat | 🔶 MỘT PHẦN | Cụm light đã land qua light-sidebar (§2 #21), light-effects (§2 #26), light-polish (§2 #27) + sửa theme áp ngay ở cold start trong commit tích hợp cuối đợt 1. Phần T1–T4 riêng của teamchat.css chưa được đối chiếu dứt điểm từng mục T khi chốt — **không ghi ✅**; đợt 2 đối chiếu lại từng T. |
 | §3.3 Preview endpoint nhẹ thay `getGroupPreview` | ❌ CHƯA LÀM — nợ đợt 2 (backend + client) | `getGroupPreview` khi chốt đợt 1 (`botGroups.ts`) vẫn gọi detail full history rồi lấy tin cuối. |
@@ -220,7 +220,7 @@ riêng (endpoint + client + UI), không giả lập ở client.
 `BotThinking` (component mồ côi, status line bịa xoay vòng không gắn
 trạng thái stream thật) đã bị **xoá ở commit tích hợp cuối đợt 1**, cùng `lib/useTheme`
 và 3 selector chết của grokchat. Khi chốt đợt 1 không còn file
-`BotThinking` và không còn tham chiếu nào trong `dias-desktop/src/`
+`BotThinking` và không còn tham chiếu nào trong `apps/desktop/src/`
 (đã kiểm khi chốt). Vai trò hiển thị trạng thái do PlanCard/Thoughts
 thật đảm nhiệm (§2 #28, #29).
 

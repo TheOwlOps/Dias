@@ -10,9 +10,9 @@ How to build each Dias target locally: the desktop app, the standalone core serv
 
 | Target | Directory | What it produces |
 |---|---|---|
-| Desktop app | `dias-desktop/` | Tauri bundle — the Rust core (`braining/core`) runs in-process; no separate backend install needed |
+| Desktop app | `apps/desktop/` | Tauri bundle — the Rust core (`braining/core`) runs in-process; no separate backend install needed |
 | Core server (headless) | `braining/core/` | `dias-core-server` binary (plus the `dias-mcp` binary from the same package) serving the API on `127.0.0.1:18080` |
-| Mobile | `dias-mobile/` | A no-build-step web client (`index.html`) and the Android app sources in `dias-mobile/android/` (Kotlin + Compose) |
+| Mobile | `apps/mobile/` | A no-build-step web client (`index.html`) and the Android app sources in `apps/mobile/android/` (Kotlin + Compose) |
 | Docker image | repo root | `dias-core-server` + browser sidecar as one container — see [docker-deploy.md](docker-deploy.md) |
 
 > [!NOTE]
@@ -24,7 +24,7 @@ How to build each Dias target locally: the desktop app, the standalone core serv
 
 ### All targets
 
-- **Node.js ≥ 20**, npm ≥ 10 (`dias-desktop/package.json` engines; CI uses Node 22)
+- **Node.js ≥ 20**, npm ≥ 10 (`apps/desktop/package.json` engines; CI uses Node 22)
 - **Rust stable** (via `rustup`)
 - Git
 
@@ -48,23 +48,23 @@ devbox shell        # provides nodejs_22, git, curl, rustup (see devbox.json)
 - **macOS**: Xcode Command Line Tools (`xcode-select --install`).
 
 > [!TIP]
-> The Tauri updater public key is already set in `dias-desktop/src-tauri/tauri.conf.json` (`plugins.updater.pubkey`), so signed-update verification is wired up; the signing private key lives only in CI secrets.
+> The Tauri updater public key is already set in `apps/desktop/src-tauri/tauri.conf.json` (`plugins.updater.pubkey`), so signed-update verification is wired up; the signing private key lives only in CI secrets.
 
 ---
 
 ## 2. Build: desktop app
 
 ```bash
-cd dias-desktop
+cd apps/desktop
 npm ci                            # or: npm install
-npm run build                     # tsc && vite build -> dias-desktop/dist (frontend only)
+npm run build                     # tsc && vite build -> apps/desktop/dist (frontend only)
 npx tauri build                   # full app: frontend + Rust core, produces the installer bundle
 npx tauri dev                     # dev mode (hot reload; devUrl http://localhost:5173)
 ```
 
-Bundle output: `dias-desktop/src-tauri/target/release/bundle/` (`.AppImage`, `.deb` on Linux; `.msi`/NSIS `.exe` on Windows; `.dmg` on macOS).
+Bundle output: `apps/desktop/src-tauri/target/release/bundle/` (`.AppImage`, `.deb` on Linux; `.msi`/NSIS `.exe` on Windows; `.dmg` on macOS).
 
-`tauri.conf.json` (`dias-desktop/src-tauri/`): app id `com.theowlops.dias`, product name `Dias`. Keep the version in sync across `dias-desktop/package.json`, `dias-desktop/src-tauri/tauri.conf.json`, and `dias-desktop/src-tauri/Cargo.toml` (all three currently read `0.4.3`). Icons live in `dias-desktop/src-tauri/icons/` — a missing or corrupt icon aborts the bundle step. See [DESKTOP_BUILD.md](DESKTOP_BUILD.md) for the full desktop guide, including release builds and `latest.json`.
+`tauri.conf.json` (`apps/desktop/src-tauri/`): app id `com.theowlops.dias`, product name `Dias`. Keep the version in sync across `apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`, and `apps/desktop/src-tauri/Cargo.toml` (all three currently read `0.4.3`). Icons live in `apps/desktop/src-tauri/icons/` — a missing or corrupt icon aborts the bundle step. See [DESKTOP_BUILD.md](DESKTOP_BUILD.md) for the full desktop guide, including release builds and `latest.json`.
 
 Checks:
 
@@ -96,14 +96,14 @@ cargo test --workspace            # what CI runs, with fmt + clippy gates
 
 ## 4. Build: mobile
 
-The web client in `dias-mobile/` has no build step — serve the folder statically and point it at a running core:
+The web client in `apps/mobile/` has no build step — serve the folder statically and point it at a running core:
 
 ```bash
-cd dias-mobile
+cd apps/mobile
 python3 -m http.server 8080
 ```
 
-The Android app sources live in `dias-mobile/android/` (Kotlin + Jetpack Compose, `applicationId com.theowlops.dias`, min SDK 26 / target SDK 34). Build them with a locally installed Gradle/Android SDK setup (`assembleDebug`); the tree does not ship a Gradle wrapper script.
+The Android app sources live in `apps/mobile/android/` (Kotlin + Jetpack Compose, `applicationId com.theowlops.dias`, min SDK 26 / target SDK 34). Build them with a locally installed Gradle/Android SDK setup (`assembleDebug`); the tree does not ship a Gradle wrapper script.
 
 ---
 
@@ -123,8 +123,8 @@ Provider and channel settings live in Dias's own settings storage inside `$DIAS_
 | Symptom | Cause / fix |
 |---|---|
 | `npx tauri build` fails with GTK/WebKit errors on Linux | Missing system deps — install the `libwebkit2gtk-4.1-dev` etc. list in §1. `cargo` errors mentioning `gdk`/`soup` always mean this. |
-| `npm run build` fails in `dias-desktop` | Run `npm ci` first; check Node ≥ 20 (`node -v`). `tsc` errors are real — fix them, don't bypass. |
-| Bundle step fails: icon missing | `dias-desktop/src-tauri/icons/` must contain `32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.icns`, `icon.ico`. |
+| `npm run build` fails in `apps/desktop` | Run `npm ci` first; check Node ≥ 20 (`node -v`). `tsc` errors are real — fix them, don't bypass. |
+| Bundle step fails: icon missing | `apps/desktop/src-tauri/icons/` must contain `32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.icns`, `icon.ico`. |
 | Core server won't start, port in use | Another core (or the desktop app's embedded core) already holds the port. Stop it, or set `DIAS_API_PORT` to a free port. |
 | Desktop app launches but shows connection error | The desktop embeds its own core; a connection error usually means the embedded core failed to bind or start — check the app log and for a stale process holding `18080`. |
 | Windows unsigned MSI warning | Expected unless SignPath secrets are configured in CI. The workflow silently skips signing and still produces a working installer — see [CODE_SIGNING.md](CODE_SIGNING.md). |
@@ -142,9 +142,9 @@ Releases are produced by `.github/workflows/desktop.yml` (job `build` + `release
 
 **Version bump locations** (keep in sync before tagging):
 
-- `dias-desktop/package.json` → `version`
-- `dias-desktop/src-tauri/tauri.conf.json` → `version`
-- `dias-desktop/src-tauri/Cargo.toml` → `version`
+- `apps/desktop/package.json` → `version`
+- `apps/desktop/src-tauri/tauri.conf.json` → `version`
+- `apps/desktop/src-tauri/Cargo.toml` → `version`
 
 The release job creates/updates the GitHub release `v<X.Y.Z>` with the installers plus checksums, and publishes the updater manifest `latest.json` to the floating `desktop-latest` release. Re-running is idempotent — assets are re-uploaded with `--clobber`. The step-by-step release mechanics are in [DESKTOP_BUILD.md](DESKTOP_BUILD.md) §6.
 

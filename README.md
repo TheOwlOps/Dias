@@ -58,7 +58,7 @@ Open Dias, add a model provider in **Settings**, and create your first bot.
 
 ```bash
 git clone https://github.com/TheOwlOps/Dias.git
-cd Dias/dias-desktop
+cd Dias/apps/desktop
 npm ci
 npm run tauri dev     # development
 npm run tauri build   # production bundle
@@ -99,7 +99,7 @@ Guides are also available in [Tiếng Việt](docs/vi/README.md) and
 Issues and pull requests are welcome — see
 [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md). Please keep changes focused,
 and run the test suites (`cargo test -p dias-core`, `npm test` in
-`dias-desktop`) before opening a PR.
+`apps/desktop`) before opening a PR.
 
 ## License
 

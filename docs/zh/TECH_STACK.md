@@ -31,7 +31,7 @@ Dias 的全部技术，按组件划分。没有装饰性条目——每一项都
 
 ---
 
-## 🖥️ 桌面端 —— `dias-desktop/`
+## 🖥️ 桌面端 —— `apps/desktop/`
 
 ### 外壳（Rust，`src-tauri/`）
 
@@ -58,7 +58,7 @@ Dias 的全部技术，按组件划分。没有装饰性条目——每一项都
 
 ---
 
-## 📱 移动端 —— `dias-mobile/`
+## 📱 移动端 —— `apps/mobile/`
 
 | 技术 | 用途 |
 |---|---|
@@ -151,7 +151,7 @@ Google 系连接器支持**一键登录**（内置共享 OAuth 客户端，也�
 | GitHub Actions | CI（`ci.yml`）、桌面构建（`desktop.yml`）、安卓（`mobile.yml`）、Zalo 桥接（`zalo-bridge.yml`） |
 | `devbox.json` | 可复现的开发环境（Node 22、Rust） |
 | `cargo test -p dias-core` | Rust 核心测试套件 |
-| `npm test` + `npm run typecheck` | 桌面端测试与 TypeScript 检查（在 `dias-desktop/` 中运行） |
+| `npm test` + `npm run typecheck` | 桌面端测试与 TypeScript 检查（在 `apps/desktop/` 中运行） |
 
 ---
 

@@ -444,7 +444,7 @@ Sau lượt trả lời đầu, lượt của bot còn có thể phát sinh thê
 hoặc bot được mention giao việc một mức cho đồng đội; chief uỷ quyền rồi tổng
 hợp) — phần này phụ thuộc nội dung bot trả lời, không dự đoán trước được.
 
-Phía client, lib thuần `dias-desktop/src/lib/groupAudience.ts` mirror đúng ba
+Phía client, lib thuần `apps/desktop/src/lib/groupAudience.ts` mirror đúng ba
 nhánh trên (cùng hàm tìm mention với đường gửi) để hiện **audience hint** trên
 composer: tin sắp tới sẽ tới tay ai *trước tiên*. Hint được wire vào
 `GroupChatView`, kèm cảnh báo khi mention bị bỏ
@@ -527,7 +527,7 @@ liệu có cấu trúc, không suy từ chuỗi trình bày (chuỗi này đổi
 - **Plan/thought/narration của lượt group chưa bền qua reload.** Phía
   component đã có đủ (PlanCard có trạng thái `blocked`, Thoughts có
   narration), nhưng phía dữ liệu chưa: kiểu `GroupMessage` trong
-  `dias-desktop/src/lib/botGroups.ts` chưa có field `plan`/`narration`, nên
+  `apps/desktop/src/lib/botGroups.ts` chưa có field `plan`/`narration`, nên
   tải lại trang là plan và narration của các lượt cũ mất. Đây là nợ đợt 2
   đang làm (nhóm nợ GCV-1…GCV-9 của đợt 1), chưa đóng trong đợt 1.
 - **Sidebar preview vẫn tải full history.** `getGroupPreview`

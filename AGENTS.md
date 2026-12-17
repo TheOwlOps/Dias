@@ -23,9 +23,9 @@ backend to deploy. Owners bring their own model providers.
 | `braining/agents/` | External CLI-agent orchestration: the owner's agent book, headless run engine with structured-output parsing and a time leash. The core keeps only the thin wiring (the `agent_run` tool, per-bot enablement, routes). | Rust |
 | `braining/video/` | Video analysis pipeline: probe, frame sampling, timeline merge, and artifact cache. | Rust |
 | `braining/cli/` | Command-line front-end for the core. | Rust |
-| `dias-desktop/` | The desktop app: React UI in `src/`, Tauri shell in `src-tauri/`. This is the shipped product. | TypeScript + React, Tauri 2 |
-| `dias-installer/` | Windows graphical setup shell that embeds and drives the NSIS installer payload silently. | Rust, Tauri 2 |
-| `dias-mobile/` | A dependency-free PWA at the root, plus the native Android app in `android/`. | HTML/JS; Kotlin + Compose |
+| `apps/desktop/` | The desktop app: React UI in `src/`, Tauri shell in `src-tauri/`. This is the shipped product. | TypeScript + React, Tauri 2 |
+| `apps/installer/` | Windows graphical setup shell that embeds and drives the NSIS installer payload silently. | Rust, Tauri 2 |
+| `apps/mobile/` | A dependency-free PWA at the root, plus the native Android app in `android/`. | HTML/JS; Kotlin + Compose |
 | `channels/` | Standalone channel bridges that run beside the core: `facebook-personal/`, `whatsapp-node/`, `zalo-node/`. (Built-in channels live in `braining/core/src/server/channels/`.) | Node / Python |
 | `plugins/dias-mcp/` | The MCP runtime the core uses to host MCP servers. | Rust |
 | `plugins/examples/` | Example `dias.plugin` packages — installable bundles of MCP servers, skills, and starter instructions — plus the sample skill they reference. | JSON / Markdown |
@@ -49,7 +49,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cargo test -p dias-core            # core test suite
 cargo build -p dias-core           # lib + dias-core-server binary
 
-# Desktop (from dias-desktop/)
+# Desktop (from apps/desktop/)
 npm ci
 npm test                           # vitest suite
 npm run typecheck                  # tsc --noEmit
@@ -103,7 +103,7 @@ Practical notes:
   subset a turn actually needs; register new tools there rather than
   wiring ad-hoc calls.
 - **Locales are nested JSON.** UI strings live in
-  `dias-desktop/public/locales/*.json` as a **nested** tree with full
+  `apps/desktop/public/locales/*.json` as a **nested** tree with full
   parity across all 8 languages (1,877 keys each). Never flatten the
   files; add keys inside the tree in every language.
 

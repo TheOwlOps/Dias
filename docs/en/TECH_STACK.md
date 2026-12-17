@@ -33,9 +33,9 @@ The workspace also contains `braining/cli/` (command-line entry point), `brainin
 
 ---
 
-## 🖥️ Desktop — `dias-desktop`
+## 🖥️ Desktop — `apps/desktop`
 
-### Shell (Rust, `dias-desktop/src-tauri/`)
+### Shell (Rust, `apps/desktop/src-tauri/`)
 
 | Crate | Version | Purpose |
 |-------|---------|---------|
@@ -43,7 +43,7 @@ The workspace also contains `braining/cli/` (command-line entry point), `brainin
 | tauri-plugin-updater | 2.x | Signed auto-updates via `latest.json` |
 | tauri-plugin-process / opener / log / deep-link | 2.x | Process control, open URLs, logging, deep links |
 
-### UI (TypeScript, `dias-desktop/src/`)
+### UI (TypeScript, `apps/desktop/src/`)
 
 | Package | Version | Purpose |
 |---------|---------|---------|
@@ -55,16 +55,16 @@ The workspace also contains `braining/cli/` (command-line entry point), `brainin
 | [lucide-react](https://lucide.dev) | 0.400 | Icons (monochrome set) |
 | [react-markdown](https://github.com/remarkjs/react-markdown) + remark-gfm | 10.x / 4.x | Chat markdown rendering |
 
-**Design language:** dark theme on near-black surfaces (`--bg: #000000`, panels `#0e0e0e`, raised surfaces `#1a1a1a`), colour reserved for bot avatars, brand logos, and the Diasi owl mascot. Interface copy ships as nested JSON in `dias-desktop/public/locales/` — **8 languages × 1,865 keys**.
+**Design language:** dark theme on near-black surfaces (`--bg: #000000`, panels `#0e0e0e`, raised surfaces `#1a1a1a`), colour reserved for bot avatars, brand logos, and the Diasi owl mascot. Interface copy ships as nested JSON in `apps/desktop/public/locales/` — **8 languages × 1,865 keys**.
 
 ---
 
-## 📱 Mobile — `dias-mobile/`
+## 📱 Mobile — `apps/mobile/`
 
 | Technology | Purpose |
 |------------|---------|
-| PWA (`index.html`, `manifest.json`, `sw.js`) | Installable web client at the root of `dias-mobile/` |
-| [Kotlin](https://kotlinlang.org) 2.0 | Language for the native app in `dias-mobile/android/` |
+| PWA (`index.html`, `manifest.json`, `sw.js`) | Installable web client at the root of `apps/mobile/` |
+| [Kotlin](https://kotlinlang.org) 2.0 | Language for the native app in `apps/mobile/android/` |
 | [Jetpack Compose](https://developer.android.com/jetpack/compose) | Declarative UI |
 | [Gradle](https://gradle.org) | Build (`assembleDebug` → APK; compileSdk 34, JDK 17) |
 
@@ -150,7 +150,7 @@ Google connectors support **one-click login** via a built-in shared OAuth client
 | GitHub Actions | CI (`ci.yml`), desktop builds (`desktop.yml`), Android (`mobile.yml`), releases (`release.yml`), Zalo bridge (`zalo-bridge.yml`) |
 | `devbox.json` | Reproducible dev env (Node 22, Rust) |
 | `cargo test -p dias-core` | Rust test suite for the core |
-| `npm test` + `npm run typecheck` | Desktop UI tests and TypeScript check (run inside `dias-desktop/`) |
+| `npm test` + `npm run typecheck` | Desktop UI tests and TypeScript check (run inside `apps/desktop/`) |
 
 ---
 

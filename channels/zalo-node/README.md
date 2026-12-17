@@ -22,7 +22,7 @@ zca-js API, organised after zaloclaw's published action reference).
 | Runtime | Python (PyInstaller binary) | Node ≥ 20 (ESM; TypeScript sources compiled in place, see Development) |
 
 The desktop app keeps working unchanged: it already speaks this HTTP
-contract via `dias-desktop/src/lib/zaloPersonal.ts` and adopts any
+contract via `apps/desktop/src/lib/zaloPersonal.ts` and adopts any
 bridge whose `instance_id` matches `$DIAS_HOME/.zalo_bridge_id`.
 
 **Wired into the desktop:** the Tauri launcher lazy-downloads the

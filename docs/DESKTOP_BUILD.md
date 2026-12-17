@@ -1,6 +1,6 @@
 # 🖥️ Dias Desktop — Tauri Build Guide
 
-How to build the Dias desktop app in `dias-desktop/`: system requirements, build steps, output locations, the in-process Rust backend, and how release builds and auto-update work.
+How to build the Dias desktop app in `apps/desktop/`: system requirements, build steps, output locations, the in-process Rust backend, and how release builds and auto-update work.
 
 <img alt="Area: desktop" src="https://img.shields.io/badge/area-desktop-24c8db" /> <img alt="Status: current" src="https://img.shields.io/badge/status-current-2ea44f" />
 
@@ -47,7 +47,7 @@ rustup default stable
 ## 2. Build steps
 
 ```bash
-cd dias-desktop
+cd apps/desktop
 npm ci
 npx tauri build
 ```
@@ -55,7 +55,7 @@ npx tauri build
 For development (hot reload):
 
 ```bash
-cd dias-desktop
+cd apps/desktop
 npm install
 npx tauri dev
 ```
@@ -74,7 +74,7 @@ npm run typecheck    # tsc --noEmit
 
 ## 3. Build outputs
 
-Bundles land under `dias-desktop/src-tauri/target/release/bundle/`:
+Bundles land under `apps/desktop/src-tauri/target/release/bundle/`:
 
 | OS | Artifact |
 |---|---|
@@ -97,7 +97,7 @@ The Tauri window ships the **frontend** (the Vite build in `../dist`) plus the *
 - App identifier: `com.theowlops.dias` (reversed-DNS for the TheOwlOps org).
 - Window title: `Dias`, default size 1280×800.
 - Icons: all required formats present in `src-tauri/icons/` (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.icns`, `icon.ico`).
-- Version is kept in sync across `dias-desktop/package.json`, `dias-desktop/src-tauri/tauri.conf.json`, and `dias-desktop/src-tauri/Cargo.toml` (currently `0.4.3` in all three).
+- Version is kept in sync across `apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`, and `apps/desktop/src-tauri/Cargo.toml` (currently `0.4.3` in all three).
 
 ---
 
@@ -111,9 +111,9 @@ The `desktop.yml` workflow builds installers for all 4 targets on:
 
    ```bash
    # IMPORTANT: bump the app version first so installer filenames match the tag.
-   # Update the version in dias-desktop/package.json,
-   # dias-desktop/src-tauri/tauri.conf.json and
-   # dias-desktop/src-tauri/Cargo.toml, commit, then:
+   # Update the version in apps/desktop/package.json,
+   # apps/desktop/src-tauri/tauri.conf.json and
+   # apps/desktop/src-tauri/Cargo.toml, commit, then:
    git tag desktop-v0.4.3
    git push origin desktop-v0.4.3
    ```
@@ -130,19 +130,19 @@ After all build jobs succeed, the `release` job (in the same workflow) runs:
 4. Generates `latest.json` via `scripts/generate-latest-json.sh <version>` (Tauri updater v2 format — `version`, `notes` from the release body, `pub_date`, and a `platforms` map with `signature` + `url` per platform), filling `signature` from the `.sig` files. The script aborts if any platform's signature is missing — a manifest with an empty signature is rejected by every client, so failing loudly beats shipping it.
 5. Uploads installers, updater bundles, `.sig` files, `latest.json` and `SHA256SUMS.txt` to the `v<version>` release, then publishes `latest.json` to the floating `desktop-latest` release (see below).
 
-The desktop app polls the updater endpoint `https://github.com/TheOwlOps/Dias/releases/download/desktop-latest/latest.json` (configured in `dias-desktop/src-tauri/tauri.conf.json` under `plugins.updater.endpoints`). The floating `desktop-latest` tag+release is maintained by the workflow (tag moved, `latest.json` re-uploaded with `--clobber`) because `release.yml` also creates `vX.Y.Z` releases, which would otherwise steal GitHub's `/releases/latest/` redirect and 404 the updater for every user. The manifest's asset URLs always point at the versioned `vX.Y.Z` release, so only `latest.json` itself floats.
+The desktop app polls the updater endpoint `https://github.com/TheOwlOps/Dias/releases/download/desktop-latest/latest.json` (configured in `apps/desktop/src-tauri/tauri.conf.json` under `plugins.updater.endpoints`). The floating `desktop-latest` tag+release is maintained by the workflow (tag moved, `latest.json` re-uploaded with `--clobber`) because `release.yml` also creates `vX.Y.Z` releases, which would otherwise steal GitHub's `/releases/latest/` redirect and 404 the updater for every user. The manifest's asset URLs always point at the versioned `vX.Y.Z` release, so only `latest.json` itself floats.
 
 ### Updater signing keys
 
 Update signatures cannot be disabled. One keypair signs all releases:
 
 - Private key: stored as the `TAURI_SIGNING_PRIVATE_KEY` repository secret. The build job fails fast with instructions if it is missing; `tauri build` only writes `.sig` files when this variable is set.
-- Public key: in `dias-desktop/src-tauri/tauri.conf.json` under `plugins.updater.pubkey` (the base64 content of the `.pub` file produced by `tauri signer generate` — it is base64-wrapped, that is the exact format the updater plugin decodes).
+- Public key: in `apps/desktop/src-tauri/tauri.conf.json` under `plugins.updater.pubkey` (the base64 content of the `.pub` file produced by `tauri signer generate` — it is base64-wrapped, that is the exact format the updater plugin decodes).
 
 Generate a new keypair with:
 
 ```bash
-cd dias-desktop
+cd apps/desktop
 npx tauri signer generate -w ~/.tauri/dias.key
 # put the printed public key (content of dias.key.pub) into tauri.conf.json
 # and the private key (content of dias.key) into the TAURI_SIGNING_PRIVATE_KEY secret

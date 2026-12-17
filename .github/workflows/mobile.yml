@@ -1,7 +1,7 @@
 # Dias Android CI
 #
 # Builds the Dias Android app (Kotlin/Compose, AGP 8.5.2) on pushes that
-# touch dias-mobile/**, and attaches a release APK to published releases.
+# touch apps/mobile/**, and attaches a release APK to published releases.
 # Deliberately separate from .github/workflows/desktop.yml (no shared jobs).
 
 name: Android Build
@@ -11,7 +11,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "dias-mobile/**"
+      - "apps/mobile/**"
   # Manual runs from the Actions tab.
   workflow_dispatch:
   # Attach the release APK to the GitHub release that triggered this.
@@ -51,7 +51,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('dias-mobile/android/**/*.gradle.kts', 'dias-mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('apps/mobile/android/**/*.gradle.kts', 'apps/mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
 
@@ -67,7 +67,7 @@ jobs:
           add-job-summary: never
 
       - name: Generate Gradle wrapper
-        working-directory: dias-mobile/android
+        working-directory: apps/mobile/android
         run: |
           set -euo pipefail
           if [ -f gradlew ]; then
@@ -78,18 +78,18 @@ jobs:
           fi
 
       - name: Make gradlew executable
-        working-directory: dias-mobile/android
+        working-directory: apps/mobile/android
         run: chmod +x gradlew
 
       - name: Build debug APK
-        working-directory: dias-mobile/android
+        working-directory: apps/mobile/android
         run: ./gradlew assembleDebug --stacktrace
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: dias-android-debug.apk
-          path: dias-mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          path: apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
 
   # Release build + attach to the triggering GitHub release. Runs only when
@@ -129,7 +129,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('dias-mobile/android/**/*.gradle.kts', 'dias-mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('apps/mobile/android/**/*.gradle.kts', 'apps/mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
 
@@ -141,7 +141,7 @@ jobs:
           add-job-summary: never
 
       - name: Generate Gradle wrapper
-        working-directory: dias-mobile/android
+        working-directory: apps/mobile/android
         run: |
           set -euo pipefail
           if [ -f gradlew ]; then
@@ -152,21 +152,21 @@ jobs:
           fi
 
       - name: Make gradlew executable
-        working-directory: dias-mobile/android
+        working-directory: apps/mobile/android
         run: chmod +x gradlew
 
       # NOTE: assembleRelease is unsigned (no keystore configured). The APK
       # works for direct install testing but is NOT ready for Play Store
       # upload; add a signingConfig before publishing anywhere.
       - name: Build release APK
-        working-directory: dias-mobile/android
+        working-directory: apps/mobile/android
         run: ./gradlew assembleRelease --stacktrace
 
       - name: Rename release APK to Dias-android-<tag>.apk
         id: rename
         run: |
           set -euo pipefail
-          SRC="dias-mobile/android/app/build/outputs/apk/release/app-release.apk"
+          SRC="apps/mobile/android/app/build/outputs/apk/release/app-release.apk"
           DST="Dias-android-${{ github.event.release.tag_name }}.apk"
           cp "$SRC" "$DST"
           sha256sum "$DST"

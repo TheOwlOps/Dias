@@ -17,10 +17,10 @@ docker-compose.yml
 target
 **/node_modules
 **/dist
-dias-desktop/build
-dias-desktop/release
-dias-desktop/.staging-*
-dias-desktop/src-tauri/binaries
+apps/desktop/build
+apps/desktop/release
+apps/desktop/.staging-*
+apps/desktop/src-tauri/binaries
 
 # Secrets & local operator state — never bake these into an image
 .env

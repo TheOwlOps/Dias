@@ -1,11 +1,11 @@
 [workspace]
-exclude = ["dias-installer"]
+exclude = ["apps/installer"]
 members = [
     "braining/core",
     "braining/agents",
     "braining/video",
     "plugins/dias-mcp",
     "braining/cli",
-    "dias-desktop/src-tauri"
+    "apps/desktop/src-tauri"
 ]
 resolver = "2"

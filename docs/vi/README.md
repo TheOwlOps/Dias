@@ -59,7 +59,7 @@ Mở Dias, thêm nhà cung cấp mô hình trong **Settings**, và tạo bot đ�
 
 ```bash
 git clone https://github.com/TheOwlOps/Dias.git
-cd Dias/dias-desktop
+cd Dias/apps/desktop
 npm ci
 npm run tauri dev     # phát triển
 npm run tauri build   # đóng gói production
@@ -100,7 +100,7 @@ Tài liệu cũng có bản [English](../en/README.md) và [中文](../zh/README
 
 Issue và pull request luôn được chào đón — xem
 [CONTRIBUTING.md](../CONTRIBUTING.md). Hãy giữ thay đổi gọn, và chạy bộ test
-(`cargo test -p dias-core`, `npm test` trong `dias-desktop`) trước khi mở PR.
+(`cargo test -p dias-core`, `npm test` trong `apps/desktop`) trước khi mở PR.
 
 ## Giấy phép
 

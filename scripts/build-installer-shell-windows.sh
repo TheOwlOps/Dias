@@ -12,12 +12,12 @@
 # payload exists the script stops with instructions — it never starts
 # a desktop build itself.
 #
-# Output: dias-installer/target/installer-shell/Dias-Setup.exe
+# Output: apps/installer/target/installer-shell/Dias-Setup.exe
 #         (+ SHA256SUMS-installer-shell.txt covering shell + payload)
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-CRATE_DIR="$REPO_DIR/dias-installer"
+CRATE_DIR="$REPO_DIR/apps/installer"
 LLVM_BIN="$HOME/llvm-dl/LLVM-19.1.7-Linux-X64/bin"
 SEVENZIP="$HOME/workspace/tools7z/7zz"
 
@@ -32,7 +32,7 @@ echo "==> [1/4] Locating NSIS payload..."
 PAYLOAD="${DIAS_PAYLOAD_EXE:-}"
 if [ -z "$PAYLOAD" ]; then
   for dir in \
-    "$REPO_DIR/dias-desktop/target/x86_64-pc-windows-msvc/release/bundle/nsis" \
+    "$REPO_DIR/apps/desktop/target/x86_64-pc-windows-msvc/release/bundle/nsis" \
     "$REPO_DIR/target/x86_64-pc-windows-msvc/release/bundle/nsis"; do
     if [ -d "$dir" ]; then
       candidate="$(ls -t "$dir"/Dias_*_x64-setup.exe 2>/dev/null | head -1 || true)"

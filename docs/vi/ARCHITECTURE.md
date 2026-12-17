@@ -12,12 +12,14 @@ Cách Dias được lắp ráp — từ cấu trúc repo cho tới một lượt
 
 ```text
 Dias/
-├── dias-desktop/                  # Tauri 2 + React + TypeScript
-│   ├── src/                       # Giao diện React (chat, sidebar, settings, panel)
-│   ├── src-tauri/                 # Vỏ Rust: cửa sổ, updater, khởi động lõi
-│   └── public/                    # Locale UI (8 ngôn ngữ, JSON lồng nhau), âm thanh, icon
-├── dias-mobile/                   # PWA ở thư mục gốc + app Android
-│   └── android/                   # Kotlin + Jetpack Compose (Android native)
+├── apps/
+│   ├── desktop/                   # Tauri 2 + React + TypeScript
+│   │   ├── src/                       # Giao diện React (chat, sidebar, settings, panel)
+│   │   ├── src-tauri/                 # Vỏ Rust: cửa sổ, updater, khởi động lõi
+│   │   └── public/                    # Locale UI (8 ngôn ngữ, JSON lồng nhau), âm thanh, icon
+│   ├── installer/                 # Windows (Tauri + NSIS)
+│   └── mobile/                     # PWA ở thư mục gốc + app Android
+│       └── android/                   # Kotlin + Jetpack Compose (Android native)
 ├── braining/
 │   ├── core/                      # BỘ NÃO — Rust, chạy in-process trong app desktop
 │   │   └── src/
@@ -159,13 +161,13 @@ Dữ liệu nằm trong `$DIAS_HOME`, mọi secret đều 0600:
 | Sản phẩm | Build bởi | Đầu ra |
 |---|---|---|
 | Desktop | `.github/workflows/desktop.yml` (Tauri) | `.msi` / `.dmg` / `.AppImage` + chữ ký updater |
-| Android | `.github/workflows/mobile.yml` (Gradle) | APK từ `dias-mobile/android` |
+| Android | `.github/workflows/mobile.yml` (Gradle) | APK từ `apps/mobile/android` |
 | Bridge kênh | Đóng gói kèm bản cài desktop | Binary theo OS trong thư mục `channels/` |
 
 Tự động cập nhật: Tauri updater ký số qua `latest.json`. Bản phát hành mới nhất là **v0.4.2**.
 
 > [!TIP]
-> Kiểm chứng nhanh sau khi sửa lõi: `cargo test -p dias-core`. Phía desktop: `npm test` và `npm run typecheck` trong `dias-desktop`.
+> Kiểm chứng nhanh sau khi sửa lõi: `cargo test -p dias-core`. Phía desktop: `npm test` và `npm run typecheck` trong `apps/desktop`.
 
 ---
 
