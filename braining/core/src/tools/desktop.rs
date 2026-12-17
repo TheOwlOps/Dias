@@ -1648,8 +1648,12 @@ fn stream_hub() -> &'static StreamHub {
 /// broadcast as they arrive. No screenshot polling anywhere in
 /// this path — if the capture process cannot start, the stream
 /// reports the error instead of silently degrading to snapshots.
-fn stream_capture_command() -> Command {
-    let mut cmd = Command::new("ffmpeg");
+fn stream_capture_command() -> std::io::Result<Command> {
+    let binary = dias_video::discover_ffmpeg().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "Set DIAS_FFMPEG_BIN to the ffmpeg executable")
+    })?;
+    let mut cmd = Command::new(binary);
+    hide_console_window(&mut cmd);
     cmd.args(["-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0"]);
     #[cfg(windows)]
     cmd.args(["-f", "gdigrab", "-framerate", "30", "-i", "desktop"]);
@@ -1683,7 +1687,7 @@ fn stream_capture_command() -> Command {
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    cmd
+    Ok(cmd)
 }
 
 /// Extract complete JPEG frames (SOI..EOI) from a byte buffer,
@@ -1692,7 +1696,12 @@ fn drain_jpeg_frames(buf: &mut Vec<u8>) -> Vec<Vec<u8>> {
     let mut frames = Vec::new();
     loop {
         let Some(start) = buf.windows(2).position(|w| w == [0xFF, 0xD8]) else {
+            // SOI may straddle two pipe reads.
+            let partial = buf.last() == Some(&0xff);
             buf.clear();
+            if partial {
+                buf.push(0xff);
+            }
             break;
         };
         if start > 0 {
@@ -1737,14 +1746,16 @@ fn jpeg_dimensions(data: &[u8]) -> (u32, u32) {
 
 pub fn subscribe_desktop_stream() -> tokio::sync::broadcast::Receiver<DesktopFrame> {
     let hub = stream_hub();
+    let rx = hub.tx.subscribe();
     if !hub.running.swap(true, Ordering::SeqCst) {
         tokio::spawn(async move {
             use tokio::io::AsyncReadExt as _;
             let hub = stream_hub();
             let mut seq: u64 = 0;
             let mut last_hash: u64 = 0;
+            let mut last_sent = std::time::Instant::now();
             'restart: loop {
-                let mut child = match stream_capture_command().spawn() {
+                let mut child = match stream_capture_command().and_then(|mut cmd| cmd.spawn()) {
                     Ok(child) => child,
                     Err(e) => {
                         *hub.error.lock().unwrap() =
@@ -1779,9 +1790,11 @@ pub fn subscribe_desktop_stream() -> tokio::sync::broadcast::Receiver<DesktopFra
                                 let mut hasher = DefaultHasher::new();
                                 jpeg.hash(&mut hasher);
                                 let hash = hasher.finish();
-                                if hash == last_hash {
+                                // A new subscriber still needs a frame on an idle desktop.
+                                if hash == last_hash && last_sent.elapsed() < Duration::from_secs(1) {
                                     continue;
                                 }
+                                last_sent = std::time::Instant::now();
                                 last_hash = hash;
                                 seq += 1;
                                 let (width, height) = jpeg_dimensions(&jpeg);
@@ -1807,7 +1820,7 @@ pub fn subscribe_desktop_stream() -> tokio::sync::broadcast::Receiver<DesktopFra
             hub.running.store(false, Ordering::SeqCst);
         });
     }
-    hub.tx.subscribe()
+    rx
 }
 
 /// Why the screen stream is not flowing, if it isn't.
@@ -2018,7 +2031,7 @@ impl Tool for DesktopClickElement {
             return Err(ToolError::InvalidArgs("unknown element action".into()));
         }
         let (x, y) = element.center;
-        let frame_before = latest_desktop_frame().map(|f| f.seq);
+        let frame_before = latest_desktop_frame();
         let clicked = if matches!(action.as_str(), "invoke" | "focus" | "set_value") {
             if action == "set_value" {
                 check_desktop_permission_at(&dias_home_dir(), "type")?;
@@ -2043,9 +2056,9 @@ impl Tool for DesktopClickElement {
         };
         // Machine verification: the streamed screen must change.
         tokio::time::sleep(Duration::from_millis(350)).await;
-        let frame_after = latest_desktop_frame().map(|f| f.seq);
+        let frame_after = latest_desktop_frame();
         let verified = match (frame_before, frame_after) {
-            (Some(a), Some(b)) => b > a,
+            (Some(a), Some(b)) => b.seq > a.seq && b.png != a.png,
             _ => false,
         };
         skydive_audit(
@@ -2425,6 +2438,10 @@ mod tests {
         assert_eq!(frames.len(), 2);
         assert_eq!(buf, vec![0xFF, 0xD8, 0x00]);
         assert_eq!(jpeg_dimensions(&frames[0]), (1920, 1080));
+        let mut split = vec![0, 0xff];
+        assert!(drain_jpeg_frames(&mut split).is_empty());
+        split.extend_from_slice(&frames[0][1..]);
+        assert_eq!(drain_jpeg_frames(&mut split), frames[..1]);
     }
 
     #[test]

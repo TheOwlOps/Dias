@@ -276,7 +276,14 @@ pub fn discover_ffmpeg() -> Option<PathBuf> {
     if let Some(found) = env_override_path("DIAS_FFMPEG_BIN") {
         return found;
     }
-    find_on_path("ffmpeg").or_else(|| in_dias_bin("ffmpeg"))
+    let found = find_on_path("ffmpeg").or_else(|| in_dias_bin("ffmpeg"));
+    #[cfg(windows)]
+    let found = found.or_else(|| {
+        // Standalone Windows builds are often extracted without updating PATH.
+        [r"C:\ffmpeg\bin\ffmpeg.exe", r"C:\ffmpeg\ffmpeg-master-latest-win64-gpl\bin\ffmpeg.exe"]
+            .into_iter().map(PathBuf::from).find(|p| p.is_file())
+    });
+    found
 }
 
 /// The ffprobe binary: `DIAS_FFPROBE_BIN` override, then PATH, then
