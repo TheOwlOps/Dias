@@ -565,7 +565,7 @@ fn start_names(args: &Value) -> Result<Vec<&str>, ToolError> {
 }
 
 #[cfg(windows)]
-mod win;
+pub(crate) mod win;
 
 pub struct DesktopWindows;
 
@@ -2250,6 +2250,10 @@ impl SkydiveSession {
 pub(crate) fn skydive_teach_for(bot_id: Option<&str>) -> Option<bool> {
     let state = skydive_state().lock().unwrap();
     state.0.active_for(bot_id).then_some(state.0.teach)
+}
+
+tokio::task_local! {
+    pub(crate) static SKYDIVE_INPUT: Option<String>;
 }
 
 pub fn skydive_start(bot_id: &str, teach: bool) -> Value {

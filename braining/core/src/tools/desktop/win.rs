@@ -305,3 +305,58 @@ fn matches_apps_without_matching_arbitrary_title_fragments() {
     assert!(app_window(&list, "Untitled").is_none());
     assert!(app_window(&list, "Pai").is_none());
 }
+
+fn open_command(input: &str) -> Option<(Vec<String>, bool)> {
+    let text = input
+        .split_once("\n\nInstruction: ")?
+        .1
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .to_lowercase();
+    if text.contains(['\r', '\n']) {
+        return None;
+    }
+    let (apps, vi) = if let Some(s) = text.strip_prefix("mở ") {
+        (s.strip_prefix("ứng dụng ").unwrap_or(s), true)
+    } else {
+        (text.strip_prefix("open ")?, false)
+    };
+    let names = apps
+        .replace(" và ", ",")
+        .replace(" and ", ",")
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .collect::<Vec<_>>();
+    if names.is_empty() || names.len() > 8 || names.iter().any(|n| n.is_empty()) {
+        return None;
+    }
+    Some((names, vi))
+}
+
+pub(crate) async fn quick_apps(input: &str) -> Option<(Vec<String>, bool)> {
+    let (mut names, vi) = open_command(input)?;
+    let catalog = start_catalog().await.ok()?;
+    for name in &mut names {
+        let mut matches = catalog
+            .iter()
+            .filter_map(|app| app["Name"].as_str())
+            .filter(|n| n.to_lowercase() == *name);
+        let exact = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        *name = exact.to_owned();
+    }
+    names.dedup();
+    Some((names, vi))
+}
+
+#[test]
+fn direct_open_only_accepts_plain_instructions() {
+    let (names, vi) = open_command("brief\n\nInstruction: Mở Calculator và Paint.").unwrap();
+    assert!(vi);
+    assert_eq!(names, ["calculator", "paint"]);
+    assert!(open_command("brief\n\nInstruction: TEACH MODE\n\nMở Paint").is_none());
+    assert!(open_command("brief\n\nInstruction: Open Paint\nthen save").is_none());
+    assert!(open_command("Mở Paint").is_none());
+}

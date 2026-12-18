@@ -1082,7 +1082,8 @@ impl WiredHarness {
         // turn with `req.bot_id` in hand — `resolve_bot_context`
         // (sync, ~10 call sites) can only contribute disk truth.
         // The panel drives the host desktop, not the bot's Chromium profile.
-        let skydive = if req.prompt.contains("[Skydive session]") {
+        let sky_input = tools::desktop::SKYDIVE_INPUT.try_with(Clone::clone).ok().flatten();
+        let skydive = if sky_input.is_some() {
             crate::tools::desktop::skydive_teach_for(req.bot_id.as_deref())
         } else {
             None
@@ -1254,6 +1255,12 @@ impl WiredHarness {
         let park_session = req.session_id.clone();
         let park_session_for_plan = req.session_id.clone();
         let park_bot = req.bot_id.clone();
+        #[cfg(windows)]
+        let direct = skydive == Some(false) && !autonomous && req.images.is_empty()
+            && schemas.iter().any(|s| s.name == "desktop_windows")
+            && req.bot_id.as_deref().is_some_and(|id| tools::session_scope::is_owner_direct(
+                id, Some(&req.session_id), tools::session_scope::context_dm_depth(),
+            ));
         let mut react_loop = ReActLoop::new(llm, executor, config, schemas)
             .with_policy(Arc::new(
                 crate::server::approvals::ApprovalGatePolicy::for_turn_scoped(
@@ -1299,7 +1306,39 @@ impl WiredHarness {
                 preload_browser,
             ));
         }
-        let run = react_loop.run_turn(&req.prompt);
+        let run = async {
+            #[cfg(windows)]
+            if direct {
+                if let Some((names, vi)) = tools::desktop::win::quick_apps(sky_input.as_deref().unwrap_or_default()).await {
+                    if !crate::harness::cancel::is_cancelled() {
+                        if let Some(tx) = &req.progress {
+                            let _ = tx.send(htypes::TurnPhase::with_detail("tool_call", "desktop_windows · open"));
+                        }
+                        let step = react_loop.run_single_tool("", htypes::ToolCall {
+                            id: uuid::Uuid::new_v4().to_string(), name: "desktop_windows".into(),
+                            arguments: serde_json::json!({"action":"open", "apps":names}), thought_signature: None,
+                        }).await;
+                        let result = step.observation.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or_default();
+                        let cancelled = crate::harness::cancel::is_cancelled();
+                        let success = !cancelled && result["ok"] == true;
+                        let answer = if cancelled { String::new() } else if success {
+                            format!("{}: {}.", if vi { "Đã mở" } else { "Opened" }, names.join(", "))
+                        } else {
+                            let rows = result["apps"].as_array().map(|a| a.iter().map(|v| {
+                                format!("{} {}", if v["status"] == "visible" { "✓" } else { "?" }, v["name"].as_str().unwrap_or_default())
+                            }).collect::<Vec<_>>().join(" · ")).unwrap_or_default();
+                            format!("{} {}", if vi { "Chưa xác minh được tất cả ứng dụng." } else { "Could not verify all apps." }, rows)
+                        };
+                        return Ok(htypes::TurnResult {
+                            success, final_answer: answer, steps: vec![step], input_tokens: 0, output_tokens: 0,
+                            stop_reason: if cancelled { "cancelled" } else if success { "ok" } else { "unverified" }.into(),
+                            error: None,
+                        });
+                    }
+                }
+            }
+            react_loop.run_turn(&req.prompt).await
+        };
         #[cfg(windows)]
         let outcome = {
             tokio::pin!(run);

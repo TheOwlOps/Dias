@@ -1347,6 +1347,10 @@ async fn execute_dm_turn(
                             None => harness.run_turn(req).await,
                         }
                     };
+                    // Only the current owner request, never a historical marker or tool output.
+                    let run = crate::tools::desktop::SKYDIVE_INPUT.scope(
+                        raw_prompt.strip_prefix("[Skydive session]").map(str::to_owned), run,
+                    );
                     // Role-map note scope (Primary Bot P2): the
                     // `primary_note` tool rides the turn next to the
                     // bot-factory context; its executor refuses any
