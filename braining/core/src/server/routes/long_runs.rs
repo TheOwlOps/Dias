@@ -221,6 +221,10 @@ pub async fn desktop_elements() -> Json<Value> {
 pub async fn skydive_start(Json(body): Json<Value>) -> Json<Value> {
     let bot_id = body.get("bot_id").and_then(Value::as_str).unwrap_or("");
     let teach = body.get("teach").and_then(Value::as_bool).unwrap_or(false);
+    #[cfg(windows)]
+    if !teach && !bot_id.is_empty() {
+        tokio::spawn(crate::tools::desktop::win::warm_apps());
+    }
     Json(json!({
         "ok": true,
         "session": crate::tools::desktop::skydive_start(bot_id, teach, body["badge"].as_str()),

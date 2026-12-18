@@ -131,8 +131,11 @@ fn app_window<'a>(list: &'a [Window], name: &str) -> Option<&'a Window> {
 
 // Only installed names and IDs are shared. Never cache window titles, handles or bot policy.
 async fn start_catalog() -> Result<Arc<Vec<Value>>, ToolError> {
-    static CACHE: Mutex<Option<(std::time::Instant, Arc<Vec<Value>>)>> = Mutex::new(None);
-    if let Some((at, rows)) = CACHE.lock().unwrap().as_ref() {
+    // Session warm-up and the first command must share one Get-StartApps process.
+    static CACHE: tokio::sync::Mutex<Option<(std::time::Instant, Arc<Vec<Value>>)>> =
+        tokio::sync::Mutex::const_new(None);
+    let mut cache = CACHE.lock().await;
+    if let Some((at, rows)) = cache.as_ref() {
         if at.elapsed() < Duration::from_secs(60) {
             return Ok(rows.clone());
         }
@@ -145,8 +148,14 @@ async fn start_catalog() -> Result<Arc<Vec<Value>>, ToolError> {
         serde_json::from_str::<Vec<Value>>(&raw)
             .map_err(|_| ToolError::Other("invalid Start catalog".into()))?,
     );
-    *CACHE.lock().unwrap() = Some((std::time::Instant::now(), rows.clone()));
+    *cache = Some((std::time::Instant::now(), rows.clone()));
     Ok(rows)
+}
+
+pub(crate) async fn warm_apps() {
+    if check_desktop_permission_at(&dias_home_dir(), "windows").is_ok() {
+        let _ = start_catalog().await;
+    }
 }
 
 pub(super) async fn open(args: &Value) -> Result<Value, ToolError> {
@@ -335,6 +344,7 @@ fn open_command(input: &str) -> Option<(Vec<String>, bool)> {
 
 pub(crate) async fn quick_apps(input: &str) -> Option<(Vec<String>, bool)> {
     let (mut names, vi) = open_command(input)?;
+    check_desktop_permission_at(&dias_home_dir(), "windows").ok()?;
     let catalog = start_catalog().await.ok()?;
     for name in &mut names {
         let mut matches = catalog
