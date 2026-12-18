@@ -229,7 +229,7 @@ pub(crate) fn parse_sendkeys_combo(raw: &str) -> Result<String, ToolError> {
             "ctrl" | "control" => mods.push('^'),
             "alt" | "option" => mods.push('%'),
             "shift" => mods.push('+'),
-            "win" | "meta" | "super" | "cmd" => mods.push_str("^{ESC}"),
+            "win" | "windows" | "meta" | "super" | "cmd" => mods.push_str("{LWIN}"),
             other => {
                 return Err(ToolError::InvalidArgs(format!(
                     "unknown key modifier '{other}' (use Ctrl, Alt, Shift)"
@@ -238,6 +238,7 @@ pub(crate) fn parse_sendkeys_combo(raw: &str) -> Result<String, ToolError> {
         }
     }
     let mapped = match key_part.to_lowercase().as_str() {
+        "win" | "windows" | "meta" | "super" | "cmd" => "{LWIN}".to_string(),
         "enter" | "return" => "{ENTER}".to_string(),
         "tab" => "{TAB}".to_string(),
         "esc" | "escape" => "{ESC}".to_string(),
@@ -1363,7 +1364,7 @@ impl Tool for DesktopType {
     fn description(&self) -> &str {
         "Type literal Unicode `text` (optionally pressing Enter with `submit: true`) OR press an \
          OS keyboard shortcut via `key` (e.g. 'Enter', 'Ctrl+C', 'Ctrl+V', 'Alt+Tab', 'Ctrl+Shift+P', \
-         'F5') into the currently focused desktop application."
+         'Win', 'Win+R', 'F5') into the currently focused desktop application."
     }
 
     fn schema(&self) -> Value {
@@ -1371,7 +1372,7 @@ impl Tool for DesktopType {
             "type": "object",
             "properties": {
                 "text": { "type": "string", "description": "Literal text to type (Unicode-safe via paste)." },
-                "key": { "type": "string", "description": "Key or hotkey combo (e.g. 'Enter', 'Ctrl+S', 'Alt+Tab')." },
+                "key": { "type": "string", "description": "Key or hotkey combo (e.g. 'Win', 'Win+R', 'Enter', 'Ctrl+S', 'Alt+Tab')." },
                 "submit": { "type": "boolean", "description": "Press Enter after typing `text` (default false)." }
             },
             "required": [],
@@ -1426,7 +1427,22 @@ Write-Output "ok"
             if let Some(combo) = &sendkeys_combo {
                 let script = r#"
 Add-Type -AssemblyName System.Windows.Forms
-[System.Windows.Forms.SendKeys]::SendWait($env:DIAS_KEYS)
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class DiasKeyboard {
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+}
+"@
+$keys = $env:DIAS_KEYS
+$win = $keys.Contains("{LWIN}")
+if ($win) { [DiasKeyboard]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero) }
+try {
+    $keys = $keys.Replace("{LWIN}", "")
+    if ($keys) { [System.Windows.Forms.SendKeys]::SendWait($keys) }
+} finally {
+    if ($win) { [DiasKeyboard]::keybd_event(0x5B, 0, 2, [UIntPtr]::Zero) }
+}
 Write-Output "ok"
 "#;
                 run_powershell(script, &[("DIAS_KEYS", combo)]).await?;
@@ -2609,6 +2625,9 @@ mod tests {
         assert_eq!(parse_sendkeys_combo("Ctrl+Shift+P").unwrap(), "^+p");
         assert_eq!(parse_sendkeys_combo("Alt+Tab").unwrap(), "%{TAB}");
         assert_eq!(parse_sendkeys_combo("Enter").unwrap(), "{ENTER}");
+        assert_eq!(parse_sendkeys_combo("Win").unwrap(), "{LWIN}");
+        assert_eq!(parse_sendkeys_combo("Windows+R").unwrap(), "{LWIN}r");
+        assert_eq!(parse_sendkeys_combo("Win+Shift+S").unwrap(), "{LWIN}+s");
         assert!(parse_sendkeys_combo("BadMod+C").is_err());
         assert!(parse_sendkeys_combo("NotAKey").is_err());
     }
