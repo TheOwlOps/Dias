@@ -371,29 +371,72 @@ fn direct_open_only_accepts_plain_instructions() {
     assert!(open_command("Mở Paint").is_none());
 }
 
+// Two periods per strip: animate by sliding the source, never repaint the whole desktop.
+fn edge_pixels(length: i32, side: usize) -> Vec<u32> {
+    let mut pixels = vec![0; (length * 2 * 10) as usize];
+    for i in 0..length {
+        let wave = (1.0 + (std::f32::consts::TAU * i as f32 / length as f32).cos()) * 0.5;
+        for (d, alpha) in [255, 240, 180, 126, 88, 60, 38, 22, 12, 5]
+            .into_iter()
+            .enumerate()
+        {
+            let a = (alpha as f32 * (0.52 + 0.48 * wave)) as u32;
+            let r = (172.0 - 118.0 * wave) as u32 * a / 255;
+            let g = (116.0 + 116.0 * wave) as u32 * a / 255;
+            let j = if side == 1 || side == 2 { 9 - d } else { d };
+            for x in [i as usize, (i + length) as usize] {
+                let k = if side % 2 == 0 {
+                    j * length as usize * 2 + x
+                } else {
+                    x * 10 + j
+                };
+                pixels[k] = a << 24 | r << 16 | g << 8 | a;
+            }
+        }
+    }
+    pixels
+}
+
+#[test]
+fn glow_wraps_and_fades_inward() {
+    for side in 0..4 {
+        let pixels = edge_pixels(32, side);
+        let index = |i: usize, d: usize| {
+            if side % 2 == 0 {
+                d * 64 + i
+            } else {
+                i * 10 + d
+            }
+        };
+        let outer = if side == 1 || side == 2 { 9 } else { 0 };
+        assert_eq!(pixels[index(0, outer)], pixels[index(32, outer)]);
+        assert!(pixels[index(0, outer)] > pixels[index(16, outer)]);
+        assert!(pixels[index(0, 9 - outer)] >> 24 < 10);
+    }
+}
+
 // The thread owns the HWND. Dropping the sender on completion, abort or panic retires it.
 pub(crate) fn show_badge() -> Option<std::sync::mpsc::Sender<()>> {
     use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::SIZE;
     use windows_sys::Win32::Graphics::Gdi::*;
-    let (pixels, session) = {
+    let (pixels, session, animate) = {
         let state = skydive_state().lock().unwrap();
-        (state.0.badge.clone()?, state.0.started_ms)
+        (state.0.badge.clone()?, state.0.started_ms, state.0.animate)
     };
     let (tx, rx) = std::sync::mpsc::channel();
+    let cancel = crate::harness::cancel::current();
     std::thread::Builder::new()
         .name("skydive-badge".into())
         .spawn(move || unsafe {
-            // STATIC/SS_BITMAP paints a fixed-size BGRA tile. No focus, taskbar or mouse input.
+            let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED;
+            let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
             let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST
-                    | WS_EX_TOOLWINDOW
-                    | WS_EX_NOACTIVATE
-                    | WS_EX_LAYERED
-                    | WS_EX_TRANSPARENT,
+                style,
                 windows_sys::w!("STATIC"),
                 null(),
-                WS_POPUP | 0x0e,
-                (GetSystemMetrics(SM_CXSCREEN) - 240) / 2,
+                WS_POPUP | 0x0e | 0x100, // SS_BITMAP | SS_NOTIFY: the whole pill pauses.
+                (w - 240) / 2,
                 16,
                 240,
                 48,
@@ -414,10 +457,101 @@ pub(crate) fn show_badge() -> Option<std::sync::mpsc::Sender<()>> {
                 }
                 SetLayeredWindowAttributes(hwnd, 0, 248, LWA_ALPHA);
                 ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let mut edges = Vec::new();
+                for (side, (x, y, cx, cy)) in [
+                    (0, 0, w, 10),
+                    (w - 10, 10, 10, h - 20),
+                    (0, h - 10, w, 10),
+                    (0, 10, 10, h - 20),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let length = cx.max(cy);
+                    let edge = CreateWindowExW(
+                        style | WS_EX_TRANSPARENT,
+                        windows_sys::w!("STATIC"),
+                        null(),
+                        WS_POPUP,
+                        x,
+                        y,
+                        cx,
+                        cy,
+                        null_mut(),
+                        null_mut(),
+                        null_mut(),
+                        null(),
+                    );
+                    if edge.is_null() {
+                        continue;
+                    }
+                    let data = edge_pixels(length, side);
+                    let tile = CreateBitmap(
+                        if side % 2 == 0 { 2 * cx } else { cx },
+                        if side % 2 == 1 { 2 * cy } else { cy },
+                        1,
+                        32,
+                        data.as_ptr().cast(),
+                    );
+                    let dc = CreateCompatibleDC(null_mut());
+                    if tile.is_null() || dc.is_null() {
+                        DeleteDC(dc);
+                        DeleteObject(tile);
+                        DestroyWindow(edge);
+                        continue;
+                    }
+                    SelectObject(dc, tile);
+                    edges.push((edge, dc, tile, SIZE { cx, cy }, side, length));
+                }
+                let blend = BLENDFUNCTION {
+                    BlendOp: 0,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                let start = std::time::Instant::now();
+                let mut first = true;
                 let mut msg = MSG::default();
                 loop {
                     while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        if msg.hwnd == hwnd && msg.message == WM_LBUTTONDOWN {
+                            let state = skydive_state().lock().unwrap();
+                            if state.0.active && state.0.started_ms == session {
+                                set_desktop_paused(true);
+                                if let Some(signal) = &cancel {
+                                    signal.cancel();
+                                }
+                            }
+                            continue;
+                        }
                         DispatchMessageW(&msg);
+                    }
+                    if first || animate {
+                        let phase = start.elapsed().as_millis() as i32 % 3200;
+                        for &(edge, dc, _, size, side, length) in &edges {
+                            let shift = phase * length / 3200;
+                            let offset = if side < 2 { length - shift } else { shift };
+                            let src = if side % 2 == 0 {
+                                POINT { x: offset, y: 0 }
+                            } else {
+                                POINT { x: 0, y: offset }
+                            };
+                            UpdateLayeredWindow(
+                                edge,
+                                null_mut(),
+                                null(),
+                                &size,
+                                dc,
+                                &src,
+                                0,
+                                &blend,
+                                ULW_ALPHA,
+                            );
+                            if first {
+                                ShowWindow(edge, SW_SHOWNOACTIVATE);
+                            }
+                        }
+                        first = false;
                     }
                     if !matches!(
                         rx.recv_timeout(Duration::from_millis(32)),
@@ -428,6 +562,22 @@ pub(crate) fn show_badge() -> Option<std::sync::mpsc::Sender<()>> {
                     let state = skydive_state().lock().unwrap();
                     if is_desktop_paused() || !state.0.active || state.0.started_ms != session {
                         break;
+                    }
+                }
+                for (edge, dc, tile, ..) in edges {
+                    DestroyWindow(edge);
+                    DeleteDC(dc);
+                    DeleteObject(tile);
+                }
+                // Mouse takeover can fire before the user reaches Pause. Absorb that click.
+                if is_desktop_paused() {
+                    SetLayeredWindowAttributes(hwnd, 0, 156, LWA_ALPHA);
+                    let until = std::time::Instant::now() + Duration::from_millis(1200);
+                    while is_desktop_paused() && std::time::Instant::now() < until {
+                        while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                            DispatchMessageW(&msg);
+                        }
+                        std::thread::sleep(Duration::from_millis(16));
                     }
                 }
                 let old = SendMessageW(hwnd, STM_SETIMAGE, IMAGE_BITMAP as usize, 0);

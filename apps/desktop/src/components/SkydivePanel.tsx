@@ -26,6 +26,8 @@ import {
 } from "../lib/api";
 import { listenLive } from "./skydiveVoice";
 import { useLanguage } from "../lib/language";
+import { getReduceMotionSetting } from "../lib/usePrefersReducedMotion";
+import { motionDisabled } from "../lib/motion/settings";
 import type { Bot } from "../lib/types";
 import { BotAvatar, botCharacter } from "./BotAvatar";
 import { renderCharacterSvg } from "./rogue/characters";
@@ -59,13 +61,16 @@ async function desktopBadge(bot: Bot) {
   ctx.drawImage(icon, 8, 6);
   ctx.fillStyle = "white";
   ctx.font = "600 16px Segoe UI";
-  ctx.fillText(bot.name, 50, 30, 100);
+  ctx.fillText(bot.name, 50, 30, 84);
   ctx.fillStyle = "#7dd3fc";
   ctx.font = "bold 11px Segoe UI";
-  ctx.fillText("SKYDIVE", 162, 28);
+  ctx.fillText("SKYDIVE", 140, 28);
   ctx.beginPath();
-  ctx.arc(220, 24, 4, 0, 2 * Math.PI);
+  ctx.arc(215, 24, 17, 0, 2 * Math.PI);
   ctx.fill();
+  ctx.fillStyle = "#101827";
+  ctx.fillRect(209, 17, 4, 14);
+  ctx.fillRect(217, 17, 4, 14);
   const pixels = ctx.getImageData(0, 0, 240, 48).data;
   for (let i = 0; i < pixels.length; i += 4) {
     [pixels[i], pixels[i + 2]] = [pixels[i + 2], pixels[i]];
@@ -201,7 +206,9 @@ export function SkydivePanel({
       if (!alive) return;
       const badge = await desktopBadge(bot).catch(() => undefined);
       if (!alive) return;
-      const session = await skydiveStart(bot.id, teach, badge);
+      // The desktop activity indicator runs independently of Windows UI animations.
+      const animate = !motionDisabled() && getReduceMotionSetting() !== "on";
+      const session = await skydiveStart(bot.id, teach, badge, animate);
       if (!alive) return;
       if (!session.active || session.teach !== teach) throw Error("Skydive session unavailable");
       halted.current ||= paused;
