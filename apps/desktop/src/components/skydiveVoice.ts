@@ -38,6 +38,7 @@ export function listenLive(
     const samples = new Float32Array(analyser.fftSize);
     let start = performance.now(), last = start, voiced = 0, speaking = false;
     let generation = 0;
+    const levels = new Float32Array(meter.children.length);
     if (local) {
       const mic = recorder = new MediaRecorder(stream);
       mic.onerror = error;
@@ -61,7 +62,11 @@ export function listenLive(
     timer = window.setInterval(() => {
       analyser.getFloatTimeDomainData(samples);
       const rms = Math.sqrt(samples.reduce((sum, x) => sum + x*x, 0) / samples.length);
-      meter.style.transform = "scaleX(" + Math.min(1, 0.04 + rms * 9) + ")";
+      levels.copyWithin(0, 1);
+      levels[levels.length - 1] = Math.min(1, 0.12 + rms * 9);
+      levels.forEach((level, i) => {
+        (meter.children[i] as HTMLElement).style.transform = "scaleY(" + (level || 0.12) + ")";
+      });
       const now = performance.now();
       if (rms > 0.018) {
         last = now;

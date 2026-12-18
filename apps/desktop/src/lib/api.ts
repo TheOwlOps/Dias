@@ -3007,6 +3007,7 @@ export function getDesktopElements(): Promise<DesktopElementInfo[]> {
 }
 
 export interface SkydiveSessionInfo {
+  app?: { name: string; index: number; total: number; status: string; at: number };
   paused?: boolean;
   pointer?: [number, number, number];
   active: boolean;
@@ -3015,9 +3016,19 @@ export interface SkydiveSessionInfo {
   blocked: number;
 }
 
+function parseAppProgress(v: unknown): SkydiveSessionInfo["app"] {
+  if (!isRecord(v)) return;
+  const { name, index, total, status, at } = v;
+  if (typeof name === "string" && typeof index === "number" && typeof total === "number" &&
+      index >= 1 && index <= total && total <= 8 && typeof status === "string" && typeof at === "number") {
+    return { name, index, total, status, at };
+  }
+}
+
 function parseSkydiveSession(v: unknown): SkydiveSessionInfo {
   const s = isRecord(v) && isRecord(v.session) ? v.session : {};
   return {
+    app: parseAppProgress(s.app_progress),
     paused: s.paused === true,
     pointer: Array.isArray(s.pointer) && s.pointer.length === 3 && s.pointer.every(Number.isFinite)
       ? [s.pointer[0], s.pointer[1], s.pointer[2]] : undefined,

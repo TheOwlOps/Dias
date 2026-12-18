@@ -548,6 +548,75 @@ Write-Output "$w,$h"
 // 2. desktop_windows
 // ---------------------------------------------------------------------------
 
+#[cfg(windows)]
+fn start_names(args: &Value) -> Result<Vec<&str>, ToolError> {
+    let names = args["apps"].as_array().filter(|a| (1..=8).contains(&a.len()))
+        .ok_or_else(|| ToolError::InvalidArgs("open requires 1–8 app names".into()))?;
+    let mut unique: Vec<&str> = Vec::new();
+    for name in names {
+        let name = name.as_str().map(str::trim)
+            .filter(|n| !n.is_empty() && n.len() <= 128 && !n.contains(['/', '\\', ':']) && !n.chars().any(char::is_control))
+            .ok_or_else(|| ToolError::InvalidArgs("expected a Start app name".into()))?;
+        if !unique.iter().any(|other| other.eq_ignore_ascii_case(name)) {
+            unique.push(name);
+        }
+    }
+    Ok(unique)
+}
+
+#[cfg(windows)]
+async fn open_start_apps(args: &Value) -> Result<Value, ToolError> {
+    let names = start_names(args)?;
+    let mut results = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        if crate::harness::cancel::is_cancelled() {
+            break;
+        }
+        check_desktop_permission("windows")?;
+        let progress = |status: &str| {
+            let mut state = skydive_state().lock().unwrap();
+            if state.0.active_for(super::browser::context_bot_id().as_deref()) {
+                state.0.app_progress = Some(json!({
+                    "name": name, "index": index + 1, "total": names.len(), "status": status, "at": now_epoch_millis() as u64
+                }));
+            }
+        };
+        progress("opening");
+        // Resolve locally. Never pass a model-supplied path, command or AppID to the shell.
+        let raw = run_powershell(r#"
+$ErrorActionPreference = 'Stop'
+$name = $env:DIAS_APP
+$matchesFound = @(Get-StartApps | Where-Object { $_.Name -eq $name })
+if ($matchesFound.Count -ne 1) { Write-Output 'unresolved'; exit }
+$folder = (New-Object -ComObject Shell.Application).Namespace('shell:AppsFolder')
+$item = $folder.ParseName($matchesFound[0].AppID)
+if (!$item) { Write-Output 'unresolved'; exit }
+$item.InvokeVerb()
+for ($i = 0; $i -lt 20; $i++) {
+    Start-Sleep -Milliseconds 200
+    foreach ($p in Get-Process) {
+        if ($p.MainWindowHandle -eq 0) { continue }
+        $title = $p.MainWindowTitle
+        if ($p.ProcessName -eq $name -or $title -eq $name -or $title.EndsWith(" - $name", [StringComparison]::OrdinalIgnoreCase)) {
+            Write-Output 'visible'
+            exit
+        }
+    }
+}
+Write-Output 'unverified'
+"#, &[("DIAS_APP", name)]).await;
+        let status = match raw.as_deref() {
+            Ok("visible") => "visible",
+            Ok("unresolved") => "unresolved",
+            Ok("unverified") => "unverified",
+            _ => "error",
+        };
+        progress(status);
+        results.push(json!({"name": name, "status": status}));
+    }
+    Ok(json!({"apps": results, "ok": results.len() == names.len() && results.iter().all(|v| v["status"] == "visible")}))
+}
+
 pub struct DesktopWindows;
 
 #[async_trait]
@@ -562,7 +631,7 @@ impl Tool for DesktopWindows {
     }
 
     fn schema(&self) -> Value {
-        json!({
+        let schema = json!({
             "type": "object",
             "properties": {
                 "action": {
@@ -581,11 +650,29 @@ impl Tool for DesktopWindows {
             },
             "required": [],
             "additionalProperties": false
-        })
+        });
+        #[cfg(windows)]
+        let schema = {
+            let mut schema = schema;
+            schema["properties"]["action"]["enum"] = json!(["list", "focus", "minimize", "maximize", "open"]);
+            schema["properties"]["apps"] = json!({
+                "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 8,
+                "description": "Use action open to launch one or more Windows Start apps in order. Exact display names, e.g. Calculator, Paint, Google Chrome. No paths or arguments."
+            });
+            schema
+        };
+        schema
     }
 
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let action = opt_str(&args, "action", "list").trim().to_lowercase();
+        #[cfg(windows)]
+        if action == "open" {
+            return open_start_apps(&args).await;
+        }
+        if !matches!(action.as_str(), "list" | "focus" | "minimize" | "maximize") {
+            return Err(ToolError::InvalidArgs("unsupported window action".into()));
+        }
         check_desktop_permission(if action == "list" { "windows_list" } else { "windows" })?;
         let title_filter = opt_str(&args, "title", "").trim().to_string();
         let pid_filter = args.get("pid").and_then(Value::as_u64);
@@ -2327,6 +2414,7 @@ pub struct SkydiveSession {
     pub actions: u64,
     pub blocked: u64,
     pub pointer: Option<(i64, i64, u64)>,
+    app_progress: Option<Value>,
 }
 
 fn skydive_state() -> &'static Mutex<(SkydiveSession, Vec<u64>)> {
@@ -2355,6 +2443,7 @@ pub fn skydive_start(bot_id: &str, teach: bool) -> Value {
         actions: 0,
         blocked: 0,
         pointer: None,
+        app_progress: None,
     };
     state.1.clear();
     skydive_status_json_locked(&state.0)
@@ -2382,6 +2471,7 @@ fn skydive_status_json_locked(s: &SkydiveSession) -> Value {
         "blocked": s.blocked,
         "paused": is_desktop_paused(),
         "pointer": s.pointer,
+        "app_progress": s.app_progress,
         "max_actions_per_minute": SKYDIVE_MAX_ACTIONS_PER_MINUTE,
     })
 }
@@ -2523,6 +2613,16 @@ mod tests {
         assert!(drain_jpeg_frames(&mut split).is_empty());
         split.extend_from_slice(&frames[0][1..]);
         assert_eq!(drain_jpeg_frames(&mut split), frames[..1]);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn skydive_start_names_are_ordered_and_bounded() {
+        assert_eq!(start_names(&json!({"apps": [" Paint ", "Calculator", "paint"]})).unwrap(), ["Paint", "Calculator"]);
+        for apps in [json!([]), json!(["Zalo", "C:/tool.exe"]), json!([""]), json!(vec!["a"; 9])] {
+            assert!(start_names(&json!({"apps": apps})).is_err());
+        }
+        assert_eq!(DesktopWindows.schema()["properties"]["action"]["enum"][4], "open");
     }
 
     #[test]

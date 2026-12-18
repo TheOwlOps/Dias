@@ -19,6 +19,7 @@ import {
   skydiveStatus,
   skydiveStop,
   type DesktopElementInfo,
+  type SkydiveSessionInfo,
   postChat,
   setDesktopKillSwitch,
   type DesktopPreview,
@@ -30,7 +31,7 @@ import { BotAvatar } from "./BotAvatar";
 import { DiasiAvatar } from "./DiasiAvatar";
 
 
-const SKYDIVE_INSTRUCTION = `[Skydive session] You are controlling the owner's desktop in real time; the screen streams live to the owner. Do NOT guess pixels from screenshots: read the live accessibility tree with desktop_ui_tree (elements carry element_id), then act with desktop_click_element (exact center resolved by the core), desktop_type, desktop_windows, desktop_drag, desktop_clipboard. Re-read the tree after each action to confirm the new state. Work fast and narrate briefly. Pause and ask for review BEFORE sending any message, submitting any form, or deleting anything permanently. If the owner steers you with a follow-up, adjust immediately.
+const SKYDIVE_INSTRUCTION = `[Skydive session] You are controlling the owner's desktop in real time; the screen streams live to the owner. Do NOT guess pixels from screenshots: read the live accessibility tree with desktop_ui_tree (elements carry element_id), then act with desktop_click_element (exact center resolved by the core), desktop_type, desktop_windows, desktop_drag, desktop_clipboard. Re-read the tree after each action to confirm the new state. On Windows, use desktop_windows action open with an apps array for one or multiple installed apps in the requested order. Use exact Start names. Report each result; only visible means verified. Never retry a visible app or use Run for unresolved names. Work fast and narrate briefly. Pause and ask for review BEFORE sending any message, submitting any form, or deleting anything permanently. If the owner steers you with a follow-up, adjust immediately.
 
 Instruction: `;
 
@@ -50,6 +51,8 @@ export function SkydivePanel({
   const interrupted = useRef(false);
   const meter = useRef<HTMLSpanElement>(null);
   const live = useRef<{stop: () => void} | null>(null);
+  const [app, setApp] = useState<SkydiveSessionInfo["app"]>();
+  const sentAt = useRef(0);
   const [pointer, setPointer] = useState<number[]>();
   const [botId, setBotId] = useState<string | null>(bots[0]?.id ?? null);
   const [preview, setPreview] = useState<DesktopPreview | null>(null);
@@ -59,6 +62,7 @@ export function SkydivePanel({
   const [stopped, setStopped] = useState(false);
   const [listening, setListening] = useState(false);
   const [voiceMode, setVoiceMode] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
   const voiceModeRef = useRef(false);
   const pending = useRef("");
   const turn = useRef<string | undefined>(undefined);
@@ -240,6 +244,7 @@ export function SkydivePanel({
         if (!alive) return;
         if (info.paused) return void stop();
         setSessionInfo({ actions: info.actions, blocked: info.blocked });
+        setApp(info.app && info.app.at >= sentAt.current && Date.now() - info.app.at < 8000 ? info.app : undefined);
         setPointer(info.pointer && Date.now() - info.pointer[2] < 2000 ? info.pointer : undefined);
       } catch { /* retry while connected */ }
       if (alive) timer = window.setTimeout(poll, busy ? 300 : 1200);
@@ -287,6 +292,8 @@ export function SkydivePanel({
       return;
     }
     setTarget("");
+    sentAt.current = Date.now();
+    setApp(undefined);
     interrupted.current = false;
     busyRef.current = true;
     setBusy(true);
@@ -324,7 +331,11 @@ export function SkydivePanel({
       setLog((prev) => [...prev, { role: "bot", text: response }]);
       if (voiceModeRef.current && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
-        window.speechSynthesis.speak(new SpeechSynthesisUtterance(response));
+        const speech = new SpeechSynthesisUtterance(response);
+        speech.lang = locale;
+        speech.onstart = () => setSpeaking(true);
+        speech.onend = speech.onerror = () => setSpeaking(false);
+        window.speechSynthesis.speak(speech);
       }
     } catch (e) {
       if (!interrupted.current && !halted.current && !pending.current) report(e);
@@ -340,6 +351,7 @@ export function SkydivePanel({
   };
 
   function closeMic() {
+    setSpeaking(false);
     live.current?.stop();
     live.current = null;
     recognitionRef.current?.stop();
@@ -449,6 +461,7 @@ export function SkydivePanel({
             setVoiceMode(true);
             setListening(true);
             live.current = listenLive(locale, meter.current!, () => {
+              setSpeaking(false);
               interrupted.current = busyRef.current;
               window.speechSynthesis?.cancel();
               if (turn.current) void cancelTurn({ turn_id: turn.current });
@@ -465,7 +478,11 @@ export function SkydivePanel({
         >
           <AudioLines size={15} />
           {t("app.skydiveVoiceMode")}
-          <span ref={meter} aria-hidden className={voiceMode ? "hidden sm:block h-2 w-16 origin-left rounded-full bg-emerald-300" : "hidden"} />
+          <span ref={meter} aria-hidden className={voiceMode ? "flex h-5 items-center gap-0.5" : "hidden"}>
+            {Array.from({ length: 11 }, (_, i) => (
+              <span key={i} className="h-full w-0.5 rounded-full bg-emerald-300 motion-safe:transition-transform" style={{ transform: "scaleY(.12)" }} />
+            ))}
+          </span>
         </button>
         <div className="flex min-w-0 gap-1.5 overflow-x-auto">
           {bots.map((b) => (
@@ -616,6 +633,22 @@ export function SkydivePanel({
                 </g>
               ))}
             </svg>
+          )}
+          {!stopped && (busy || voiceMode) && (
+            <div aria-hidden className={`pointer-events-none absolute inset-0 rounded-2xl ring-2 ring-inset motion-safe:animate-pulse ${speaking ? "ring-violet-300 shadow-[inset_0_0_32px_#a78bfa66]" : busy ? "ring-sky-300 shadow-[inset_0_0_32px_#38bdf866]" : "ring-emerald-300 shadow-[inset_0_0_24px_#34d39955]"}`} />
+          )}
+          {!stopped && (busy || voiceMode || app) && (
+            <div role="status" className="pointer-events-none absolute inset-x-0 bottom-5 flex justify-center">
+              <div className="flex max-w-[90%] items-center gap-3 rounded-full border border-sky-200/30 bg-slate-950/90 px-4 py-2 text-sm font-medium text-white shadow-lg">
+                <span className={`h-4 w-4 shrink-0 rounded-full bg-gradient-to-tr from-blue-600 to-cyan-200 shadow-[0_0_14px_#38bdf8] ${busy || listening ? "motion-safe:animate-pulse" : ""}`} />
+                {speaking ? t("voiceMode.phase.speaking") : app ? <>
+                  <span className="tabular-nums text-sky-200">{app.index}/{app.total}</span>
+                  <span className="truncate">{app.name}</span>
+                  {app.status === "opening" ? <span className="motion-safe:animate-spin rounded-full border-2 border-white border-t-transparent h-4 w-4" /> :
+                    app.status === "visible" ? <span className="text-emerald-300">✓</span> : <span className="text-amber-300">?</span>}
+                </> : busy ? t("voiceMode.phase.processing") : t("voiceMode.phase.listening")}
+              </div>
+            </div>
           )}
           <span className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-semibold text-white">
             <span className={`h-2 w-2 rounded-full ${stopped ? "bg-red-400" : "bg-emerald-400"}`} />
