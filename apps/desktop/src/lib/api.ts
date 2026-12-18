@@ -3039,8 +3039,8 @@ function parseSkydiveSession(v: unknown): SkydiveSessionInfo {
   };
 }
 
-export function skydiveStart(botId: string, teach: boolean): Promise<SkydiveSessionInfo> {
-  return sendJson('POST', '/api/desktop/skydive/start', parseSkydiveSession, { bot_id: botId, teach });
+export function skydiveStart(botId: string, teach: boolean, badge?: string): Promise<SkydiveSessionInfo> {
+  return sendJson('POST', '/api/desktop/skydive/start', parseSkydiveSession, { bot_id: botId, teach, badge });
 }
 export function skydiveStop(): Promise<SkydiveSessionInfo> {
   return sendJson('POST', '/api/desktop/skydive/stop', parseSkydiveSession, {});

@@ -223,7 +223,7 @@ pub async fn skydive_start(Json(body): Json<Value>) -> Json<Value> {
     let teach = body.get("teach").and_then(Value::as_bool).unwrap_or(false);
     Json(json!({
         "ok": true,
-        "session": crate::tools::desktop::skydive_start(bot_id, teach),
+        "session": crate::tools::desktop::skydive_start(bot_id, teach, body["badge"].as_str()),
     }))
 }
 

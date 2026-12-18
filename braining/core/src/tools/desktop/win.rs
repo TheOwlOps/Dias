@@ -360,3 +360,74 @@ fn direct_open_only_accepts_plain_instructions() {
     assert!(open_command("brief\n\nInstruction: Open Paint\nthen save").is_none());
     assert!(open_command("Mở Paint").is_none());
 }
+
+// The thread owns the HWND. Dropping the sender on completion, abort or panic retires it.
+pub(crate) fn show_badge() -> Option<std::sync::mpsc::Sender<()>> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Graphics::Gdi::*;
+    let (pixels, session) = {
+        let state = skydive_state().lock().unwrap();
+        (state.0.badge.clone()?, state.0.started_ms)
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("skydive-badge".into())
+        .spawn(move || unsafe {
+            // STATIC/SS_BITMAP paints a fixed-size BGRA tile. No focus, taskbar or mouse input.
+            let hwnd = CreateWindowExW(
+                WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT,
+                windows_sys::w!("STATIC"),
+                null(),
+                WS_POPUP | 0x0e,
+                (GetSystemMetrics(SM_CXSCREEN) - 240) / 2,
+                16,
+                240,
+                48,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            if hwnd.is_null() {
+                return;
+            }
+            let bmp = CreateBitmap(240, 48, 1, 32, pixels.as_ptr().cast());
+            if !bmp.is_null() {
+                SendMessageW(hwnd, STM_SETIMAGE, IMAGE_BITMAP as usize, bmp as isize);
+                let region = CreateRoundRectRgn(0, 0, 241, 49, 48, 48);
+                if SetWindowRgn(hwnd, region, 0) == 0 {
+                    DeleteObject(region);
+                }
+                SetLayeredWindowAttributes(hwnd, 0, 248, LWA_ALPHA);
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let mut msg = MSG::default();
+                loop {
+                    while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        DispatchMessageW(&msg);
+                    }
+                    if !matches!(
+                        rx.recv_timeout(Duration::from_millis(32)),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        break;
+                    }
+                    let state = skydive_state().lock().unwrap();
+                    if is_desktop_paused() || !state.0.active || state.0.started_ms != session {
+                        break;
+                    }
+                }
+                let old = SendMessageW(hwnd, STM_SETIMAGE, IMAGE_BITMAP as usize, 0);
+                if old != 0 && old != bmp as isize {
+                    DeleteObject(old as _);
+                }
+                DeleteObject(bmp);
+            }
+            DestroyWindow(hwnd);
+        })
+        .ok()?;
+    Some(tx)
+}

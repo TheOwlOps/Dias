@@ -2234,6 +2234,7 @@ pub struct SkydiveSession {
     pub blocked: u64,
     pub pointer: Option<(i64, i64, u64)>,
     app_progress: Option<Value>,
+    badge: Option<Arc<Vec<u8>>>,
 }
 
 fn skydive_state() -> &'static Mutex<(SkydiveSession, Vec<u64>)> {
@@ -2256,7 +2257,10 @@ tokio::task_local! {
     pub(crate) static SKYDIVE_INPUT: Option<String>;
 }
 
-pub fn skydive_start(bot_id: &str, teach: bool) -> Value {
+pub fn skydive_start(bot_id: &str, teach: bool, badge: Option<&str>) -> Value {
+    let badge = badge.filter(|s| s.len() == 240 * 48 * 4 / 3 * 4)
+        .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+        .filter(|b| b.len() == 240 * 48 * 4).map(Arc::new);
     let mut state = skydive_state().lock().unwrap();
     state.0 = SkydiveSession {
         active: true,
@@ -2267,6 +2271,7 @@ pub fn skydive_start(bot_id: &str, teach: bool) -> Value {
         blocked: 0,
         pointer: None,
         app_progress: None,
+        badge,
     };
     state.1.clear();
     skydive_status_json_locked(&state.0)

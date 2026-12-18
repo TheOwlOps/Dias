@@ -27,13 +27,52 @@ import {
 import { listenLive } from "./skydiveVoice";
 import { useLanguage } from "../lib/language";
 import type { Bot } from "../lib/types";
-import { BotAvatar } from "./BotAvatar";
-import { DiasiAvatar } from "./DiasiAvatar";
+import { BotAvatar, botCharacter } from "./BotAvatar";
+import { renderCharacterSvg } from "./rogue/characters";
 
 
 const SKYDIVE_INSTRUCTION = `[Skydive session] You are controlling the owner's desktop in real time; the screen streams live to the owner. Do NOT guess pixels from screenshots: read the live accessibility tree with desktop_ui_tree (elements carry element_id), then act with desktop_click_element (exact center resolved by the core), desktop_type, desktop_windows, desktop_drag, desktop_clipboard. Re-read the tree after each action to confirm the new state. On Windows, use desktop_windows action open with an apps array for one or multiple installed apps in the requested order. Use exact Start names. Report each result; only visible means verified. Never retry a visible app or use Run for unresolved names. Work fast and narrate briefly. Pause and ask for review BEFORE sending any message, submitting any form, or deleting anything permanently. If the owner steers you with a follow-up, adjust immediately.
 
 Instruction: `;
+
+// Rasterize once per session. Windows displays the same roster character without a second webview.
+async function desktopBadge(bot: Bot) {
+  if (!navigator.userAgent.includes("Windows") || !Image.prototype.decode) return;
+  const canvas = document.createElement("canvas");
+  canvas.width = 240;
+  canvas.height = 48;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const icon = new Image();
+  const svg = renderCharacterSvg(botCharacter(bot.id, bot.avatar_variant), "march", 0.3, { size: 36 });
+  icon.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  await icon.decode();
+  const glow = ctx.createLinearGradient(0, 0, 240, 48);
+  glow.addColorStop(0, "#67e8f9");
+  glow.addColorStop(1, "#a78bfa");
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, 240, 48);
+  ctx.fillStyle = "#101827";
+  ctx.beginPath();
+  ctx.roundRect(2, 2, 236, 44, 22);
+  ctx.fill();
+  ctx.drawImage(icon, 8, 6);
+  ctx.fillStyle = "white";
+  ctx.font = "600 16px Segoe UI";
+  ctx.fillText(bot.name, 50, 30, 100);
+  ctx.fillStyle = "#7dd3fc";
+  ctx.font = "bold 11px Segoe UI";
+  ctx.fillText("SKYDIVE", 162, 28);
+  ctx.beginPath();
+  ctx.arc(220, 24, 4, 0, 2 * Math.PI);
+  ctx.fill();
+  const pixels = ctx.getImageData(0, 0, 240, 48).data;
+  for (let i = 0; i < pixels.length; i += 4) {
+    [pixels[i], pixels[i + 2]] = [pixels[i + 2], pixels[i]];
+    pixels[i + 3] = 0;
+  }
+  return btoa(String.fromCharCode(...pixels));
+}
 
 interface LogLine {
   role: "owner" | "bot" | "system";
@@ -160,7 +199,9 @@ export function SkydivePanel({
       if (!alive) return;
       const { paused } = await getDesktopStatus();
       if (!alive) return;
-      const session = await skydiveStart(bot.id, teach);
+      const badge = await desktopBadge(bot).catch(() => undefined);
+      if (!alive) return;
+      const session = await skydiveStart(bot.id, teach, badge);
       if (!alive) return;
       if (!session.active || session.teach !== teach) throw Error("Skydive session unavailable");
       halted.current ||= paused;
@@ -444,7 +485,8 @@ export function SkydivePanel({
       aria-label="Skydive"
     >
       <div className="mb-3 flex shrink-0 flex-wrap items-center gap-3">
-        <DiasiAvatar size={36} status={busy ? "thinking" : "waving"} alt="Diasi" />
+        {bot && <BotAvatar botId={bot.id} name={bot.name} avatarVariant={bot.avatar_variant}
+          size={36} status={busy ? "working" : "idle"} />}
         <div>
           <div className="text-base font-bold leading-tight text-white">
             Skydive
@@ -640,7 +682,15 @@ export function SkydivePanel({
           {!stopped && (busy || voiceMode || app) && (
             <div role="status" className="pointer-events-none absolute inset-x-0 bottom-5 flex justify-center">
               <div className="flex max-w-[90%] items-center gap-3 rounded-full border border-sky-200/30 bg-slate-950/90 px-4 py-2 text-sm font-medium text-white shadow-lg">
-                <span className={`h-4 w-4 shrink-0 rounded-full bg-gradient-to-tr from-blue-600 to-cyan-200 shadow-[0_0_14px_#38bdf8] ${busy || listening ? "motion-safe:animate-pulse" : ""}`} />
+                {bot && <>
+                  <span className="relative flex shrink-0 items-center justify-center">
+                    <span aria-hidden className={`absolute -inset-1 rounded-full border-2 border-cyan-300 border-t-violet-400 shadow-[0_0_14px_#38bdf866] ${busy ? "motion-safe:animate-spin" : "motion-safe:animate-pulse"}`} />
+                    <BotAvatar botId={bot.id} name={bot.name} avatarVariant={bot.avatar_variant}
+                      size={30} status={speaking ? "speaking" : busy ? "working" : voiceMode ? "listening" : "happy"} />
+                  </span>
+                  <strong className="max-w-40 truncate">{bot.name}</strong>
+                  <span aria-hidden className="h-4 w-px bg-white/25" />
+                </>}
                 {speaking ? t("voiceMode.phase.speaking") : app ? <>
                   <span className="tabular-nums text-sky-200">{app.index}/{app.total}</span>
                   <span className="truncate">{app.name}</span>

@@ -181,6 +181,7 @@ describe("SkydivePanel", () => {
       });
     };
     await send("First");
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(bot.name);
     const status = (postChat.mock.calls[0] as unknown[])[1] as (s: { turn_id: string }) => void;
     status({ turn_id: "turn_1" });
     await send("Change direction");

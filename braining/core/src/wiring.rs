@@ -1306,6 +1306,8 @@ impl WiredHarness {
                 preload_browser,
             ));
         }
+        #[cfg(windows)]
+        let _badge = (skydive == Some(false)).then(tools::desktop::win::show_badge);
         let run = async {
             #[cfg(windows)]
             if direct {
