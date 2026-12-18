@@ -1,0 +1,307 @@
+use super::*;
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, HWND, POINT},
+    System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    },
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+struct Window {
+    handle: isize,
+    pid: u32,
+    title: String,
+    process: String,
+}
+
+fn windows() -> Result<Vec<Window>, ToolError> {
+    unsafe extern "system" fn collect(h: HWND, data: isize) -> i32 {
+        let mut text = [0; 512];
+        if IsWindowVisible(h) == 0 {
+            return 1;
+        }
+        let n = GetWindowTextW(h, text.as_mut_ptr(), text.len() as i32);
+        if n <= 0 {
+            return 1;
+        }
+        let title = String::from_utf16_lossy(&text[..n as usize]);
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, &mut pid);
+        let mut process = String::new();
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if !p.is_null() {
+            let mut len = text.len() as u32;
+            if QueryFullProcessImageNameW(p, 0, text.as_mut_ptr(), &mut len) != 0 {
+                let path = String::from_utf16_lossy(&text[..len as usize]);
+                process = std::path::Path::new(&path)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+            }
+            CloseHandle(p);
+        }
+        // EnumWindows calls us synchronously while the caller owns this Vec.
+        (*(data as *mut Vec<Window>)).push(Window {
+            handle: h as isize,
+            pid,
+            title,
+            process,
+        });
+        1
+    }
+    let mut out = Vec::new();
+    if unsafe { EnumWindows(Some(collect), &mut out as *mut Vec<Window> as isize) } == 0 {
+        return Err(ToolError::Other("cannot enumerate windows".into()));
+    }
+    Ok(out)
+}
+
+pub(super) async fn control(
+    action: &str,
+    title: &str,
+    pid: Option<u64>,
+) -> Result<Value, ToolError> {
+    let needle = title.to_lowercase();
+    let mut matches = windows()?.into_iter().filter(|w| {
+        pid.is_none_or(|p| p == u64::from(w.pid)) && w.title.to_lowercase().contains(&needle)
+    });
+    if action == "list" {
+        let rows: Vec<_> = matches
+            .take(40)
+            .map(|w| json!({"pid":w.pid,"title":w.title,"process":w.process}))
+            .collect();
+        return Ok(json!({"windows": rows}));
+    }
+    if title.is_empty() && pid.is_none() {
+        return Err(ToolError::InvalidArgs("provide title or pid".into()));
+    }
+    let w = matches
+        .next()
+        .ok_or_else(|| ToolError::Other("no matching window found".into()))?;
+    unsafe {
+        let h = w.handle as HWND;
+        match action {
+            "minimize" => {
+                ShowWindowAsync(h, SW_MINIMIZE);
+            }
+            "maximize" => {
+                ShowWindowAsync(h, SW_MAXIMIZE);
+            }
+            _ if IsIconic(h) != 0 => {
+                ShowWindowAsync(h, SW_RESTORE);
+            }
+            _ => {}
+        }
+        if action != "minimize" {
+            SetForegroundWindow(h);
+        }
+    }
+    for _ in 0..10 {
+        let done = unsafe {
+            let h = w.handle as HWND;
+            match action {
+                "minimize" => IsIconic(h) != 0,
+                "maximize" => IsZoomed(h) != 0,
+                _ => GetForegroundWindow() == h && IsIconic(h) == 0,
+            }
+        };
+        if done {
+            return Ok(
+                json!({"ok":true,"action":action,"pid":w.pid,"title":w.title,"process":w.process}),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Err(ToolError::Other(format!(
+        "Windows did not confirm {action}"
+    )))
+}
+
+// ponytail: localized titles may not match Start names; use AppUserModelID if more coverage is needed.
+fn app_window<'a>(list: &'a [Window], name: &str) -> Option<&'a Window> {
+    list.iter().find(|w| {
+        w.process.eq_ignore_ascii_case(name)
+            || w.title.eq_ignore_ascii_case(name)
+            || w.title
+                .rsplit_once(" - ")
+                .is_some_and(|(_, app)| app.eq_ignore_ascii_case(name))
+    })
+}
+
+// Only installed names and IDs are shared. Never cache window titles, handles or bot policy.
+async fn start_catalog() -> Result<Arc<Vec<Value>>, ToolError> {
+    static CACHE: Mutex<Option<(std::time::Instant, Arc<Vec<Value>>)>> = Mutex::new(None);
+    if let Some((at, rows)) = CACHE.lock().unwrap().as_ref() {
+        if at.elapsed() < Duration::from_secs(60) {
+            return Ok(rows.clone());
+        }
+    }
+    let raw = run_powershell(
+        "$ErrorActionPreference='Stop'; ConvertTo-Json -Compress -InputObject @(Get-StartApps | Select-Object Name,AppID)",
+        &[],
+    ).await?;
+    let rows = Arc::new(
+        serde_json::from_str::<Vec<Value>>(&raw)
+            .map_err(|_| ToolError::Other("invalid Start catalog".into()))?,
+    );
+    *CACHE.lock().unwrap() = Some((std::time::Instant::now(), rows.clone()));
+    Ok(rows)
+}
+
+pub(super) async fn open(args: &Value) -> Result<Value, ToolError> {
+    let names = start_names(args)?;
+    let progress = |index: usize, status: &str| {
+        let mut state = skydive_state().lock().unwrap();
+        if state
+            .0
+            .active_for(super::super::browser::context_bot_id().as_deref())
+        {
+            state.0.app_progress = Some(json!({
+                "name": names[index], "index": index + 1, "total": names.len(), "status": status, "at": now_epoch_millis() as u64
+            }));
+        }
+    };
+    let mut status = vec!["unresolved"; names.len()];
+    check_desktop_permission_at(&dias_home_dir(), "windows")?;
+    let catalog = start_catalog().await?;
+    let existing = windows()?;
+    for (i, name) in names.iter().enumerate() {
+        if crate::harness::cancel::is_cancelled() {
+            break;
+        }
+        check_desktop_permission("windows")?;
+        progress(i, "opening");
+        // Resolve only from Start. No model-supplied command, argument or path.
+        let mut found = catalog.iter().filter(|app| {
+            app["Name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        });
+        if let Some(id) = found
+            .next()
+            .and_then(|app| app["AppID"].as_str())
+            .filter(|_| found.next().is_none())
+        {
+            if is_desktop_paused() || crate::harness::cancel::is_cancelled() {
+                break;
+            }
+            if let Some(w) = app_window(&existing, name) {
+                let h = w.handle as HWND;
+                unsafe {
+                    if IsIconic(h) != 0 {
+                        ShowWindowAsync(h, SW_RESTORE);
+                    }
+                    SetForegroundWindow(h);
+                }
+                status[i] = "unverified";
+                continue;
+            }
+            let root = std::env::var_os("SystemRoot")
+                .ok_or_else(|| ToolError::Other("missing SystemRoot".into()))?;
+            let mut cmd = Command::new(std::path::PathBuf::from(root).join("explorer.exe"));
+            cmd.arg(format!(r"shell:AppsFolder\{id}"));
+            status[i] = if cmd.spawn().is_ok() {
+                "unverified"
+            } else {
+                "error"
+            };
+        }
+    }
+    // Launch in order, but share one deadline and one window snapshot per poll.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    while status.contains(&"unverified")
+        && !is_desktop_paused()
+        && !crate::harness::cancel::is_cancelled()
+    {
+        let list = windows()?;
+        for (i, name) in names.iter().enumerate() {
+            if status[i] == "unverified"
+                && app_window(&list, name)
+                    .is_some_and(|w| unsafe { IsIconic(w.handle as HWND) == 0 })
+            {
+                status[i] = "visible";
+                progress(i, "visible");
+            }
+        }
+        if !status.contains(&"unverified") || tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    let results: Vec<_> = names
+        .iter()
+        .zip(&status)
+        .map(|(name, s)| json!({"name":name,"status":s}))
+        .collect();
+    progress(names.len() - 1, status[names.len() - 1]);
+    Ok(json!({"apps":results,"ok":status.iter().all(|s| *s=="visible")}))
+}
+
+pub(super) async fn pointer(x: i32, y: i32, action: &str, delta: i32) -> Result<(), ToolError> {
+    let events: &[u32] = match action {
+        "move" => &[],
+        "click" | "double_click" => &[MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP],
+        "right_click" => &[MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP],
+        "scroll" => &[MOUSEEVENTF_WHEEL],
+        _ => return Err(ToolError::InvalidArgs("unknown pointer action".into())),
+    };
+    if unsafe { SetPhysicalCursorPos(x, y) } == 0 {
+        return Err(ToolError::Other("cursor move failed".into()));
+    }
+    for round in 0..=usize::from(action == "double_click") {
+        tokio::time::sleep(Duration::from_millis(if round == 0 { 16 } else { 60 })).await;
+        let mut pt = POINT::default();
+        if unsafe { GetPhysicalCursorPos(&mut pt) } == 0
+            || pt.x != x
+            || pt.y != y
+            || is_desktop_paused()
+            || crate::harness::cancel::is_cancelled()
+        {
+            return Err(ToolError::Blocked("pointer moved or control paused".into()));
+        }
+        let inputs: Vec<_> = events
+            .iter()
+            .map(|&flags| INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dwFlags: flags,
+                        mouseData: if flags == MOUSEEVENTF_WHEEL {
+                            (delta * 120) as u32
+                        } else {
+                            0
+                        },
+                        ..Default::default()
+                    },
+                },
+            })
+            .collect();
+        if !inputs.is_empty()
+            && unsafe {
+                SendInput(
+                    inputs.len() as u32,
+                    inputs.as_ptr(),
+                    std::mem::size_of::<INPUT>() as i32,
+                )
+            } != inputs.len() as u32
+        {
+            return Err(ToolError::Other("Windows rejected pointer input".into()));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn matches_apps_without_matching_arbitrary_title_fragments() {
+    let list = [Window {
+        handle: 0,
+        pid: 1,
+        title: "Untitled - Paint".into(),
+        process: "mspaint".into(),
+    }];
+    assert!(app_window(&list, "Paint").is_some());
+    assert!(app_window(&list, "MSPaint").is_some());
+    assert!(app_window(&list, "Untitled").is_none());
+    assert!(app_window(&list, "Pai").is_none());
+}

@@ -565,57 +565,7 @@ fn start_names(args: &Value) -> Result<Vec<&str>, ToolError> {
 }
 
 #[cfg(windows)]
-async fn open_start_apps(args: &Value) -> Result<Value, ToolError> {
-    let names = start_names(args)?;
-    let mut results = Vec::new();
-    for (index, name) in names.iter().enumerate() {
-        if crate::harness::cancel::is_cancelled() {
-            break;
-        }
-        check_desktop_permission("windows")?;
-        let progress = |status: &str| {
-            let mut state = skydive_state().lock().unwrap();
-            if state.0.active_for(super::browser::context_bot_id().as_deref()) {
-                state.0.app_progress = Some(json!({
-                    "name": name, "index": index + 1, "total": names.len(), "status": status, "at": now_epoch_millis() as u64
-                }));
-            }
-        };
-        progress("opening");
-        // Resolve locally. Never pass a model-supplied path, command or AppID to the shell.
-        let raw = run_powershell(r#"
-$ErrorActionPreference = 'Stop'
-$name = $env:DIAS_APP
-$matchesFound = @(Get-StartApps | Where-Object { $_.Name -eq $name })
-if ($matchesFound.Count -ne 1) { Write-Output 'unresolved'; exit }
-$folder = (New-Object -ComObject Shell.Application).Namespace('shell:AppsFolder')
-$item = $folder.ParseName($matchesFound[0].AppID)
-if (!$item) { Write-Output 'unresolved'; exit }
-$item.InvokeVerb()
-for ($i = 0; $i -lt 20; $i++) {
-    Start-Sleep -Milliseconds 200
-    foreach ($p in Get-Process) {
-        if ($p.MainWindowHandle -eq 0) { continue }
-        $title = $p.MainWindowTitle
-        if ($p.ProcessName -eq $name -or $title -eq $name -or $title.EndsWith(" - $name", [StringComparison]::OrdinalIgnoreCase)) {
-            Write-Output 'visible'
-            exit
-        }
-    }
-}
-Write-Output 'unverified'
-"#, &[("DIAS_APP", name)]).await;
-        let status = match raw.as_deref() {
-            Ok("visible") => "visible",
-            Ok("unresolved") => "unresolved",
-            Ok("unverified") => "unverified",
-            _ => "error",
-        };
-        progress(status);
-        results.push(json!({"name": name, "status": status}));
-    }
-    Ok(json!({"apps": results, "ok": results.len() == names.len() && results.iter().all(|v| v["status"] == "visible")}))
-}
+mod win;
 
 pub struct DesktopWindows;
 
@@ -668,7 +618,7 @@ impl Tool for DesktopWindows {
         let action = opt_str(&args, "action", "list").trim().to_lowercase();
         #[cfg(windows)]
         if action == "open" {
-            return open_start_apps(&args).await;
+            return win::open(&args).await;
         }
         if !matches!(action.as_str(), "list" | "focus" | "minimize" | "maximize") {
             return Err(ToolError::InvalidArgs("unsupported window action".into()));
@@ -679,91 +629,7 @@ impl Tool for DesktopWindows {
 
         #[cfg(windows)]
         {
-            let script = r#"
-Add-Type @"
-using System;
-using System.Text;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-public class DiasWin {
-    public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
-    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
-    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
-    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-    public class WinInfo { public IntPtr Hwnd; public uint Pid; public string Title; }
-    public static List<WinInfo> AllVisible() {
-        var res = new List<WinInfo>();
-        EnumWindows((h, l) => {
-            if (!IsWindowVisible(h)) return true;
-            var sb = new StringBuilder(512);
-            if (GetWindowText(h, sb, 512) > 0) {
-                uint pid;
-                GetWindowThreadProcessId(h, out pid);
-                res.Add(new WinInfo { Hwnd = h, Pid = pid, Title = sb.ToString() });
-            }
-            return true;
-        }, IntPtr.Zero);
-        return res;
-    }
-}
-"@
-$wins = [DiasWin]::AllVisible()
-$action = $env:DIAS_ACTION
-$needle = $env:DIAS_TITLE
-$pidStr = $env:DIAS_PID
-if ($action -eq "list") {
-    $list = @()
-    foreach ($w in $wins) {
-        if ($needle -and ($w.Title -notlike "*$needle*")) { continue }
-        $pname = ""
-        try { $pname = (Get-Process -Id $w.Pid -ErrorAction Stop).ProcessName } catch {}
-        $list += [PSCustomObject]@{ pid = [int]$w.Pid; process = $pname; title = $w.Title }
-    }
-    $list | Select-Object -First 40 | ConvertTo-Json -Compress
-} else {
-    $target = $null
-    foreach ($w in $wins) {
-        if ($pidStr -and ($w.Pid -eq [uint32]$pidStr)) { $target = $w; break }
-        if ($needle -and ($w.Title -like "*$needle*")) { $target = $w; break }
-    }
-    if (-not $target) { Write-Error "no matching window found"; exit 1 }
-    $h = $target.Hwnd
-    if ($action -eq "minimize") { [DiasWin]::ShowWindow($h, 6) | Out-Null }
-    elseif ($action -eq "maximize") { [DiasWin]::ShowWindow($h, 3) | Out-Null; [DiasWin]::SetForegroundWindow($h) | Out-Null }
-    else { [DiasWin]::ShowWindow($h, 9) | Out-Null; [DiasWin]::SetForegroundWindow($h) | Out-Null }
-    $pname = ""
-    try { $pname = (Get-Process -Id $target.Pid -ErrorAction Stop).ProcessName } catch {}
-    [PSCustomObject]@{ ok = $true; action = $action; pid = [int]$target.Pid; process = $pname; title = $target.Title } | ConvertTo-Json -Compress
-}
-"#;
-            let pid_s = pid_filter.map(|p| p.to_string()).unwrap_or_default();
-            let raw = run_powershell(
-                script,
-                &[
-                    ("DIAS_ACTION", &action),
-                    ("DIAS_TITLE", &title_filter),
-                    ("DIAS_PID", &pid_s),
-                ],
-            )
-            .await?;
-            if action == "list" {
-                let parsed: Value = if raw.is_empty() {
-                    Value::Array(Vec::new())
-                } else {
-                    match serde_json::from_str::<Value>(&raw).unwrap_or(Value::Array(Vec::new())) {
-                        Value::Array(a) => Value::Array(a),
-                        single @ Value::Object(_) => Value::Array(vec![single]),
-                        _ => Value::Array(Vec::new()),
-                    }
-                };
-                return Ok(json!({ "windows": parsed }));
-            }
-            let parsed: Value =
-                serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "ok": true }));
-            Ok(parsed)
+            win::control(&action, &title_filter, pid_filter).await
         }
         #[cfg(target_os = "macos")]
         {
@@ -1228,57 +1094,7 @@ impl Tool for DesktopClick {
 
         #[cfg(windows)]
         {
-            let script = format!(
-                "{WIN_DPI_PREAMBLE}\n{}",
-                r#"
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class DiasMouse {
-    [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
-    [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
-}
-"@
-$x = [int]$env:DIAS_X
-$y = [int]$env:DIAS_Y
-$act = $env:DIAS_ACT
-$delta = [int]$env:DIAS_DELTA
-[DiasMouse]::SetCursorPos($x, $y) | Out-Null
-Start-Sleep -Milliseconds 30
-switch ($act) {
-    "move" { }
-    "right_click" {
-        [DiasMouse]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero)
-        [DiasMouse]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
-    }
-    "double_click" {
-        [DiasMouse]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-        [DiasMouse]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-        Start-Sleep -Milliseconds 60
-        [DiasMouse]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-        [DiasMouse]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-    }
-    "scroll" {
-        [DiasMouse]::mouse_event(0x0800, 0, 0, $delta * 120, [UIntPtr]::Zero)
-    }
-    default {
-        [DiasMouse]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-        [DiasMouse]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-    }
-}
-Write-Output "ok"
-"#
-            );
-            run_powershell(
-                &script,
-                &[
-                    ("DIAS_X", &x.to_string()),
-                    ("DIAS_Y", &y.to_string()),
-                    ("DIAS_ACT", &action),
-                    ("DIAS_DELTA", &scroll_delta.to_string()),
-                ],
-            )
-            .await?;
+            win::pointer(x as i32, y as i32, &action, scroll_delta as i32).await?;
             Ok(json!({ "ok": true, "action": action, "x": x, "y": y, "dpi_aware": true }))
         }
         #[cfg(target_os = "macos")]
@@ -2167,13 +1983,16 @@ impl Tool for DesktopClickElement {
                 state.0.pointer = Some((x, y, now_epoch_millis() as u64));
             }
         }
-        // Machine verification: the streamed screen must change.
-        tokio::time::sleep(Duration::from_millis(350)).await;
-        let frame_after = latest_desktop_frame();
-        let verified = match (frame_before, frame_after) {
-            (Some(a), Some(b)) => b.seq > a.seq && b.png != a.png,
-            _ => false,
-        };
+        // Wait only until the first changed frame, without starting a capture for headless calls.
+        let verified = if let Some(before) = frame_before.filter(|_| stream_hub().running.load(Ordering::SeqCst)) {
+            let mut frames = stream_hub().tx.subscribe();
+            tokio::time::timeout(Duration::from_millis(350), async {
+                while let Ok(after) = frames.recv().await {
+                    if after.seq > before.seq && after.png != before.png { return true; }
+                }
+                false
+            }).await.unwrap_or(false)
+        } else { false };
         skydive_audit(
             "click_element",
             &format!("{} '{}' verified={verified}", element.id, element.name),
