@@ -1526,7 +1526,7 @@ if ([System.Windows.Forms.Clipboard]::ContainsText()) {
 // ---------------------------------------------------------------------------
 // Skydive streaming layer: continuous native screen frames + element
 // registry. The bot does not guess pixels from a one-off screenshot:
-// frames stream continuously (deduplicated by content hash) and UI
+// frames stream continuously (deduplicated by content) and UI
 // elements are addressed by stable ids from the accessibility tree,
 // resolved to their exact centers at click time.
 // ---------------------------------------------------------------------------
@@ -1535,35 +1535,21 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// One streamed desktop frame (PNG bytes shared, never copied per viewer).
+/// One streamed desktop frame (JPEG bytes shared, never copied per viewer).
 #[derive(Clone)]
 pub struct DesktopFrame {
     pub seq: u64,
     pub ts_ms: u64,
     pub width: u32,
     pub height: u32,
-    pub png: Arc<Vec<u8>>,
+    pub jpeg: bytes::Bytes,
 }
 
-struct StreamHub {
-    tx: tokio::sync::broadcast::Sender<DesktopFrame>,
-    latest: Mutex<Option<DesktopFrame>>,
-    running: AtomicBool,
-    error: Mutex<Option<String>>,
-}
+use tokio::sync::watch;
 
-fn stream_hub() -> &'static StreamHub {
-    static HUB: OnceLock<StreamHub> = OnceLock::new();
-    HUB.get_or_init(|| {
-        let (tx, _) = tokio::sync::broadcast::channel(8);
-        StreamHub {
-            tx,
-            latest: Mutex::new(None),
-            running: AtomicBool::new(false),
-            error: Mutex::new(None),
-        }
-    })
-}
+// One frame, not a queue: a slow viewer skips directly to the current desktop.
+static STREAM: Mutex<Option<watch::Sender<Option<DesktopFrame>>>> = Mutex::new(None);
+static STREAM_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 /// Continuous native screen stream, Skydive-style: one long-lived
 /// capture process (ffmpeg x11grab / gdigrab / avfoundation) emits
@@ -1613,34 +1599,25 @@ fn stream_capture_command() -> std::io::Result<Command> {
     Ok(cmd)
 }
 
-/// Extract complete JPEG frames (SOI..EOI) from a byte buffer,
-/// leaving any partial tail in place.
-fn drain_jpeg_frames(buf: &mut Vec<u8>) -> Vec<Vec<u8>> {
-    let mut frames = Vec::new();
-    loop {
-        let Some(start) = buf.windows(2).position(|w| w == [0xFF, 0xD8]) else {
-            // SOI may straddle two pipe reads.
-            let partial = buf.last() == Some(&0xff);
-            buf.clear();
-            if partial {
-                buf.push(0xff);
-            }
-            break;
+/// Search only newly appended bytes plus the previous marker boundary.
+fn next_jpeg(buf: &mut bytes::BytesMut, scanned: &mut usize) -> Option<bytes::Bytes> {
+    use bytes::Buf;
+    static END: OnceLock<aho_corasick::AhoCorasick> = OnceLock::new();
+    let end = END.get_or_init(|| aho_corasick::AhoCorasick::new([b"\xff\xd9"]).unwrap());
+    if *scanned == 0 {
+        let Some(start) = buf.windows(2).position(|w| w == [0xff, 0xd8]) else {
+            buf.advance(buf.len() - usize::from(buf.last() == Some(&0xff)));
+            return None;
         };
-        if start > 0 {
-            buf.drain(..start);
-        }
-        let Some(end) = buf
-            .windows(2)
-            .skip(2)
-            .position(|w| w == [0xFF, 0xD9])
-            .map(|p| p + 4)
-        else {
-            break;
-        };
-        frames.push(buf.drain(..end).collect());
+        buf.advance(start);
     }
-    frames
+    let from = scanned.saturating_sub(1).max(2);
+    if let Some(marker) = end.find(&buf[from..]) {
+        *scanned = 0;
+        return Some(buf.split_to(from + marker.end()).freeze());
+    }
+    *scanned = buf.len();
+    None
 }
 
 /// Width/height from a JPEG SOF0/SOF2 segment.
@@ -1667,93 +1644,87 @@ fn jpeg_dimensions(data: &[u8]) -> (u32, u32) {
     (0, 0)
 }
 
-pub fn subscribe_desktop_stream() -> tokio::sync::broadcast::Receiver<DesktopFrame> {
-    let hub = stream_hub();
-    let rx = hub.tx.subscribe();
-    if !hub.running.swap(true, Ordering::SeqCst) {
-        tokio::spawn(async move {
-            use tokio::io::AsyncReadExt as _;
-            let hub = stream_hub();
-            let mut seq: u64 = 0;
-            let mut last_hash: u64 = 0;
-            let mut last_sent = std::time::Instant::now();
-            'restart: loop {
-                let mut child = match stream_capture_command().and_then(|mut cmd| cmd.spawn()) {
-                    Ok(child) => child,
-                    Err(e) => {
-                        *hub.error.lock().unwrap() =
-                            Some(format!("screen stream unavailable (ffmpeg): {e}"));
-                        tokio::time::sleep(Duration::from_secs(2)).await;
-                        if hub.tx.receiver_count() == 0 {
-                            break 'restart;
-                        }
-                        continue 'restart;
-                    }
-                };
-                *hub.error.lock().unwrap() = None;
-                let mut stdout = child.stdout.take().expect("piped stdout");
-                let mut buf: Vec<u8> = Vec::with_capacity(1 << 20);
-                let mut chunk = [0u8; 65536];
-                loop {
-                    if hub.tx.receiver_count() == 0 {
-                        let _ = child.kill().await;
-                        break 'restart;
-                    }
-                    match tokio::time::timeout(
-                        Duration::from_secs(5),
-                        stdout.read(&mut chunk),
-                    )
-                    .await
-                    {
-                        Ok(Ok(0)) | Ok(Err(_)) => break, // capture died: restart
-                        Err(_) => break,                 // stalled: restart
-                        Ok(Ok(n)) => {
-                            buf.extend_from_slice(&chunk[..n]);
-                            for jpeg in drain_jpeg_frames(&mut buf) {
-                                let mut hasher = DefaultHasher::new();
-                                jpeg.hash(&mut hasher);
-                                let hash = hasher.finish();
-                                // A new subscriber still needs a frame on an idle desktop.
-                                if hash == last_hash && last_sent.elapsed() < Duration::from_secs(1) {
-                                    continue;
-                                }
-                                last_sent = std::time::Instant::now();
-                                last_hash = hash;
-                                seq += 1;
-                                let (width, height) = jpeg_dimensions(&jpeg);
-                                let frame = DesktopFrame {
-                                    seq,
-                                    ts_ms: now_epoch_millis() as u64,
-                                    width,
-                                    height,
-                                    png: Arc::new(jpeg),
-                                };
-                                *hub.latest.lock().unwrap() = Some(frame.clone());
-                                let _ = hub.tx.send(frame);
-                            }
-                            if buf.len() > 8 << 20 {
-                                buf.clear();
-                            }
-                        }
+pub fn subscribe_desktop_stream() -> watch::Receiver<Option<DesktopFrame>> {
+    let mut stream = STREAM.lock().unwrap();
+    if let Some(tx) = stream.as_ref() {
+        let mut rx = tx.subscribe();
+        rx.mark_changed();
+        return rx;
+    }
+    let (tx, rx) = watch::channel(None);
+    *stream = Some(tx.clone());
+    tokio::spawn(async move {
+        let capture = capture_frames(&tx);
+        tokio::pin!(capture);
+        loop {
+            tokio::select! {
+                _ = &mut capture => unreachable!(),
+                _ = tx.closed() => {
+                    // A new viewer may have joined while closed() was waking up.
+                    let mut stream = STREAM.lock().unwrap();
+                    if tx.receiver_count() == 0 {
+                        *stream = None;
+                        return; // dropping the capture future kills ffmpeg
                     }
                 }
-                let _ = child.kill().await;
-                tokio::time::sleep(Duration::from_millis(500)).await;
             }
-            hub.running.store(false, Ordering::SeqCst);
-        });
-    }
+        }
+    });
     rx
 }
 
-/// Why the screen stream is not flowing, if it isn't.
-pub fn desktop_stream_error() -> Option<String> {
-    stream_hub().error.lock().unwrap().clone()
+async fn capture_frames(tx: &watch::Sender<Option<DesktopFrame>>) {
+    use tokio::io::AsyncReadExt;
+    let mut seq = 0;
+    let mut last_sent = std::time::Instant::now();
+    loop {
+        let mut child = match stream_capture_command().and_then(|mut cmd| cmd.spawn()) {
+            Ok(child) => child,
+            Err(e) => {
+                *STREAM_ERROR.lock().unwrap() = Some(format!("screen stream unavailable (ffmpeg): {e}"));
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+        };
+        *STREAM_ERROR.lock().unwrap() = None;
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let mut buf = bytes::BytesMut::with_capacity(256 << 10);
+        let mut scanned = 0;
+        loop {
+            buf.reserve(65536);
+            match tokio::time::timeout(Duration::from_secs(5), stdout.read_buf(&mut buf)).await {
+                Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                Ok(Ok(_)) => {}
+            }
+            while let Some(jpeg) = next_jpeg(&mut buf, &mut scanned) {
+                if last_sent.elapsed() < Duration::from_secs(1)
+                    && tx.borrow().as_ref().is_some_and(|prev| prev.jpeg == jpeg)
+                {
+                    continue;
+                }
+                last_sent = std::time::Instant::now();
+                seq += 1;
+                let (width, height) = jpeg_dimensions(&jpeg);
+                tx.send_replace(Some(DesktopFrame {
+                    seq, ts_ms: now_epoch_millis() as u64, width, height, jpeg,
+                }));
+            }
+            if buf.len() > 8 << 20 {
+                buf.clear();
+                scanned = 0;
+            }
+        }
+        let _ = child.kill().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }
 
-/// The most recent streamed frame, if the stream has produced one.
+pub fn desktop_stream_error() -> Option<String> {
+    STREAM_ERROR.lock().unwrap().clone()
+}
+
 pub fn latest_desktop_frame() -> Option<DesktopFrame> {
-    stream_hub().latest.lock().unwrap().clone()
+    STREAM.lock().unwrap().as_ref()?.borrow().clone()
 }
 
 /// One addressable UI element from the latest accessibility snapshot.
@@ -1984,14 +1955,12 @@ impl Tool for DesktopClickElement {
             }
         }
         // Wait only until the first changed frame, without starting a capture for headless calls.
-        let verified = if let Some(before) = frame_before.filter(|_| stream_hub().running.load(Ordering::SeqCst)) {
-            let mut frames = stream_hub().tx.subscribe();
-            tokio::time::timeout(Duration::from_millis(350), async {
-                while let Ok(after) = frames.recv().await {
-                    if after.seq > before.seq && after.png != before.png { return true; }
-                }
-                false
-            }).await.unwrap_or(false)
+        let frames = STREAM.lock().unwrap().as_ref().map(watch::Sender::subscribe);
+        let verified = if let (Some(before), Some(mut frames)) = (frame_before, frames) {
+            let changed = frames.wait_for(|latest| latest.as_ref().is_some_and(|after| {
+                after.seq > before.seq && after.jpeg != before.jpeg
+            }));
+            matches!(tokio::time::timeout(Duration::from_millis(350), changed).await, Ok(Ok(_)))
         } else { false };
         skydive_audit(
             "click_element",
@@ -2424,6 +2393,28 @@ pub fn skydive_gate(action: &str) -> Result<(), ToolError> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "captures the real desktop with ffmpeg"]
+    async fn skydive_live_stream_reconnects_and_shuts_down() {
+        for _ in 0..4 {
+            let mut rx = subscribe_desktop_stream();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let first = rx.wait_for(Option::is_some).await.unwrap().clone().unwrap();
+                assert!(first.width > 0 && first.height > 0);
+                rx.wait_for(|f| f.as_ref().is_some_and(|f| f.seq > first.seq))
+                    .await.unwrap();
+            }).await.expect("no fresh desktop frame");
+            drop(rx);
+            tokio::task::yield_now().await;
+        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while STREAM.lock().unwrap().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("capture still running without viewers");
+        assert!(latest_desktop_frame().is_none());
+    }
+
     #[test]
     fn jpeg_stream_frames_drain_and_dimensions() {
         let frame = |fill: u8| {
@@ -2432,17 +2423,23 @@ mod tests {
             f.extend([0xFF, 0xD9]);
             f
         };
-        let mut buf = frame(1);
-        buf.extend(frame(2));
-        buf.extend([0xFF, 0xD8, 0x00]); // partial tail stays
-        let frames = drain_jpeg_frames(&mut buf);
-        assert_eq!(frames.len(), 2);
-        assert_eq!(buf, vec![0xFF, 0xD8, 0x00]);
-        assert_eq!(jpeg_dimensions(&frames[0]), (1920, 1080));
-        let mut split = vec![0, 0xff];
-        assert!(drain_jpeg_frames(&mut split).is_empty());
-        split.extend_from_slice(&frames[0][1..]);
-        assert_eq!(drain_jpeg_frames(&mut split), frames[..1]);
+        let mut all = frame(1);
+        all.extend(frame(2));
+        all.extend([0xff, 0xd8, 0x00]);
+        for chunk in 1..=all.len() {
+            let mut buf = bytes::BytesMut::from(&[0, 0xff][..]);
+            let mut scanned = 0;
+            let mut frames = Vec::new();
+            for bytes in all.chunks(chunk) {
+                buf.extend_from_slice(bytes);
+                while let Some(jpeg) = next_jpeg(&mut buf, &mut scanned) {
+                    frames.push(jpeg);
+                }
+            }
+            assert_eq!(frames, [frame(1), frame(2)]);
+            assert_eq!(buf[..], [0xff, 0xd8, 0x00]);
+            assert_eq!(jpeg_dimensions(&frames[0]), (1920, 1080));
+        }
     }
 
     #[test]

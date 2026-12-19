@@ -174,34 +174,26 @@ pub async fn desktop_capture_preview() -> Result<Json<Value>, ApiError> {
 }
 
 /// `GET /api/desktop/stream` — Skydive live screen stream (SSE).
-/// Frames arrive as they change (native capture loop, hash-deduped);
-/// each event carries seq/ts/dimensions + base64 PNG. This replaces
+/// Frames arrive as they change (native capture loop, deduped);
+/// each event carries seq/ts/dimensions + base64 JPEG. This replaces
 /// screenshot polling: the owner and the bot watch the same stream.
 pub async fn desktop_stream() -> Response {
     use base64::Engine as _;
     let rx = crate::tools::desktop::subscribe_desktop_stream();
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-        loop {
-            match rx.recv().await {
-                Ok(frame) => {
-                    let event = Event::default().event("frame").data(
-                        json!({
-                            "seq": frame.seq,
-                            "ts_ms": frame.ts_ms,
-                            "width": frame.width,
-                            "height": frame.height,
-                            "mime": "image/jpeg",
-                            "image_base64": base64::engine::general_purpose::STANDARD
-                                .encode(frame.png.as_slice()),
-                        })
-                        .to_string(),
-                    );
-                    return Some((Ok::<Event, axum::Error>(event), rx));
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-            }
-        }
+        let frame = loop {
+            rx.changed().await.ok()?;
+            if let Some(frame) = rx.borrow_and_update().clone() { break frame; }
+        };
+        // Only integers and standard base64: no escaping or intermediate JSON tree.
+        let mut data = format!(
+            r#"{{"seq":{},"ts_ms":{},"width":{},"height":{},"mime":"image/jpeg","image_base64":""#,
+            frame.seq, frame.ts_ms, frame.width, frame.height,
+        );
+        base64::engine::general_purpose::STANDARD.encode_string(&frame.jpeg, &mut data);
+        data.push_str("\"}");
+        let event = Event::default().event("frame").data(data);
+        Some((Ok::<Event, axum::Error>(event), rx))
     });
     Sse::new(stream).into_response()
 }
