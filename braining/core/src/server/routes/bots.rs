@@ -1043,8 +1043,7 @@ async fn run_bot_message_turn_inner(
     // replies are NOT in it — parallel replies are independent.
     let _permit = state.pool.grant(ticket).await;
     // Sliding window: inject the recent conversation so the bot remembers.
-    let history = state.storage.list_session_messages(session_id);
-    let history_block = build_history_block(&history, 20);
+    let history_block = prompt_history(state.storage.as_ref(), session_id);
     // Plan re-injection: an unfinished plan from an earlier turn of
     // this session (e.g. a multi-step job a cron fire or the user set
     // in motion) leads the prompt, so the bot resumes it instead of
@@ -1258,6 +1257,11 @@ pub(crate) fn history_window(n: usize, limit: usize, verbatim_recent: usize) -> 
     }
 }
 
+pub(crate) fn prompt_history(storage: &dyn crate::server::state::Storage, session_id: &str) -> String {
+    let history = storage.prompt_messages(session_id, 20, HISTORY_ANCHOR_EPOCH);
+    build_history_block(&history, 20)
+}
+
 pub(crate) fn build_history_block(history: &[crate::server::state::SessionMessage], limit: usize) -> String {
     if history.len() <= 1 {
         return String::new();
@@ -1269,7 +1273,7 @@ pub(crate) fn build_history_block(history: &[crate::server::state::SessionMessag
     // turns instead of re-billing it whole every turn.
     let all_prior = &history[..history.len() - 1];
     let (start, horizon) = history_window(all_prior.len(), limit, HISTORY_VERBATIM_RECENT);
-    let prior: Vec<_> = all_prior[start..].iter().collect();
+    let prior = &all_prior[start..];
     if prior.is_empty() {
         return String::new();
     }
@@ -1291,10 +1295,16 @@ pub(crate) fn build_history_block(history: &[crate::server::state::SessionMessag
             "system" => "System",
             _ => "User",
         };
+        // Keep prior commands, not the repeated Skydive brief.
+        let text = if m.role == "user" && m.content.starts_with("[Skydive session]") {
+            m.content.split_once("\n\nInstruction: ").map_or(m.content.as_str(), |(_, text)| text)
+        } else {
+            &m.content
+        };
         let content: String = if i < digest_count {
             // Digest: collapsed head of the message, same omission
             // marker style as the group block.
-            let collapsed = m.content.split_whitespace().collect::<Vec<_>>().join(" ");
+            let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
             let head: String = collapsed.chars().take(HISTORY_DIGEST_CHARS).collect();
             if collapsed.chars().count() > HISTORY_DIGEST_CHARS {
                 format!("{head}…")
@@ -1303,7 +1313,7 @@ pub(crate) fn build_history_block(history: &[crate::server::state::SessionMessag
             }
         } else {
             // Cap each message to keep the prompt bounded.
-            m.content.chars().take(2000).collect()
+            text.chars().take(2000).collect()
         };
         match history_time_label(m.created_at) {
             Some(label) => out.push_str(&format!("[{label}] {who}: {content}\n")),
@@ -1656,6 +1666,16 @@ mod tests {
         assert!(build_history_block(&[], 20).is_empty());
         let one = vec![msg(1, "user", "hi", 1_761_145_200)];
         assert!(build_history_block(&one, 20).is_empty());
+    }
+
+    #[test]
+    fn history_block_keeps_skydive_commands_without_repeating_the_brief() {
+        let history = [
+            msg(1, "user", "[Skydive session] old brief\n\nInstruction: Open Paint", 0),
+            msg(2, "user", "current", 0),
+        ];
+        let block = build_history_block(&history, 20);
+        assert!(block.contains("Open Paint") && !block.contains("old brief"));
     }
 
     #[test]

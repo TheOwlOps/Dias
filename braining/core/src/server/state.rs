@@ -1197,6 +1197,9 @@ pub trait Storage: Send + Sync {
     /// (`botmsg_<bot_id>`, `botmsg_<group>_<bot>`, `botchat_<bot_id>_…`),
     /// so a bot can never read another bot's history through this method.
     fn list_session_messages(&self, session_id: &str) -> Vec<SessionMessage>;
+    fn prompt_messages(&self, session_id: &str, _limit: usize, _epoch: usize) -> Vec<SessionMessage> {
+        self.list_session_messages(session_id)
+    }
     /// Atomically claim the history stored under `from_session_id`
     /// for `to_session_id` (session-scoping migration): moves it
     /// only when the target has no messages and the source has

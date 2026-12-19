@@ -235,13 +235,22 @@ impl<'a> SessionStore<'a> {
 
     /// Lists a session's messages in insertion order.
     pub fn list_messages(&self, session_id: &str) -> Result<Vec<Message>> {
+        self.message_tail(session_id, -1, 1)
+    }
+
+    // Keep the current message plus the anchored history window. Count and read
+    // in one SQLite snapshot so concurrent appends cannot shift the cache boundary.
+    pub(crate) fn message_tail(&self, session_id: &str, limit: i64, epoch: i64) -> Result<Vec<Message>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, session_id, role, content, created_at FROM messages WHERE session_id = ?1 ORDER BY id ASC",
+            "SELECT id, session_id, role, content, created_at FROM messages WHERE session_id = ?1
+             ORDER BY id DESC LIMIT CASE WHEN ?2 < 0 THEN -1 ELSE ?2 + 1 +
+                (SELECT max(0, count(*) - ?2 - 1) % ?3 FROM messages WHERE session_id = ?1) END",
         )?;
-        let messages = stmt
-            .query_map(params![session_id], Self::message_from_row)?
+        let mut messages = stmt
+            .query_map(params![session_id, limit, epoch.max(1)], Self::message_from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        messages.reverse();
         Ok(messages)
     }
 
@@ -456,6 +465,21 @@ mod tests {
             .map(|s| s.id)
             .collect();
         assert_eq!(ids[0], "old");
+    }
+
+    #[test]
+    fn prompt_tail_matches_anchored_history() {
+        use crate::server::routes::bots::{history_window, HISTORY_ANCHOR_EPOCH, HISTORY_VERBATIM_RECENT};
+        let db = open_test_db();
+        let store = db.sessions();
+        store.create_session("s", "t").unwrap();
+        let mut all = Vec::new();
+        for n in 0..60 {
+            all.push(store.append_message("s", "user", "hello").unwrap());
+            let (start, _) = history_window(n, 20, HISTORY_VERBATIM_RECENT);
+            assert_eq!(store.message_tail("s", 20, HISTORY_ANCHOR_EPOCH as i64).unwrap(), all[start..]);
+        }
+        assert_eq!(store.list_messages("s").unwrap(), all);
     }
 
     #[test]

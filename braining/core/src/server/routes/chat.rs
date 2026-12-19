@@ -1273,8 +1273,7 @@ async fn execute_dm_turn(
     // main chat was stateless: every turn saw only the current
     // prompt, while the bot-message route (bots.rs) already
     // persisted + injected.
-    let history = storage.list_session_messages(&session_id);
-    let history_block = super::bots::build_history_block(&history, 20);
+    let history_block = super::bots::prompt_history(storage.as_ref(), &session_id);
     // Plan re-injection: if an earlier turn of this session left a
     // plan unfinished, its open steps ride in the prompt so the work
     // is resumed where it stopped instead of the plan dying with its

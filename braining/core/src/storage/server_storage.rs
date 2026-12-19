@@ -422,6 +422,12 @@ fn store_meta_to_api(meta: &crate::storage::GroupMessageMeta) -> ApiGroupMessage
     }
 }
 
+impl From<super::Message> for ApiSessionMessage {
+    fn from(m: super::Message) -> Self {
+        Self { id: m.id, role: m.role, content: m.content, created_at: m.created_at }
+    }
+}
+
 impl ApiStorage for SqliteStorage {
     // -- bots --
 
@@ -1482,17 +1488,16 @@ impl ApiStorage for SqliteStorage {
     }
 
     fn list_session_messages(&self, session_id: &str) -> Vec<ApiSessionMessage> {
+        self.db.sessions().list_messages(session_id).unwrap_or_default().into_iter().map(Into::into).collect()
+    }
+
+    fn prompt_messages(&self, session_id: &str, limit: usize, epoch: usize) -> Vec<ApiSessionMessage> {
         self.db
             .sessions()
-            .list_messages(session_id)
+            .message_tail(session_id, i64::try_from(limit).unwrap_or(-1), epoch as i64)
             .unwrap_or_default()
             .into_iter()
-            .map(|m| ApiSessionMessage {
-                id: m.id,
-                role: m.role,
-                content: m.content,
-                created_at: m.created_at,
-            })
+            .map(Into::into)
             .collect()
     }
 
