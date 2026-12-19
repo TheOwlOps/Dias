@@ -316,9 +316,11 @@ fn matches_apps_without_matching_arbitrary_title_fragments() {
 }
 
 fn open_command(input: &str) -> Option<(Vec<String>, bool)> {
-    let text = input
-        .split_once("\n\nInstruction: ")?
-        .1
+    let (_, instruction) = input.split_once("\n\nInstruction: ")?;
+    // Only the panel's speed hint is inert for launching apps. Keep custom rules on the model path.
+    let text = instruction
+        .strip_prefix("Mouse/action speed: fast.\n\n")
+        .unwrap_or(instruction)
         .trim()
         .trim_end_matches(['.', '!'])
         .to_lowercase();
@@ -330,15 +332,16 @@ fn open_command(input: &str) -> Option<(Vec<String>, bool)> {
     } else {
         (text.strip_prefix("open ")?, false)
     };
-    let names = apps
+    let apps = apps
         .replace(" và ", ",")
         .replace(" and ", ",")
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .collect::<Vec<_>>();
-    if names.is_empty() || names.len() > 8 || names.iter().any(|n| n.is_empty()) {
-        return None;
-    }
+        .replace(" + ", ",");
+    let args = json!({"apps": apps.split(',').take(9).collect::<Vec<_>>()});
+    let names = start_names(&args)
+        .ok()?
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     Some((names, vi))
 }
 
@@ -357,7 +360,6 @@ pub(crate) async fn quick_apps(input: &str) -> Option<(Vec<String>, bool)> {
         }
         *name = exact.to_owned();
     }
-    names.dedup();
     Some((names, vi))
 }
 
@@ -366,6 +368,15 @@ fn direct_open_only_accepts_plain_instructions() {
     let (names, vi) = open_command("brief\n\nInstruction: Mở Calculator và Paint.").unwrap();
     assert!(vi);
     assert_eq!(names, ["calculator", "paint"]);
+    let fast =
+        "brief\n\nInstruction: Mouse/action speed: fast.\n\nMở Calculator + Paint và Calculator";
+    assert_eq!(open_command(fast).unwrap().0, names);
+    assert!(
+        open_command("brief\n\nInstruction: Owner custom instructions: wait\n\nOpen Paint")
+            .is_none()
+    );
+    assert!(open_command("brief\n\nInstruction: Open C:\\Paint").is_none());
+    assert!(open_command("brief\n\nInstruction: Open a,b,c,d,e,f,g,h,i").is_none());
     assert!(open_command("brief\n\nInstruction: TEACH MODE\n\nMở Paint").is_none());
     assert!(open_command("brief\n\nInstruction: Open Paint\nthen save").is_none());
     assert!(open_command("Mở Paint").is_none());
