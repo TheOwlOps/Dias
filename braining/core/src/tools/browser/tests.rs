@@ -62,7 +62,7 @@ rl.on("line", (line) => {
     // Appends every call to a log beside the script, so the test
     // can see what EACH sidecar generation was told (the log
     // survives the process, unlike the fake's memory).
-    const logPath = new URL("./shard-caps.log", import.meta.url).pathname;
+    const logPath = new URL("./shard-caps.log", import.meta.url);
     fs.appendFileSync(logPath, JSON.stringify({ bot_id: (params && params.bot_id) || null, cap_mb: (params && params.cap_mb) ?? null }) + "\n");
     send({ jsonrpc: "2.0", id, result: { ok: true, bot_id: (params && params.bot_id) || null, cap_mb: (params && params.cap_mb) ?? null } });
   } else if (["view_start", "view_stop", "control_set", "help_set", "fill_login", "input", "purge"].includes(method)) {
