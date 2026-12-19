@@ -724,12 +724,7 @@ fn schemas_for_names(
 ) -> Vec<htypes::ToolSchema> {
     names
         .filter_map(|name| {
-            let allowed = match filter {
-                sstate::BotTools::All => true,
-                sstate::BotTools::Allow(list) => list.iter().any(|t| t == &name),
-                sstate::BotTools::DenyOnly(list) => !list.iter().any(|t| t == &name),
-            };
-            if !allowed {
+            if !filter.allows(&name) {
                 return None;
             }
             let tool = registry.get(&name)?;
@@ -1082,7 +1077,10 @@ impl WiredHarness {
         // turn with `req.bot_id` in hand — `resolve_bot_context`
         // (sync, ~10 call sites) can only contribute disk truth.
         // The panel drives the host desktop, not the bot's Chromium profile.
-        let sky_input = tools::desktop::SKYDIVE_INPUT.try_with(Clone::clone).ok().flatten();
+        let owner_input = tools::retrieval::OWNER_INPUT.try_with(|input| {
+            req.prompt.ends_with(input).then(|| input.clone())
+        }).ok().flatten();
+        let sky_input = owner_input.as_deref().and_then(|s| s.strip_prefix("[Skydive session]"));
         let skydive = if sky_input.is_some() {
             crate::tools::desktop::skydive_teach_for(req.bot_id.as_deref())
         } else {
@@ -1153,8 +1151,21 @@ impl WiredHarness {
         // path (Primary Bot turns, §10.2-S4 — the primary must always
         // be able to call `dm_bot`, and the fast path has no tools).
         let force_agent = needs_live || wants_deep || req.force_agent;
-        if !force_agent && is_chitchat(&req.prompt) {
-            let (result, usage) = self.run_chitchat_turn(&adapter, &req).await?;
+        let quick = !force_agent && is_chitchat(&req.prompt);
+        // Classify before retrieval: document text must not route tools or change the cache prefix.
+        let system_prompt = if quick { None } else { react_system_prompt(&req) };
+        let query = sky_input.and_then(|s| s.split_once("\n\nInstruction: ").map(|(_, q)| q))
+            .or(owner_input.as_deref());
+        let mut evidence = String::new();
+        if let (Some(input), Some(q)) = (&owner_input, query.filter(|_| req.tools.allows("search_knowledge"))) {
+            evidence = tools::knowledge::owner_evidence(q).await;
+            req.prompt.insert_str(req.prompt.len() - input.len(), &evidence);
+        }
+        if quick {
+            let (mut result, usage) = self.run_chitchat_turn(&adapter, &req).await?;
+            if let Some(q) = query {
+                tools::retrieval::flag_gaps(&mut result.reply, q, &evidence, &[], false);
+            }
             // Persistent usage/cost ledger: the fast path records with
             // the same call as the ReAct path below — one record per
             // turn, built from the provider-reported usage of the single
@@ -1218,7 +1229,7 @@ impl WiredHarness {
             // turns learn into `$DIAS_HOME/loop_guard/stats.json`.
             loop_guard_store: Some(crate::server::state::dias_home_dir()),
             session_id: req.session_id.clone(),
-            system_prompt: react_system_prompt(&req),
+            system_prompt,
             tool_index_at: req.tool_index_at,
             progress: req.progress.clone(),
             initial_images: req.images.clone(),
@@ -1311,7 +1322,7 @@ impl WiredHarness {
         let run = async {
             #[cfg(windows)]
             if direct {
-                if let Some((names, vi)) = tools::desktop::win::quick_apps(sky_input.as_deref().unwrap_or_default()).await {
+                if let Some((names, vi)) = tools::desktop::win::quick_apps(sky_input.unwrap_or_default()).await {
                     if !crate::harness::cancel::is_cancelled() {
                         if let Some(tx) = &req.progress {
                             let _ = tx.send(htypes::TurnPhase::with_detail("tool_call", "desktop_windows · open"));
@@ -1454,7 +1465,10 @@ impl WiredHarness {
             }
         }
         match outcome {
-            Ok(turn) => {
+            Ok(mut turn) => {
+                if let Some(q) = query.filter(|_| turn.success) {
+                    tools::retrieval::flag_gaps(&mut turn.final_answer, q, &evidence, &turn.steps, needs_live_data(q));
+                }
                 let mut errors = Map::new();
                 if turn.stop_reason == "cancelled" {
                     errors.insert(
@@ -1645,7 +1659,7 @@ fn is_chitchat(prompt: &str) -> bool {
         "sửa", "sua", "viết", "viet", "tạo", "tao", "xóa", "xoa",
         "đọc", "doc", "mở", "mo", "tìm", "tim", "chạy", "chay",
         "run", "install", "cài", "cai", "deploy", "git", "docker",
-        "test", "debug", "fix", "tool", "skill", "mcp",
+        "test", "debug", "fix", "tool", "skill", "mcp", "chart", "biểu đồ", "bieu do",
     ];
     for marker in TASK_MARKERS {
         if lower.contains(marker) {
@@ -1862,7 +1876,7 @@ fn has_local_intent(lower: &str) -> bool {
 
 /// Second line of defense inside the fast path: never fabricate
 /// current facts when answering without tools.
-const CHITCHAT_HONESTY_RULE: &str = "You are answering WITHOUT tools or live internet access in this turn — a quick reply from your own knowledge only. NEVER invent current facts: today's news or rankings, prices, scores, weather, release dates, or who currently holds a role. If the question needs live data or verification, say plainly — in the user's language — that you cannot check it in this quick reply, and offer that a full agent turn can check it with tools. Only state facts you are confident are stable and timeless.";
+const CHITCHAT_HONESTY_RULE: &str = "You are answering WITHOUT tools or live internet access in this turn — use supplied local excerpts when relevant, otherwise mark unsupported facts unverified. NEVER invent current facts: today's news or rankings, prices, scores, weather, release dates, or who currently holds a role. If the question needs live data or verification, say plainly — in the user's language — that you cannot check it in this quick reply, and offer that a full agent turn can check it with tools. Only state facts you are confident are stable and timeless.";
 
 /// Evidence discipline for agent turns. Live probing (2026-10-21)
 /// showed the failure this fixes: the model searched, got snippets
@@ -1872,7 +1886,7 @@ const CHITCHAT_HONESTY_RULE: &str = "You are answering WITHOUT tools or live int
 /// ignoring the evidence already in hand. Nothing in the turn told
 /// it snippets are citable evidence or that current facts need a
 /// source and a date.
-const SEARCH_GROUNDING_RULE: &str = "EVIDENCE RULES for questions about current or external facts (prices, news, weather, rankings, releases, statistics):\n- Your evidence is what your tools returned in THIS turn — never fill gaps in current facts from memory.\n- A fetched page is the best evidence, but search-result snippets are evidence too. If fetching a page fails or returns nothing useful (many pages load their data with JavaScript), answer from the best snippets instead of refusing — do not end with 'go check the website yourself' when the snippets contain the answer.\n- Give the best concrete figure/fact you found, and cite where it comes from: source name + URL, plus the date the SOURCE reports when it shows one. If the newest figure you found is not from today, say so plainly.\n- When sources disagree, prefer the most recent one and mention the disagreement in one line.\n- Stop searching once the evidence answers the question: usually 1–2 searches and 1–2 page fetches are enough. Do not keep re-searching the same fact with reworded queries.\n- DISTANCES: a distance or travel-time figure may be stated as fact ONLY when a tool returned it in this turn (the maps skill's distance_m, place coordinates, Google Maps page content) or when you computed it from tool-obtained coordinates of BOTH ends — and then say it is straight-line (\"đường chim bay\"). Otherwise present the address and label the figure an estimate (\"ước lượng\") or omit it. Never rank places as 'nearest' on unstated estimates without disclosing that they are estimates.";
+const SEARCH_GROUNDING_RULE: &str = "EVIDENCE RULES for questions about current or external facts (prices, news, weather, rankings, releases, statistics):\n- Your evidence is what your tools returned in THIS turn — never fill gaps in current facts from memory.\n- Search-result snippets are evidence too, but only leads: open the source before citing or plotting a value. Label snippet-only claims unverified.\n- Give the best concrete figure/fact you found, and cite where it comes from: source name + URL, plus the date the SOURCE reports when it shows one. If the newest figure you found is not from today, say so plainly.\n- When sources disagree, prefer the most recent one and mention the disagreement in one line.\n- Stop searching once the evidence answers the question: usually 1–2 searches and 1–2 page fetches are enough. Do not keep re-searching the same fact with reworded queries.\n- DISTANCES: a distance or travel-time figure may be stated as fact ONLY when a tool returned it in this turn (the maps skill's distance_m, place coordinates, Google Maps page content) or when you computed it from tool-obtained coordinates of BOTH ends — and then say it is straight-line (\"đường chim bay\"). Otherwise present the address and label the figure an estimate (\"ước lượng\") or omit it. Never rank places as 'nearest' on unstated estimates without disclosing that they are estimates.";
 
 /// The two research gears. Which one applies to THIS turn is decided by
 /// the router (classify_research_depth) and stated in a ROUTING DECISION

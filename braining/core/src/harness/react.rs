@@ -658,7 +658,7 @@ fn is_source_search_tool(name: &str) -> bool {
     SOURCE_SEARCH_TOOLS.contains(&name)
 }
 
-fn is_source_read_tool(name: &str) -> bool {
+pub(crate) fn is_source_read_tool(name: &str) -> bool {
     SOURCE_READ_TOOLS.contains(&name)
 }
 
@@ -1310,7 +1310,7 @@ const UNVERIFIED_MARKERS: &[&str] = &[
     "chưa mở nguồn",
 ];
 
-fn answer_labels_unverified(text: &str) -> bool {
+pub(crate) fn answer_labels_unverified(text: &str) -> bool {
     let lower = text.to_lowercase();
     UNVERIFIED_MARKERS.iter().any(|m| lower.contains(m))
 }

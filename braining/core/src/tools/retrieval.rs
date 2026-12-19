@@ -131,6 +131,7 @@ impl RetrievalCollector {
 }
 
 tokio::task_local! {
+    pub(crate) static OWNER_INPUT: String;
     /// Installed by the chat route for the duration of one turn.
     pub static RETRIEVAL_CONTEXT: Arc<RetrievalCollector>;
 }
@@ -206,9 +207,77 @@ pub fn record_research(searched: usize, sources: &[(String, String)]) {
     }
 }
 
+/// No extra model call. A matching number is not proof of its meaning; flag gaps,
+/// never add a "verified" badge. Only this turn's data counts.
+pub(crate) fn flag_gaps(
+    reply: &mut String,
+    query: &str,
+    local: &str,
+    steps: &[crate::harness::types::ReactStep],
+    live: bool,
+) {
+    use crate::harness::react::{answer_labels_unverified, is_source_read_tool};
+    if reply.is_empty() || (!live && !reply.contains("```mermaid")) {
+        return;
+    }
+    let mut missing = std::collections::HashSet::new();
+    for block in reply.split("```").skip(1).step_by(2) {
+        let Some(diagram) = block.strip_prefix("mermaid") else { continue };
+        let chart = diagram.trim_start();
+        for line in chart.lines().map(str::trim) {
+            if chart.starts_with("xychart") && (line.starts_with("bar") || line.starts_with("line")) {
+                if let Some((_, values)) = line.split_once('[') {
+                    missing.extend(values.trim_end_matches(']').split(',').map(str::trim));
+                }
+            } else if chart.starts_with("pie") && line.starts_with('"') {
+                if let Some((_, value)) = line.rsplit_once(':') {
+                    missing.insert(value.trim());
+                }
+            }
+        }
+    }
+    let mut read = local.starts_with("Local excerpts");
+    fn numbers(text: &str) -> impl Iterator<Item = &str> {
+        text.split(|c: char| !c.is_ascii_digit() && c != '.' && c != '-')
+            .map(|s| s.trim_end_matches('.')).filter(|s| !s.is_empty())
+    }
+    if !missing.is_empty() {
+        for value in numbers(query).chain(numbers(local)) { missing.remove(value); }
+    }
+    for step in steps {
+        let (Some(call), Some(data)) = (&step.action, &step.observation) else { continue };
+        if (is_source_read_tool(&call.name) || call.name == "search_knowledge")
+            && !data.is_empty() && !data.starts_with("Error") && !data.contains("\"ok\":false") {
+            read = true;
+            if !missing.is_empty() {
+                for value in numbers(data) { missing.remove(value); }
+            }
+        }
+    }
+    if (!missing.is_empty() || (live && !read)) && !answer_labels_unverified(reply) {
+        reply.push_str(if crate::server::language::detect_language(query).as_deref() == Some("vi") {
+            "\n\n> Chưa kiểm chứng: chưa đủ nguồn để đối chiếu toàn bộ dữ liệu."
+        } else {
+            "\n\n> Unverified: insufficient source data to cross-check the full answer."
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn charts_check_series_not_axis_ticks_or_substrings() {
+        let mut reply = "```mermaid\nxychart-beta\ny-axis 0 --> 50\nbar [20,32,45]\n```".to_string();
+        flag_gaps(&mut reply, "20 32", "45", &[], false);
+        assert!(!reply.contains("Unverified"));
+        flag_gaps(&mut reply, "20 32", "145", &[], false);
+        assert!(reply.contains("Unverified"));
+        let mut pie = "```mermaid\npie\n\"A\": 40\n```".to_string();
+        flag_gaps(&mut pie, "chart", "", &[], false);
+        assert!(pie.contains("Unverified"));
+    }
 
     #[test]
     fn dedupes_by_url_first_seen_order() {

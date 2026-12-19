@@ -2223,10 +2223,6 @@ pub(crate) fn skydive_teach_for(bot_id: Option<&str>) -> Option<bool> {
     state.0.active_for(bot_id).then_some(state.0.teach)
 }
 
-tokio::task_local! {
-    pub(crate) static SKYDIVE_INPUT: Option<String>;
-}
-
 pub fn skydive_start(bot_id: &str, teach: bool, badge: Option<&str>, animate: bool) -> Value {
     let badge = badge.filter(|s| s.len() == 240 * 48 * 4 / 3 * 4)
         .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())

@@ -75,6 +75,16 @@ pub enum BotTools {
     DenyOnly(Vec<String>),
 }
 
+impl BotTools {
+    pub(crate) fn allows(&self, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Allow(list) => list.iter().any(|t| t == name),
+            Self::DenyOnly(list) => !list.iter().any(|t| t == name),
+        }
+    }
+}
+
 /// Input for one agent turn.
 #[derive(Clone, Debug)]
 pub struct TurnRequest {
