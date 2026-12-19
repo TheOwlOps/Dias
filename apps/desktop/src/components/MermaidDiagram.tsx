@@ -97,6 +97,20 @@ function loadMermaid(): Promise<Mermaid> {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
+// Mermaid's implicit lower bound makes the smallest positive bar look like zero.
+function withBarBaseline(code: string): string {
+  if (!/^\s*xychart\b/.test(code) || !/^\s*bar\s*\[/m.test(code) || /^\s*y-axis\b/m.test(code)) return code;
+  let low = 0, high = 0;
+  for (const series of code.matchAll(/^[ \t]*(?:bar|line)\s*\[([^\]]+)\]/gm)) {
+    for (const value of series[1].split(",")) {
+      low = Math.min(low, Number(value));
+      high = Math.max(high, Number(value));
+    }
+  }
+  if (!Number.isFinite(high - low) || high === low) return code;
+  return code.replace(/^[ \t]*(?:bar|line)\s*\[/m, `y-axis ${low} --> ${high}\n$&`);
+}
+
 /** Plain-text lines inside a label foreignObject: <p> and <br> are
  * line breaks, every other element just contributes its text. */
 function labelLines(fo: Element): string[] {
@@ -323,7 +337,7 @@ export function MermaidDiagram({ code }: { code: string }) {
         renderCounter += 1;
         const { svg } = await mermaid.render(
           `dias-mermaid-${renderCounter}`,
-          code,
+          withBarBaseline(code),
         );
         if (cancelled) return;
         const host = hostRef.current;

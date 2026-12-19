@@ -30,6 +30,7 @@ import { getReduceMotionSetting } from "../lib/usePrefersReducedMotion";
 import { motionDisabled } from "../lib/motion/settings";
 import type { Bot } from "../lib/types";
 import { BotAvatar, botCharacter } from "./BotAvatar";
+import { MarkdownReply } from "./MessageParts";
 import { renderCharacterSvg } from "./rogue/characters";
 
 
@@ -100,7 +101,6 @@ export function SkydivePanel({
   const [pointer, setPointer] = useState<number[]>();
   const [botId, setBotId] = useState<string | null>(bots[0]?.id ?? null);
   const [preview, setPreview] = useState<DesktopPreview | null>(null);
-  const [previewError, setPreviewError] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [stopped, setStopped] = useState(false);
@@ -153,7 +153,6 @@ export function SkydivePanel({
             const frame = JSON.parse((ev as MessageEvent).data) as DesktopPreview & { seq?: number };
             if (alive) {
               setPreview(frame);
-              setPreviewError(null);
               if (frame.seq) setFrameSeq(frame.seq);
             }
           } catch {
@@ -164,7 +163,6 @@ export function SkydivePanel({
           source?.close();
           if (alive) {
             setPreview(null);
-            setPreviewError(t("app.skydiveWaitingScreen"));
             retry = setTimeout(() => void connect(), 1500);
           }
         };
@@ -379,7 +377,7 @@ export function SkydivePanel({
       setLog((prev) => [...prev, { role: "bot", text: response }]);
       if (voiceModeRef.current && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
-        const speech = new SpeechSynthesisUtterance(response);
+        const speech = new SpeechSynthesisUtterance(response.replace(/```[\s\S]*?(?:```|$)/g, ""));
         speech.lang = locale;
         speech.onstart = () => setSpeaking(true);
         speech.onend = speech.onerror = () => setSpeaking(false);
@@ -646,7 +644,7 @@ export function SkydivePanel({
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 gap-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 md:flex-row">
         {/* Live screen */}
         <div className="relative min-w-0 flex-1 overflow-hidden rounded-2xl border border-white/15 bg-black">
           {preview?.image_base64 ? (
@@ -658,7 +656,7 @@ export function SkydivePanel({
             />
           ) : (
             <div className="flex h-full items-center justify-center p-6 text-center text-sm text-white/50">
-              {previewError ?? t("app.skydiveWaitingScreen")}
+              {t("app.skydiveWaitingScreen")}
             </div>
           )}
           {preview && pointer && !teach && !stopped && (
@@ -714,7 +712,7 @@ export function SkydivePanel({
         </div>
 
         {/* Session log */}
-        <div className="hidden w-[320px] shrink-0 flex-col gap-2 overflow-y-auto rounded-2xl border border-white/15 bg-white/5 p-3 md:flex">
+        <div className="flex max-h-[32vh] shrink-0 flex-col gap-2 overflow-y-auto rounded-2xl border border-white/15 bg-white/5 p-3 md:max-h-none md:w-[320px]">
           {log.length === 0 && (
             <p className="text-xs leading-relaxed text-white/50">
               {t("app.skydiveHint")}
@@ -727,11 +725,11 @@ export function SkydivePanel({
                 line.role === "owner"
                   ? "self-end bg-sky-500/25 text-sky-100"
                   : line.role === "bot"
-                    ? "self-start bg-white/10 text-white/90"
+                    ? "tc-md gc-md max-w-full self-start overflow-x-auto bg-white/10 text-white/90 [overflow-wrap:anywhere]"
                     : "self-center bg-red-500/20 text-red-200"
               }`}
             >
-              {line.text}
+              {line.role === "bot" ? <MarkdownReply text={line.text} localOnly /> : line.text}
             </div>
           ))}
           {busy && (

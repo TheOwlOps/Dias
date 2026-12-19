@@ -8,7 +8,7 @@ import { LanguageProvider } from "../lib/language";
 import type { Bot } from "../lib/types";
 
 const postChat = vi.fn(async () => ({
-  reply: "Đang mở ứng dụng…",
+  reply: "**Đang mở ứng dụng…**\n\n![pixel](https://example.org/pixel)",
   session_id: "sess_1",
   strategy: "auto",
   errors: [],
@@ -156,6 +156,8 @@ describe("SkydivePanel", () => {
     expect(req.prompt).toContain("[Skydive session]");
     expect(req.prompt).toContain("Mở VS Code");
     expect(container.textContent).toContain("Đang mở ứng dụng");
+    expect(container.querySelector(".gc-md strong")?.textContent).toContain("Đang mở ứng dụng");
+    expect(container.querySelector(".gc-md img")).toBeNull();
   });
 
   it("Stop engages the kill-switch and cancels the turn", async () => {

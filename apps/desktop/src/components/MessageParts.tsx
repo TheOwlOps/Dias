@@ -213,6 +213,19 @@ export const mdComponents: Components = {
   },
 };
 
+// A live screen produces new frames continuously. Never reparse unchanged replies.
+export const MarkdownReply = memo(function MarkdownReply({ text, localOnly = false }: {
+  text: string;
+  localOnly?: boolean;
+}) {
+  return (
+    <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}
+      disallowedElements={localOnly ? ['img'] : undefined}>
+      {text}
+    </ReactMarkdown>
+  );
+});
+
 /**
  * Message content (no chrome).
  *  - user: plain pre-wrapped text.
@@ -258,9 +271,7 @@ export const MessageBubble = memo(function MessageBubble({
         {/* mdComponents is static and cannot see `streaming`; CodeBlock
             reads it from this context to hide copy/download mid-stream. */}
         <CodeActionsHiddenContext.Provider value={!!streaming}>
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
-            {message.text}
-          </ReactMarkdown>
+          <MarkdownReply text={message.text} />
         </CodeActionsHiddenContext.Provider>
       </div>
       {!streaming && <PageLinkCards text={message.text} />}

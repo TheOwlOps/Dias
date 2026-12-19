@@ -142,6 +142,15 @@ describe("MermaidDiagram", () => {
     expect(host.querySelector(".cb-block")).toBeNull();
   });
 
+  it("includes zero on implicit bar axes and respects explicit scales", async () => {
+    const data = "xychart-beta\nbar [20,32,45]\nline [15,50]";
+    await mount(<MermaidDiagram code={data} />);
+    expect(renderMock.mock.calls[0][1]).toContain("y-axis 0 --> 50");
+    const explicit = "xychart-beta\ny-axis 10 --> 50\nbar [20,32,45]";
+    await act(async () => root!.render(<LanguageProvider><MermaidDiagram code={explicit} /></LanguageProvider>));
+    expect(renderMock.mock.calls[1][1]).toBe(explicit);
+  });
+
   it("falls back to the raw code block when the library rejects the source", async () => {
     await mount(<MermaidDiagram code={"flowchart TD\n  A INVALID --->>"} />);
     expect(host.querySelector(".mermaid-diagram svg")).toBeNull();
