@@ -414,16 +414,10 @@ export interface RoutineDraftFormState {
   unmapped: boolean;
 }
 
-/**
- * Invert `buildRoutineCreateBody` for a chat draft: map the draft's
- * schedule/trigger JSON back onto the form's preset model. Anything
- * unrecognized leaves that part at the form defaults and flags
- * `unmapped`. Exported for tests.
- */
-export function routineDraftToForm(draft: RoutineDraft): RoutineDraftFormState {
-  const out: RoutineDraftFormState = {
-    name: draft.name ?? "",
-    prompt: draft.prompt ?? "",
+export function emptyRoutineForm(): RoutineDraftFormState {
+  return {
+    name: "",
+    prompt: "",
     triggerKind: "schedule",
     preset: "daily",
     time: "09:00",
@@ -447,6 +441,18 @@ export function routineDraftToForm(draft: RoutineDraft): RoutineDraftFormState {
     acceptMode: "auto",
     unmapped: false,
   };
+}
+
+/**
+ * Invert `buildRoutineCreateBody` for a chat draft: map the draft's
+ * schedule/trigger JSON back onto the form's preset model. Anything
+ * unrecognized leaves that part at the form defaults and flags
+ * `unmapped`. Exported for tests.
+ */
+export function routineDraftToForm(draft: RoutineDraft): RoutineDraftFormState {
+  const out = emptyRoutineForm();
+  out.name = draft.name ?? "";
+  out.prompt = draft.prompt ?? "";
   const sch = draft.schedule;
   if (sch) {
     const minutes = sch.kind === "every_minutes" ? sch.minutes : sch.EveryMinutes?.minutes;

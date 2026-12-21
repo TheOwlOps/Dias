@@ -151,6 +151,21 @@ describe("BotPanel bot switch", () => {
     ).toBe(false);
   });
 
+  it("a late cron response cannot replace the new bot's routines", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    vi.stubGlobal("fetch", async (url: string) => {
+      const stale = url.endsWith("/bot-a/crons");
+      if (stale) await pending;
+      const name = stale ? "Alpha job" : "Beta job";
+      return { ok: true, json: async () => ({ crons: [{ id: "job", name, prompt: name }] }) };
+    });
+    await render(<BotRoutines botId="bot-a" channels={[]} />);
+    await render(<BotRoutines botId="bot-b" channels={[]} />);
+    await act(async () => finish());
+    expect(container.querySelector(".botpanel-routine-name")?.textContent).toBe("Beta job");
+  });
+
   it("routine create form typed for bot A does not reappear under bot B", async () => {
     await render(<BotRoutines botId="bot-a" channels={[]} />);
     await click(buttonByText("botPanel.routine.createButton"));
