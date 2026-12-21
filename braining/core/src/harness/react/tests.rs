@@ -932,6 +932,13 @@ fn select_or_all_without_selector_returns_everything() {
 }
 
 #[test]
+fn small_unfiltered_catalog_is_borrowed() {
+    let h = harness_with_schemas(RecordingLlm::new(vec![]), HashMap::new(), vec![schema("read")]);
+    let schemas = h.shared.presented_schemas("anything");
+    assert!(std::ptr::eq(schemas.as_ref(), h.shared.tool_schemas.as_slice()));
+}
+
+#[test]
 fn estimate_tokens_scales_with_schema_size() {
     let small = vec![schema("a")];
     let big: Vec<ToolSchema> = (0..20).map(|i| schema(&format!("tool_{i}_with_a_long_name"))).collect();

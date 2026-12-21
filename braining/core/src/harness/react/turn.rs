@@ -4,124 +4,7 @@ impl ReActLoop {
     /// Drive the model/tool loop until the model answers without requesting
     /// a tool. Mirrors `ReActLoop._run_live_turn`.
     pub async fn run_turn(&mut self, prompt: &str) -> Result<TurnResult, AgentError> {
-        if let Some(system) = &self.shared.config.system_prompt {
-            if !system.trim().is_empty() {
-                self.messages.push(Message::system(system.clone()));
-            }
-        }
-        // Deferred tool loading (ToolDeck): when the deck serves this
-        // turn (no legacy selector installed — the production shape),
-        // the system prompt carries the compact tool index (names +
-        // one-line descriptions), so the model knows its full reach
-        // while only core schemas are presented. The block is static
-        // for the whole turn (later discoveries do not rewrite it).
-        //
-        // `sys_boundary` tracks where the system message's
-        // byte-stable region ends AFTER seating, for the prompt-cache
-        // boundary mark below.
-        let mut sys_boundary: Option<usize> = self.shared.config.tool_index_at;
-        if self.shared.selector.is_none() {
-            if let Some(index) = self.shared.deck.index_block(&self.shared.tool_schemas) {
-                match self.messages.last_mut() {
-                    Some(last) if last.role == "system" => {
-                        // Seat the index at the end of the system
-                        // prompt's stable region when the composer
-                        // marked one (`tool_index_at`): the index is
-                        // byte-identical across a bot's turns, so
-                        // inside the stable region it joins the
-                        // prefix provider caches can reuse on later
-                        // turns. Appended after the volatile tail
-                        // (the fallback below, and the only option
-                        // for prompts whose layout the composer did
-                        // not mark) it could never be part of that
-                        // shared prefix. An offset that does not
-                        // land on a char boundary of THIS message
-                        // (a caller paired it with a different
-                        // prompt) falls back to appending — the
-                        // index is never lost, only seated late.
-                        let at = self.shared.config.tool_index_at.filter(|&at| {
-                            at <= last.content.len() && last.content.is_char_boundary(at)
-                        });
-                        match at {
-                            Some(at) => {
-                                let mut seated =
-                                    String::with_capacity(last.content.len() + index.len() + 2);
-                                seated.push_str(&last.content[..at]);
-                                seated.push_str("\n\n");
-                                seated.push_str(&index);
-                                seated.push_str(&last.content[at..]);
-                                last.content = seated;
-                                // The seated index is part of the
-                                // stable region: the boundary moves
-                                // past it ("\n\n" + index bytes).
-                                sys_boundary = Some(at + 2 + index.len());
-                            }
-                            None => {
-                                last.content.push_str("\n\n");
-                                last.content.push_str(&index);
-                            }
-                        }
-                    }
-                    _ => self.messages.insert(0, Message::system(index)),
-                }
-            }
-        }
-        // Mark the prompt-cache boundary on the leading system
-        // message: everything before it is byte-identical across
-        // this bot's turns, everything after it is per-turn volatile
-        // content. The wiring adapter lifts the mark into the
-        // provider request; the Anthropic client splits its cache
-        // breakpoints there so the stable head survives the volatile
-        // tail's churn (a memory save, a goal step, the clock
-        // rolling over) instead of missing the whole system block.
-        // Only applied when the leading message is the composed
-        // system prompt this config describes (an index-only system
-        // inserted above keeps no mark) and the offset lands on a
-        // char boundary of its final content.
-        if let Some(first) = self.messages.first_mut() {
-            if first.role == "system" && first.cache_boundary.is_none() {
-                if let Some(b) = sys_boundary.filter(|&b| {
-                    b <= first.content.len() && first.content.is_char_boundary(b)
-                }) {
-                    first.cache_boundary = Some(b);
-                }
-            }
-        }
-        let mut opening = Message::user(prompt);
-        opening.images = self.shared.config.initial_images.clone();
-        self.messages.push(opening);
-
-        self.controller.reset();
-        self.controller.max_turns = self.shared.config.max_turns;
-        // Loop guard: fresh evidence for the new prompt (the loop
-        // object is reused across prompts in some embeddings).
-        lock_guard(&self.shared).reset(self.shared.config.max_turns);
-        self.ledger = TokenLedger::default();
-        self.budget_exceeded = false;
-        self.budget_spend = 0;
-        self.budget_charges = 0;
-        // Fixed presentation of THIS turn, for budget counting (see
-        // `charge_budget`): the leading system messages (prompt +
-        // deck index) plus the schemas presented at the first step,
-        // estimated with the codebase's chars/4 rule. Measured from
-        // the turn's actual composition, so it tracks catalog growth
-        // instead of baking in a constant sized for a smaller deck.
-        self.budget_static_tokens = {
-            let sys_chars: usize = self
-                .messages
-                .iter()
-                .take_while(|m| m.role == "system")
-                .map(|m| m.content.chars().count())
-                .sum();
-            let presented = if self.shared.selector.is_some() {
-                select_or_all(self.shared.selector.as_ref(), prompt, &self.shared.tool_schemas)
-            } else if self.shared.deck.enabled() {
-                self.shared.deck.presented(&self.shared.tool_schemas)
-            } else {
-                self.shared.tool_schemas.clone()
-            };
-            (sys_chars / 4 + ToolSelector::estimate_tokens(&presented)) as u64
-        };
+        self.prepare_turn(prompt);
 
         // Turn watchdog (BITE 1, `harness::watchdog`): supervises
         // the loop's two long awaits below (the LLM stream and each
@@ -135,61 +18,8 @@ impl ReActLoop {
         let watchdog = TurnWatchdog::new(self.shared.config.watchdog);
         let park_check: Arc<dyn Fn() -> bool + Send + Sync> =
             self.shared.park_check.clone().unwrap_or_else(|| Arc::new(|| false));
-        let saved_progress = self.shared.config.progress.take();
-        // Delivery guarantee (bug hunt 2026-11-05): the tap's
-        // forwarder is SEALED and AWAITED before every return out
-        // of this fn (see `flush_tap`), so when `run_turn` returns,
-        // every phase the turn emitted has been delivered to the
-        // caller's sink (or the sink is gone) — consumers that
-        // drain the sink synchronously at turn end (the DM SSE
-        // path's `try_recv` drain before its terminal events) rely
-        // on exactly that. The seal — not tap-channel close — is
-        // the drain trigger: a detached background subagent holds
-        // a `Shared` clone whose config still carries a tap sender
-        // clone (`spawn_subagent_background`), so waiting for all
-        // senders to drop could stall the turn for the subagent's
-        // whole budget. A phase emitted into the tap after the
-        // seal (only possible from such a detached holder) is
-        // dropped with the tap — it was never ordered against the
-        // turn's own phases.
-        let mut tap_flush: Option<TapFlush> = None;
-        if let Some(orig) = saved_progress.clone() {
-            let (tap_tx, mut tap_rx) =
-                tokio::sync::mpsc::unbounded_channel::<TurnPhase>();
-            let (seal_tx, mut seal_rx) = tokio::sync::oneshot::channel::<()>();
-            let tap_wd = watchdog.clone();
-            let handle = tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        biased;
-                        _ = &mut seal_rx => {
-                            // Sealed: every send the turn itself
-                            // made happened-before the seal, so the
-                            // remainder is already queued — drain it
-                            // and finish.
-                            while let Ok(p) = tap_rx.try_recv() {
-                                tap_wd.note_phase(&p);
-                                if orig.send(p).is_err() {
-                                    return;
-                                }
-                            }
-                            break;
-                        }
-                        p = tap_rx.recv() => match p {
-                            Some(p) => {
-                                tap_wd.note_phase(&p);
-                                if orig.send(p).is_err() {
-                                    break;
-                                }
-                            }
-                            None => break,
-                        },
-                    }
-                }
-            });
-            tap_flush = Some((seal_tx, handle));
-            self.shared.config.progress = Some(tap_tx);
-        }
+        let saved_progress = self.shared.config.progress.clone();
+        let tap_flush = self.tap_progress(&watchdog);
         let mut wd_cut: Option<CutReason> = None;
 
         let max_turns = self.shared.config.max_turns;
@@ -280,20 +110,7 @@ impl ReActLoop {
                 }
             }
 
-            // Presentation precedence: an explicitly installed
-            // selector keeps the legacy prompt-keyed pruning; with
-            // no selector (production), the ToolDeck presents
-            // core ∪ discovered when the scoped list is large, and
-            // the full list otherwise. Reachability never depends
-            // on this choice — execution validates against the full
-            // `tool_schemas` either way.
-            let schemas = if self.shared.selector.is_some() {
-                select_or_all(self.shared.selector.as_ref(), prompt, &self.shared.tool_schemas)
-            } else if self.shared.deck.enabled() {
-                self.shared.deck.presented(&self.shared.tool_schemas)
-            } else {
-                self.shared.tool_schemas.clone()
-            };
+            let schemas = self.shared.presented_schemas(prompt);
             // Microcompaction: stale tool outputs are truncated before the
             // model sees them again, so long turns don't drown in old logs.
             compact_stale_tool_outputs(&mut self.messages);
@@ -376,6 +193,7 @@ impl ReActLoop {
                     break;
                 }
             };
+            drop(schemas);
 
             // The model answered: that is progress, whatever it
             // decided (more tools, or the final answer).
@@ -978,43 +796,12 @@ impl ReActLoop {
             if crate::harness::cancel::is_cancelled() {
                 synthesis_cancelled = true;
             } else if !trace.is_empty() {
-                // Plan gate, synthesis edition: the model is out of
-                // tool turns, so "keep working" is off the table —
-                // surface the open steps BEFORE the synthesis
-                // instruction so the forced final answer must take
-                // the disclosure path (name the unfinished steps and
-                // why). The synthesized answer is then accepted
-                // as-is; the gate never fires twice in one turn.
-                if !plan_gate_fired {
-                    if let Some(note) = plan_gate_note_for_turn(&self.shared) {
-                        self.messages.push(Message::user(&note));
-                    }
-                }
-                // Transcript grounding, synthesis edition (N3): no
-                // bounce is possible once tool turns run out, so
-                // when no transcript call this turn produced cues,
-                // the no-timestamps rule rides along with the
-                // synthesis instruction.
-                if transcript_calls > 0 && !transcript_got_cues {
-                    self.messages.push(Message::user(TRANSCRIPT_SYNTHESIS_NOTE));
-                }
-                // Research integrity, synthesis edition (F2): no
-                // bounce is possible once tool turns run out, so
-                // when the turn did web research but opened nothing
-                // — or the deliverable file already on disk cites
-                // sources never opened — the cite-only-what-was-
-                // opened rule rides along with the synthesis call.
-                let deliverable_violation = deliverable_last_write
-                    .as_ref()
-                    .and_then(|(_, content)| {
-                        research_violation_for_text(content, &source_ledger)
-                    });
-                if (source_ledger.web_active && source_ledger.opened_is_empty())
-                    || deliverable_violation.is_some()
-                {
-                    self.messages.push(Message::user(RESEARCH_SYNTHESIS_NOTE));
-                }
-                self.messages.push(Message::user(FINAL_SYNTHESIS_NUDGE));
+                self.prepare_synthesis(
+                    plan_gate_fired,
+                    transcript_calls > 0 && !transcript_got_cues,
+                    &source_ledger,
+                    &deliverable_last_write,
+                );
                 watchdog.note("writing");
                 // Race the synthesis call against Stop exactly like
                 // the main-loop call, and record its usage in the
@@ -1058,54 +845,10 @@ impl ReActLoop {
                         wd_cut = Some(cut);
                     }
                 }
-                // Deliverable write-back (finding N1): on this path
-                // the synthesis IS the turn's final report, but it
-                // exists only as chat text. When the named
-                // deliverable is missing entirely or holds only a
-                // draft/placeholder, the harness writes the
-                // synthesized text into the file itself — through
-                // the ordinary file_write path, recorded as a trace
-                // step — so the guard guarantees the report IN the
-                // file, not just a file. A deliverable the model
-                // already filled with final content is never
-                // overwritten, and a failed write changes nothing
-                // (the chat answer still stands).
                 if synthesized {
                     if let Some(file) = &deliverable {
-                        if !deliverable_is_final(&deliverable_last_write) {
-                            let target = deliverable_last_write
-                                .as_ref()
-                                .map(|(path, _)| path.clone())
-                                .unwrap_or_else(|| file.clone());
-                            let parsed = ParsedToolCall {
-                                id: "harness-deliverable-writeback".to_string(),
-                                name: "file_write".to_string(),
-                                arguments: serde_json::json!({
-                                    "path": target,
-                                    "content": final_text,
-                                }),
-                                args_error: None,
-                                thought_signature: None,
-                            };
-                            let (call, observation, is_error, duration) =
-                                execute_one(&self.shared, &parsed).await;
-                            if !is_error {
-                                trace.push(ReactStep {
-                                    thought:
-                                        "[harness] deliverable write-back of the forced synthesis"
-                                            .to_string(),
-                                    action: Some(call.clone()),
-                                    observation: Some(observation.clone()),
-                                });
-                                self.trajectory.record_step_with_duration(
-                                    "[harness] deliverable write-back".to_string(),
-                                    Some(call.name.clone()),
-                                    Some(call.arguments.clone()),
-                                    Some(observation),
-                                    duration.map(|d| d.as_millis() as u64),
-                                );
-                            }
-                        }
+                        self.write_synthesis(file, &deliverable_last_write, &final_text, &mut trace)
+                            .await;
                     }
                 }
             }

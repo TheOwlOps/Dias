@@ -50,6 +50,8 @@ mod research;
 mod dispatch;
 mod workers;
 mod council_run;
+mod setup;
+mod synthesis;
 mod turn;
 
 use checks::*;
@@ -107,7 +109,7 @@ fn emit_phase(
 
 /// The watchdog tap's flush handle: the seal the turn sends when
 /// it is done emitting, plus the forwarder task that drains the
-/// tap on seal (see the tap setup in `run_turn`).
+/// tap on seal (see the `ReActLoop::tap_progress`).
 type TapFlush = (
     tokio::sync::oneshot::Sender<()>,
     tokio::task::JoinHandle<()>,
